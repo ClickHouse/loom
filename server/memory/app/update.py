@@ -1027,6 +1027,9 @@ async def row_verdict(
             write_tags=tags,
             undecided=undecided,
             ended=ended,
+            # A revision of one key is not a correction of another subject, and a
+            # `reverts` verdict would refuse the update.
+            subject_peers=False,
             **cfg.check_kwargs(),
         )
     if conflict_result.verdict == "rejected":

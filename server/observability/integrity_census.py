@@ -7,11 +7,12 @@ The census walks every org on the process that holds the census lease, one bound
 org (the repair walks' slice bound): the memory and vector counts of the keys it holds, and
 the namespace counts of the namespaces whose last key it holds. Every statement fixes the
 org and bounds its key or namespace range, so a step reads the memory rows its slice holds,
-not what the deployment holds. Entity edges, chunks and retired ingestions are read only in
-the namespaces its slice spans whole with no memory row or ends with no live memory. In
-each such namespace it reads all the edges and chunks, so a step whose slice spans a
-knowledge collection reads the whole collection. A new walk starts once
-`otel_invariants_probe_s` has passed since the last one started.
+not what the deployment holds. Of the memory chunks it reads those of the long values
+whose key holds a `high` version in the slice, by their sort key. Entity edges, chunks and
+retired ingestions are read only in the namespaces its slice spans whole with no memory
+row or ends with no live memory. In each such namespace it reads all the edges and chunks,
+so a step whose slice spans a knowledge collection reads the whole collection. A new walk
+starts once `otel_invariants_probe_s` has passed since the last one started.
 
 The walk is kept in `loom.worker_status` under WORKER, one row a step: where it stands, the
 running totals of the walk in progress and the totals and duration of the last finished
@@ -29,6 +30,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from server.core import pg
+from server.core.label_scope import SET_CHUNK_SESSION_PREFIX
 from server.observability.instance import stamps
 from server.observability.state_inputs import SliceKey, state_inputs
 from server.settings import settings
@@ -37,7 +39,7 @@ log = logging.getLogger(__name__)
 
 WORKER = "integrity_census"
 
-# Read by the slice statement, in its column order. The first seven are per memory
+# Read by the slice statement, in its column order. The first eight are per memory
 # identity, so a slice holds every row of the identities it covers on both tables; the two
 # registry counts are per namespace, taken in the slice that holds its last key.
 SLICE_COUNTS = (
@@ -48,10 +50,16 @@ SLICE_COUNTS = (
     "tombstone_status_drift",
     "active_past_valid_to",
     "high_with_embedding",
+    "high_with_chunk",
     "live_ns_unregistered",
     "live_rows_unregistered",
 )
 COUNTS = (*SLICE_COUNTS, "orphan_graph_namespaces")
+
+# The session a key's long-value chunks are stored in, from a chunk's row and from a
+# memory's.
+_SET_CHUNK_SESSION = f"concat('{SET_CHUNK_SESSION_PREFIX}', parent_memory_key)"
+_SET_CHUNK_SESSION_OF_KEY = f"concat('{SET_CHUNK_SESSION_PREFIX}', memory_key)"
 
 # Parallel FINAL splits intersecting part ranges into layers and reads the granules at
 # every layer boundary again: 1.3-1.5x the rows on unmerged parts, measured. Off, a FINAL
@@ -87,6 +95,12 @@ def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
     `erasure-re-verify`, the namespace census) are their own, and an integration test
     holds a finished walk's totals equal to them.
 
+    A live `high` memory counts as one with a chunk when its own writer (its `agent` and
+    `user_id`) has a live chunk of the key's long value. Those chunks are in the key's
+    chunk session, which the chunks' sort key names after the org and the namespace: the
+    read takes the sessions of the slice's keys that hold a `high` version, found without
+    FINAL, so it reads no chunk of another key, and none when the slice holds no such key.
+
     A namespace is counted in the slice that holds its last key. The namespace of the
     upper key may go on into the next slice: its live rows so far come back as
     `open_live`, and the next slice adds them back as `{open_live}` for `{ns_lo}`.
@@ -96,7 +110,7 @@ def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
     if bounded_below:
         carry = """
             UNION ALL
-            SELECT {ns_lo:String}, 0, 0, 0, 0, 0, 0, 0, {open_live:UInt64}, 1"""
+            SELECT {ns_lo:String}, 0, 0, 0, 0, 0, 0, 0, 0, {open_live:UInt64}, 1"""
     closes = "namespace != {ns_hi:String}" if bounded_above else "1"
     registry = " AND namespace >= {ns_lo:String}" if bounded_below else ""
     if bounded_above:
@@ -115,11 +129,13 @@ def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
             sum(n_orphan_vec) AS orphan_vectors,
             -- A live vector row with `embedding_dim = 0` and a vector (never returned); a
             -- tombstoned memory whose status is not `tombstoned`; an active memory past
-            -- its own `valid_to`; a live `high` memory with a live embedding row.
+            -- its own `valid_to`; a live `high` memory with a live embedding row; a live
+            -- `high` memory whose writer has a live chunk of the key's long value.
             sum(n_dim0_vec) AS dim0_with_vector,
             sum(n_drift) AS tombstone_status_drift,
             sum(n_past) AS active_past_valid_to,
             sum(n_high_emb) AS high_with_embedding,
+            sum(n_high_chunk) AS high_with_chunk,
             -- Registry census: live memory in a namespace with no loom.namespaces row.
             countIf(closes AND live > 0 AND NOT registered) AS live_ns_unregistered,
             sumIf(live, closes AND NOT registered) AS live_rows_unregistered,
@@ -130,13 +146,14 @@ def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
                    sum(pending) AS n_pending, sum(div) AS n_div,
                    sum(orphan_vec) AS n_orphan_vec, sum(dim0_vec) AS n_dim0_vec,
                    sum(drift) AS n_drift, sum(past) AS n_past, sum(high_emb) AS n_high_emb,
+                   sum(high_chunk) AS n_high_chunk,
                    sum(m_live) AS live, max(m_any) AS has_m, {closes} AS closes,
                    namespace IN (
                        SELECT namespace FROM loom.namespaces
                        WHERE org = {{org:String}}{registry}) AS registered
             FROM (
                 SELECT namespace, pending, div, orphan_vec, dim0_vec, drift, past,
-                       high_emb, m_live, m_any
+                       high_emb, high_chunk, m_live, m_any
                 FROM (
                     SELECT org, namespace, agent, user_id, session_id, memory_key,
                            sum(is_m AND live) AS m_live, max(is_m) AS m_any,
@@ -150,7 +167,17 @@ def slice_sql(where: str, *, bounded_below: bool, bounded_above: bool) -> str:
                               0) AS div,
                            if(m_live = 0, e_vec, 0) AS orphan_vec,
                            if(e_vec = 0, sum(is_m AND live AND embeds), 0) AS pending,
-                           if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb
+                           if(m_live > 0 AND maxIf(high, is_m) = 1, countIf(is_e), 0) AS high_emb,
+                           m_live > 0 AND maxIf(high, is_m) = 1
+                               AND (namespace, agent, user_id, memory_key) IN (
+                                   SELECT namespace, agent, user_id, parent_memory_key
+                                   FROM loom.memory_chunks FINAL
+                                   WHERE org = {{org:String}} AND tombstoned_at IS NULL
+                                     AND session_id = {_SET_CHUNK_SESSION}
+                                     AND (namespace, session_id) IN (
+                                         SELECT namespace, {_SET_CHUNK_SESSION_OF_KEY}
+                                         FROM loom.memory
+                                         WHERE sensitivity = 'high'{where})) AS high_chunk
                     FROM (
                         -- Every memory row after FINAL (the drift count reads the
                         -- tombstoned ones) and the live vector rows. `entities` is an
@@ -505,17 +532,18 @@ def _stopped(age_s: float) -> bool:
     return age_s > 3 * wait
 
 
-async def stored_reading(name: str, *, ch: Any) -> int | None:
-    """The reading of the count `name` (`readings`) from the stored walk, through the
-    server's client, for a pass that acts only on a count above 0: 0 when the census counted
-    none. None when there is no reading: no walk is stored (no census has run in this
-    deployment), the stored text is not a walk, the first walk has not ended and has
-    counted none, the row has no age, or the census has stopped (`_stopped`), whose last
-    count says nothing of the rows written since."""
+async def stored_reading(*names: str, ch: Any) -> int | None:
+    """The greatest reading of the counts `names` (`readings`) from the stored walk, through
+    the server's client, for a pass that acts only on a count above 0: 0 when the census
+    counted none. None when there is no reading of any of them: no walk is stored (no
+    census has run in this deployment), the stored text is not a walk, the first walk has
+    not ended and has counted none, the row has no age, or the census has stopped
+    (`_stopped`), whose last count says nothing of the rows written since."""
     row = await ch.query_one(STATE_SQL)
     if not row or row.get("age_s") is None:
         return None
     walk = _parse(str(row.get("detail") or ""))
     if walk is None or _stopped(float(row["age_s"])):
         return None
-    return readings(walk).get(name)
+    read = readings(walk)
+    return max((read[name] for name in names if name in read), default=None)

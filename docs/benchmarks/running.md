@@ -2638,7 +2638,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id>=<usd> --service <search-id>=<usd> \
     --hourly-usd <usd> --spend-cap-usd <usd> --texts corpus.jsonl --model model.json \
-    --loaders 40 --keep-services \
+    --loaders 54 --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
     --rung-l bench/out/content_scale/transitions.json \
@@ -2690,7 +2690,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
 # The generator's run, on services and a Postgres directory of its own (a fresh
 # LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
-    --rig bench/out/content_scale/rig.json --leg growth --loaders 40 \
+    --rig bench/out/content_scale/rig.json --leg growth --loaders 54 \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id>=<usd> \
     --service <generator-search-id>=<usd> --hourly-usd <usd> --spend-cap-usd <usd> \
@@ -2844,30 +2844,35 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   from 1 to 8: a write gives the loop up at each await, so the writes in flight each wait
   for about one block. Each loader wakes its loop every 50 ms and stops the run, naming the
   lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
-- On documents of about 10 windows of random words, with the fake embedder, a loader spends
-  about 60 to 66 ms of CPU a document (`cpu_s_a_document`). At the default 5-second timeout
-  and `--batch 200`, one loader's second batch held its loop up to 0.66 s at a time, so it
-  kept one batch in flight; its loop's lag p99 was 0.28 s, and it loaded about 15 documents
-  a second. At `--batch 50` the one loader's block was 0.32 s, so it also kept one in
-  flight, with lag p99 0.17 s, and four loaders of about 250 documents each measured blocks
-  of 0.13 to 0.25 s and set 2 to 4 writes in flight over the three batches each had left,
-  with lag p99 0.11 to 0.29 s. Peak RSS was 1.1 to 1.35 GB a loader at `--batch 200` and
-  about 600 MB at `--batch 50`. Rung `H1`'s 10^8 documents take about 1,700 to 1,830
-  core-hours: over 40 loaders, at which the busiest holds its even share, their CPU takes
-  about 42 to 46 hours, inside the 48-hour target, and their peak RSS up to about 54 GB at
-  `--batch 200`; over 30 loaders their CPU takes about 56 to 61 hours. Run 40 loaders on a
-  host of at least 42 vCPUs, as the commands above do: the busiest loader holds whole
-  buckets, so a nearby count is not a nearby time. At 38 loaders the busiest holds 2.78
-  million documents, 46 to 51 hours; at 41 to 46 it holds the 2.5 million it holds at 40.
+- Four loaders of 2,000 documents each ran on local stores with the fake embedder and the
+  default 5-second timeout, on real text cut into windows by cl100k token count as the
+  content endpoint does (8.84 windows a document), not by the fake embedder's own four
+  characters a token. A loader spent 65.8 ms of CPU a document at `--batch 200`
+  (`cpu_s_a_document`). The four kept 1 to 2 writes in flight, with lag p99 0.16 to 0.23 s
+  and at most 0.73 s; while all four ran, each landed 10.8 documents a second, about 0.71 of
+  a core, and peak RSS was 1.39 to 1.50 GB a loader. With `--in-flight 4` a loader stopped
+  on a 2.7 s lag. On the generator's documents (8.62 windows each) a loader spent 47.5 ms a
+  document; four kept 2 to 3 writes in flight, with lag p99 0.14 to 0.15 s, and each landed
+  12.5 documents a second, with peak RSS 1.37 to 1.44 GB. Rung `H1`'s 10^8 documents take
+  about 1,830 core-hours of real text and 1,320 of the generator's.
+- Run 54 loaders on a host of at least 64 vCPUs and 128 GB, as the commands above do: with
+  the two cores the `--loaders` default keeps for the run's own process and the rest of the
+  host, 54 loaders need 56, and 64 is the usual host size above that. A loader takes whole
+  writer buckets, and a namespace takes at most 16, so the first namespace's 30 million
+  documents put at least 1.875 million on the busiest loader, and from 54 loaders up about
+  that: more loaders add memory and no speed. At 54 the busiest loader's real text takes
+  about 48 hours at 10.8 documents a second, or about 34 at a full core, and the generator's
+  about 42 hours, with the loaders' peak RSS about 81 GB in all. Below 54 the busiest holds
+  more: 2 million documents at 50 to 53 loaders, about 51 hours of real text, and 2.5
+  million at 40 to 46, about 64 hours.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
   takes, and at rung `H2` each neighbour org's namespace takes the same count: at 10^8
-  documents over 30 loaders, 9 for the first namespace and 3 for each other. Up to 34
-  loaders the busiest holds at most 4% more than an even share; past that the first
-  namespace's 16 buckets each hold more than a loader's share, and at 64 loaders the busiest
-  holds 20% more. One pass over `--texts` then writes each document's index and the byte
-  offset of its line, 16 bytes a document, to a file of its namespace and bucket in
+  documents over 30 loaders, 9 for the first namespace and 3 for each other. From 54 loaders
+  the first namespace's 16 buckets each hold more than a loader's share, and at 64 the
+  busiest holds 20% more. One pass over `--texts` then writes each document's index and the
+  byte offset of its line, 16 bytes a document, to a file of its namespace and bucket in
   `--deal-dir`, beside `--out` by default, and hashes the bytes it read; the generator's
   documents are dealt by index. The buckets go to the loaders largest first, each to the
   loader with the fewest documents so far. Each loader reads each document's line at its

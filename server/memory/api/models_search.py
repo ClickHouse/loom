@@ -226,6 +226,41 @@ class MemorySearchFields(BaseModel):
     auto_touch: bool = True
     user_id: str | None = None  # filter by user_id (for preference recall)
     run_id: str | None = None  # only rows written under this run; unset or "-" reads every run
+    seq: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description="Keep only rows stored at this position.",
+    )
+    seq_from: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description="Keep rows whose position is at least this.",
+    )
+    seq_to: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description="Keep rows whose position is at most this.",
+    )
+    near_seq: int | None = Field(
+        default=None,
+        ge=-(2**63),
+        le=2**63 - 1,
+        description=(
+            "Keep rows within `window` positions of this one that share the user, "
+            "session, run and source of a row at this position."
+        ),
+    )
+    window: int | None = Field(
+        default=None,
+        ge=0,
+        le=10_000,
+        description=(
+            "Positions either side of `near_seq` to keep; 1 when omitted. Requires `near_seq`."
+        ),
+    )
     # Filter by session_id. None = no session filter. Also the identity that
     # read_scope="own_session" binds to.
     session_id: str | None = None
@@ -656,6 +691,8 @@ class MemorySearchFields(BaseModel):
                 "tags_every requires every tag of a hard filter, and tags_soft makes "
                 "`tags` a rank boost: send one of them"
             )
+        if self.window is not None and self.near_seq is None:
+            raise ValueError("window requires near_seq")
         return self
 
 
