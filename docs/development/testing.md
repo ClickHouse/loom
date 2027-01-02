@@ -426,6 +426,47 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.
 
+### The content tier
+
+Under the Postgres authority the `integration-postgres` job runs its servers with a content
+tier: a writer listener in each web process, which takes forwarded document writes
+([content writers](../architecture/content-writers.md)), and a pooled content shard
+([content shards](../architecture/content-shards.md)). A local run of the job's files
+starts it the same way, on a ClickHouse with the embedded Keeper of
+`deploy/clickhouse-config/keeper.xml`, which `compose.yaml` and
+`dev/ci_start_clickhouse.sh` mount:
+
+```bash
+make migrate
+python dev/ci_content_tier.py replicas
+TIER="LOOM_CONTENT_WRITER_PORT=7800 LOOM_CONTENT_WRITER_PORTS=8 LOOM_CONTENT_WRITER_SECRET=dev-writer-secret"
+env $TIER LOOM_CONTENT_BACKUP_DESTINATION=http://127.0.0.1:9/backups/dev \
+  LOOM_BACKGROUND_WORKERS=off make server &
+python dev/ci_content_tier.py shard
+env $TIER LOOM_TEST_WRITER_LISTENERS=1 pytest tests/integration/test_content_tier_pg.py
+```
+
+- `replicas` moves `loom.content_batch_logs` to ReplicatedMergeTree with two replicas, the
+  table Loom writes and one in database `loom_batch_log_replica` of the same server: a
+  server with `LOOM_CONTENT_WRITER_PORT` checks at boot that the batch log has two active
+  replicas (`batch_logs.check_replicated`) and refuses to start without them. Run it
+  before the first server starts.
+- `shard` registers database `loom_content_1` of the same ClickHouse as a pooled shard
+  through `loom content shard add`, which makes its tables. Under the Postgres authority
+  every `loom` command refuses until a server's boot has recorded the authority, so it
+  runs once a server is up. Each step run again changes nothing.
+- Give the listener settings to the server alone: a writer port lengthens the wait an org
+  deletion states, which cases in the test process check. Each web process binds the
+  first free port from `LOOM_CONTENT_WRITER_PORT` among `LOOM_CONTENT_WRITER_PORTS`. Boot
+  needs `LOOM_CONTENT_BACKUP_DESTINATION` once a shard is registered; with background work
+  off nothing is written to it.
+- `tests/integration/test_content_tier_pg.py` checks the tier: the batch log is
+  replicated, the directory lists a pooled shard with every content migration, each
+  listener refuses a probe without the secret and answers one with it, and a document the
+  test writes through its own process's content writer reads back from the shard.
+  `LOOM_TEST_WRITER_LISTENERS` is the number of server processes listening: `make server`
+  runs one, CI's servers three each.
+
 ### Code index upgrade and rollback
 
 The code upgrade drill needs Docker, the code extra and local Git history through the
