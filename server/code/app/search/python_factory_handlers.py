@@ -520,15 +520,39 @@ def _concrete(fn: ast.FunctionDef) -> bool:
     )
 
 
-def _competing_exit(fn: ast.FunctionDef, nodes: list[ast.AST]) -> bool:
-    # A branch can return a field from the initializer without calling a helper.
-    # Only the final unconditional return establishes the result of a direct call.
+def _competing_exit(fn: ast.FunctionDef, nodes: list[ast.AST], entry: str) -> bool:
+    """A guarded call in an entry or a delegate need not run at all."""
+    params = fn.args.posonlyargs + fn.args.args
+
+    def reentry(expr: ast.expr | None) -> bool:
+        # A delegate may hand the operation back to the same job.
+        return (
+            bool(params)
+            and isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr == entry
+            and isinstance(expr.func.value, ast.Name)
+            and expr.func.value.id == params[0].arg
+        )
+
     final = fn.body[-1]
-    return any(
-        isinstance(node, (ast.IfExp, ast.BoolOp, ast.Raise))
-        or (isinstance(node, ast.Return) and node is not final)
-        for node in nodes
-    )
+    for node in nodes:
+        match node:
+            case ast.If(body=[ast.Return(value=value)], orelse=[]) if reentry(value):
+                continue
+            case ast.IfExp(body=value) if reentry(value):
+                continue
+            case ast.Return(value=value) if node is not final and not reentry(value):
+                return True
+            case ast.If() | ast.IfExp() | ast.BoolOp() | ast.Raise() | ast.Assert():
+                return True
+            case ast.Try() | ast.TryStar() | ast.Match() | ast.For() | ast.While():
+                return True
+            case ast.comprehension() | ast.Lambda() | ast.ClassDef() | ast.AsyncFunctionDef():
+                return True
+            case ast.FunctionDef() if node is not fn:
+                return True
+    return False
 
 
 def _entry_sources(
@@ -685,7 +709,11 @@ def _callback_sources(
                     complete = complete and recursive
                 else:
                     pending.update(direct)
-            elif current == root and _competing_exit(method, body):
+            elif (
+                current.owns_job
+                and not (current.scope == module and current.name in handlers)
+                and _competing_exit(method, body, root.name if current != root else "")
+            ):
                 return None, False
             complete = complete and same_job
             if method is first:

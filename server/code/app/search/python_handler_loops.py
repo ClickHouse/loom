@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from server.code.app.search.python_bindings import binding_counts
+from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.python_context_manager import _arguments
 from server.code.app.search.python_handler_tables import _bound_fields, _Factory, _mutated
 
@@ -62,7 +62,7 @@ class _LoopInput:
     field: str
     mapping: str
     aliases: dict[str, ast.Assign]
-    generated: bool
+    generated: ast.ClassDef | None
 
 
 def _input_aliases(
@@ -104,27 +104,45 @@ def _input_aliases(
     }
 
 
+def _impossible_guard(test: ast.expr, inputs: _LoopInput) -> bool:
+    """A literal dictionary cannot satisfy a boolean or null identity test."""
+    terms = test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) else [test]
+    for term in terms:
+        match term:
+            case ast.Compare(
+                left=left, ops=[ast.Is()], comparators=[ast.Constant(value=True | False | None)]
+            ):
+                match left:
+                    case ast.Name(id=name) if (
+                        name in inputs.aliases and inputs.aliases[name].lineno < term.lineno
+                    ):
+                        continue
+                    case ast.Attribute(value=ast.Name(id=obj), attr=field) if (
+                        obj == inputs.receiver and field == inputs.mapping
+                    ):
+                        continue
+        return False
+    return True
+
+
 def _exits_before(nodes: list[ast.AST], loop: ast.For, inputs: _LoopInput) -> bool:
     exits = {n for n in nodes if isinstance(n, (ast.Return, ast.Raise)) and n.lineno < loop.lineno}
     if not exits:
         return False
-    # The literal dictionary cannot take a boolean or null identity branch.
     for node in nodes:
-        match node:
-            case ast.If(
-                test=ast.Compare(
-                    left=ast.Name(id=name),
-                    ops=[ast.Is()],
-                    comparators=[ast.Constant(value=True | False | None)],
-                )
-            ) if name in inputs.aliases and inputs.aliases[name].lineno < node.lineno:
-                for stmt in node.body:
-                    exits.difference_update(ast.walk(stmt))
+        if isinstance(node, ast.If) and _impossible_guard(node.test, inputs):
+            for stmt in node.body:
+                exits.difference_update(ast.walk(stmt))
     return bool(exits)
 
 
 def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call]) -> set[int]:
-    if isinstance(value, ast.IfExp) and isinstance(value.body, ast.List) and not value.body.elts:
+    if (
+        isinstance(value, ast.IfExp)
+        and isinstance(value.body, ast.List)
+        and not value.body.elts
+        and _impossible_guard(value.test, source)
+    ):
         value = value.orelse
     if (
         not isinstance(value, ast.ListComp)
@@ -181,13 +199,43 @@ def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call
     return slots
 
 
+def _fresh_cache(owner: ast.ClassDef | None, name: str) -> bool:
+    """A prefilled cache can skip collection even for the first call on a new job."""
+    if owner is None:
+        return False
+    for stmt in owner.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name in {
+            "__post_init__",
+            "__attrs_post_init__",
+        }:
+            if writes_attribute(ast.walk(stmt), {name}):
+                return False
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        if not any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            continue
+        match stmt.value:
+            case ast.Constant(value=None):
+                continue
+            case ast.Call(
+                func=ast.Name(id="field") | ast.Attribute(attr="field"), args=[], keywords=options
+            ) if any(
+                k.arg == "default" and isinstance(k.value, ast.Constant) and k.value.value is None
+                for k in options
+            ) and all(k.arg in {"default", "init", "repr", "eq"} for k in options):
+                continue
+        return False
+    return True
+
+
 def _collected(
     nodes: list[ast.AST], source: ast.Name, inputs: _LoopInput, bindings: int
 ) -> set[int]:
     """Every assignment must read the same table or the cache filled from that table."""
     iterations: set[ast.Call] = set()
     reads = {source}
-    caches: set[str] = set()
+    caches: set[ast.Attribute] = set()
     loaded: set[str] = set()
     slots: set[int] | None = None
     for node in nodes:
@@ -217,11 +265,13 @@ def _collected(
                         and isinstance(target.value, ast.Name)
                         and target.value.id == inputs.receiver
                     ):
-                        caches.add(target.attr)
+                        caches.add(target)
     if (
         not slots
         or bindings
-        or not loaded <= caches
+        or not loaded <= {target.attr for target in caches}
+        or any(not _fresh_cache(inputs.generated, name) for name in loaded)
+        or (loaded and writes_attribute((n for n in nodes if n not in caches), loaded))
         or any(
             isinstance(n, ast.Name)
             and n.id == source.id
@@ -243,6 +293,20 @@ def _collected(
     return set() if _mutated(before, inputs.mapping) else slots
 
 
+def _calls_handler(stmt: ast.stmt, handlers: set[str], receiver: str | None) -> bool:
+    """The first statement must evaluate a handler before any branch can skip it."""
+    match stmt:
+        case ast.Assign(value=value) | ast.Return(value=value) | ast.Expr(value=value):
+            if isinstance(value, (ast.Yield, ast.YieldFrom)):
+                value = value.value
+            if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+                value = value.values[0]
+            match value:
+                case ast.Call(func=ast.Name(id=callee), args=[ast.Name(id=arg), *_]):
+                    return callee in handlers and (receiver is None or arg == receiver)
+    return False
+
+
 def _iterates_handlers(
     fn: ast.FunctionDef,
     nodes: list[ast.AST],
@@ -258,8 +322,13 @@ def _iterates_handlers(
     receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
     counts = binding_counts(nodes)
     aliases = _input_aliases(fn, action, counts, mapping)
-    inputs = _LoopInput(receiver, factory.field, mapping, aliases, not initializers)
-    for loop in nodes:
+    generated = (
+        None
+        if initializers
+        else next((n for n in factory.nodes if isinstance(n, ast.ClassDef)), None)
+    )
+    inputs = _LoopInput(receiver, factory.field, mapping, aliases, generated)
+    for loop in fn.body:
         if not (
             isinstance(loop, ast.For)
             and isinstance(loop.iter, ast.Name)
@@ -273,12 +342,8 @@ def _iterates_handlers(
             for i, item in enumerate(loop.target.elts)
             if i in slots and isinstance(item, ast.Name) and counts[item.id] == 1
         }
-        for child in ast.walk(loop):
-            match child:
-                case ast.Call(func=ast.Name(id=callee), args=[ast.Name(id=arg), *_]) if (
-                    callee in handlers and arg == receiver
-                ):
-                    return True
+        if _calls_handler(loop.body[0], handlers, receiver):
+            return True
     return False
 
 
@@ -301,7 +366,7 @@ def _table_loop(fn: ast.FunctionDef, field: str, inputs: set[str]) -> bool:
                 assignments[name] += 1
                 if owner == receiver:
                     aliases.add(name)
-    for loop in nodes:
+    for loop in fn.body:
         if not isinstance(loop, ast.For):
             continue
         match loop.target, loop.iter:
@@ -338,13 +403,19 @@ def _table_loop(fn: ast.FunctionDef, field: str, inputs: set[str]) -> bool:
                     orelse=[],
                 ) if checked == key and guard in aliases:
                     continue
+                case ast.If(
+                    test=ast.Compare(ops=[ast.Is()], comparators=[ast.Constant(value=None)]),
+                    orelse=[],
+                ) if calls and not any(
+                    isinstance(n, (ast.Return, ast.Raise, ast.Continue, ast.Break))
+                    for n in ast.walk(child)
+                ):
+                    # A nested dispatch can build the handler's receiver lazily.
+                    continue
                 case _:
+                    if _calls_handler(child, calls, None):
+                        return True
                     break
-        if any(
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in calls
-            for n in ast.walk(loop)
-        ):
-            return True
     return False
 
 

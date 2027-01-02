@@ -2611,6 +2611,10 @@ async def test_an_outer_loop_can_pass_a_different_job_to_a_nested_handler(receiv
         "if data: return CALL\n        return self.default",
         "return CALL if data else self.default",
         "return data and CALL",
+        "value = self.default\n        if data: value = CALL\n        return value",
+        "def inner(): return CALL\n        return self.default",
+        "for item in data: return CALL\n        return self.default",
+        "return next((CALL for x in data), self.default)",
     ],
 )
 async def test_an_entry_can_exit_before_using_the_registered_handler(body: str) -> None:
@@ -2626,6 +2630,28 @@ async def test_an_entry_can_exit_before_using_the_registered_handler(body: str) 
     rows[0].via = "both"
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if not data: return self.default\n    return CALL",
+        "if data: return CALL\n    return self.default",
+        "value = self.default\n    if data: value = CALL\n    return value",
+    ],
+)
+async def test_a_delegate_can_bypass_the_registered_handler(local: bool, guard: str) -> None:
+    state, rows = _job_case("self.default = 7")
+    delegate = "self.run(data)" if local else "run(self, data)"
+    rows[0].body = f"    def apply_rules(self, data): return {delegate}\n"
+    body = guard.replace("CALL", "self.handlers['round'](self, self.data['round'])")
+    rows.append(
+        _unit("api", "Job::run" if local else "run", f"def run(self, data):\n    {body}", 15)
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query, k=3))[:3] == rows[:3]
     assert not state.body_group
 
 
@@ -3373,6 +3399,152 @@ async def test_a_constructor_can_change_the_mapping_before_dispatch(
     order = await _order(state, rows, query)
     if change == "pass":
         assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("body", "matches"),
+    [
+        ("return fn(self, v)", True),
+        ("result = fn(self, v) or ()\n            return result", True),
+        ("if v not in data: continue\n            return fn(self, v)", False),
+        ("if data: return fn(self, v)", False),
+        ("break\n            return fn(self, v)", False),
+        ("return data and fn(self, v)", False),
+        ("return fn(self, v) if data else self.default", False),
+    ],
+)
+async def test_the_first_iteration_must_call_the_collected_handler(
+    body: str, matches: bool
+) -> None:
+    state, rows = _job_case("self.default = 7")
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n"
+        "        pairs = [(self.handlers[k], v) for k, v in self.data.items()]\n"
+        "        for fn, v in pairs:\n"
+        f"            {body}\n"
+        "        return self.default",
+        10,
+    )
+    rows[0].via = "both"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query, k=3)
+    if matches:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:3] == rows[:3]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("collection", "matches"),
+    [
+        ("pairs = [] if self.default else ITEMS", False),
+        ("pairs = [] if self.data is not None else ITEMS", False),
+        ("pairs = [] if self.data is True or self.default else ITEMS", False),
+        ("pairs = [] if self.data is True or self.data is False else ITEMS", True),
+        ("pairs = [] if self.data is None else ITEMS", True),
+        ("pairs = self._pairs\n        if pairs is None: pairs = self._pairs = ITEMS", False),
+        ("pairs = ITEMS\n        if data:", False),
+    ],
+)
+async def test_an_empty_collection_or_an_outer_guard_can_skip_dispatch(
+    collection: str, matches: bool
+) -> None:
+    state, rows = _job_case("self.default = 7; self._pairs = []")
+    expression = "[(self.handlers[k], v) for k, v in self.data.items()]"
+    indent = "    " if collection.endswith(":") else ""
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n"
+        f"        {collection.replace('ITEMS', expression)}\n"
+        f"        {indent}for fn, v in pairs:\n"
+        f"            {indent}return fn(self, v)\n"
+        "        return self.default",
+        10,
+    )
+    rows[0].via = "both"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query, k=3)
+    if matches:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:3] == rows[:3]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("setup", "matches"),
+    [
+        ("_pairs = field(default=None, init=False)", True),
+        ("_pairs = []", False),
+        ("_pairs = field(default_factory=list, init=False)", False),
+        ("def __attrs_post_init__(self): self._pairs = []", False),
+    ],
+)
+async def test_a_generated_cache_can_skip_the_first_collection(setup: str, matches: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    @define\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict\n"
+        "        meter: Meter\n"
+        f"        {setup}\n"
+        "        def apply_rules(self, values):\n"
+        "            pairs = self._pairs\n"
+        "            if pairs is None:\n"
+        "                pairs = self._pairs = [(self.RULES[k], v) for k, v in self.data.items()]\n"
+        "            for fn, v in pairs:\n"
+        "                return fn(self, v)\n"
+        "            return 7\n"
+        "    return Runner",
+        5,
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query, k=3)
+    if matches:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:3] == rows[:3]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("guard", "matches"),
+    [
+        ("if child: continue", False),
+        ("if child: break", False),
+        ("if child: return", False),
+        ("if other is None: other = self", True),
+    ],
+)
+async def test_a_nested_loop_can_skip_the_handler_after_lookup(guard: str, matches: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def process(self, parts):\n"
+        "            other = None\n"
+        "            table = self.RULES\n"
+        "            for key, child in parts.items():\n"
+        "                if key not in table: continue\n"
+        "                transform = table[key]\n"
+        f"                {guard}\n"
+        "                yield transform(other, child)"
+    )
+    rows[9].body = "def bundle(job, bundle): return job.process(bundle)\n"
+    order = await _order(state, rows, _CALLBACK)
+    if matches:
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
