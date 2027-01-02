@@ -556,6 +556,187 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
     assert await _rows(kept) == after
 
 
+def _labels(person: str, **fields: Any) -> str:
+    """A ledger row's labels (`row_labels`) whose one label entry names `person` among the
+    namespaces its row came from, with `fields` beside the entries, as the ledger stores
+    them."""
+    entry = {
+        "input_namespaces": [f"user:{person}"],
+        "label_set_id": 3,
+        "namespace": "a~derived",
+        "reach_removed": [],
+    }
+    return json.dumps({**fields, "row_labels": [entry]}, sort_keys=True)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_user_erasure_leaves_no_label_that_names_the_user(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure leaves, on the ledger row of the user's own call or on
+    another caller's row whose labels name the user, labels that name the user or the key
+    of the per-item decision the call read, or writes labels every reader is served (an
+    empty value, or `<erased>`, which is no label entry): it writes an entry no reader is
+    served, of the row's namespace. A row whose labels name another user, or that carries
+    none, is as written, and a second run counts none."""
+    from server.core import audit_label
+
+    own = _call("own", "memory.get", {"memory_key": "notes/one"}, user_id="u1", subject="user:u1")
+    own["row_labels"] = _labels("u9", memory_key="decisions/one")
+    named = _call("named", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    named["row_labels"] = _labels("U1@Example.com")
+    other = _call("other", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    other["row_labels"] = _labels("u2")
+    plain = _call("plain", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", [own, other, plain]))
+    kept.create(insert_sql("loom.agent_events_private", [named]))
+    before = await _rows(kept)
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    spellings = ["u1", "u1@example.com"]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", spellings, spellings, ch=kept) == 2  # type: ignore[arg-type]
+    after = await _rows(kept)
+    unread = json.loads(json.dumps({audit_label.FIELD: [audit_label.unread_entry("a")]}))
+    for name in ("own", "named"):
+        assert json.loads(after[name]["row_labels"]) == unread, name
+    assert _less(after["named"], "row_labels", "args") == _less(
+        before["named"], "row_labels", "args"
+    )
+    for name in ("other", "plain"):
+        assert after[name] == before[name], name
+    assert await scrub("org-a", "u1", spellings, spellings, ch=kept) == 0  # type: ignore[arg-type]
+    assert await _rows(kept) == after
+
+
+def _unread_of(namespace: str) -> Any:
+    """The labels an erasure writes on a ledger row of `namespace`, as stored."""
+    from server.core import audit_label
+
+    return json.loads(json.dumps({audit_label.FIELD: [audit_label.unread_entry(namespace)]}))
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_person_erasure_leaves_no_label_on_the_rows_it_scrubs(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person erasure leaves, on a ledger row that names the person, the labels
+    the row was filed with (a per-item decision's key, an entry that names the person), or
+    writes labels every reader is served: it writes the unread entry of the row's
+    namespace, as it rewrites what the row pointed at. A row that names someone else, or
+    that carries no labels, keeps its labels, and a second run counts none."""
+    person = "fay@example.com"
+    spoke = _call("spoke", "memory.get", {"memory_key": "notes/one"}, subject=person)
+    spoke["row_labels"] = _labels(person, memory_key="decisions/one")
+    heard = _call("heard", "memory.get", {"memory_key": "notes/two"}, subject="-", audience=person)
+    other = _call("other", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    other["row_labels"] = _labels("u2")
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", [spoke, other]))
+    kept.create(insert_sql("loom.agent_events_private", [heard]))
+    before = await _rows(kept)
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    scrub = memory_steps.scrub_speaker_events
+    assert await scrub("org-a", ["a"], [person], ch=kept) == 2  # type: ignore[arg-type]
+    after = await _rows(kept)
+    assert json.loads(after["spoke"]["row_labels"]) == _unread_of("a")
+    assert (after["spoke"]["subject"], after["spoke"]["memory_key"]) == (ERASED, ERASED)
+    assert after["heard"]["row_labels"] == "" and after["heard"]["audience"] == ERASED
+    assert after["other"] == before["other"]
+    assert await scrub("org-a", ["a"], [person], ch=kept) == 0  # type: ignore[arg-type]
+    assert await _rows(kept) == after
+
+
+def _scrubbed_by_an_older_build(request_id: str, **columns: Any) -> dict[str, Any]:
+    """A ledger row of namespace `a` as an erasure of a build that knows no labels leaves
+    it: `columns` (the identity columns it rewrote), what the row pointed at rewritten, and
+    the labels it was filed with, a per-item decision's key and an entry that names the
+    person, in place."""
+    row = _call(request_id, "memory.get", {"memory_key": "notes/one"}, **columns)
+    row["memory_key"] = ERASED
+    row["args"] = {
+        k: ERASED if k in memory_steps.ARGS_SCRUB_KEYS and v else v for k, v in row["args"].items()
+    }
+    row["row_labels"] = _labels("u9", memory_key="decisions/one")
+    return row
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("erasure", ["user", "person"])
+async def test_an_erasure_clears_the_labels_an_older_build_s_erasure_left(
+    erasure: str, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure in the org, or a person erasure in the row's namespace,
+    leaves the labels an erasure of a build that knows no labels left on a row it scrubbed
+    (one whose `user_id`, `subject`, `audience` or `impersonated_by` it rewrote to
+    `<erased>`), or rewrites anything else on it: while both builds serve, and after a
+    rollback, such a row keeps the key of the per-item decision its call read, which no
+    erasure would find by the person's columns again. A row that carries labels and no
+    rewritten column, one that carries none, one whose labels an erasure already rewrote,
+    and one in a namespace the person erasure does not scope keep what they hold, and a
+    second run counts none."""
+    left = [
+        _scrubbed_by_an_older_build("own", user_id=ERASED, subject=ERASED),
+        _scrubbed_by_an_older_build("heard", user_id="u2", audience=ERASED),
+        _scrubbed_by_an_older_build("carried", user_id="u2", impersonated_by=ERASED),
+    ]
+    kept_rows = [
+        _call("labelled", "memory.get", {"memory_key": "notes/two"}, user_id="u2"),
+        _call("plain", "memory.get", {"memory_key": "notes/two"}, user_id=ERASED),
+        _call("done", "memory.get", {"memory_key": "notes/two"}, user_id=ERASED),
+        _scrubbed_by_an_older_build("elsewhere", user_id=ERASED),
+    ]
+    kept_rows[0]["row_labels"] = _labels("u2")
+    kept_rows[2]["row_labels"] = json.dumps(_unread_of("a"), sort_keys=True)
+    kept_rows[3]["namespace"] = "b"
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", [*left[:2], *kept_rows]))
+    kept.create(insert_sql("loom.agent_events_private", left[2:]))
+    before = await _rows(kept)
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+
+    async def scrub() -> int:
+        if erasure == "user":
+            spellings = ["u7", "u7@example.com"]
+            return await memory_steps.scrub_events_by_user(
+                "org-a",
+                "u7",
+                spellings,
+                spellings,
+                ch=kept,  # type: ignore[arg-type]
+            )
+        return await memory_steps.scrub_speaker_events(
+            "org-a",
+            ["a"],
+            ["fay@example.com"],
+            ch=kept,  # type: ignore[arg-type]
+        )
+
+    taken = {"own", "heard", "carried"} | ({"elsewhere"} if erasure == "user" else set())
+    assert await scrub() == len(taken)
+    after = await _rows(kept)
+    for name, row in after.items():
+        if name in taken:
+            assert json.loads(row["row_labels"]) == _unread_of(row["namespace"]), name
+            assert _less(row, "row_labels") == _less(before[name], "row_labels"), name
+        else:
+            assert row == before[name], name
+    assert await scrub() == 0
+    assert await _rows(kept) == after
+
+
 # A sign-up address of 254 characters, and another that differs in its first characters.
 _LONG = "u1." + "x" * 56 + "@" + ("d" * 60 + ".") * 3 + "example.com"
 _LONG_OTHER = "u2." + _LONG[3:]

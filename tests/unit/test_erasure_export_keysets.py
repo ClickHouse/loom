@@ -235,7 +235,7 @@ def test_the_ledger_pages_in_its_tables_order(limit: int) -> None:
     ch = LocalCH(ddl("agent_events"), ddl("agent_events_private"), *inserts)
 
     async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
-        got = await exports.export_agent_events(
+        got, _ = await exports.export_agent_events(
             ORG, "user_id", "u1", limit=n, after=after, as_of=datetime(2026, 2, 1), ch=ch
         )
         return _timed(got)

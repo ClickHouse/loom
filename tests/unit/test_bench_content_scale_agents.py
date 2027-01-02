@@ -4,7 +4,11 @@ search tool is served on a local port."""
 from __future__ import annotations
 
 import asyncio
+import json
+import shlex
 import socket
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,6 +29,7 @@ from server.observability import cost_accumulator
 from server.settings import settings
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_the_agents_verdict_passes_fails_and_stays_unresolved_under_the_tasks_asked() -> None:
@@ -60,20 +65,39 @@ def _tasks(n: int) -> list[agents.Task]:
     return [agents.Task("arguana", f"q{i}", f"query {i}", frozenset({"d1"})) for i in range(n)]
 
 
-def _runs(monkeypatch, breaks: set[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Agent runs that rely on the relevant document, but break for each (query, path) of
-    `breaks`; each run as (query, path), in the order they ran."""
+USED = {"calls": 1, "input_tokens": 10, "output_tokens": 1}
+
+
+def _keep(usage_file: str, text: str) -> None:
+    """`text` written to a usage file whole, as the contract asks."""
+    part = Path(f"{usage_file}.part")
+    part.write_text(text)
+    part.replace(usage_file)
+
+
+def _used(usage_file: str, calls: int = 1) -> None:
+    """A usage file after `calls` model calls."""
+    usage = {k: calls * v for k, v in USED.items()}
+    _keep(usage_file, json.dumps({"models": [MODEL], "usage": usage}))
+
+
+def _runs(
+    monkeypatch, breaks: set[tuple[str, str]], outcome: str = "agent_error"
+) -> list[tuple[str, str]]:
+    """Agent runs that make one model call and rely on the relevant document, but end
+    with `outcome` and no reply for each (query, path) of `breaks`, their call in their
+    usage file; each run as (query, path), in the order they ran."""
     ran: list[tuple[str, str]] = []
 
-    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         path, prefix = served.base_url.rsplit("/", 1)
         assert prefix == task.query_id.removeprefix("q")  # the task's index in the tasks
         ran.append((task.query_id, path))
+        _used(usage_file)
         if (task.query_id, path) in breaks:
-            return agent_command.CommandResult("agent_error", "agent", 0.1, detail="crashed")
+            return agent_command.CommandResult(outcome, "agent", 0.1, detail="ended")
         relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
-        usage = {"calls": 1, "input_tokens": 10, "output_tokens": 1}
-        reply = {"relied_on": relied, "models": [MODEL], "usage": usage}
+        reply = {"relied_on": relied, "models": [MODEL], "usage": USED}
         return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
 
     monkeypatch.setattr(agents, "agent_run", agent_run)
@@ -89,15 +113,139 @@ async def test_a_task_broken_on_either_path_is_replaced_by_the_next_query(monkey
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
     spent: list[float] = []
 
-    row = await agents.paired_runs(_tasks(6), 3, SERVED, ARGS, spent.append)
+    row = await agents.paired_runs(_tasks(6), 3, SERVED, ARGS, spent.append, _unrecorded)
 
     assert [t["query"] for t in row["per_task"]] == ["q0", "q1", "q2", "q3"]
     assert row["per_task"][1] == {"set": "arguana", "query": "q1", "shard": True, "today": None}
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [3, 1, 1, 0]
     assert sorted(ran) == sorted((f"q{i}", p) for i in range(4) for p in agents.PATHS)
+    # The broken run's model call is priced from its usage file.
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
-    assert spent == pytest.approx([one] * 7)
+    assert spent == pytest.approx([one] * 8)
+
+
+@pytest.mark.parametrize("outcome", ["agent_error", "over_budget"])
+async def test_a_run_that_ends_with_no_reply_is_priced_from_its_usage_file(
+    outcome, monkeypatch
+) -> None:
+    _runs(monkeypatch, {("q0", "shard")}, outcome)
+    spent: list[float] = []
+
+    row = await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+
+    assert row["unreplied_runs"] == 1
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
+    assert spent == pytest.approx([one, one])
+
+
+async def test_a_replys_usage_is_the_one_of_record_over_its_usage_file(monkeypatch) -> None:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        # The file holds a model call more than the reply says the run made.
+        _used(usage_file, calls=2)
+        reply = {"relied_on": [], "models": [MODEL], "usage": USED}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    spent: list[float] = []
+
+    await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=10, output_tokens=1)
+    assert spent == pytest.approx([one, one])
+
+
+async def test_the_shipped_agent_refused_its_search_is_a_broken_run_that_spent_nothing(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    args: Any = SimpleNamespace(
+        agent_concurrency=1,
+        agent_command=shlex.join([sys.executable, "-m", "bench.knowledge_outcomes_agent"]),
+        agent_seconds=60.0,
+        agent_calls=4,
+        org="example-org",
+        run="r1",
+    )
+    refusing = agents.Served(agent_command.UNREACHABLE_BASE_URL, "agent-token")
+    spent: list[float] = []
+
+    row = await agents.paired_runs(
+        _tasks(1), 1, {"shard": refusing, "today": refusing}, args, spent.append, _unrecorded
+    )
+
+    # It wrote its usage file before its search, with no model in it.
+    assert (row["broken"], row["unreplied_runs"]) == (1, 2)
+    assert spent == [0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("kept", "why"),
+    [(None, " and no usage file"), ("[]", r": usage file \S+: not a JSON object: it holds '\[\]'")],
+    ids=["none", "not-the-contract"],
+)
+async def test_a_run_with_no_reply_and_no_usage_file_stops_the_tasks(
+    kept, why, monkeypatch
+) -> None:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        if served.base_url.startswith("today"):
+            if kept is not None:
+                _keep(usage_file, kept)
+            return agent_command.CommandResult("agent_error", "agent", 0.1, detail="crashed")
+        _used(usage_file)
+        reply = {"relied_on": [], "models": [MODEL], "usage": USED}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    spent: list[float] = []
+
+    run = "task arguana/q0's run on the today path ended with no reply"
+    with pytest.raises(agents.Unread, match=f"^{run}{why}: its spend cannot be counted$"):
+        await agents.paired_runs(_tasks(1), 1, SERVED, ARGS, spent.append, _unrecorded)
+    assert len(spent) == 1  # the shard run's reply
+
+
+async def test_the_runs_a_stop_cancels_hand_the_dollars_of_their_usage_files_to_record(
+    monkeypatch, capsys
+) -> None:
+    in_flight: list[str] = []
+    all_in_flight = asyncio.Event()
+
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        if task.query_id != "q0":
+            # q1 and q2 are in their third model call when they are cancelled, q3 in its
+            # first, before it wrote its usage file.
+            if task.query_id != "q3":
+                _used(usage_file, calls=2)
+            in_flight.append(task.query_id)
+            if len(in_flight) == 3:
+                all_in_flight.set()
+            await asyncio.sleep(600)
+        await all_in_flight.wait()
+        reply = {"relied_on": [], "models": [MODEL], "usage": USED}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    class Stop(Exception):
+        pass
+
+    def spent(usd: float) -> None:
+        raise Stop
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    recorded: list[float] = []
+    four_at_once: Any = SimpleNamespace(agent_concurrency=4)
+
+    with pytest.raises(Stop):
+        await agents.paired_runs(_tasks(4), 4, SERVED, four_at_once, spent, recorded.append)
+
+    two = cost_accumulator.turn_cost_usd(MODEL, input_tokens=20, output_tokens=2)
+    assert recorded == pytest.approx([two, two])
+    err = capsys.readouterr().err
+    assert "task arguana/q3's run on the shard path ended with no reply and no usage file" in err
+
+
+def _unrecorded(usd: float) -> None:
+    raise AssertionError("no run was cancelled")
 
 
 async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) -> None:
@@ -105,7 +253,9 @@ async def test_an_agent_broken_past_the_share_starts_no_other_task(monkeypatch) 
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.5)
     one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
 
-    row = await agents.paired_runs(_tasks(6), 3, SERVED, one_at_a_time, lambda usd: None)
+    row = await agents.paired_runs(
+        _tasks(6), 3, SERVED, one_at_a_time, lambda usd: None, _unrecorded
+    )
 
     # Two broken are more than half of the three asked: q2 does not start, in the first
     # round or after it.
@@ -121,7 +271,9 @@ async def test_the_verdict_is_unresolved_past_the_share_whatever_the_tasks_asked
     monkeypatch.setattr(agents, "BROKEN_MAX", 0.1)
     one_at_a_time: Any = SimpleNamespace(agent_concurrency=1)
 
-    row = await agents.paired_runs(_tasks(12), 10, SERVED, one_at_a_time, lambda usd: None)
+    row = await agents.paired_runs(
+        _tasks(12), 10, SERVED, one_at_a_time, lambda usd: None, _unrecorded
+    )
 
     # Three tasks paired, the least a verdict needs, but two broken are more than a tenth of
     # the ten asked: q5 does not start, and the pairs decide nothing.
@@ -133,7 +285,7 @@ async def test_the_tasks_stop_when_the_queries_run_out(monkeypatch) -> None:
     _runs(monkeypatch, {("q0", "shard")})
     monkeypatch.setattr(agents, "BROKEN_MAX", 1.0)
 
-    row = await agents.paired_runs(_tasks(2), 2, SERVED, ARGS, lambda usd: None)
+    row = await agents.paired_runs(_tasks(2), 2, SERVED, ARGS, lambda usd: None, _unrecorded)
 
     assert (row["tasks"], row["broken"], len(row["per_task"])) == (1, 1, 2)
 
@@ -258,7 +410,7 @@ async def test_the_relay_answers_as_today_and_notes_the_runs_it_left_unanswered(
 async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replaced(
     monkeypatch,
 ) -> None:
-    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
         if served.token == "t":
             # Today's search, through the relay, fails for q1 and q2, and the agent still
@@ -279,16 +431,18 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_its_task_replac
         async with agents.serving(relay) as relayed:
             today = agents.Served(relayed, "t", relay.state.unanswered)
             served = {"shard": agents.Served("shard", "s"), "today": today}
-            row = await agents.paired_runs(_tasks(6), 4, served, ARGS, lambda usd: None)
+            row = await agents.paired_runs(
+                _tasks(6), 4, served, ARGS, lambda usd: None, _unrecorded
+            )
 
     assert relay.state.unanswered == agents.Unanswered({1, 2})
     assert [t["today"] for t in row["per_task"]] == [True, None, None, True, True, True]
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [4, 2, 0, 2]
 
 
 async def test_a_run_that_ends_before_today_answers_its_call_is_broken(monkeypatch) -> None:
-    async def agent_run(task, served, held, args) -> agent_command.CommandResult:
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
         relied = [{"kind": "document", "namespace": "beir-arguana", "key": "beir:d1"}]
         if served.token == "t":
             # Today's server is slow for q1, and the agent's own client gives up first: it
@@ -311,10 +465,12 @@ async def test_a_run_that_ends_before_today_answers_its_call_is_broken(monkeypat
         async with agents.serving(relay) as relayed:
             today = agents.Served(relayed, "t", relay.state.unanswered)
             served = {"shard": agents.Served("shard", "s"), "today": today}
-            row = await agents.paired_runs(_tasks(4), 3, served, ARGS, lambda usd: None)
+            row = await agents.paired_runs(
+                _tasks(4), 3, served, ARGS, lambda usd: None, _unrecorded
+            )
 
     assert [t["today"] for t in row["per_task"]] == [True, None, True, True]
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [3, 1, 0, 1]
     # Today's server answered the call later, with a 200: the run broke while it was open.
     assert relay.state.unanswered == agents.Unanswered()

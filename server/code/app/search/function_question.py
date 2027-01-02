@@ -823,6 +823,17 @@ def _collection_result(query: str) -> str:
 
 def asks_for_coding_source(query: str) -> bool:
     """A coding client can ask for the value of a field in a supplied example."""
+    if ".unwrap()" in query and len(query) <= 2048:
+        from server.code.app.search.rust_iteration_question import (
+            asks_for_iterator_locations,
+            iterator_request,
+        )
+
+        example = " ".join(query.split())
+        if asks_for_iterator_locations(example):
+            return False
+        if iterator_request(example):
+            return True
     if asks_for_behavior_source(query):
         return True
     from server.code.app.search.preview_delegation import MAX_BODY_CHARS

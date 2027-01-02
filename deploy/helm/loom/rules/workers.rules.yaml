@@ -98,6 +98,7 @@ groups:
           or max(loom_integrity_live_rows_unregistered_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_dim0_with_vector_ratio{job="__JOB__"}) > 0
           or max(loom_integrity_high_with_embedding_ratio{job="__JOB__"}) > 0
+          or max(loom_integrity_high_with_chunk_ratio{job="__JOB__"}) > 0
         labels:
           severity: warning
           job: __JOB__

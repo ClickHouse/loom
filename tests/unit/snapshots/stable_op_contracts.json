@@ -30241,6 +30241,16 @@
       "string"
      ]
     },
+    "entries[].seq": {
+     "default": null,
+     "maximum": 9223372036854775807,
+     "minimum": -9223372036854775808,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
     "entries[].source_class": {
      "default": null,
      "required": false,
@@ -31553,6 +31563,16 @@
      "required": false,
      "type": [
       "string"
+     ]
+    },
+    "seq": {
+     "default": null,
+     "maximum": 9223372036854775807,
+     "minimum": -9223372036854775808,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "session_id": {

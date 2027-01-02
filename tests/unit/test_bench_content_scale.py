@@ -779,6 +779,31 @@ def test_guard_drops_the_kept_services_at_the_cap_with_the_answers_spend_counted
     assert "services NOT dropped, tried again in a minute: svc-w" in err
 
 
+def test_guard_saves_the_cap_it_reached_before_its_drop(tmp_path, monkeypatch) -> None:
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    out = tmp_path / "h1.json"
+    _kept_results(out, spend_cap={"usd": 100.0})
+    read_by_the_drop: list[dict[str, Any]] = []
+
+    async def drop_kept(results: dict[str, Any], services: Any = ()) -> list[str]:
+        # What the answers read while the drop waits on Cloud.
+        read_by_the_drop.append(json.loads(out.read_text()))
+        del results["kept"]
+        return []
+
+    monkeypatch.setattr(hosted, "drop_kept", drop_kept)
+    # $30 run and $9 an hour kept: $102 at hour eight.
+    monkeypatch.setattr(cli, "time", SimpleNamespace(time=lambda: 8 * 3600.0))
+
+    assert cli.main(["guard", "--results", str(out)]) == 1
+
+    [during] = read_by_the_drop
+    assert during["spend_cap"] == {"usd": 100.0, "reached": 102.0}
+    assert "kept" in during
+    assert json.loads(out.read_text())["spend_cap"] == {"usd": 100.0, "reached": 102.0}
+
+
 @pytest.mark.parametrize(
     ("cap", "code"),
     [({"usd": 100.0}, 0), ({"usd": 100.0, "reached": 104.0}, 1)],

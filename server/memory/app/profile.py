@@ -39,7 +39,7 @@ from server.memory.api.models_profile import (
 )
 from server.memory.app import labels
 from server.memory.domain.context_layout import escape_data
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -689,7 +689,17 @@ async def handle_profile_activity(
 
     days = max(1, min(30, input.lookback_days))
     ch = _get_ch()
+    scope: dict[str, Any] = {"org": input.org, "ns": input.namespace, "days": days}
     try:
+        # A call filed here through a row the caller may not read counts only for a caller
+        # that row is served to (`event_reads.served_labels`).
+        labels = await served_labels(
+            input.org,
+            "org = {org:String} AND namespace = {ns:String}"
+            " AND ts >= now() - toIntervalDay({days:UInt32})",
+            scope,
+            ch=ch,
+        )
         rows = await ch.query_all(
             (
                 """
@@ -710,12 +720,7 @@ async def handle_profile_activity(
             LIMIT 20
             """
             ).replace("{masked_events}", MASKED_EVENTS),
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "days": days,
-                "ops": sorted(PROFILE_READ_OPERATIONS),
-            },
+            params={**scope, **labels, "ops": sorted(PROFILE_READ_OPERATIONS)},
         )
     except Exception as e:
         # 503 not 500 so the dashboard degrades gracefully on a CH failure. The driver's

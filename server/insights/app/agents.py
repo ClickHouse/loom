@@ -61,6 +61,17 @@ async def handle_agents_connected(input: AgentsConnectedInput) -> AgentsConnecte
         scope_params=scope_params,
     )
 
+    ch = get_client()
+    # A call filed under a namespace through a row not every reader there reads, a per-item
+    # decision or a labelled row, counts only for a caller that row is served to, so the
+    # labels this caller is served are part of the predicate, and of the cache key below.
+    # They are read before the key, a hit included: a key of the caller alone would serve a
+    # call from the cache after its row left the caller's reach.
+    params.update(
+        await agents_store.connected_labels(
+            input.org, where, params, lookback_days=_FIRST_SEEN_LOOKBACK_DAYS, ch=ch
+        )
+    )
     count_only = bool(input.count_only)
     # The key carries a digest of the whole predicate, not just its params: two callers
     # whose params are equal can still hold opposite filters (IN vs NOT IN). A digest,
@@ -77,7 +88,6 @@ async def handle_agents_connected(input: AgentsConnectedInput) -> AgentsConnecte
     hit = _connected_cache.get(cache_key)
     if hit is not None and time.monotonic() - hit[0] < settings.insights_agents_connected_ttl_s:
         return hit[1]
-    ch = get_client()
     if count_only:
         n = await agents_store.new_agent_count(
             where, params, lookback_days=_FIRST_SEEN_LOOKBACK_DAYS, ch=ch
