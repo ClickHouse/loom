@@ -440,8 +440,16 @@ async def test_a_source_the_check_dropped_reads_stale_never_fresh(owned, cause):
 async def test_the_evidence_state_adds_no_statement(owned, monkeypatch):
     # Every read the handler makes is one of the fixture's; a statement beyond them
     # reaches this client, which records it.
+    # An unknown fleet withholds the removal verdict and the pass records.
+    fleet = AsyncMock(return_value=False)
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
     ch = RecordingCH().install(monkeypatch)
-    assert (await inspect()).permission_evidence == "fresh"
+    answer = await inspect()
+    assert answer.permission_evidence == "fresh"
+    assert not answer.removal_purges
+    assert fleet.await_count == 2
+    fleet.assert_any_await(app.domain.TERMS_ATTESTATION_MIGRATION)
+    fleet.assert_any_await(app.source_passes.store.PASSES_MIGRATION)
     assert len(ch.calls) == 0
     # The plan's reads and the title read, once each: the state is read from that plan.
     for read in (owned.sources, owned.mirrors, owned.listings, owned.reader, owned.titles):
