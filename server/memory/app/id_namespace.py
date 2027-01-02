@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 
 # The request's memo of the live holders `namespace_for_id` read for an id (`read_holders`).
 _HOLDERS: Final = "id_namespace.holders"
+# The memo of the holders above whose head of the id is in their derived shadow alone.
+_SHADOWED: Final = "id_namespace.shadowed"
 
 
 @contextmanager
@@ -74,9 +76,14 @@ async def namespace_for_id(
     holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
     request_work.memo(_HOLDERS)[(org, memory_id)] = holders
     reached = _one_reached(org, holders, await _holders_verdicts(org, holders, role))
-    if reached is not None or not via_request or role is not Role.VIEWER:
-        return reached
-    return await _requested_holder(org, memory_id, holders)
+    if reached is None and via_request and role is Role.VIEWER:
+        reached = await _requested_holder(org, memory_id, holders)
+    # A row held in the target's shadow alone carries a label from the lookup on, before
+    # the read that serves it notes which (`request_work.note_row_in_shadow`).
+    shadowed = request_work.memo(_SHADOWED).get((org, memory_id), frozenset())
+    if reached is not None and reached in shadowed:
+        request_work.note_row_in_shadow(org, reached)
+    return reached
 
 
 async def read_holders(org: str, memory_id: str) -> list[str]:
@@ -97,7 +104,8 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     read. `strong` and `own_actor` as `namespace_for_id` takes them. The heads are read
     across the org, those of a kept version and of a namespace the caller cannot reach too,
     so the read runs apart from the request (`_lookup_scope`, `apart_read`): a head a check
-    the read could not verify left out is no holder, and marks nothing."""
+    the read could not verify left out is no holder, and marks nothing. The holders whose
+    head is in their shadow alone are kept in the request's memo (`_SHADOWED`)."""
     import server.memory.store as memory_repo
 
     try:
@@ -111,7 +119,11 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
                 org, memory_id, strong=strong, own_actor=own_actor, label=label
             )
         )
-    return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+    from server.core import request_work
+
+    targets = {naming.target_of(n) for n in stored}
+    request_work.memo(_SHADOWED)[(org, memory_id)] = frozenset(targets - set(stored))
+    return await without_soft_deleted(org, sorted(targets))
 
 
 # The name the lookup's private blocks keep their copies of the request's memos under.

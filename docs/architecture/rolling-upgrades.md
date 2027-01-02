@@ -39615,31 +39615,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1467. **The ledger row of a call by id filed under the namespace of a labelled row or a
       per-item decision it reached carries that row's entry, and the readers of the
       ledger's participation columns serve it only to a caller the entry serves** (migration
-      `562_sql_views_leave_out_labelled_calls.sql`, analyst entity version 17, no setting,
-      no wire field; `audit_label.held_fields`, `ledger.emit_agent_event`,
-      `event_reads.MASKED_EVENTS`). N writes `args['row_labels']` on such a request's row,
-      in `loom.agent_events` or, marked, in `agent_events_private`, and the JSON of the same
+      `562_ledger_row_labels.sql`, analyst entity version 17, no setting, no wire field;
+      `audit_label.held_fields`, `ledger.emit_agent_event`, `event_reads.MASKED_EVENTS`).
+      The migration adds `row_labels String DEFAULT ''` to `loom.agent_events` and
+      `agent_events_private`, and `labelled_ops_state` to `agent_cost_rollup_daily`; it
+      changes `agent_cost_rollup_refresh` through a view cutover so the roll-up folds no
+      row that carries labels, and replaces `sql_v1_agent_events` and `sql_v1_usage_daily`
+      with the same columns and sources, leaving out each such row for a user of either
+      build. N writes the entry in `row_labels` on such a request's row, in
+      `loom.agent_events` or, marked, in `agent_events_private`, and the JSON of the same
       labels, less a per-item decision's key, first in the detail of its
-      `loom.policy_decisions` row; N's
-      `namespace.restricted_access` and `namespace.platform_access` rows of a read by id of
-      a labelled row carry the row's label in `row_labels`, which the audit readers of
-      either build judge as they judge any audit row's labels. N's readers
-      (`agents.connected`, `namespace.summary`, `memory.inspect`, `namespace.audit`,
-      `policy.check`, `policy.decisions`, `cost.summary`, `session.receipt` and the other
-      readers of `MASKED_EVENTS`) leave out a row whose entry the caller is not served, and
-      N's `cost.summary` reads a window that holds such a row from the events instead of
-      the daily roll-up. N-1's readers judge no ledger entry, so they list and count N's
-      rows to every reader of the namespace, as every earlier build did, and N-1's
-      `cost.summary` counts them in the roll-up. N-1 writes no entry, so both builds list
-      N-1's rows to every reader. The migration replaces `sql_v1_agent_events` and
-      `sql_v1_usage_daily` with the same columns and sources and leaves out each row that
-      carries an entry, for a user of either build, and the analyst event views N writes at
-      version 17 leave them out too; N-1 (version 16) never writes its views over them, and
-      its statements read the same view names. A rollback needs no step: N-1 writes no
-      entry again and ignores the ones stored, the views keep leaving out rows that carry
-      one, and the analyst entities stay at version 17, which N-1's probe leaves to the
-      newer build. `tests/unit/test_ledger_row_labels.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      `loom.policy_decisions` row; N's `namespace.restricted_access` and
+      `namespace.platform_access` rows of a read by id of a labelled row carry the row's
+      label in `row_labels`, which the audit readers of either build judge as they judge
+      any audit row's labels. N's readers (`agents.connected`, `namespace.summary`,
+      `memory.inspect`, `namespace.audit`, `policy.check`, `policy.decisions`,
+      `cost.summary`, `session.receipt`, `erasure.export` and the other readers of
+      `MASKED_EVENTS`) leave out a row whose entry the caller is not served, and N's
+      `cost.summary` reads the served ones beside the roll-up. N-1 writes no entry, so
+      both builds list N-1's rows to every reader. N-1 selects no column it does not know,
+      so none of its reads or exports hands out an entry, and `policy.decisions` serves no
+      detail. N-1's readers judge no entry: they list and count N's rows to every reader of
+      the namespace, as every earlier build did; N-1's `cost.summary` counts them in a
+      summary read from the events and in its roll-up statement's tail, and leaves them
+      out of the days the roll-up folded. The analyst event views N writes at version 17
+      leave them out; N-1 (version 16) never writes its views over them, and its
+      statements read the same view names. A rollback needs no step: N-1 writes no entry
+      again and reads none of those stored, the views keep leaving out rows that carry
+      one, the roll-up keeps folding none of them, and the analyst entities stay at
+      version 17, which N-1's probe leaves to the newer build.
+      `tests/unit/test_ledger_row_labels.py` and `tests/unit/test_ledger_label_readers.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

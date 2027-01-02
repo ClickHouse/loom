@@ -709,10 +709,11 @@ governs from the item the row names by a keyed hash of its address
 access row of such a call the item's list refuses or that fails before the list admits its
 caller, or of a repeat answered from a stored answer that served a mirrored item, is listed
 to no caller. The access rows of a read by id of a labelled row carry its label, and the
-call's row in the request ledger, filed under the same namespace, carries the same entry:
-the readers of who called, which op and when (`agents.connected`, `namespace.summary`,
-`namespace.audit`, `cost.summary`, `session.receipt` and the rest) count and list it only
-for a caller who is served the access row
+call's row in the request ledger, filed under the same namespace, carries the same entry
+in its `row_labels` column: the readers of who called, which op and when
+(`agents.connected`, `namespace.summary`, `namespace.audit`, `cost.summary`,
+`session.receipt`, `erasure.export` and the rest) count and list it only for a caller who
+is served the access row, and no reader hands out the column
 ([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)).
 A
 `decision.review` row of a per-item decision that names no such item, as a build that

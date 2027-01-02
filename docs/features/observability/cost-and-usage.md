@@ -79,7 +79,11 @@ flowchart LR
    rows past each month's mark, so a readout is exact; when a refresh lands between its
    two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. The
    roll-up keeps no count of unpriced calls, so the same statement counts the window's
-   ops that made one from the ledger, by the caller's groups. A ledger row dated before
+   ops that made one from the ledger, by the caller's groups. Nor does it fold a ledger
+   row filed through a row some caller may not read, one that carries labels: the same
+   statement reads the window's such rows the caller is served from the ledger
+   ([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)),
+   so which read a summary takes never turns on them. A ledger row dated before
    the previous month, or whose insert committed more than 70 seconds after ClickHouse
    took it, is never folded: `loom.cost.rollup_missed_rows` counts them. Budgets read
    their own hourly roll-up ([the spend read](../../architecture/cost-budgets.md#the-spend-read))
@@ -264,10 +268,11 @@ the org, and the grouped read joins every membership of the org. Their statement
 no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
 call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id or
 call tag, so no summary's compute counts them. The call's `app` and `handler` times still
-include them. The ledger read stays counted, except in a summary that reads compute, a
-held request whose `Server-Timing` and ledger row leave its figures out (below); by
-`idp_group` that is the read of the totals, which reads the same ledger rows without the
-memberships. The ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips
+include them. The ledger read stays counted on the request, but every summary is a held
+request whose `Server-Timing` and ledger row leave its figures out (below): each read
+tests every ledger row of its window for labels, so what it reads grows with a row its
+caller is not served. By `idp_group` the ledger read is the read of the totals, which
+reads the same ledger rows without the memberships. The ledger tables are sorted by `(org, namespace, ...)`, so ClickHouse skips
 the granules that hold no namespace a member's scope lists, and those that hold only
 namespaces an org admin's scope names among those it leaves out. An org admin's scope also
 leaves out mirrors, code stores, derived shadows and the org layer by the form of their
@@ -334,11 +339,12 @@ What the measures leave out:
   whose `Server-Timing` and ledger row leave out its statement figures, counts nothing
   except for an org admin of the org on a token it uses itself, in the namespace-day
   totals too: what its statements read depends on rows its caller may not be admitted
-  to. A summary that reads compute is itself a held request too, for every caller, as a
-  second guard behind its compute read's private work, should a statement of that read
-  count on the request: what the hold leaves out of `Server-Timing` and the ledger row is
-  the figures of the summary's ledger reads in the caller's scope. So a viewer's compute
-  leaves out the dashboard's own **Measure** reads. A
+  to. Every summary is itself a held request, for every caller (above), which for one
+  that reads compute is a second guard behind its compute read's private work, should a
+  statement of that read count on the request: what the hold leaves out of
+  `Server-Timing` and the ledger row is the figures of the summary's ledger reads in the
+  caller's scope. So a viewer's compute leaves out the dashboard's own `cost.summary`
+  reads, **Measure** among them. A
   [marked](../../architecture/live-broker.md#marked-requests) request counts only for an
   org admin too, though the namespace-day totals fold its spend in for other callers: its
   statements' work goes to no other reader. Either is left out by its own row, which

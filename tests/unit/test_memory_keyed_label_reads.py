@@ -353,11 +353,13 @@ async def test_an_id_resolved_in_an_org_that_leaves_nothing_out_reads_no_label_c
     calls: list[str] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
+        # The target's read binds its scope, which reads no shadow: it answers no shadow head.
         calls.append(sql)
         return [
             {"namespace": h["namespace"], "memory_id": MID, "deleted_at": None}
             | {"head_status": "active", "redacted": False}
             for h in heads
+            if len(calls) == 1 or h["namespace"] == NS
         ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -392,7 +394,8 @@ async def test_an_id_resolution_serves_no_shadow_head(
         for ns in (NS, shadow)
     ]
     ch = RecordingCH().on("argMax(memory_id", heads)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    # The shadow's head is read under its target's scope, which reads its label set.
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS, shadow]
 
 
 async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
@@ -455,7 +458,7 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
 
     monkeypatch.setattr(label_scope, "_loader", load)
     ch = RecordingCH().on("argMax(memory_id", named)
-    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [NS]
+    assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == [shadow]
     head["input_namespaces"] = [held, "other#1"]
     head["label_set_id"] = label_scope.label_identity([held, "other#1"], 0)
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []

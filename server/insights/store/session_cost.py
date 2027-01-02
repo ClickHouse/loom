@@ -13,7 +13,13 @@ from datetime import datetime
 from typing import Any
 
 from server.core.datetimes import as_aware_utc
-from server.core.event_source import ROW_LABELS, SERVED_PARAM, served_sql
+from server.core.event_source import (
+    ROW_LABELS,
+    SERVED_PARAM,
+    labelled_sql,
+    served_sql,
+    unlabelled_sql,
+)
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
 from server.insights.domain.session_receipt import CallFacts, LedgerSum, TurnSum
@@ -67,17 +73,19 @@ async def ledger_namespaces(
 ) -> list[LedgerNamespace]:
     """The namespaces the session's calls were made in, at most NAMESPACES_MAX + 1. In every
     namespace of the org, since where a session worked is the question: the caller checks
-    each. A connection is taken from no row that carries labels, which is not yet judged:
-    the reads that judge them (`served_labels`) need the namespaces found here."""
+    each. A namespace or a connection is taken from no row that carries labels, which is
+    not yet judged: the reads that judge them (`served_labels`) need the namespaces found
+    here, so a session whose only call in a namespace was filed there through a row its
+    readers may not all read is not found there."""
     head = (
-        "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller,"
-        f" has(args.keys, '{ROW_LABELS}') AS held"
+        "SELECT namespace AS ns, run_id AS run, lowerUTF8(subject) AS caller"
         f" FROM loom.agent_events WHERE org = {{org:String}} AND {WINDOW} AND {_NOT_A_LOOK}"
+        f" AND {unlabelled_sql()}"
     )
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT ns, groupUniqArrayIf(64)((run, caller),
-                   match(run, {{session_form:String}}) AND NOT held) AS conn_of
+        SELECT ns, groupUniqArrayIf(64)((run, caller), match(run, {{session_form:String}}))
+                   AS conn_of
         FROM ({head} AND {BY_SESSION} UNION ALL {head} AND {BY_RUN})
         GROUP BY ns
         LIMIT {NAMESPACES_MAX + 1}
@@ -102,12 +110,10 @@ async def served_labels(rows: SessionRows, *, ch: _CHClient | None = None) -> di
     ledger rows carry, at most `LABELS_MAX`, those the request is served
     (`event_reads.judged`). A row with labels it is not served counts in no sum, time or
     fact these reads answer."""
-    inner = labelled(
-        f"args['{ROW_LABELS}'] AS row_labels",
-        "loom.agent_events",
-        f"has(args.keys, '{ROW_LABELS}')",
+    inner = labelled(ROW_LABELS, "loom.agent_events", labelled_sql())
+    sql = (
+        f"SELECT DISTINCT {ROW_LABELS} FROM ({inner}) ORDER BY {ROW_LABELS} LIMIT {LABELS_MAX + 1}"
     )
-    sql = f"SELECT DISTINCT row_labels FROM ({inner}) ORDER BY row_labels LIMIT {LABELS_MAX + 1}"
     return {SERVED_PARAM: await judged(rows.org, sql, rows.params(), ch=ch)}
 
 

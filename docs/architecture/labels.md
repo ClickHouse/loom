@@ -7647,36 +7647,53 @@ through that row. When that row is held in the target's shadow, or is a per-item
 read through its collection ([per-item decisions](decision-lineage.md#per-item-decisions)),
 the row alone tells a reader of the target that someone acted on a row it may not read,
 who and when. So the ledger row carries the entry its access rows there carry
-(`audit_label.held_fields`), as the JSON of those fields, with sorted keys, in
-`args['row_labels']` (`event_source.ROW_LABELS`): a per-item decision's key and its item's
-entry once the item's list admits the caller; an entry no label scope admits before that,
-for a call that fails and for a repeat of a stored answer that served a mirrored item; or,
-under `row_labels`, the labels the request noted of the rows of the target. A marked row
-keeps the entry (`event_args.marked_request_args`). The `namespace.restricted_access` and
-`namespace.platform_access` rows of a read by id of a labelled row carry the same labels.
+(`audit_label.held_fields`), as the JSON of those fields, with sorted keys, in its own
+column, `row_labels` (`event_source.ROW_LABELS`; empty on every other row): a per-item
+decision's key and its item's entry once the item's list admits the caller; or, under
+`row_labels`, the labels the request noted of the rows of the target. An entry no label
+scope admits stands in where neither is known: for a call that fails before the item's
+list admits it, or before the read of a row held in the shadow alone notes its label
+(`request_work.note_row_in_shadow`), and for a repeat of a stored answer that served a
+mirrored item or touched a labelled row. No projection of either stream selects the
+column, so only a reader that judges it reads it, and a marked row keeps it. The
+`namespace.restricted_access` and `namespace.platform_access` rows of a read by id of a
+labelled row carry the same labels.
 
 A reader that serves the ledger's participation columns reads the rows through
 `event_reads.MASKED_EVENTS`, which leaves out each row that carries labels the request is
 not served. Before its statement, the reader reads the distinct labels of the rows under its
 own condition, at most 2,000, and judges them at once as `audit_label.served` judges audit
-rows (`event_reads.served_labels`); the statement binds the served ones
-(`ledger_labels`). Each stream is read twice: its rows that carry no labels, a test of the
-map's keys alone, and those whose labels are served, whose labels are read only where the
-keys hold them. A reader past 2,000 labels, and a request with no caller, is served none of
-them, and a row whose labels appear after the judgement is served to nobody until the next
-read. The readers that do not read through `MASKED_EVENTS` judge the rows the same way:
-`session.receipt` over the session's rows, `policy.check` over the window of the rule
-(`policy_rules.CallContext.served_labels`), and `policy.decisions`, whose decision rows
-carry the same labels in their detail (`policy_gate._record`) less a per-item decision's
-key, which a table with no erasure step does not keep, so the decision row of a per-item
-call is listed to nobody. The gate's own verdict still
-counts every row under the collection. `cost.summary` reads the daily roll-up only for a
-window whose rows carry no labels; a window that holds one is read from the events, judged
-row by row, and whether it held one shows in no store figure of the answer. The analyst
+rows (`event_reads.served_labels`); the statement binds the served ones (`ledger_labels`),
+and a row is read when its `row_labels` is empty or one of them. A reader past 2,000 labels,
+and a request with no caller, is served none of them, and a row whose labels appear after
+the judgement is served to nobody until the next read. The readers that do not read through
+`MASKED_EVENTS` judge the rows the same way: `session.receipt` over the session's rows,
+which takes no namespace from a row that carries labels; `erasure.export` over the rows past
+its page's cursor; `policy.check` over the window of the rule
+(`policy_rules.CallContext.served_labels`); the admin route's alert counts; and
+`policy.decisions`, whose decision rows carry the same labels as the first key of their
+detail (`policy_gate._record`) less a per-item decision's key, which a table with no
+erasure step does not keep, so the decision row of a per-item call is listed to nobody. The
+gate's verdict counts every row under the collection, and the values its decision shows, in
+a refusal and in the decision row, count the rows that carry no labels.
+
+`cost.summary` reads the same statement whatever its window holds. The daily roll-up folds
+no row that carries labels (`agent_cost_rollup_refresh` counts them apart, in
+`labelled_ops_state`, which no read serves), the roll-up statement's tail reads the rows
+that carry none, and a leg of its own reads the window's rows whose labels the request is
+served; a summary read from the events binds the same labels. Every read tests each row
+of its window, so the rows and bytes it reads grow with a row its caller is not served: a
+summary holds its store figures back (`request_work.withhold_store_parts`). The analyst
 views that `insights.query` reads, and the SQL surface's `sql_v1_agent_events` and
 `sql_v1_usage_daily`, leave out every row that carries labels, since a view cannot judge a
 caller's label scope or item lists. Workers, and the mentor's profile, which runs on past
 its caller, serve none of them.
+
+A user erasure rewrites the labels of the rows its user's columns select, and of another
+caller's rows whose labels name the user in any spelling of theirs, to an entry no reader
+is served, of the row's namespace (`audit_label.unread_labels_sql`); a person erasure
+rewrites those of the rows it selects the same way. An empty value would serve the row to
+every reader.
 
 A call that names the target itself, a write or a search, carries no entry: its row is
 listed as the section above says.

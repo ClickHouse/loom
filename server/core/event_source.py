@@ -73,29 +73,45 @@ ALL_EVENTS = event_source()
 # window as calls it may ask about (`policy_rules.compile_leaf`).
 ARGS_WITHHELD = "args_withheld"
 
-# The `args` entry of a request's row filed under the namespace of the row its call acts on,
+# The column of a request's row filed under the namespace of the row its call acts on,
 # which the call reached through that row (`audit_label.held_fields`): a per-item decision
 # read through its collection, or a row held in the namespace's derived shadow. It holds the
 # JSON of the fields an audit subject carries to be judged by (`memory_key` and
 # `audit_label.FIELD`), written with sorted keys, so a reader of the ledger serves the row's
 # participation only to a caller `audit_label.served` serves that subject
-# (`server.observability.store.event_reads`). A marked row keeps it (`marked_request_args`).
+# (`server.observability.store.event_reads`); '' on every other row. Both streams have it,
+# outside `EVENT_COLUMNS`, so no projection of them publishes it: a reader that judges it
+# selects it (`LABELLED_EVENTS`).
 ROW_LABELS = "row_labels"
+
+# Both streams with `ROW_LABELS`, for a reader that judges it.
+LABELLED_EVENTS = event_source(extra=(ROW_LABELS,))
 
 # The parameter a statement binds to the labels of the rows its request is served
 # (`event_reads.served_labels`): an array of `ROW_LABELS` values.
 SERVED_PARAM = "ledger_labels"
 
 
-def served_sql(alias: str = "raw", param: str = SERVED_PARAM) -> str:
+def _column(alias: str) -> str:
+    return f"{alias}.{ROW_LABELS}" if alias else ROW_LABELS
+
+
+def labelled_sql(alias: str = "") -> str:
+    """Whether a ledger row of the table aliased `alias` ('' for none) carries labels."""
+    return f"{_column(alias)} != ''"
+
+
+def unlabelled_sql(alias: str = "") -> str:
+    """Whether a ledger row of the table aliased `alias` ('' for none) carries no labels:
+    what a reader that judges no caller keeps."""
+    return f"{_column(alias)} = ''"
+
+
+def served_sql(alias: str = "", param: str = SERVED_PARAM) -> str:
     """The condition a ledger row of the table aliased `alias` ('' for none) meets to be
     served: it carries no labels, or labels the request is served (`param`, an array of
-    them). The test of whether it carries any reads the map's keys alone, so a statement
-    bound to no label reads no value of the map."""
-    prefix = f"{alias}." if alias else ""
-    held = f"has({prefix}args.keys, '{ROW_LABELS}')"
-    labels = f"{prefix}args['{ROW_LABELS}']"
-    return f"(NOT {held} OR {labels} IN {{{param}:Array(String)}})"
+    them)."""
+    return f"({unlabelled_sql(alias)} OR {_column(alias)} IN {{{param}:Array(String)}})"
 
 
 # The `args` entry, valued "true", of a request's row whose request held its store parts

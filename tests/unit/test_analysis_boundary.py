@@ -86,7 +86,7 @@ def test_the_digest_is_pinned_at_version_17() -> None:
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (17, "241e0c9d8b46992d9d4ea1670a540273")
+    ) == (17, "05d0eea109c444ef61c3bd528328794a")
 
 
 def _main_profile(sql: list[str]) -> list[str]:

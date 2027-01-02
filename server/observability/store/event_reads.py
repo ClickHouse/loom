@@ -1,7 +1,7 @@
 """Marked event columns for readers that retain their own authorization scope.
 
 A reader that serves the participation of ledger rows (who called, which op, when, how
-often) reads `MASKED_EVENTS`, which leaves out each row that carries labels
+often) reads `MASKED_EVENTS`, which leaves out each row whose labels
 (`event_source.ROW_LABELS`) the request is not served: the row of a call filed under the
 namespace of the row it acts on, which it reached through a per-item decision or a
 labelled row (`audit_label.held_fields`). So a count, a timestamp or a name it answers
@@ -18,7 +18,13 @@ from typing import Any, Final
 
 from server.core import audit_label, request_work
 from server.core.diagnostics import private_work
-from server.core.event_source import EVENT_COLUMNS, ROW_LABELS, SERVED_PARAM
+from server.core.event_source import (
+    LABELLED_EVENTS,
+    ROW_LABELS,
+    SERVED_PARAM,
+    labelled_sql,
+    served_sql,
+)
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 
@@ -81,35 +87,11 @@ MASKED_EVENT_COLUMNS = ", ".join(
     )
 )
 
-# A row's labels and whether it carries any, over the physical union aliased `raw`.
-_LABELS: Final = f"raw.args['{ROW_LABELS}']"
-_HAS_LABELS: Final = f"has(raw.args.keys, '{ROW_LABELS}')"
-
-
-# Both streams as `event_source.ALL_EVENTS` reads them, less each row that carries labels
-# the request is not served. Each stream is read twice: its rows that carry no labels, a
-# test of the map's keys alone, and those whose labels are served, whose labels are read
-# only where the keys hold them, and not at all when none is served. An `OR` of the two in
-# one read would read every row's labels once any is served.
-_SERVED_STREAMS: Final = (
-    "("
-    + " UNION ALL ".join(
-        f"SELECT {', '.join(EVENT_COLUMNS)} FROM loom.{table} WHERE {held}"
-        for table in ("agent_events", "agent_events_private")
-        for held in (
-            f"NOT has(args.keys, '{ROW_LABELS}')",
-            f"has(args.keys, '{ROW_LABELS}') AND args['{ROW_LABELS}'] IN "
-            f"{{{SERVED_PARAM}:Array(String)}}",
-        )
-    )
-    + ")"
-)
-
 # Scope and result predicates belong outside this projection; its fields are masked first,
 # and a row whose labels the request is not served is left out.
 MASKED_EVENTS = (
-    f"(SELECT {MASKED_EVENT_COLUMNS} FROM {_SERVED_STREAMS} AS raw "
-    f"WHERE {not_reserved_sql('raw.namespace')})"
+    f"(SELECT {MASKED_EVENT_COLUMNS} FROM {LABELLED_EVENTS} AS raw "
+    f"WHERE {served_sql('raw')} AND {not_reserved_sql('raw.namespace')})"
 )
 
 
@@ -125,18 +107,6 @@ def none_served() -> dict[str, list[str]]:
 LABELS_MAX: Final = 2_000
 
 
-async def labelled_and_served(
-    org: str, where: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
-) -> tuple[bool, dict[str, list[str]]]:
-    """Whether a row under `where` carries labels, and `served_labels`, from one read: for a
-    reader that reads a roll-up, which cannot leave such a row out, only where none is
-    there. The read runs as private work whatever it finds."""
-    with private_work():
-        rows = await (ch or _default_client()).query_all(_labels_sql(where), dict(params))
-    labels = [str(r["row_labels"]) for r in rows if r.get("row_labels")]
-    return bool(labels), {SERVED_PARAM: await judge(org, labels)}
-
-
 async def served_labels(
     org: str, where: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
 ) -> dict[str, list[str]]:
@@ -149,16 +119,11 @@ async def served_labels(
 
 def _labels_sql(where: str) -> str:
     """The distinct labels of the ledger rows under `where` that carry them, in order, one
-    past `LABELS_MAX` at most. Each stream is read on its own, so the test of whether a row
-    carries labels, over the map's keys, runs first and the labels are read only where it
-    passes (`event_source.event_source` names the streams)."""
-    branches = " UNION ALL ".join(
-        f"SELECT {_LABELS} AS row_labels FROM loom.{table} AS raw "
-        f"WHERE {_HAS_LABELS} AND {not_reserved_sql('raw.namespace')} AND ({where})"
-        for table in ("agent_events", "agent_events_private")
-    )
+    past `LABELS_MAX` at most."""
     return (
-        f"SELECT DISTINCT row_labels FROM ({branches}) ORDER BY row_labels LIMIT {LABELS_MAX + 1}"
+        f"SELECT DISTINCT {ROW_LABELS} FROM {LABELLED_EVENTS} AS raw "
+        f"WHERE {labelled_sql('raw')} AND {not_reserved_sql('raw.namespace')} AND ({where}) "
+        f"ORDER BY {ROW_LABELS} LIMIT {LABELS_MAX + 1}"
     )
 
 

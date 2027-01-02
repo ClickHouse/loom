@@ -64,10 +64,10 @@ class _Reads:
         monkeypatch.setattr(usage_measures, "compute_rows", self.compute)
         monkeypatch.setattr(usage_measures, "compute_from", self.compute_from)
         monkeypatch.setattr(h, "_index_memory", self.index)
-        monkeypatch.setattr(cost_store, "window_labels", self.window_labels)
+        monkeypatch.setattr(cost_store, "served_labels", self.served_labels)
 
-    async def window_labels(self, *_: Any, **__: Any) -> tuple[bool, dict[str, list[str]]]:
-        return False, {"ledger_labels": []}  # no ledger row of the window carries labels
+    async def served_labels(self, *_: Any, **__: Any) -> dict[str, list[str]]:
+        return {"ledger_labels": []}  # no ledger row of the window carries labels
 
     async def summary_rows(self, where: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.calls.append(("rows", kw["dims"]))
@@ -298,12 +298,11 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
     second guard behind the private work its compute read runs as: it answers no `ch`
     part in `Server-Timing`, its ledger row keeps no statement figure, those of its counted
     ledger read included, and the row says it held its store parts back, so a later compute
-    read leaves the summary out. The same summary without compute, filtered by user so it
-    reads the events whatever its window holds, answers the part and keeps the figures. A
-    summary that could read the roll-up holds them back too, since whether its window holds
-    a ledger row filed through a row the caller may not read picks the events instead. A
-    summary that reads compute and reports its ledger read's figures, for any caller, fails
-    the second request."""
+    read leaves the summary out. A summary without compute holds them back too, whether it
+    scans the events (filtered by user) or reads the roll-up: each read tests every row of
+    its window for labels, so what it reads grows with a ledger row filed through a row the
+    caller may not read. A summary that reads compute and reports its ledger read's
+    figures, for any caller, fails the second request."""
     rows: list[Any] = []
     op = OPERATIONS_BY_NAME["cost.summary"]
     wired = wire(monkeypatch, [op], rows)
@@ -331,7 +330,7 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
     }
     plain = wired.post(op, body)
     assert plain.status_code == 200, plain.text
-    assert "ch;" in plain.headers["Server-Timing"]
+    assert "ch;" not in plain.headers["Server-Timing"]
     measured = wired.post(op, {**body, "measures": ["compute"]})
     assert measured.status_code == 200, measured.text
     assert measured.json()["total_compute_cpu_s"] == 6.0
@@ -340,9 +339,9 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
     assert rolled.status_code == 200, rolled.text
     assert "ch;" not in rolled.headers["Server-Timing"]
     plain_row, measured_row, rolled_row = [r for r in rows if r.operation == "cost.summary"]
-    assert plain_row.args["out_ch_statements"] == "1"
-    assert STORE_PARTS_WITHHELD not in plain_row.args
-    assert rolled_row.args[STORE_PARTS_WITHHELD] == "true"
+    for row in (plain_row, rolled_row):
+        assert "out_ch_statements" not in row.args
+        assert row.args[STORE_PARTS_WITHHELD] == "true"
     # The share's wait and peak stay on a held row: they do not grow with the statements.
     figures = {
         k: v

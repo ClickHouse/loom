@@ -23,7 +23,6 @@ from typing import Any, cast
 from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
-from server.core.event_source import ROW_LABELS
 from server.core.key_range import after_key_params, after_key_sql, key_from_json
 from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, NOT_RESERVED_PG, not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX
@@ -664,28 +663,28 @@ async def export_agent_events(
 ) -> list[AgentEventExportRow]:
     """Read masked event rows in one scope in `LEDGER_KEY` order past `after`, none
     stamped after `as_of`. A row filed through a row the caller may not read is left out
-    unless the caller is served that row (`event_reads.served_labels`), before the LIMIT, so
-    it never takes a served row's place; a row kept shows no labels (`ROW_LABELS`)."""
+    unless the caller is served that row (`event_reads.served_labels`, over the rows past
+    `after`), before the LIMIT, so it never takes a served row's place; no row shows its
+    labels, a column the page does not select."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     scope_clause, scope_params = _scope_clause(scope_type, scope_value)
     bound_sql, bound_params = _event_bounds(LEDGER_KEY, after, as_of)
-    scoped = {"org": org, **scope_params, **shown_params}
-    labels = await served_labels(
-        org, f"org = {{org:String}} AND {scope_clause}{shown_sql}", scoped, ch=ch
-    )
+    where = f"org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}"
+    scoped = {"org": org, **scope_params, **shown_params, **bound_params}
+    labels = await served_labels(org, where, scoped, ch=ch)
     rows = await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, user_id, session_id, operation, request_id,
                trace_id, latency_ms, input_tokens,
                output_tokens, embedding_tokens, upstream_cost_usd, bytes_written,
-               success, error_code, kind, mapFilter((k, v) -> k != '{ROW_LABELS}', args) AS args
+               success, error_code, kind, args
         FROM {MASKED_EVENTS}
-        WHERE org = {{org:String}} AND {scope_clause}{shown_sql}{bound_sql}
+        WHERE {where}
         ORDER BY {LEDGER_KEY.order()}
         LIMIT {{lim:UInt64}} WITH TIES
         """,
-        params={"lim": int(limit), **scoped, **bound_params, **labels},
+        params={"lim": int(limit), **scoped, **labels},
     )
     return cast("list[AgentEventExportRow]", rows)
 

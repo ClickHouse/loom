@@ -868,10 +868,11 @@ async def namespaces_of_id(
     label: LabelScope | None = None,
 ) -> list[str]:
     """The namespaces of `org` whose head of `memory_id` is live (a namespace restored
-    from another's snapshot keeps its memory ids), a head in a derived shadow counted as
-    its target's, which a read by id authorizes and fetches through its label scope
-    (`id_namespace.namespace_for_id`). A miss is read again with sequential
-    consistency, as a point read's is: the id may have been handed out moments ago.
+    from another's snapshot keeps its memory ids), as stored: a head in a derived shadow
+    names the shadow, which a read by id counts as its target's and authorizes and
+    fetches through its label scope (`id_namespace.namespace_for_id`). A miss is read
+    again with sequential consistency, as a point read's is: the id may have been handed
+    out moments ago.
     `strong`: read with sequential consistency at once, for a write that acts on the
     answer. `own_actor`: a write's writer, whose own derived shadow heads count too.
     `label`: the request's org-wide scope, as an org-wide `live_heads` takes it."""
@@ -889,8 +890,8 @@ async def namespaces_of_id(
 
 
 def _live_namespaces(heads: Sequence[IdHead]) -> list[str]:
-    """The namespaces whose head is live, a derived shadow's counted as its target's."""
-    return sorted({target_of(h.namespace) for h in heads if h.tombstoned_at is None})
+    """The namespaces whose head is live, a derived shadow's named as stored."""
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 async def get_by_id(

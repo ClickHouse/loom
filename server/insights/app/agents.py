@@ -62,9 +62,11 @@ async def handle_agents_connected(input: AgentsConnectedInput) -> AgentsConnecte
     )
 
     ch = get_client()
-    # Rows filed under a namespace the caller reached through a row it may not read count
-    # only for a caller that row is served to, so the labels it is served are part of the
-    # predicate, and of the cache key below.
+    # A call filed under a namespace through a row not every reader there reads, a per-item
+    # decision or a labelled row, counts only for a caller that row is served to, so the
+    # labels this caller is served are part of the predicate, and of the cache key below.
+    # They are read before the key, a hit included: a key of the caller alone would serve a
+    # call from the cache after its row left the caller's reach.
     params.update(
         await agents_store.connected_labels(
             input.org, where, params, lookback_days=_FIRST_SEEN_LOOKBACK_DAYS, ch=ch

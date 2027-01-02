@@ -147,6 +147,9 @@ class AgentEvent:
     # `cost.summary` joins the row's compute by. '' for a row of no call, such as a worker
     # pass's outside a source turn, which the column stores as the zero UUID.
     call_tag: str = ""
+    # The labels of the row the call acts on, when the row is filed under that row's
+    # namespace, which the call reached through it (`event_source.ROW_LABELS`); ''.
+    row_labels: str = ""
 
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -188,6 +191,7 @@ class AgentEvent:
             "audience": self.audience,
             "unpriced_calls": min(self.unpriced_calls, _UINT16_MAX),
             "cost_by_model": _cost_entries(self.cost_by_model, self.upstream_cost_usd),
+            "row_labels": self.row_labels,
             "consumer": self.consumer,
             "traffic_class": self.traffic_class,
             # Which build wrote the row (the /v1/health field);

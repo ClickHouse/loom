@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
-from server.core.event_source import ARGS_WITHHELD, ROW_LABELS
+from server.core.event_source import ARGS_WITHHELD
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_ids import call_tag_for
@@ -587,8 +587,6 @@ def emit_agent_event(
         subject = _current_subject()
     if attribution["consumer_source"]:
         args["consumer_source"] = attribution["consumer_source"]
-    if kind == "request":
-        _add_row_labels(args, identity)
 
     from server.core.request_work import mirror_marked
 
@@ -635,6 +633,7 @@ def emit_agent_event(
         status_class=sli.row_status(success, error_code, error, server_fault=server_fault),
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
+        row_labels=_row_labels(identity) if kind == "request" else "",
     )
     if _dispatch_event(filed := for_this_cell(event)):
         if sli.counts_toward_sli(event):
@@ -699,19 +698,21 @@ def _add_request_facts(
     _add_source(args)
 
 
-def _add_row_labels(args: dict[str, str], identity: dict[str, Any]) -> None:
+def _row_labels(identity: dict[str, Any]) -> str:
     """The labels a request's row carries when it is filed under the namespace of the row
     its call acts on, which the call reached through that row (`audit_label.held_fields`):
     a per-item decision read through its collection, or a row held in the namespace's
     derived shadow. Every reader of that namespace reads the ledger, so each reader that
     serves a row's participation (who called, which op, when) serves it only to a caller
-    the row's subject is served to (`ROW_LABELS`, `event_reads.served_labels`). A marked row
-    keeps the entry, and a failed call's or a repeat's too."""
+    the row's subject is served to (`event_source.ROW_LABELS`, `event_reads.served_labels`).
+    A marked row keeps them, and a failed call's or a repeat's too. '' for any other row."""
     from server.core import audit_label
 
     fields = audit_label.held_fields(str(identity["org"]), str(identity["namespace"]))
-    if fields is not None:
-        args[ROW_LABELS] = json.dumps(fields, sort_keys=True, default=str)
+    if fields is None:
+        return ""
+    # Not escaped to ASCII: an erasure finds a name the labels hold as it is stored.
+    return json.dumps(fields, sort_keys=True, default=str, ensure_ascii=False)
 
 
 def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:

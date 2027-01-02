@@ -556,6 +556,63 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
     assert await _rows(kept) == after
 
 
+def _labels(person: str, **fields: Any) -> str:
+    """A ledger row's labels (`row_labels`) whose one label entry names `person` among the
+    namespaces its row came from, with `fields` beside the entries, as the ledger stores
+    them."""
+    entry = {
+        "input_namespaces": [f"user:{person}"],
+        "label_set_id": 3,
+        "namespace": "a~derived",
+        "reach_removed": [],
+    }
+    return json.dumps({**fields, "row_labels": [entry]}, sort_keys=True)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_user_erasure_leaves_no_label_that_names_the_user(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a user erasure leaves, on the ledger row of the user's own call or on
+    another caller's row whose labels name the user, labels that name the user or the key
+    of the per-item decision the call read, or writes labels every reader is served (an
+    empty value, or `<erased>`, which is no label entry): it writes an entry no reader is
+    served, of the row's namespace. A row whose labels name another user, or that carries
+    none, is as written, and a second run counts none."""
+    from server.core import audit_label
+
+    own = _call("own", "memory.get", {"memory_key": "notes/one"}, user_id="u1", subject="user:u1")
+    own["row_labels"] = _labels("u9", memory_key="decisions/one")
+    named = _call("named", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    named["row_labels"] = _labels("U1@Example.com")
+    other = _call("other", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    other["row_labels"] = _labels("u2")
+    plain = _call("plain", "memory.get", {"memory_key": "notes/two"}, user_id="u2")
+    kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
+    kept.create(insert_sql("loom.agent_events", [own, other, plain]))
+    kept.create(insert_sql("loom.agent_events_private", [named]))
+    before = await _rows(kept)
+
+    async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
+        return 0
+
+    monkeypatch.setattr(memory_steps, "_delete_spend", no_spend)
+    spellings = ["u1", "u1@example.com"]
+    scrub = memory_steps.scrub_events_by_user
+    assert await scrub("org-a", "u1", spellings, spellings, ch=kept) == 2  # type: ignore[arg-type]
+    after = await _rows(kept)
+    unread = json.loads(json.dumps({audit_label.FIELD: [audit_label.unread_entry("a")]}))
+    for name in ("own", "named"):
+        assert json.loads(after[name]["row_labels"]) == unread, name
+    assert _less(after["named"], "row_labels", "args") == _less(
+        before["named"], "row_labels", "args"
+    )
+    for name in ("other", "plain"):
+        assert after[name] == before[name], name
+    assert await scrub("org-a", "u1", spellings, spellings, ch=kept) == 0  # type: ignore[arg-type]
+    assert await _rows(kept) == after
+
+
 # A sign-up address of 254 characters, and another that differs in its first characters.
 _LONG = "u1." + "x" * 56 + "@" + ("d" * 60 + ".") * 3 + "example.com"
 _LONG_OTHER = "u2." + _LONG[3:]

@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
-from server.core.event_source import ROW_LABELS, event_source
+from server.core.event_source import ROW_LABELS, event_source, unlabelled_sql
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
@@ -652,10 +652,6 @@ def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, st
     return {**scoped, CANARY_TABLE: policy_sql(db, POLICY_NAME, CANARY_TABLE, condition, user)}
 
 
-# Whether a ledger row carries labels: the map's keys alone are read.
-_LABELLED = f"has(raw.args.keys, '{ROW_LABELS}')"
-
-
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant. A
     row that carries labels (`event_source.ROW_LABELS`: filed through a per-item decision or
@@ -678,9 +674,13 @@ def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str
             (
                 ORDINARY_EVENTS_VIEW,
                 f"{db}.agent_events",
-                f"WHERE raw.mirror_marked = 0 AND NOT {_LABELLED}",
+                f"WHERE raw.mirror_marked = 0 AND {unlabelled_sql('raw')}",
             ),
-            (EVENTS_VIEW, event_source(db), f"WHERE NOT {_LABELLED}"),
+            (
+                EVENTS_VIEW,
+                event_source(db, extra=(ROW_LABELS,)),
+                f"WHERE {unlabelled_sql('raw')}",
+            ),
         )
     ]
 

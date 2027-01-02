@@ -115,11 +115,15 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     ) in sql
     assert cost_store.ROLLUP_STATES in sql
     # ... UNION ALL the view's aggregation over the events each month's mark
-    # has not passed, after T, UNION ALL the window's ops with an unpriced call
-    # (each events leg reads the ordinary/private source union) ...
+    # has not passed, after T, that carry no labels, and the window's events that
+    # carry labels the request is served, which the roll-up folds none of, UNION
+    # ALL the window's ops with an unpriced call (each events leg reads the
+    # ordinary/private source union) ...
     assert sql.count("UNION ALL") == 4
+    assert "AND row_labels = '') OR (" + " ".join(cost_store._LABELLED_SERVED.split()) in sql
+    assert params["ledger_labels"] == []
     assert "FROM loom.agent_events UNION ALL" in sql
-    assert "AND ts > {since:DateTime64(3)}" in sql
+    assert "AND ((ts > {since:DateTime64(3)} AND" in sql
     assert "ingested_at > {last_mark:DateTime64(3)}" in sql
     assert "ingested_at > {this_mark:DateTime64(3)}" in sql
     assert params["this_month"] == THIS_MONTH and params["last_month"] == LAST_MONTH

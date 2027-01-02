@@ -4,7 +4,7 @@ readers may not all read, and the readers that serve such rows.
 A call by the id of a per-item decision, or of a row held in a namespace's derived shadow,
 files its `loom.agent_events` row under the collection or target, whose every reader reads
 the ledger's participation columns (who called, which op, when). So the row carries the
-entry its access rows carry (`event_source.ROW_LABELS`): the decision's key and its item's
+entry its access rows carry, in its `row_labels` column (`event_source.ROW_LABELS`): the decision's key and its item's
 entry once the item's list admits the caller, an entry no reader is served for a call that
 fails before then or repeats a stored answer that served a mirrored item, or the labelled
 row's label. A reader that serves those columns serves such a row only to a caller
@@ -31,7 +31,7 @@ from server.core.per_item_scope import RequestFacts
 from server.insights.api.models_agents import AgentsConnectedInput
 from server.insights.app import agents as agents_app
 from server.memory.app import decision_review
-from server.observability import event_args, ledger
+from server.observability import ledger
 from server.observability.events import AgentEvent
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import (
@@ -117,9 +117,9 @@ class _Emitter:
 
 def _ledger_row(
     monkeypatch: pytest.MonkeyPatch, op: str, namespace: str, *, success: bool = True
-) -> dict[str, str]:
-    """The `args` of the ledger row the current request files under `namespace`, as the
-    transport emits it once the handler answered or failed."""
+) -> str:
+    """The `row_labels` of the ledger row the current request files under `namespace`, as
+    the transport emits it once the handler answered or failed. No `args` key holds them."""
     emitter = _Emitter()
     monkeypatch.setattr(ledger, "get_emitter", lambda: emitter)
     ledger.emit_agent_event(
@@ -138,7 +138,9 @@ def _ledger_row(
         raw_args={"memory_id": DECISION_ID},
     )
     (event,) = emitter.events
-    return dict(event.args)
+    row = event.to_row()
+    assert ROW_LABELS not in row["args"]
+    return str(row[ROW_LABELS])
 
 
 async def _served_to(
@@ -158,6 +160,11 @@ async def _served_to(
     return shown
 
 
+def _unread(namespace: str) -> Any:
+    """`audit_label.unread_entry(namespace)` as a ledger row stores it, in JSON."""
+    return json.loads(json.dumps(audit_label.unread_entry(namespace)))
+
+
 def _loader(scope: LabelScope) -> Any:
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return scope
@@ -171,19 +178,17 @@ async def test_the_ledger_row_of_a_per_item_review_by_id_is_judged_by_its_item(
     """Fails when the ledger row a review by the id of a per-item decision files under the
     collection carries no entry of the decision's item: every viewer of the collection, one
     the item's list leaves out among them, would list who reviewed there and when. The row
-    carries the entry its access rows carry, a marked row keeps it, and it is served to a
-    viewer the decision's own check admits alone."""
+    carries the entry its access rows carry, in a column no marking strips, and it is
+    served to a viewer the decision's own check admits alone."""
     _reached(monkeypatch, admitted=True)
     with _call():
         await decision_review._reviewed_row(ORG, DECISION_ID)
-        args = _ledger_row(monkeypatch, "decision.review", COLLECTION)
+        labels = _ledger_row(monkeypatch, "decision.review", COLLECTION)
         await _written(REVIEW)
     ((_, access),) = stored["namespace.restricted_access"]
-    labels = args[ROW_LABELS]
     assert json.loads(labels) == {"memory_key": DECISION_KEY, audit_label.FIELD: [_entry(ITEM)]}
     assert json.loads(labels) == {k: json.loads(access)[k] for k in json.loads(labels)}
     assert ITEM not in labels
-    assert event_args.marked_request_args(args)[ROW_LABELS] == labels
     assert not await _served_to(monkeypatch, labels, {}, READS_EVERY_SET)
     assert await _served_to(monkeypatch, labels, {DECISION_KEY: ITEM}, READS_EVERY_SET)
 
@@ -199,8 +204,7 @@ async def test_the_ledger_row_of_a_per_item_call_that_fails_is_served_to_no_read
     with _call():
         with pytest.raises(BackendUnavailableError):
             await decision_review._reviewed_row(ORG, DECISION_ID)
-        args = _ledger_row(monkeypatch, "decision.review", COLLECTION, success=False)
-    labels = args[ROW_LABELS]
+        labels = _ledger_row(monkeypatch, "decision.review", COLLECTION, success=False)
     assert json.loads(labels) == {audit_label.FIELD: [UNREAD]}
     assert not await _served_to(monkeypatch, labels, {DECISION_KEY: ITEM}, READS_EVERY_SET)
 
@@ -208,9 +212,10 @@ async def test_the_ledger_row_of_a_per_item_call_that_fails_is_served_to_no_read
 async def test_the_ledger_row_of_a_repeat_that_served_an_item_is_served_to_no_reader(
     monkeypatch: pytest.MonkeyPatch, stored: dict[str, list[tuple[str, str]]]
 ) -> None:
-    """Fails when a review repeated from the stored answer of a call that served a mirrored
-    item files its ledger row under the collection with nothing to judge it by. A stored
-    answer that served none leaves the row as before."""
+    """Fails when a call by id repeated from the stored answer of a call that served a
+    mirrored item, or touched a row held in the derived shadow, files its ledger row under
+    the namespace the answer records with nothing to judge it by. A stored answer that did
+    neither leaves the row as before."""
     import server.auth.authz as authz
     from server.core.idempotency import CacheHit
     from server.core.label_scope import ItemRef
@@ -223,15 +228,24 @@ async def test_the_ledger_row_of_a_repeat_that_served_an_item_is_served_to_no_re
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     target = Target(org=ORG, namespace=None, named_namespace=None, register_namespace=None)
+    item = (ItemRef("acl-0123456789abcdef01234567", ITEM),)
     rows = []
-    for items in ((ItemRef("acl-0123456789abcdef01234567", ITEM),), ()):
-        hit = CacheHit(200, {}, {}, row_namespace=COLLECTION, served_items=items)
+    for op, namespace, items, touched in (
+        (REVIEW, COLLECTION, item, False),
+        (READ, TARGET, (), True),
+        (REVIEW, COLLECTION, (), False),
+    ):
+        hit = CacheHit(
+            200, {}, {}, row_namespace=namespace, served_items=items, touched_labelled=touched
+        )
         with request_work.bind(request_work.RequestWork()):
-            assert await gates._stored_answer_admitted(REVIEW, AUTH, target, hit, transport="op")
-            rows.append(_ledger_row(monkeypatch, "decision.review", COLLECTION))
-    repeat, plain = rows
-    assert json.loads(repeat[ROW_LABELS]) == {audit_label.FIELD: [UNREAD]}
-    assert ROW_LABELS not in plain
+            assert await gates._stored_answer_admitted(op, AUTH, target, hit, transport="op")
+            rows.append(_ledger_row(monkeypatch, op.name, namespace))
+    served_item, touched_row, plain = rows
+    assert json.loads(served_item) == {audit_label.FIELD: [UNREAD]}
+    assert json.loads(touched_row) == {audit_label.FIELD: [_unread(TARGET)]}
+    assert not await _served_to(monkeypatch, touched_row, {}, READS_LABEL)
+    assert plain == ""
 
 
 async def test_a_read_by_id_of_a_labelled_row_files_its_label_on_the_ledger_and_access_rows(
@@ -244,12 +258,11 @@ async def test_a_read_by_id_of_a_labelled_row_files_its_label_on_the_ledger_and_
     with request_work.bind(request_work.RequestWork()):
         request_work.note_row_namespace(ORG, TARGET)
         audit_label.note(LABELLED)
-        args = _ledger_row(monkeypatch, "memory.get_by_id", TARGET)
+        labels = _ledger_row(monkeypatch, "memory.get_by_id", TARGET)
         await _written(READ)
     ((namespace, access),) = stored["namespace.restricted_access"]
     assert namespace == TARGET
     assert json.loads(access) == {**ACCESS, audit_label.FIELD: [LABEL]}
-    labels = args[ROW_LABELS]
     assert json.loads(labels) == {audit_label.FIELD: [LABEL]}
     for subject in (labels, access):
         assert await _served_to(monkeypatch, subject, {}, READS_LABEL)
@@ -265,24 +278,66 @@ async def test_a_read_by_id_of_a_row_every_reader_reads_leaves_its_rows_as_befor
     with request_work.bind(request_work.RequestWork()):
         request_work.note_row_namespace(ORG, TARGET)
         audit_label.note(PLAIN)
-        args = _ledger_row(monkeypatch, "memory.get_by_id", TARGET)
+        labels = _ledger_row(monkeypatch, "memory.get_by_id", TARGET)
         await _written(READ)
-    assert ROW_LABELS not in args
+    assert labels == ""
     ((_, access),) = stored["namespace.restricted_access"]
     assert json.loads(access) == ACCESS
     with request_work.bind(request_work.RequestWork()):
         audit_label.note(LABELLED)
-        assert ROW_LABELS not in _ledger_row(monkeypatch, "memory.search", TARGET)
+        assert _ledger_row(monkeypatch, "memory.search", TARGET) == ""
+
+
+@pytest.mark.parametrize("held_in_shadow", [True, False], ids=["shadow", "target"])
+async def test_a_read_by_id_that_fails_before_its_row_is_read_leaves_a_ledger_row_no_one_reads(
+    monkeypatch: pytest.MonkeyPatch, held_in_shadow: bool
+) -> None:
+    """Fails when a read by the id of a row held in the target's derived shadow alone that
+    fails once the id was found there, before the read noted the row's label, files an
+    unlabelled ledger row under the target: every reader of the target, one the label
+    scope leaves out among them, would list that someone read by id there, who and when.
+    The row carries an entry no reader is served. A row the target holds itself leaves the
+    row as before."""
+    import server.memory.store as memory_repo
+    from server.auth import authz
+    from server.memory.app import id_namespace
+    from server.operations.base import Role
+
+    memory_id = str(uuid.uuid4())
+    held = f"{TARGET}~derived" if held_in_shadow else TARGET
+
+    async def namespaces_of_id(org: str, mid: str, **_: Any) -> list[str]:
+        return [held] if mid == memory_id else []
+
+    async def soft_deleted(org: str) -> frozenset[str]:
+        return frozenset()
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool:
+        return namespace == TARGET
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(label_scope, "_loader", _loader(READS_LABEL))
+    with request_work.bind(request_work.RequestWork()):
+        found = await id_namespace.namespace_for_id(ORG, memory_id, Role.VIEWER, strong=False)
+        assert found == TARGET
+        labels = _ledger_row(monkeypatch, "memory.get_by_id", TARGET, success=False)
+    if not held_in_shadow:
+        assert labels == ""
+        return
+    assert json.loads(labels) == {audit_label.FIELD: [_unread(TARGET)]}
+    assert not await _served_to(monkeypatch, labels, {}, READS_LABEL)
 
 
 def _event(table: str, agent: str, labels: dict[str, Any] | None, *, marked: bool) -> str:
     """The insert of one request's ledger row of `agent` under the collection, carrying
     `labels` (`ROW_LABELS`) when given."""
-    args = f"map('{ROW_LABELS}', '{json.dumps(labels, sort_keys=True)}')" if labels else "map()"
+    held = json.dumps(labels, sort_keys=True) if labels else ""
     return (
         f"INSERT INTO loom.{table} (org, namespace, agent, operation, kind, request_id, ts, "
-        f"args, mirror_marked) VALUES ('{ORG}', '{COLLECTION}', '{agent}', 'memory.get_by_id', "
-        f"'request', '{uuid.uuid4()}', now(), {args}, {int(marked)})"
+        f"{ROW_LABELS}, mirror_marked) VALUES ('{ORG}', '{COLLECTION}', '{agent}', "
+        f"'memory.get_by_id', 'request', '{uuid.uuid4()}', now(), '{held}', {int(marked)})"
     )
 
 
@@ -347,11 +402,7 @@ SURFACE = [
 def _view(name: str, source: str) -> str:
     if source == "schema":
         return schema_view(name)
-    (stmt,) = [
-        s
-        for s in migration("562_sql_views_leave_out_labelled_calls.sql")
-        if f"VIEW loom.{name}\n" in s
-    ]
+    (stmt,) = [s for s in migration("562_ledger_row_labels.sql") if f"VIEW loom.{name}\n" in s]
     return stmt
 
 

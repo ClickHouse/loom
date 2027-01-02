@@ -60,7 +60,7 @@ from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
-from server.core.event_source import ROW_LABELS, STORE_PARTS_WITHHELD
+from server.core.event_source import STORE_PARTS_WITHHELD
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.naming import is_reserved_name
@@ -2349,9 +2349,8 @@ def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     """A marked row keeps numeric work, a closed outcome status, the MCP listing the
     request came from (a closed label), its stage timings (`private_stages`), its vector
-    legs (`private_vector_legs`), whether its request held its store parts back
-    (`STORE_PARTS_WITHHELD`) and the labels its readers judge it by (`ROW_LABELS`), never
-    result identifiers or error prose."""
+    legs (`private_vector_legs`) and whether its request held its store parts back
+    (`STORE_PARTS_WITHHELD`), never result identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -2384,8 +2383,6 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
         kept["out_status"] = args["out_status"]
     if args.get(STORE_PARTS_WITHHELD) == "true":
         kept[STORE_PARTS_WITHHELD] = "true"
-    if isinstance(labels := args.get(ROW_LABELS), str) and labels:
-        kept[ROW_LABELS] = labels
     if toolset := named_toolset(args.get("toolset")):
         kept["toolset"] = toolset
     return kept | private_stages(args) | private_vector_legs(args)

@@ -175,10 +175,11 @@ _DECISION_COLUMNS = (
 )
 
 
-# The labels a decision row carries in its detail (`policy_gate._record`), and whether it
-# carries any: one that names the entry and does not parse yields '', which no caller is
-# served.
-_LABELLED = f"position(detail, '\"{ROW_LABELS}\"') > 0"
+# Whether a decision row carries labels, which `policy_gate._record` writes as the first
+# key of its detail, so no cut of the detail drops the key: a key nested deeper, or one the
+# cut leaves, is no test. The labels themselves; a detail the cut left unparsed yields '',
+# which no caller is served.
+_LABELLED = f"startsWith(detail, '{{\"{ROW_LABELS}\": ')"
 _DECISION_LABELS = f"JSONExtractString(detail, '{ROW_LABELS}')"
 
 

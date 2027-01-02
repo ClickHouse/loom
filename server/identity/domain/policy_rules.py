@@ -53,7 +53,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
-from server.core.event_source import ALL_EVENTS, ARGS_WITHHELD, served_sql
+from server.core.event_source import ARGS_WITHHELD, LABELLED_EVENTS, served_sql, unlabelled_sql
 
 log = logging.getLogger(__name__)
 
@@ -367,6 +367,16 @@ class CallContext:
         params["p_ledger_labels"] = list(self.served_labels)
         return [served_sql("", "p_ledger_labels")]
 
+    def shown(self, aggregate: str, condition: str, alias: str) -> str:
+        """For the gate, whose verdict counts every row, `aggregate` (a template of one
+        `{}`) over the rows that meet `condition` and carry no labels, as `alias`: the
+        value its decision shows, in the 403 and the decision row, judges no caller, so a
+        row filed through a row some caller may not read changes no value it shows. '' for
+        a dry run, whose rows are judged (`served_clause`)."""
+        if self.served_labels is not None:
+            return ""
+        return f", {aggregate.format(f'({condition}) AND {unlabelled_sql()}')} AS {alias}"
+
     def now_clause(self, params: dict[str, Any]) -> str:
         """The decision instant in SQL: the pinned `now` as a parameter, else the
         server's clock, the one every replica stamps witness rows with."""
@@ -458,12 +468,14 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
         where.append(
             "(operation IN {p_left:Array(String)} OR operation IN {p_anchor:Array(String)})"
         )
+        anchored = f"({ordinary}) AND operation IN {{p_anchor:Array(String)}}"
+        left = f"({ordinary}) AND operation IN {{p_left:Array(String)}}"
         sql = (
             "SELECT max(mirror_marked) AS protected_history, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_anchor:Array(String)}})"
-            " AS anchor_ts, "
-            f"maxOrNullIf(ts, ({ordinary}) AND operation IN {{p_left:Array(String)}}) AS left_ts"
-            f"{counted} FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+            f"maxOrNullIf(ts, {anchored}) AS anchor_ts, maxOrNullIf(ts, {left}) AS left_ts"
+            f"{ctx.shown('maxOrNullIf(ts, {})', anchored, 'anchor_shown')}"
+            f"{ctx.shown('maxOrNullIf(ts, {})', left, 'left_shown')}"
+            f"{counted} FROM {LABELLED_EVENTS} WHERE " + " AND ".join(where)
         )
         return CompiledLeaf(
             sql=sql, params=params, kind="not_since", unresolved=unresolved, withheld=withheld
@@ -471,8 +483,9 @@ def compile_leaf(leaf: Formerly | CountWithin | NotSince, ctx: CallContext) -> C
     params["p_ops"] = list(leaf.operation)
     where.append("operation IN {p_ops:Array(String)}")
     sql = (
-        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n{counted} "
-        f"FROM {ALL_EVENTS} WHERE " + " AND ".join(where)
+        f"SELECT max(mirror_marked) AS protected_history, countIf({ordinary}) AS n"
+        f"{ctx.shown('countIf({})', ordinary, 'n_shown')}{counted} "
+        f"FROM {LABELLED_EVENTS} WHERE " + " AND ".join(where)
     )
     return CompiledLeaf(
         sql=sql, params=params, kind=leaf.op, unresolved=unresolved, withheld=withheld
@@ -540,7 +553,7 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     where = " AND ".join([*common, pin])
     sql = (
         "SELECT uniqExact(k) AS n, "
-        f"(SELECT max(mirror_marked) FROM {ALL_EVENTS} WHERE "
+        f"(SELECT max(mirror_marked) FROM {LABELLED_EVENTS} WHERE "
         f"{history}) AS protected_history "
         f"FROM {EXPOSURES_TABLE} ARRAY JOIN returned_keys AS k WHERE {where}"
     )
