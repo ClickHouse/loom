@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sys
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
@@ -439,7 +440,8 @@ _OWED = (
     "count(*) FILTER (WHERE lease_until = 'infinity') AS parked "
     "FROM loom.knowledge_deliveries WHERE org = $1 AND NOT settled"
 )
-# Seconds between deliveries that claimed nothing: the commits' own leases still run.
+# Seconds between deliveries that published nothing: the commits' own leases still run, or
+# ClickHouse is away and the delivery released what it claimed.
 _DELIVERY_WAIT_S = 1.0
 
 
@@ -452,8 +454,8 @@ async def deliver_owed(org: str) -> None:
         assert found is not None  # an aggregate
         if not found["owed"]:
             break
-        claimed, _, _ = await pg_delivery.publish_due(settings.pg_delivery_batch_rows)
-        if not claimed:
+        _, published, _ = await pg_delivery.publish_due(settings.pg_delivery_batch_rows)
+        if not published:
             await asyncio.sleep(_DELIVERY_WAIT_S)
     if found["parked"]:
         raise RuntimeError(
@@ -467,13 +469,17 @@ async def beating() -> AsyncIterator[None]:
     """This process's heartbeat now and every `instance_heartbeat_seconds` while the block
     runs. No server runs on the suite's stores, and a write stores its author kind only
     while every live process runs this release (`writes.writer_author_kind`). A beat that
-    fails raises at the block's end."""
+    fails is logged and the next one tries again, as a server's heartbeat does
+    (`instances.tick`): a process stays live three intervals past its last beat."""
 
     async def beats() -> None:
         ch.set_query_tag("bench.content_scale.beat")
         while True:
             await asyncio.sleep(float(settings.instance_heartbeat_seconds))
-            await _beat()
+            try:
+                await _beat()
+            except Exception as e:  # noqa: BLE001 — a missed beat must not stop the writes
+                print(f"heartbeat failed: {type(e).__name__}: {e}", file=sys.stderr)
 
     await _beat()
     task = asyncio.create_task(beats())
@@ -504,6 +510,9 @@ _KEYS = (
     "SELECT name, sorting_key FROM system.tables WHERE database = currentDatabase() "
     "AND name IN {tables:Array(String)}"
 )
+# The columns a guarded row sets from its document (`guarded_row`), left out of those that
+# take its address.
+_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "doc_version", "revision")
 
 
 @dataclass(frozen=True)
@@ -531,12 +540,16 @@ async def guarded_tables() -> dict[str, Guarded]:
         str(r["name"]): [c.strip() for c in str(r["sorting_key"]).split(",")]
         for r in await cell.query_all(_KEYS, {"tables": tables})
     }
-    out = {}
-    for t in tables:
-        key = [] if "source_uri" in keys[t] else keys[t]
-        addressed = tuple(c for c in key if types[t].get(c) == "String")
-        out[t] = Guarded(frozenset(types[t]), addressed)
-    return out
+    return {t: Guarded(frozenset(types[t]), address_columns(keys[t], types[t])) for t in tables}
+
+
+def address_columns(key: Sequence[str], types: Mapping[str, str]) -> tuple[str, ...]:
+    """The columns of a guarded table's sort `key` that take a guarded document's address:
+    its String columns but those the row sets from its document, chosen by name so an org or
+    namespace typed String keeps its own value; none where the key names the address."""
+    if "source_uri" in key:
+        return ()
+    return tuple(c for c in key if types.get(c) == "String" and c not in _DOCUMENT_COLUMNS)
 
 
 def guarded_row(table: Guarded, row: DocumentRow) -> dict[str, Any]:

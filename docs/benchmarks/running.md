@@ -2749,41 +2749,45 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     another: `listing_rate` is its files a second.
   - `migration`, with a fresh, migrated `LOOM_PG_DSN` of its own, since the cutover places
     its org by the directory, and main's tables in a database of their own on the kept
-    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The first
-    `--documents` documents of `--texts` that the load landed, 10^8 by default, are written
-    into main's tables as an org of their own, in batches through the row builders and
-    stores `knowledge.add` and `knowledge.delete` write through
-    (`bench/content_scale_main.py`), by `--processes` processes over which each namespace's
-    documents are dealt by index. The org holds every kind of row the copy carries, in each
-    namespace at its share: one document in ten with a superseded version (its text without
-    its last window), one in 100 deleted, one in ten with a row in each per-document table
-    the guard names, one in ten an upload whose original is in the bucket
-    (`LOOM_DOCUMENT_OBJECT_STORE=s3` and `LOOM_DOCUMENT_S3_BUCKET` must name it), one in
-    1,000 under a document hold, one namespace under a source hold, and a user erasure of
-    each of the 100 users the held documents are filed under, waiting on their holds. Holds
-    and erasures go through their ops. A write whose commit's lease ended before its rows
-    were published is committed and counted (`publication_pending`), and before the copy the
-    product's knowledge delivery publishes every such write (`delivery_s`); one it parks
-    fails the suite. Nothing is embedded: each chunk's vector is copied inside ClickHouse
-    from the one the load landed of its document's chunk on the kept shard, followed by
-    normal noise of its spread to the served width, so a row takes as many bytes as a
-    provider's vector and no vector crosses the network. Then the cutover's run
-    (`content_cutover_run.run`) copies the org into a content database of its own
-    (`--database`) on the kept writer service, whose warehouse names the ClickHouse Cloud
-    service `--cloud-service`: step 8 waits for that service's backup through the Cloud API,
-    with a key of the ladder's organization that can view it (`LOOM_CONTENT_CLOUD_API_KEY`,
-    `LOOM_CONTENT_CLOUD_ORGANIZATION`). `hours` runs from the run's start to its last
-    namespace verified; `backup_s` and `drop_s` are steps 8 and 9, recorded; `copied` counts
-    the rows each of its seven steps copied of the fixture, a step missing or that copied
-    none failing as not measured; `shares` the documents of each kind as written; with the
-    namespaces whose slice it trained (`trained`) and the code rows it wrote
-    (`codes_written`), beside the chunks main held (`chunks`) and the live ones among them
-    (`live_chunks`). A process writes about 160 documents a second at the default `--batch`
-    and `--in-flight`, bound by the writer service's CPU, so at 10^8 documents and 10
-    processes the fixture holds the kept writer service about 17 to 20 hours, then the 100
-    erasures run over the whole org, and step 8 may wait up to two backup intervals of the
-    writer service for a backup that started after the copy ended. `drop` logs the hours the
-    writer service stays kept at its price.
+    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The `--documents`
+    lines of `--texts` from the first whose document the load landed, 10^8 by default, are
+    written into main's tables as an org of their own, in batches through the row builders
+    and stores `knowledge.add` and `knowledge.delete` write through
+    (`bench/content_scale_main.py`), by `--processes` processes. Each process writes one run
+    of those lines, as long as the others within one line, and reads only its run of
+    `--texts`; one read of `--texts` up to the last run finds where each starts, before any
+    write (1.65 GB/s of one core from the page cache here, so the disk's read rate bounds
+    it), and the suite stops there when the load landed no document at the last of those
+    lines. The org holds every kind of row the copy carries, in each namespace at its share:
+    one document in ten with a superseded version (its text without its last window), one in
+    100 deleted, one in ten with a row in each per-document table the guard names, one in
+    ten an upload whose original is in the bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3` and
+    `LOOM_DOCUMENT_S3_BUCKET` must name it), one in 1,000 under a document hold, one
+    namespace under a source hold, and a user erasure of each of the 100 users the held
+    documents are filed under, waiting on their holds. Holds and erasures go through their
+    ops. A write whose commit's lease ended before its rows were published is committed and
+    counted (`publication_pending`), and before the copy the product's knowledge delivery
+    publishes every such write (`delivery_s`); one it parks fails the suite. Nothing is
+    embedded: each chunk's vector is copied inside ClickHouse from the one the load landed
+    of its document's chunk on the kept shard, followed by normal noise of its spread to the
+    served width, so a row takes as many bytes as a provider's vector and no vector crosses
+    the network. Then the cutover's run (`content_cutover_run.run`) copies the org into a
+    content database of its own (`--database`) on the kept writer service, whose warehouse
+    names the ClickHouse Cloud service `--cloud-service`: step 8 waits for that service's
+    backup through the Cloud API, with a key of the ladder's organization that can view it
+    (`LOOM_CONTENT_CLOUD_API_KEY`, `LOOM_CONTENT_CLOUD_ORGANIZATION`). `hours` runs from the
+    run's start to its last namespace verified; `backup_s` and `drop_s` are steps 8 and 9,
+    recorded; `copied` counts the rows each of its seven steps copied of the fixture, a step
+    missing or that copied none failing as not measured; `shares` the documents of each kind
+    as written; with the namespaces whose slice it trained (`trained`) and the code rows it
+    wrote (`codes_written`), beside the chunks main held (`chunks`) and the live ones among
+    them (`live_chunks`). A process writes about 160 documents a second at the default
+    `--batch` and `--in-flight`, bound by its own CPU (measured locally: 9.0 ms of the
+    process's CPU a document over 6.2 ms of wall, and 4.7 ms of ClickHouse's), so at 10^8
+    documents and 10 processes the fixture holds the kept writer service about 17 to 20
+    hours after that read, then the 100 erasures run over the whole org, and step 8 may wait
+    up to two backup intervals of the writer service for a backup that started after the
+    copy ended. `drop` logs the hours the writer service stays kept at its price.
   - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
     `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
     `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.

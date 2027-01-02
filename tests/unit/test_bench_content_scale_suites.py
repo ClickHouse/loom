@@ -2,15 +2,17 @@
 Drive change list the permissions suite drains, refusing an expired token and every token of
 an earlier sequence, its unchanged files sharing one list; the migration suite's fixture
 shares in the org and in each namespace, its superseded versions, its guarded rows' keys,
-its writer processes' documents and a failed writer stopping the others; the leakage suite's
-run with its section's plugin and the left-out cases deselected; each suite refused without
-the kept services, the Postgres authority or what it needs itself, or when its estimated
-spend passes what the run's cap leaves; and the suite command naming a spend file not
-written yet and
-wiring the process before a suite runs."""
+its writer processes' runs of the corpus, a failed writer stopping the others, a failed beat
+that does not stop the heartbeat and a delivery that waits while it publishes nothing; the
+leakage suite's run with its section's plugin and the left-out cases deselected; each suite
+refused without the kept services, the Postgres authority or what it needs itself, or when
+its estimated spend passes what the run's cap leaves; and the suite command naming a spend
+file not written yet and wiring the process before a suite runs."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import multiprocessing
 import os
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,9 +34,12 @@ from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
+from bench.content_scale_corpus import uri_of
 from server.clients import gdrive
 from server.core import pg, retention_stamps
 from server.identity.app import retention_stamp
+from server.knowledge.app import pg_delivery
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 
 pytest_plugins = ("pytester",)
@@ -42,6 +48,7 @@ ENDPOINTS = {"writer": "w.invalid:8443", "search": "s.invalid:8443", "database":
 SERVICES = {"services": {"svc-w": 5.0, "svc-s": 4.0}, "at": 0.0}
 # Kept since the epoch, a spend the cap leaves room for.
 KEPT = {"kept": {**ENDPOINTS, **SERVICES}, "spend": [], "spend_cap": {"usd": 1e9}}
+KEPT_SERVICES = suites.Kept(**ENDPOINTS)
 
 
 async def test_the_stub_change_list_pages_its_sequence_and_refuses_old_tokens() -> None:
@@ -116,29 +123,71 @@ def test_a_superseded_version_is_its_text_without_the_last_window(chunks: int) -
         assert abs(len(text) - len(cut) - len(text) / chunks) <= 1
 
 
-@pytest.mark.parametrize("processes", [1, 3, 8, 10, 20])
-@pytest.mark.parametrize("documents", [1_000, 123_457])
-def test_each_namespace_s_documents_are_dealt_over_every_process(
-    processes: int, documents: int
+def _corpus(tmp_path: Path, lines: int) -> Path:
+    path = tmp_path / "corpus.jsonl"
+    path.write_text("".join(f'{{"text": "document {i}", "path": "d/{i}"}}\n' for i in range(lines)))
+    return path
+
+
+def _loaded(monkeypatch: pytest.MonkeyPatch, lines: range) -> None:
+    """A kept shard on which the load landed the documents of the corpus's `lines`."""
+    keys = {doc_address(uri_of(i)) for i in lines}
+
+    async def landed(c: Any, ns: Any, asked: list[bytes]) -> dict[bytes, Any]:
+        return {k: None for k in asked if k in keys}
+
+    @contextlib.asynccontextmanager
+    async def kept_shard(services: Any) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
+        yield None, dict.fromkeys(load.NAMESPACES, (1, 1))
+
+    monkeypatch.setattr(suites, "landed", landed)
+    monkeypatch.setattr(suites, "kept_shard", kept_shard)
+    # Several probes before the first landed line.
+    monkeypatch.setattr(suites, "_PROBE", 3)
+
+
+@pytest.mark.parametrize("processes", [1, 3, 7, 8, 10, 12])
+async def test_each_writer_process_takes_a_run_of_the_landed_lines_as_long_as_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, processes: int
 ) -> None:
-    shares = suites.process_shares(documents, processes)
-    assert len(shares) == processes
-    assert sum(shares, Counter()) == hosted.dealt(documents)
-    # Each process writes as many documents as the next, within one, and the first
-    # namespace's 3 in 10 go through more than one of them.
-    totals = [sum(s.values()) for s in shares]
-    assert max(totals) - min(totals) <= 1
-    assert processes == 1 or sum(1 for s in shares if s["ns0"]) > 1
+    # The load held out the first 7 lines and landed the 1,000 after them.
+    path = _corpus(tmp_path, 1_100)
+    _loaded(monkeypatch, range(7, 1_007))
+
+    found = await suites.pieces(KEPT_SERVICES, path, 1_000, processes)
+
+    assert len(found) == processes
+    assert (found[0].first, found[-1].end) == (7, 1_007)
+    assert [p.first for p in found[1:]] == [p.end for p in found[:-1]]
+    lengths = [p.end - p.first for p in found]
+    assert max(lengths) - min(lengths) <= 1
+    for piece in found:
+        read = hosted.texts(path, piece.first, piece.offset, piece.end)
+        assert [i for i, _, _ in read] == list(range(piece.first, piece.end))
 
 
-def test_process_i_of_n_writes_the_documents_i_modulo_n() -> None:
-    shares = suites.process_shares(40, 4)
-    for p, share in enumerate(shares):
-        assert share == Counter(load.namespace_of(i) for i in range(p, 40, 4))
+async def test_the_pieces_refuse_a_load_that_landed_fewer_documents_before_any_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _corpus(tmp_path, 1_100)
+    _loaded(monkeypatch, range(7, 1_007))
+    with pytest.raises(RuntimeError, match="no document at line 1,008"):
+        await suites.pieces(KEPT_SERVICES, path, 1_001, 4)
+    _loaded(monkeypatch, range(0))
+    with pytest.raises(RuntimeError, match="holds no document"):
+        await suites.pieces(KEPT_SERVICES, path, 1_000, 4)
+
+
+def test_a_line_s_start_is_refused_past_the_end_of_the_corpus(tmp_path: Path) -> None:
+    path = _corpus(tmp_path, 3)
+    width = len(path.read_bytes().splitlines(keepends=True)[0])
+    assert hosted.line_starts(path, [0, 1, 1, 2]) == [0, width, width, 2 * width]
+    with pytest.raises(ValueError, match="ends before line 4"):
+        hosted.line_starts(path, [1, 3])
 
 
 def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
-    row = SimpleNamespace(
+    row: Any = SimpleNamespace(
         org="o", namespace="ns1", source_uri="ladder://doc/3", version=7, revision=2
     )
     columns = frozenset({"org", "namespace", "source_uri", "dataset_id", "row_id"})
@@ -158,19 +207,77 @@ def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_addre
     }
 
 
+def test_a_guarded_table_s_org_and_namespace_never_take_the_address() -> None:
+    types = dict.fromkeys(["org", "namespace", "dataset_id"], "String") | {"row_id": "UInt64"}
+    key = ["org", "namespace", "dataset_id", "row_id"]
+    assert cm.address_columns(key, types) == ("dataset_id",)
+    assert cm.address_columns([*key, "source_uri"], types) == ()
+
+
+async def test_a_failed_beat_is_logged_and_the_next_one_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    beats: list[int] = []
+    fourth = asyncio.Event()
+
+    async def beat() -> None:
+        beats.append(len(beats))
+        if len(beats) == 4:
+            fourth.set()
+        if len(beats) == 2:
+            raise OSError("pool timed out")
+
+    monkeypatch.setattr(cm, "_beat", beat)
+    monkeypatch.setattr(settings, "instance_heartbeat_seconds", 0.01)
+    with pytest.raises(ValueError, match="the block's own"):
+        async with cm.beating():
+            # The beats after the one that failed still run.
+            await asyncio.wait_for(fourth.wait(), 10)
+            raise ValueError("the block's own")
+    assert "heartbeat failed: OSError: pool timed out" in capsys.readouterr().err
+
+
+async def test_the_delivery_waits_while_a_pass_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owed = [1, 1, 0]
+    passes = [(1, 0, 0), (1, 1, 0)]
+
+    async def fetchrow(sql: str, org: str) -> dict[str, int]:
+        return {"owed": owed.pop(0), "parked": 0}
+
+    async def publish_due(limit: int) -> tuple[int, int, int]:
+        return passes.pop(0)
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg_delivery, "publish_due", publish_due)
+    monkeypatch.setattr(cm, "_DELIVERY_WAIT_S", 0.2)
+    started = time.monotonic()
+    await cm.deliver_owed("org-d")
+    # A claim released unpublished (ClickHouse away) waits once; the pass that published
+    # goes on at once.
+    assert 0.2 <= time.monotonic() - started
+    assert owed == [] and passes == []
+
+
 async def test_a_failed_writer_process_stops_the_others_at_once() -> None:
     started = time.monotonic()
     with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as pool:
         with pytest.raises(ValueError):
-            await suites.run_all(pool, [(int, ("not a number",)), (time.sleep, (120,))])
+            calls: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
+                (int, ("not a number",)),
+                (time.sleep, (120,)),
+            ]
+            await suites.run_all(pool, calls)
     assert time.monotonic() - started < 60
     assert multiprocessing.active_children() == []
 
 
-def test_the_corpus_s_lines_a_process_refuses_are_not_parsed(tmp_path: Path) -> None:
+def test_only_a_piece_s_lines_of_the_corpus_are_parsed(tmp_path: Path) -> None:
     path = tmp_path / "corpus.jsonl"
-    path.write_text('{"text": "a", "path": "d/0"}\nnot json\n{"text": "c", "path": "d/2"}\n')
-    assert list(hosted.texts(path, keep=lambda i: i % 2 == 0)) == [(0, "a", "d"), (2, "c", "d")]
+    path.write_text('not json\n{"text": "b", "path": "d/1"}\n\n{"text": "d", "path": "d/3"}\nnot\n')
+    [offset] = hosted.line_starts(path, [1])
+    assert list(hosted.texts(path, 1, offset, 4)) == [(1, "b", "d"), (3, "d", "d")]
 
 
 def _args(tmp_path: Path, name: str, results: dict[str, Any], **extra: Any) -> Any:

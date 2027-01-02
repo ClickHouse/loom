@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import itertools
 import json
-import math
 import multiprocessing
 import os
 import secrets
@@ -18,7 +19,15 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -530,6 +539,8 @@ MIGRATION_WAREHOUSE = "ladder-migration"
 # The source whose documents one namespace holds, under the source hold: the smallest.
 MIGRATION_SOURCE = "ladder-source"
 SOURCE_NAMESPACE = load.NAMESPACES[-1]
+# Corpus lines whose documents a probe for the first the load landed looks up at once.
+_PROBE = 10_000
 # The ladder's namespaces on the kept shard, by name: the permissions suite's mirror
 # namespace, placed in the same org, is not one.
 _PLACEMENT = (
@@ -685,53 +696,99 @@ class ShardVectors:
             await cell.execute(sql, params, form_params=True, dedup=False)
 
 
-def process_shares(documents: int, processes: int) -> list[Counter[str]]:
-    """Each of `processes` processes' documents of each namespace, of the corpus's first
-    `documents` as `load.namespace_of` deals them: process `p` writes document `i` when `i`
-    modulo `processes` is `p`, so each namespace's documents are dealt over all of them."""
-    n = max(1, processes)
-    cycle = math.lcm(len(load.DEAL), n)
-    full, rest = divmod(documents, cycle)
-    out: list[Counter[str]] = [Counter() for _ in range(n)]
-    for i in range(cycle):
-        out[i % n][load.namespace_of(i)] += full + (i < rest)
-    return out
+@dataclass(frozen=True)
+class Piece:
+    """A writer process's lines of the corpus: from `first`, which starts at byte `offset`,
+    up to `end`."""
+
+    first: int
+    offset: int
+    end: int
 
 
-async def write_part(
-    main: Main, services: Kept, args: argparse.Namespace, part: int, parts: int
-) -> cm.Written:
-    """Process `part` of `parts`' documents (`process_shares`) written into main's tables
-    as the fixture's documents (`content_scale_main`): of each namespace, the first of its
-    documents of the corpus the load landed, up to its share, `args.batch` of a namespace's
-    lines a write and `args.in_flight` writes at once. A document the load did not land (a
-    held-out query) is skipped. The corpus is read once, and only this process's lines of
-    it are parsed."""
-    wants = process_shares(main.count, parts)[part]
+@contextlib.asynccontextmanager
+async def kept_shard(
+    services: Kept,
+) -> AsyncIterator[tuple[ch.ContentShardClient, dict[str, tuple[int, int]]]]:
+    """A client of the kept shard, and where it places each of the ladder's namespaces."""
     host, _, port = services.writer.rpartition(":")
     c = ch.ContentShardClient(host, int(port), services.database)
     await c.connect_once()
     try:
-        rows = await c.query_all(_PLACEMENT, {"org": load.ORG, "namespaces": list(wants)})
+        namespaces = list(load.NAMESPACES)
+        rows = await c.query_all(_PLACEMENT, {"org": load.ORG, "namespaces": namespaces})
         placed = {str(r["namespace"]): (int(r["org_id"]), int(r["ns_id"])) for r in rows}
-        if set(placed) != set(wants):
+        if set(placed) != set(namespaces):
             raise RuntimeError(
                 f"the kept shard holds no load of the ladder's org: it places {sorted(placed)}"
             )
+        yield c, placed
+    finally:
+        await c.disconnect()
+
+
+async def landed_lines(
+    c: ch.ContentShardClient, placed: Mapping[str, tuple[int, int]], lines: Iterable[int]
+) -> list[int]:
+    """Those of the corpus's `lines` whose document the load landed whole (`landed`)."""
+    keys: dict[str, dict[bytes, int]] = {}
+    for i in lines:
+        keys.setdefault(load.namespace_of(i), {})[doc_address(uri_of(i))] = i
+    found = []
+    for namespace, at in keys.items():
+        found += [at[k] for k in await landed(c, placed[namespace], list(at))]
+    return sorted(found)
+
+
+async def first_landed(
+    c: ch.ContentShardClient, placed: Mapping[str, tuple[int, int]], path: Path
+) -> int:
+    """The first line of the corpus whose document the load landed: the load holds out its
+    queries, the first documents of distinct first words, and lands the documents after them
+    (`content_scale_loaders.deal_texts`). RuntimeError where it landed none."""
+    with path.open("rb") as f:
+        lines = (i for i, _ in enumerate(f))
+        while window := list(itertools.islice(lines, _PROBE)):
+            if found := await landed_lines(c, placed, window):
+                return found[0]
+    raise RuntimeError(f"the kept shard holds no document of {path}")
+
+
+async def pieces(services: Kept, path: Path, count: int, parts: int) -> list[Piece]:
+    """The `count` lines of the corpus from the first whose document the load landed, the
+    load's documents, cut into `parts` runs as long as each other within one; the offset of
+    each run's first line found in one read of the corpus up to the last run. RuntimeError,
+    before any write, where the load landed no document at the last of those lines."""
+    async with kept_shard(services) as (c, placed):
+        start = await first_landed(c, placed, path)
+        if not await landed_lines(c, placed, [start + count - 1]):
+            raise RuntimeError(
+                f"the load landed no document at line {start + count:,} of {path}, the last "
+                f"of the {count:,} from line {start + 1:,}"
+            )
+    bounds = [start + count * p // parts for p in range(parts + 1)]
+    offsets = await asyncio.to_thread(hosted.line_starts, path, bounds[:-1])
+    return [Piece(bounds[p], offsets[p], bounds[p + 1]) for p in range(parts)]
+
+
+async def write_part(
+    main: Main, services: Kept, args: argparse.Namespace, piece: Piece
+) -> cm.Written:
+    """The documents of `piece`'s lines that the load landed written into main's tables as
+    the fixture's documents (`content_scale_main`), `args.batch` of a namespace's lines a
+    write and `args.in_flight` writes at once; a line whose document the load did not land
+    is skipped. Only the piece's lines of the corpus are read."""
+    async with kept_shard(services) as (c, placed):
         types = await copy_types()
         writer = cm.Writer(main.org, get_embedder())
         out = cm.Written()
-        taken: Counter[str] = Counter()
-        lines = hosted.texts(Path(args.texts), keep=lambda i: i % parts == part)
+        lines = hosted.texts(Path(args.texts), piece.first, piece.offset, piece.end)
 
         async def write(namespace: str, read: list[tuple[int, str]]) -> None:
             docs = {doc_address(uri_of(i)): (i, t) for i, t in read}
             ns = placed[namespace]
             whole = await landed(c, ns, list(docs))
-            # Taken with no wait since the check, so batches in flight never pass the share.
-            left = max(0, wants[namespace] - taken[namespace])
-            found = sorted((docs[k], k, d) for k, d in whole.items())[:left]
-            taken[namespace] += len(found)
+            found = sorted((docs[k], k, d) for k, d in whole.items())
             if any(d.width != main.dims for *_, d in found):
                 # The cutover cuts the served vector to the content width: only a loaded
                 # vector of that width comes out of it as the load landed it.
@@ -748,10 +805,6 @@ async def write_part(
             reading: dict[str, list[tuple[int, str]]] = {}
             for i, text, _ in lines:
                 namespace = load.namespace_of(i)
-                if taken[namespace] >= wants[namespace]:
-                    if all(taken[n] >= want for n, want in wants.items()):
-                        return
-                    continue
                 read = reading.setdefault(namespace, [])
                 read.append((i, text))
                 if len(read) == args.batch:
@@ -762,13 +815,9 @@ async def write_part(
         async with cm.beating():
             await load.bounded(jobs(), args.in_flight)
         return out
-    finally:
-        await c.disconnect()
 
 
-def write_process(
-    main: Main, services: Kept, args: argparse.Namespace, part: int, parts: int
-) -> cm.Written:
+def write_process(main: Main, services: Kept, args: argparse.Namespace, piece: Piece) -> cm.Written:
     """`write_part` in a process of its own, wired as the suite command wires its own
     (`content_scale.suite`), with its own connections."""
     from server.wiring import wire
@@ -776,7 +825,7 @@ def write_process(
     wire()
 
     async def measure(services: Kept, args: argparse.Namespace) -> cm.Written:
-        return await write_part(main, services, args, part, parts)
+        return await write_part(main, services, args, piece)
 
     return asyncio.run(_connected(measure, services, args))
 
@@ -800,15 +849,16 @@ async def run_all[T](
 
 
 async def write_main(main: Main, services: Kept, args: argparse.Namespace) -> cm.Written:
-    """The org's documents written into main's tables by `args.processes` processes
-    (`process_shares`); in this process for one."""
+    """The org's documents written into main's tables by `args.processes` processes, each
+    the lines of its piece of the corpus (`pieces`); in this process for one."""
     parts = max(1, args.processes)
+    found = await pieces(services, Path(args.texts), main.count, parts)
     if parts == 1:
-        return await write_part(main, services, args, 0, 1)
+        return await write_part(main, services, args, found[0])
     spawn = multiprocessing.get_context("spawn")
     out = cm.Written()
     with ProcessPoolExecutor(parts, mp_context=spawn) as pool:
-        calls = [(write_process, (main, services, args, p, parts)) for p in range(parts)]
+        calls = [(write_process, (main, services, args, piece)) for piece in found]
         for written in await run_all(pool, calls):
             out.add(written)
     return out
@@ -864,7 +914,7 @@ async def copied_rows(org: str, namespaces: Sequence[str]) -> dict[str, int]:
         copied["codes"] += sum(found["vector_codes"].values())
         copied["held_keys"] += int((held or {"n": 0})["n"])
         copied["originals"] += found["originals"][0]
-        copied["hold_waits"] += found["hold_waits"]
+        copied["hold_waits"] += sum(found["hold_waits"].values())
     return dict(copied)
 
 

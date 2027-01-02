@@ -1312,8 +1312,8 @@ def parser() -> argparse.ArgumentParser:
         "--processes",
         type=int,
         default=8,
-        help="migration: the processes that write main's tables, each namespace's documents "
-        "dealt over them by index",
+        help="migration: the processes that write main's tables, each one run of the "
+        "corpus's lines",
     )
     s.add_argument(
         "--cloud-service",

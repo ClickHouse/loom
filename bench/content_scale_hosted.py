@@ -463,13 +463,17 @@ def generator_source(spec: corpus.Spec, count: int) -> Source:
     return Source(fits.GENERATOR, corpus.queries(spec, count), spec)
 
 
-def texts(path: Path, keep: Callable[[int], bool] | None = None) -> Iterator[tuple[int, str, str]]:
+def texts(
+    path: Path, first: int = 0, offset: int = 0, end: int | None = None
+) -> Iterator[tuple[int, str, str]]:
     """Each document of a JSONL file with its line's index and the directory of its path,
-    as `text_line` reads it, lines whose index `keep` refuses left unparsed."""
+    as `text_line` reads it: the lines from `first`, which starts at byte `offset`, up to
+    `end`."""
     with path.open("rb") as f:
-        for i, line in enumerate(f):
-            if keep is not None and not keep(i):
-                continue
+        f.seek(offset)
+        for i, line in enumerate(f, first):
+            if end is not None and i >= end:
+                break
             if (found := text_line(path, i, line)) is not None:
                 yield found
 
@@ -505,6 +509,27 @@ def text_line(path: Path, i: int, line: bytes) -> tuple[int, str, str] | None:
     except UnicodeEncodeError as e:
         raise ValueError(f"{path}, line {i + 1}: a lone surrogate, not UTF-8") from e
     return i, text, directory
+
+
+def line_starts(path: Path, lines: Sequence[int]) -> list[int]:
+    """The byte offset at which each of `lines`, line indices of `path` in ascending order,
+    starts: one read of the file up to the last of them. ValueError where the file ends
+    before one."""
+    out: list[int] = []
+    wanted = iter(lines)
+    want = next(wanted, None)
+    offset = 0
+    with path.open("rb") as f:
+        for i, line in enumerate(f):
+            while want == i:
+                out.append(offset)
+                want = next(wanted, None)
+            if want is None:
+                break
+            offset += len(line)
+    if want is not None:
+        raise ValueError(f"{path} ends before line {want + 1}")
+    return out
 
 
 def chunk_texts(text: str, counter: Any) -> list[str]:
