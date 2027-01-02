@@ -101,8 +101,9 @@ def liveness_lapse(
     valid_to: datetime | None,
     now: datetime,
 ) -> LapseReason | None:
-    """Why a source row is not live, or None: `memory.promote` refuses the same rows. The
-    times are naive UTC."""
+    """Why a source row is not live, or None. `memory.promote` refuses a definition for each
+    reason but `expired`: its source read finds no row past its expiry. The times are naive
+    UTC."""
     # Each names the way back: a supersession is restored, a conflict resolved, a
     # duplicate verdict resolved; any other status is written again.
     if status == "superseded" or invalid_at is not None:

@@ -1,8 +1,11 @@
 """A batched insert (server/core/ch_writes.py, `batched_insert_settings`) is read back
 as soon as it returns, concurrent ones share a part, and a batch sent twice with one
-deduplication token lands once. Runs on a private table with the deduplication
-window Loom's tables carry. On the coded conversation_embeddings table, a vector of
-another width in a shared flush fails only its own insert."""
+deduplication token lands once. An insert's attempts share the token it drew, so an insert
+lands once however often it is sent. Two inserts of equal content both land, and so does
+each part of a batch the client sends apart, by org or as carried and fresh rows. Runs on
+a private table with the deduplication window Loom's tables carry. On the coded
+conversation_embeddings table, a vector of another width in a shared flush fails only its
+own insert."""
 
 from __future__ import annotations
 
@@ -12,10 +15,12 @@ import uuid
 from typing import Any, cast
 
 import pytest
+from clickhouse_connect.driver.asyncclient import AsyncClient
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import rmt_carry
 from server.core.ch import CHClient, set_query_tag
-from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
+from server.core.ch_errors import VIOLATED_CONSTRAINT_CODE, WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_names import qualify
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
@@ -142,6 +147,109 @@ async def test_a_batched_insert_sent_under_a_lease_lands_once_per_token() -> Non
         assert all(s["guarded"] and s["queued"] == "0" for s in sent)
     finally:
         await c.execute(f"DROP TABLE IF EXISTS {table}")
+        await c.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_an_inserts_token_lands_each_attempt_once_and_each_insert_and_part_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert's token is drawn for it and reads none of its values. The attempt sent
+    again after a lost answer carries it, so it lands nothing, and two inserts of equal
+    content both land. The two parts of one batch the client sends apart, of equal row
+    counts, both land, with a caller's token and without, and the batch sent again under
+    its token adds nothing."""
+    table = f"loom.insert_tokens_{uuid.uuid4().hex[:12]}"
+    c = CHClient()
+    await c.connect()
+
+    async def count() -> int:
+        found = await c.query_one(f"SELECT count() AS n FROM {table}")
+        assert found is not None
+        return int(found["n"])
+
+    try:
+        await c.execute(
+            f"CREATE TABLE {table} (org String, k String) ENGINE = MergeTree ORDER BY k "
+            "SETTINGS non_replicated_deduplication_window = 1000"
+        )
+        rows = [{"org": "a", "k": "x"}, {"org": "b", "k": "x"}]
+        send = AsyncClient.insert
+        lost: list[str] = []
+
+        async def loses_the_first_answer(self: AsyncClient, *args: Any, **kwargs: Any) -> Any:
+            answer = await send(self, *args, **kwargs)
+            token = kwargs["settings"]["insert_deduplication_token"]
+            if token not in lost:
+                lost.append(token)
+                raise ConnectionResetError("the answer is lost")
+            return answer
+
+        with monkeypatch.context() as m:
+            m.setattr(AsyncClient, "insert", loses_the_first_answer)
+            await c.insert(table, [dict(r) for r in rows])
+            await c.insert(table, [dict(r) for r in rows])
+        assert len(lost) == 2 and await count() == 4
+
+        # A move's constraint refuses the whole batch, so each org's row goes as an insert
+        # of its own.
+        whole = CHClient._insert_batch
+
+        async def refused_whole(self: CHClient, t: str, batch: Any, *args: Any) -> None:
+            if len(batch) > 1:
+                raise DatabaseError(f"Code: {VIOLATED_CONSTRAINT_CODE}. Constraint `loom_in_a`")
+            await whole(self, t, batch, *args)
+
+        token = {"insert_deduplication_token": uuid.uuid4().hex}
+        with monkeypatch.context() as m:
+            m.setattr(CHClient, "_insert_batch", refused_whole)
+            await c.insert(table, [dict(r) for r in rows])
+            await c.insert(table, [dict(r) for r in rows], settings=dict(token))
+            await c.insert(table, [dict(r) for r in rows], settings=dict(token))
+        assert await count() == 8
+    finally:
+        await c.execute(f"DROP TABLE IF EXISTS {table}")
+        await c.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_both_parts_of_a_carried_batch_land_under_their_callers_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A carried table holds a column this build does not write, so a batch splits into the
+    rows that carry it from a stored version and the fresh keys' rows. Under one caller's
+    token both parts land."""
+    from server.core import ch as ch_mod
+
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 3600.0)
+    monkeypatch.setattr(rmt_carry, "_ADMIT_S", 3600.0)
+    table = f"loom.carried_parts_{uuid.uuid4().hex[:12]}"
+    c = CHClient()
+    await c.connect()
+    try:
+        await c.execute(
+            f"CREATE TABLE {table} (org String, k String, v String, retired String, "
+            "version UInt64) ENGINE = ReplacingMergeTree(version) ORDER BY (org, k) "
+            "SETTINGS non_replicated_deduplication_window = 1000"
+        )
+        rmt_carry.register(table, key=("org", "k"), columns=("org", "k", "v", "version"))
+        await c.execute(f"INSERT INTO {table} VALUES ('o', 'a', 'first', 'kept', 1)")
+        rows = [
+            {"org": "o", "k": "a", "v": "second", "version": 2},
+            {"org": "o", "k": "b", "v": "second", "version": 2},
+        ]
+        token = {"insert_deduplication_token": uuid.uuid4().hex}
+        await c.insert(table, [dict(r) for r in rows], settings=dict(token))
+        got = await c.query_all(f"SELECT k, v, retired, version FROM {table} ORDER BY k, version")
+        assert got == [
+            {"k": "a", "v": "first", "retired": "kept", "version": 1},
+            {"k": "a", "v": "second", "retired": "kept", "version": 2},
+            {"k": "b", "v": "second", "retired": "", "version": 2},
+        ]
+    finally:
+        rmt_carry._TABLES.pop(table, None)
+        ch_mod.describe_cache_clear()
+        await c.execute(f"DROP TABLE IF EXISTS {table} SYNC")
         await c.disconnect()
 
 

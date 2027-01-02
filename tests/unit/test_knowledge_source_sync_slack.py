@@ -47,7 +47,11 @@ from server.knowledge.domain.legal_holds import (
     held_set_of,
     source_names_of,
 )
-from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION, Controls
+from server.knowledge.domain.source_controls import (
+    BOT_THREAD_PREFIXES_MIGRATION,
+    BOT_THREADS_MIGRATION,
+    Controls,
+)
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, sync_of
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
@@ -738,15 +742,20 @@ def _bot_rule(
     ready: bool = True,
     channels: Sequence[str] = (),
     authors: Sequence[str] = (),
+    prefixes: Sequence[str] = (),
+    prefixes_ready: bool = True,
     retention_days: int = 0,
     exclude: Sequence[str] = ("answer_app",),
     optout: str = "",
 ) -> None:
     """The source leaves out the threads no person wrote in, once every live process
-    stores the rule (`ready`), beside its retention, the authors it excludes and its
-    opt-out reaction."""
+    stores the rule (`ready`) and, for its channel name prefixes, those
+    (`prefixes_ready`), beside its retention, the authors it excludes and its opt-out
+    reaction."""
 
     async def fleet(migration: int) -> bool:
+        if migration == BOT_THREAD_PREFIXES_MIGRATION:
+            return prefixes_ready
         return ready or migration != BOT_THREADS_MIGRATION
 
     monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
@@ -756,6 +765,7 @@ def _bot_rule(
         "bot_threads_exclude": 1,
         "bot_threads_keep_channels": list(channels),
         "bot_threads_keep_authors": list(authors),
+        "bot_threads_keep_channel_prefixes": list(prefixes),
     }
 
 
@@ -815,6 +825,51 @@ def test_a_bot_thread_is_copied_where_the_rule_keeps_it_or_before_every_process_
     result = _turn(world, src, monkeypatch)
     assert docs.written() == [_thread_uri(DESIGN, ts)]
     assert result.kind_state["bot_threads_left_out"] == 0
+
+
+def test_a_bot_thread_is_copied_while_its_channel_s_current_name_starts_with_a_kept_prefix(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the rule judges a channel by a name other than the one the turn's
+    channel lookup read: a thread left out under the old name must be copied at its next
+    listing once a rename matches a prefix, with no reply and no change to the rule, and
+    after a rename that no longer matches, a new thread must be left out and the copy
+    removed when the sync reads its thread again."""
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch, prefixes=["alerts-"])
+    first_ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    first = _turn(world, src, monkeypatch)
+    assert first.kind_state["bot_threads_left_out"] == 1
+    assert _thread_uri(DESIGN, first_ts) not in docs.written()
+    world.slack.channel(DESIGN, "alerts-db-1")
+    world.advance(900)
+    renamed = _turn(world, src, monkeypatch)
+    assert renamed.kind_state["bot_threads_left_out"] == 0
+    assert docs.written()[-1] == _thread_uri(DESIGN, first_ts)
+    world.slack.channel(DESIGN, "design")
+    later = DAY + timedelta(hours=2)
+    second_ts = _alert_thread(world, DESIGN, later, [later + timedelta(minutes=5)])
+    world.advance(900)
+    back = _turn(world, src, monkeypatch)
+    assert _thread_uri(DESIGN, second_ts) not in docs.written()
+    # The copy written while the name matched goes once the sync reads its thread again
+    # under a name that does not, as any copy the rule leaves out.
+    assert docs.removals == [("excluded_author", [_thread_uri(DESIGN, first_ts)])]
+    assert docs.removal_rules == [slack_domain.BOT_THREAD_MARK]
+    assert back.kind_state["bot_threads_left_out"] == 2
+
+
+def test_a_channel_is_kept_by_its_name_only_once_every_process_reads_prefixes(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn keeps a channel by its name while a build that reads no prefixes
+    may also take the source's turns and leaves its bot threads out."""
+    src = _added(world)
+    _bot_rule(world, src, monkeypatch, prefixes=["des"], prefixes_ready=False)
+    ts = _alert_thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    result = _turn(world, src, monkeypatch)
+    assert result.kind_state["bot_threads_left_out"] == 1
+    assert _thread_uri(DESIGN, ts) not in docs.written()
 
 
 @pytest.mark.parametrize("changed", [True, False], ids=["it_changed", "a_reply_round"])

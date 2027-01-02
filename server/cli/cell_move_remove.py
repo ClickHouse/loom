@@ -19,7 +19,8 @@ flip, and `remove` then empties C1 of the org and ends the move.
    rows at C1 from every table removal empties (`cell_move_inventory.removed`, refresh
    targets included), Postgres in batches, `namespaces` after ClickHouse, each batch and
    ClickHouse delete after a read of C2's row, and each batch of `code_repos` marking the
-   org in `code_repos_changes`; then the org's move records and its registry row at C1;
+   org in `code_repos_changes`, and its decision move stamps from both stores' control
+   state (`delete_stamps`); then the org's move records and its registry row at C1;
 5. proves C1 empty: every removed table, and every table whose rows refuse a move, holds
    no row of the org on any replica, and no table the inventory does not name holds one;
 6. deletes the org's Postgres erasure ledger rows at C1, last;
@@ -51,6 +52,8 @@ from server.cli import cell_move_inventory as inventory
 from server.core import ch_names, org_move, pg_mirrors, shard_replaced_tables
 from server.core.ch import decision_reads
 from server.core.sql_literal import sql_string
+from server.erasure.store.mutations import run_keeper_delete
+from server.memory.domain.lineage import MOVE_STAMP_PREFIX
 from server.router import moves
 from server.settings import settings
 
@@ -70,6 +73,17 @@ MOVE_TABLES = ("cell_move_units", *MOVE_RECORDS)
 _UNNAMED = " (a table the move's inventory does not name)"
 # A cell's row of the org as removal and a restore read it.
 ROW = "SELECT state, move_id, owner, peer_cell, source_residue FROM loom.tenancy WHERE org = $1"
+# The control-state keys of the org's decision move stamps (`inventory.STAMPS`): those
+# under the prefix with no `/` after it, which another org, whose name starts with
+# `<org>/`, holds.
+_PG_STAMPS = (
+    "DELETE FROM loom.control_state WHERE starts_with(key, $1::text) "
+    "AND strpos(substr(key, length($1::text) + 1), '/') = 0"
+)
+_CH_STAMPS = (
+    "startsWith(key, {prefix:String}) "
+    "AND position(substring(key, length({prefix:String}) + 1), '/') = 0"
+)
 
 Refused, Blocked = move.Refused, move.Blocked
 Guard = Callable[[], Awaitable[None]]
@@ -220,10 +234,40 @@ async def empty(store: Store, the: cell_move_copy.Move, guard: Guard) -> dict[st
         table = ch_found.get(name)
         if table is not None and await cell_move_copy.clear_ch(store.ch, table, org, before=guard):
             ch_tables.append(name)
+    rows, held = await delete_stamps(store, the.org, guard)
+    if rows:
+        pg_rows["loom.control_state"] = rows
+    if held:
+        ch_tables.append("loom.control_state")
     for name in last:
         await _pg(name)
     await _move_records(store, the)
     return {"postgres_rows": pg_rows, "clickhouse_tables": ch_tables}
+
+
+async def delete_stamps(store: Store, org: str, guard: Guard) -> tuple[int, bool]:
+    """Delete the org's decision move stamps at the cell (`inventory.STAMPS`), each after
+    `guard()`: in Postgres, the authority's control state, and in ClickHouse's, which keeps
+    those written before the cell moved to Postgres. A stamp holds a namespace name of the
+    org, and no move at the cell reads it again; C2 holds none, so a move there of a
+    decision whose move here stopped finds no stamp stored. The Postgres keys deleted, and
+    whether ClickHouse held one."""
+    prefix = f"{MOVE_STAMP_PREFIX}{org}/"
+    rows = 0
+    if await _pg_exists(store.pg, "control_state"):
+        await guard()
+        status = await store.pg.execute(_PG_STAMPS, prefix)
+        rows = int(str(status).rsplit(" ", 1)[-1])
+    table, params = store.physical("loom.control_state"), {"prefix": prefix}
+    with decision_reads():
+        found = await store.ch.query_one(
+            f"SELECT count() AS n FROM {table} WHERE {_CH_STAMPS}", params
+        )
+    if found is None or not int(found["n"]):
+        return rows, False
+    await guard()
+    await run_keeper_delete(table, where=_CH_STAMPS, params=params, ch=store.ch)
+    return rows, True
 
 
 async def _move_records(store: Store, the: cell_move_copy.Move) -> None:
