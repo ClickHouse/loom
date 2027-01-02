@@ -37,7 +37,8 @@ _COORDINATE_CLAUSE = re.compile(
     r"(?:^|[.?!;,] *)(?:please )?(?:"
     rf"(?:(?:with|including|include|provide|show|list) {_COORDINATE}|"
     rf"(?:I|we) (?:would )?(?:also )?(?:need|want|like) {_COORDINATE})"
-    rf"(?=$|[.,;?!]| (?:and|or) {_COORDINATE}| (?:to|for|of|please)\b)|"
+    rf"(?=$|[.,;?!]| (?:and|or) {_COORDINATE}| please\b|"
+    r" (?:to|for|of) (?:the )?(?:source|code|implementation|definition|function|method)\b)|"
     rf"{_COORDINATE} (?:only|please)\b|"
     r"(?:with |including )?file *: *line\b|"
     r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
@@ -66,12 +67,12 @@ _RESULTS_ONLY = re.compile(
 def _input_context(text: str) -> bool:
     if not _CONTEXT.match(text):
         return False
-    # The complete setup must describe inputs. A second request can
-    # follow a comma and precede the iterator question.
+    # An instruction can follow an introductory phrase without punctuation.
+    # Leave those sentences to the ordinary classifier.
     return not re.search(
-        r"(?:^|[,;] *)(?:please |also )?(?:cite|show|give|locate|provide|include|"
-        r"omit|skip|find|link|identify|tell|point|report|do not|don't|can you|could you)\b|"
-        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b",
+        r"\b(?:cite|show|give|locate|provide|include|(?<!to )list|return|name|explain|write|"
+        r"omit|skip|find|link|identify|tell|point|report|do not|don['’]t|can you|could you)\b|"
+        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b|\byou to\b",
         text,
         re.I,
     )
