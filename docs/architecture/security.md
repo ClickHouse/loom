@@ -2038,10 +2038,11 @@ exist:
   When the restricted set of an org they read cannot be read, the reads that leave rows
   out, and `audit.summary` naming a namespace, answer 503; `audit.summary` naming no
   namespace does not ask for it. `events.tail`, `budget.violations`, `consumers`,
-  `fleet.cost`, `vector_search.report` and the repositories of `workers.status` leave
-  out a namespace whose default label the caller does not hold the same way, and answer
-  503, or leave the repositories out, when an org's label state cannot be read
-  ([labels](labels.md)).
+  `fleet.cost`, `vector_search.report`, `audit.summary` naming a namespace and the
+  repositories of `workers.status` leave out a namespace whose default label the caller
+  does not hold the same way, and answer 503, or leave the repositories out, when an
+  org's label state cannot be read; `audit.summary` naming no namespace reads no label
+  state ([labels](labels.md)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace
@@ -3379,7 +3380,8 @@ read in one org answers 503 for the whole read, and so does a restricted set or 
 state a diagnostic cannot read in an org it reads; `workers.status` leaves its
 repositories out instead and answers the rest. It also leaves out the repositories a
 diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
-whose default label it does not hold.
+whose default label it does not hold. The document anchor worker's pass outcome counts the
+repositories it skipped and names none of them; the server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds

@@ -284,7 +284,7 @@ async def _add_anchor_repositories(
         orgs = await admitted_orgs(auth, {org for org, _ in trunks})
         hidden = set(await hidden_namespaces(auth, orgs))
         kept = set(orgs)
-        return {t for t in trunks if t[0] in kept and t not in hidden}
+        return {(org, cns) for org, cns in trunks if org in kept and (org, cns) not in hidden}
 
     try:
         entry["repositories"] = await anchor_pass.repository_rows(
@@ -467,11 +467,12 @@ async def admin_audit_summary(
     """Aggregate audit_log by event_type in a window, over the orgs the caller may read;
     a namespace the body names is counted only where the caller may read it.
 
-    A call that names no namespace counts every row, those of restricted namespaces
-    included, and asks for no restricted set. A call that names a namespace counts none
-    of an org's rows of it where it is restricted and the caller may not read it, as for
-    a namespace with no audit rows, and answers 503 when the restricted set of an org it
-    counts cannot be read."""
+    A call that names no namespace counts every row, those of restricted and labelled
+    namespaces included, and asks for no restricted set or label state. A call that names
+    a namespace counts none of an org's rows of it where `hidden_namespaces` leaves it
+    out, a restricted one the caller may not read or one whose default label it does not
+    hold, as for a namespace with no audit rows, and answers 503 when the restricted set
+    or the label state of an org it counts cannot be read."""
     _refuse_unserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of", platform=True)
@@ -485,7 +486,7 @@ async def admin_audit_summary(
         rows = [r for r in rows if r["org"] in readable]
     if input.namespace:
         # A count keyed by nothing inside a namespace is whole; one the body names is the
-        # namespace's own, and a caller the restricted gate refuses there counts none.
+        # namespace's own, and where `hidden_namespaces` leaves it out it counts none.
         hidden = set(await hidden_namespaces(auth, (r["org"] for r in rows)))
         rows = [r for r in rows if (r["org"], input.namespace) not in hidden]
     by_type: dict[str, dict[str, Any]] = {}

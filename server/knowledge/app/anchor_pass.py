@@ -113,8 +113,9 @@ class AnchorPassResult:
     skipped: list[str] = field(default_factory=list)
 
     def skip(self, leg: str, why: str) -> None:
-        """A repository not followed because this host has no mirror of it: named once in
-        the pass's outcome and the log, and no failure of the pass."""
+        """A repository not followed because this host has no mirror of it: counted in the
+        pass's outcome, named once in the log, and no failure of the pass. The outcome is
+        stored and served as the worker's pass text, so it names no repository."""
         entry = f"{leg}: {why}"
         if entry not in self.skipped:
             self.skipped.append(entry)
@@ -133,7 +134,7 @@ class AnchorPassResult:
 
     def as_dict(self) -> dict[str, Any]:
         counts = {k: v for k, v in vars(self).items() if isinstance(v, int)}
-        return counts | {"skipped": self.skipped[:5], "errors": len(self.errors)}
+        return counts | {"skipped": len(self.skipped), "errors": len(self.errors)}
 
 
 def lease_name(org: str, cns: str) -> str:

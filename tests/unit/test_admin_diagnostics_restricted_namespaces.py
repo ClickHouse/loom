@@ -14,8 +14,10 @@ A diagnostic reads the restricted rows of the orgs it spans in one statement, an
 org list longer than one parameter carries in as many parameters as it needs.
 
 A namespace whose default label names a namespace the caller does not read is left out
-the same way, by `events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
-`vector_search.report`, and an org whose label state cannot be read answers 503."""
+the same way, by `events.tail`, `budget.violations`, `consumers`, `fleet.cost`,
+`vector_search.report` and `audit.summary` naming it, and an org whose label state cannot
+be read answers 503. The repositories of `workers.status` leave out a registered
+restricted repository the caller may not read."""
 
 from __future__ import annotations
 
@@ -351,6 +353,37 @@ async def test_a_platform_admin_reads_no_restricted_repository_without_a_grant(s
     state["held"]["globex"] = BackendUnavailableError("the cell cannot tell")
     caller = verify_token(_token())
     assert await admin_routes.hidden_namespaces(caller, ["acme", "globex"]) == sorted(_HIDDEN)
+
+
+async def test_workers_status_lists_no_restricted_repository_the_helper_names(
+    state, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the repositories of `workers.status` list a registered restricted
+    repository the platform admin holds no grant on: the configured entry's namespace is
+    the trunk's code namespace."""
+    from server.knowledge.app import anchor_pass
+
+    state["restricted"] = {}
+    state["repositories"] = [
+        SimpleNamespace(org="globex", namespace="code-globex-vault", classification="restricted")
+    ]
+    trunks = [
+        ("acme", "code-acme-app"),
+        ("globex", "code-globex-vault"),
+        ("globex", "code-globex-web"),
+    ]
+
+    async def rows(readable: Any) -> list[dict[str, str]]:
+        kept = set(await readable(trunks))
+        return [{"org": org, "code_namespace": cns} for org, cns in trunks if (org, cns) in kept]
+
+    monkeypatch.setattr(anchor_pass, "repository_rows", rows)
+    merged: dict[str, dict[str, Any]] = {"code_doc_anchors": {}}
+    await admin_routes._add_anchor_repositories(merged, verify_token(_token()))
+    assert merged["code_doc_anchors"]["repositories"] == [
+        {"org": "acme", "code_namespace": "code-acme-app"},
+        {"org": "globex", "code_namespace": "code-globex-web"},
+    ]
 
 
 async def test_the_helper_asks_nothing_with_no_caller_or_no_org(state) -> None:
@@ -709,6 +742,23 @@ def test_every_diagnostic_leaves_out_the_namespaces_whose_label_the_caller_does_
     assert _reported() == _LABEL_READABLE
 
 
+def test_audit_summary_naming_a_labelled_namespace_counts_none_of_it(labelled) -> None:
+    """Fails when `audit.summary` naming a namespace counts an org's rows of it while its
+    default label there names a namespace the caller may not read, or when a call that
+    names no namespace reads a label state."""
+
+    def counts(body: dict[str, Any]) -> dict[str, int]:
+        return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
+
+    # Naming no namespace, the counts are whole, and no label state is read.
+    labelled["labels_unread"].update({"acme", "globex"})
+    assert counts({}) == {"memory.deleted": len(_PLACES)}
+    labelled["labels_unread"].clear()
+    assert counts({"org": "acme", "namespace": "triage"}) == {}
+    assert counts({"namespace": "triage"}) == counts({"namespace": "web"}) == {}
+    assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
+
+
 def test_a_caller_who_reads_every_namespace_of_the_label_reads_the_labelled_namespace(
     labelled,
 ) -> None:
@@ -744,6 +794,7 @@ def test_a_platform_grant_on_the_label_namespace_admits_the_labelled_namespace_o
         ("fleet.cost", {**_HOUR, "group_by": "agent"}),
         ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("vector_search.report", {}),
+        ("audit.summary", {**_HOUR, "namespace": "vault"}),
     ],
 )
 def test_a_label_state_unread_in_one_org_answers_503(

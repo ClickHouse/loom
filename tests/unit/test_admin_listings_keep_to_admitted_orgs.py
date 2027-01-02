@@ -10,15 +10,15 @@ rows; it lists every other row, an `sa:` subject that is no registered bot's amo
 `vector_search.report` lists the scopes of each org that admits the caller.
 `workers.status` lists under `code_doc_anchors.repositories` the repositories of the
 orgs that admit the caller, less those `hidden_namespaces` leaves out there, its cap
-counting listed rows, and serves the text a pass
-wrote only where every org of the namespace directory, and on a cell every org the cell
-holds, admits the caller. `ratelimit.set` sets a namespace's limit, which applies to that
-name in every org, only for such a caller. With no org to ask the caller is admitted. A
-decision that cannot be read in one org answers 503 for `bots.list`, `revocations`,
-`tenant_quota.list`, `vector_search.report` and the namespace limit, and leaves
-`repositories` and the pass text out of a `workers.status` that still answers. A read that
-names no org keeps the rows of a suspended org that admits the caller. With auth off
-nothing is left out."""
+counting listed rows, and serves the text a pass wrote only where every org of the
+namespace directory, and on a cell every org the cell holds, admits the caller; the
+document anchor pass's text counts the repositories it skipped and names none.
+`ratelimit.set` sets a namespace's limit, which applies to that name in every org, only
+for such a caller. With no org to ask the caller is admitted. A decision that cannot be
+read in one org answers 503 for `bots.list`, `revocations`, `tenant_quota.list`,
+`vector_search.report` and the namespace limit, and leaves `repositories` and the pass
+text out of a `workers.status` that still answers. A read that names no org keeps the
+rows of a suspended org that admits the caller. With auth off nothing is left out."""
 
 from __future__ import annotations
 
@@ -1249,7 +1249,7 @@ def test_worker_status_text_is_served_only_where_every_org_admits_the_caller(
     assert anchors["last_pass_status"] == "partial"
     kept = json.loads(anchors["detail"])
     assert (kept["repositories"], kept["rechecked"], kept["errors"]) == (2, 7, 1)
-    assert "skipped" not in kept
+    assert kept["skipped"] == 1  # a count, which the cut keeps
     gaps = workers["knowledge_gaps"]
     assert json.loads(gaps["detail"]) == {"namespaces": 4, "behind": True}
     assert (gaps["last_error_kind"], gaps["last_pass_status"]) == ("RuntimeError", "partial")
@@ -1263,7 +1263,9 @@ def _whole(workers: dict[str, dict[str, Any]]) -> None:
     anchors = workers["code_doc_anchors"]
     assert anchors["last_error"] == "code-globex-app:anchors: clone of globex/app refused"
     assert anchors["namespace"] == "code-globex-app"
-    assert "globex/code-globex-web" in json.loads(anchors["detail"])["skipped"]
+    # A skipped repository is counted: the log names it, not the text.
+    assert json.loads(anchors["detail"])["skipped"] == 1
+    assert "code-globex-web" not in json.dumps(anchors)
     assert workers["knowledge_gaps"]["namespace"] == "globex/handbook"
     assert json.loads(workers["knowledge_gaps"]["detail"])["last"] == "globex/handbook"
     reconcile = workers["identity_index_reconcile"]
