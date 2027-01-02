@@ -15044,6 +15044,7 @@ type KnowledgeSourceConsolidateOutput struct {
 	Offers               *[]ConsolidateGrantOffer    `json:"offers,omitempty"`
 	PreviewSHA256        *string                     `json:"preview_sha256,omitempty"`
 	CountsWithheld       *bool                       `json:"counts_withheld,omitempty"`
+	ReadPerItem          *bool                       `json:"read_per_item,omitempty"`
 }
 
 // KnowledgeSourceContainer is a model used by Loom operations.
