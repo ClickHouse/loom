@@ -471,15 +471,24 @@ async def _expire_under(
     await _seed(ch, [stored(text), _shell(text, expired[1])])
 
 
-async def _delete_shell(ch: KeptCH, other: str, shell: int, version: int) -> None:
+async def _delete_shell(
+    ch: KeptCH, other: str, shell: int, version: int, *, restamped: bool = False
+) -> None:
     """Under `other`, a delete at `version` of the shell stored at `shell`, the key's head
     there, as a delete writes it and as the key's next write under its other name does: a
-    copy of the shell, its marker with it."""
+    copy of the shell, its marker with it, and its stamp, or with `restamped` a later
+    stamp of its own, as a redaction that names the delete leaves it."""
     (was,) = await store.fetch_version_rows("o", other, [(KEY, shell)], ch=ch)
     gone = store.build_memory_version_row(
         was, version=version, tombstoned_at=_DELETED_AT, updated_at=_DELETED_AT
     )
-    assert gone["redaction_reason"] == was.redaction_reason != ""
+    assert (gone["redaction_reason"], gone["redacted_at"]) == (
+        was.redaction_reason,
+        was.redacted_at,
+    )
+    assert was.redaction_reason != ""
+    if restamped:
+        gone["redacted_at"] = _APPLIED_AT
     await _seed(ch, [stored(was, **gone)])
 
 
@@ -590,16 +599,18 @@ async def test_a_covered_key_is_planned_as_a_key_created_since_is(
 @needs_clickhouse
 @_NAMES
 @pytest.mark.parametrize(
-    "expired,identity,deleted",
+    "expired,identity,deleted,restamped",
     [
-        ((50, 80), {}, 0),
-        ((50, 80), {}, 120),
-        ((250, 300), {"user_id": "u2"}, 0),
-        ((250, 300), {"session_id": "s2"}, 0),
+        ((50, 80), {}, 0, False),
+        ((50, 80), {}, 120, False),
+        ((50, 80), {}, 120, True),
+        ((250, 300), {"user_id": "u2"}, 0, False),
+        ((250, 300), {"session_id": "s2"}, 0, False),
     ],
     ids=[
         "an-expiry-below-the-version-then",
         "its-shell-deleted-above-the-version-then",
+        "that-delete-under-a-stamp-of-its-own",
         "another-user",
         "another-session",
     ],
@@ -611,20 +622,22 @@ async def test_an_expiry_that_does_not_cover_the_version_then_changes_no_plan(
     expired: tuple[int, int],
     identity: dict[str, str],
     deleted: int,
+    restamped: bool,
 ) -> None:
     """On the tables: a key whose version then under the name planned is live and whose
     head is a delete, and under the key's other name a shell below that version, that
     shell under a delete of it above the version then, as the key's write under the name
-    planned leaves it, or a shell above the version then of the same `memory_key` for
-    another `user_id` or `session_id`. Fails when the plan does not put the version then
-    back, or when the change read marks the key: a delete that carries the marker is
-    counted as the version the expiry wrote."""
+    planned leaves it, with the shell's stamp or a later one of its own, or a shell above
+    the version then of the same `memory_key` for another `user_id` or `session_id`.
+    Fails when the plan does not put the version then back, or when the change read
+    marks the key: a delete that carries the marker is counted as a version an expiry
+    wrote."""
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
     then = memory_row(name, KEY, 100, "then", _label(name))
     await _seed(ch, [stored(then), stored(then, version=400, tombstoned_at=_DELETED_AT)])
     await _expire_under(ch, other, expired, **identity)
     if deleted:
-        await _delete_shell(ch, other, expired[1], deleted)
+        await _delete_shell(ch, other, expired[1], deleted, restamped=restamped)
     rows = await store.rollback_change_rows("o", name, AT, ch=ch)
     assert [(r["memory_key"], r["withheld_then"]) for r in rows] == [(KEY, 0)]
     plan = await _rolled_back(ch, name)
