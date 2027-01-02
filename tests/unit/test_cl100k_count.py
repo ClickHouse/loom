@@ -1,8 +1,8 @@
 """The hosted embedders' token count: cl100k exactly, from the file in TIKTOKEN_CACHE_DIR,
 with no other count standing in. Where the encoding cannot load, a process serving one of
 them refuses to start, `loom doctor` fails, naming the variable, `loom code backfill --embed`
-refuses before it indexes, a unit session stops at its start, naming the fetch, and `make
-cl100k` fails after its fetch, naming the fix."""
+refuses before it indexes, a unit session stops at its start, naming the fetch, and `make cl100k`
+fails after its fetch, naming the fix."""
 
 from __future__ import annotations
 
