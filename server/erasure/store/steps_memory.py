@@ -2055,11 +2055,9 @@ async def _user_chunk_scopes(
     ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
     # a no-user chunk of the summary too, as for the user's own keys
-    legacy = {
-        (ns, agent, no_user, key) for ns, agent, _, key in identities for no_user in NO_CHUNK_USER
-    }
+    no_user = {(ns, agent, user, key) for ns, agent, _, key in identities for user in NO_CHUNK_USER}
     scopes += [
-        (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | legacy))
+        (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | no_user))
     ]
     return scopes
 

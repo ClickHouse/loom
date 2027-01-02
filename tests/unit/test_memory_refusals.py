@@ -359,7 +359,8 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         )
     ]
     embeddings.append({**embeddings[0], "user_id": "-", "content_excerpt": "excerpt k legacy"})
-    # rows only the parent key can name, and one no memory row's user spells
+    # another agent's chunk, which only the parent key names, and a vector row stamped
+    # with an empty user, which the capture must not record
     chunks.append({**chunks[5], "agent": "b", "session_id": "s5", "content": "chunk s5 0 a"})
     embeddings.append({**embeddings[0], "user_id": "", "content_excerpt": "excerpt k empty"})
     for table, rows in zip(tables, (summaries, evidence, chunks, embeddings), strict=True):

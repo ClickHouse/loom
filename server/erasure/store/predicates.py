@@ -154,8 +154,11 @@ NO_CHUNK_USER = ("-", "")
 
 
 def quoted_users(users: Sequence[str]) -> str:
-    """`users` as SQL string literals, comma-separated: the spellings a table's rows
-    stamped with no user carry, fixed in the code, never a caller's value."""
+    """`users` as SQL string literals, comma-separated: spellings a table's rows stamped
+    with no user carry (`NO_CHUNK_USER`), fixed in the code. Any other value raises, so
+    no caller's value is formatted into a statement."""
+    if not set(users) <= set(NO_CHUNK_USER):
+        raise ValueError("only a spelling of NO_CHUNK_USER is formatted into SQL")
     return ", ".join(f"'{user}'" for user in users)
 
 
