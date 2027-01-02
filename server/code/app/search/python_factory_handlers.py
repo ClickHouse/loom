@@ -224,31 +224,37 @@ def _package_imports(tree: ast.Module, package: str, child: str = "") -> list[as
     ]
 
 
-def _exports_module(
+def _exports_match(
     units: list[CodeUnit],
-    registration: CodeUnit,
-    registry: str,
-    alias: str,
-    imported: str,
+    source: CodeUnit,
+    symbol: str,
     names: set[str],
+    *,
+    alias: str = "",
+    imported: str = "",
 ) -> bool:
-    """The package can replace the factory result or the module that supplies its handlers."""
-    path = registration.path
+    """An initializer can replace a named class, a factory result or a handler module."""
+    path = source.path
     package, _, owner = module_scope(path).rpartition(".")
     directory = path.rpartition("/")[0]
     init = f"{directory}/__init__.py"
-    competing = {f"{directory}/{child}/__init__.py" for child in (imported, owner)}
-    shadows = {(path, alias), (init, imported), (init, registry)}
+    bindings = {symbol: owner}
+    if imported:
+        bindings[imported] = ""
+    competing = {f"{directory}/{child or name}/__init__.py" for name, child in bindings.items()}
+    shadows = {(init, name) for name in bindings}
+    if alias:
+        shadows.add((path, alias))
     for u in units:
         if u.path in competing:
             return False
-        if u.path not in (path, init):
+        if u is source or u.path not in (path, init):
             continue
-        symbol = unnumbered(u.symbol)
-        if symbol.count("::") == 1 and (u.path, bare_name(symbol)) in shadows:
+        scope = unnumbered(u.symbol)
+        if scope.count("::") == 1 and (u.path, bare_name(scope)) in shadows:
             return False
-    protected = names | {imported, registry}
-    pieces = _statements(units, init, protected, registration)
+    protected = names | set(bindings)
+    pieces = _statements(units, init, protected, source)
     if pieces is None:
         return False
     for _, tree in pieces:
@@ -256,7 +262,7 @@ def _exports_module(
             return False
         counts = binding_counts(_binding_nodes(tree))
         # Only a direct re-export from the defining module preserves the binding.
-        for name, child in ((imported, ""), (registry, owner)):
+        for name, child in bindings.items():
             direct = sum(
                 1
                 for item in _package_imports(tree, package, child)
@@ -289,9 +295,43 @@ def _imported(
                 imported = item.name
         if not imported:
             return ""
-    if not imported or not _exports_module(units, registration, registry, alias, imported, names):
+    if (
+        not imported
+        or imported == registry
+        or not _exports_match(units, registration, registry, names, alias=alias, imported=imported)
+    ):
         return ""
     return f"{package}.{imported}"
+
+
+def _callback_sources(
+    units: list[CodeUnit], hidden: list[CodeUnit], entry: CodeUnit, module: str
+) -> list[ast.AST]:
+    """Public helpers and receiver methods can change a callback without ranking for a slot."""
+    if not (first := plain_function(entry, hidden)):
+        return []
+    owner = entry.symbol.rpartition("::")[0]
+    scopes = {module, owner, owner.partition("::")[0]}
+    remaining = 4 * MAX_BODY_CHARS
+    sources: list[ast.AST] = list(ast.walk(first))
+    for unit in units:
+        if (
+            unit.kind != "function"
+            or unit.symbol == entry.symbol
+            or unnumbered(unit.symbol).rpartition("::")[0] not in scopes
+        ):
+            continue
+        remaining -= len(unit.body)
+        if remaining < 0 or not (fn := plain_function(unit, [])):
+            return []
+        sources.extend(ast.walk(fn))
+    return sources
+
+
+def _rebound(query: str, module: str, name: str) -> bool:
+    return _owner_rebound(query, module.removeprefix("src."), name) and _owner_rebound(
+        query, module, name
+    )
 
 
 def _callback(
@@ -313,7 +353,12 @@ def _callback(
         return None
     owner = owners[0]
     for outline in rows[:_FIRST_PAGE]:
-        if outline.kind != "class_skeleton" or bare_name(outline.symbol) != owner:
+        if (
+            outline.kind != "class_skeleton"
+            or bare_name(outline.symbol) != owner
+            or not production_source(outline)
+            or is_generated_file(outline.path)
+        ):
             continue
         module = outline.symbol.partition("::")[0]
         trial = [outline, *(u for u in rows if u is not outline)]
@@ -322,9 +367,8 @@ def _callback(
         if (
             index is None
             or index >= _POOL_KEEP
-            or not production_source(outline)
-            or is_generated_file(outline.path)
-            or _owner_rebound(query, module, owner)
+            or _rebound(query, module, owner)
+            or not _exports_match(rows + hidden, outline, owner, protected)
             or not _names_owner(trial, hidden, module, owner, query)
             or not isinstance(fn := _method(trial[index]), ast.FunctionDef)
             or _arguments(fn, call, bound=True) is None
@@ -376,7 +420,12 @@ def _functions(rows: list[CodeUnit], hidden: list[CodeUnit], module: str) -> dic
 
 
 def _select(
-    rows: list[CodeUnit], hidden: list[CodeUnit], query: str, setup: ast.Call, entry: CodeUnit
+    rows: list[CodeUnit],
+    hidden: list[CodeUnit],
+    query: str,
+    setup: ast.Call,
+    entry: CodeUnit,
+    fixed: int,
 ) -> tuple[int, ...]:
     units = rows + hidden
     if not isinstance(setup.func, ast.Name) or not (
@@ -389,24 +438,21 @@ def _select(
     names = {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE:
         return ()
-    owner = module_scope(unit.path)
-    if _owner_rebound(query, owner.removeprefix("src."), setup.func.id) and _owner_rebound(
-        query, owner, setup.func.id
-    ):
+    if _rebound(query, module_scope(unit.path), setup.func.id):
         return ()
     if not (module := _imported(units, unit, setup.func.id, aliases.pop(), names)):
         return ()
     functions = _functions(rows, hidden, module)
     attempts = 0
-    handlers: dict[int, ast.FunctionDef] = {}
-    helpers: dict[int, ast.FunctionDef] = {}
+    handlers = []
+    helpers = []
     callbacks: list[tuple[str, ast.Call, str]] = []
     options = {k.arg: k.value.id for k in setup.keywords if isinstance(k.value, ast.Name)}
     for _, name in targets:
         index = functions.get(name)
         if index is None or not (fn := plain_function(rows[index], hidden)):
             return ()
-        handlers[index] = fn
+        handlers.append(index)
         bound = binding_counts(ast.walk(fn))
         for node in _binding_nodes(ast.Module(body=fn.body, type_ignores=[])):
             if attempts >= _FIRST_PAGE:
@@ -420,7 +466,7 @@ def _select(
                     attempts += 1
                     callee = plain_function(rows[candidate], hidden)
                     if callee and _arguments(callee, node, bound=False) is not None:
-                        helpers[candidate] = callee
+                        helpers.append(candidate)
                 case ast.Attribute(value=ast.Attribute(value=ast.Name(id=obj), attr=option)) if (
                     option in options
                 ):
@@ -429,13 +475,11 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    # Another handler can replace the supplied object before the callback runs.
-    if callbacks and (first := plain_function(entry, hidden)):
-        chain = [first, *handlers.values(), *helpers.values()]
-        sources = [node for fn in chain for node in ast.walk(fn)]
+    if callbacks and (sources := _callback_sources(units, hidden, entry, module)):
         for local, call, field in callbacks:
             callback = _callback(rows, hidden, query, local, call, field, sources)
-            if callback is not None:
+            # A pinned namesake can leave room for the handlers alone.
+            if callback is not None and len({*range(fixed), *selected, callback}) <= _FIRST_PAGE:
                 selected.append(callback)
     return tuple(dict.fromkeys(selected))
 
@@ -468,7 +512,6 @@ def place_factory_handlers(
         or not asks_for_implementation(query)
         or not asks_for_behavior_source(query)
         or not (example := _example(query, page))
-        or not (selected := _select(ranked, hidden, query, *example))
         or (budget is not None and not budget.left_ms())
     ):
         return ranked
@@ -480,11 +523,15 @@ def place_factory_handlers(
         for i, u in enumerate(page)
         if i == 0 or u.unit_id in ids or bare_name(unnumbered(u.symbol)) in words
     )
+    fixed = direct[-1] + 1
+    selected = _select(ranked, hidden, query, *example, fixed)
+    if not selected or (budget is not None and not budget.left_ms()):
+        return ranked
     group = tuple(dict.fromkeys((*direct, *selected)))
     if not group_subject(query, page, tuple(ranked[i].unit_id for i in group)):
         return ranked
     # An earlier, costlier card can push the last direct body over a short page's budget.
-    placed = _place(st, ranked, query, hidden, selected, priority=group, fixed=direct[-1] + 1)
+    placed = _place(st, ranked, query, hidden, selected, priority=group, fixed=fixed)
     if placed is not ranked:
         st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
     return placed

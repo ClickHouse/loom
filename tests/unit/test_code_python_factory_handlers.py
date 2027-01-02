@@ -412,3 +412,80 @@ def test_a_package_can_reexport_the_registered_plan(export: str, src: bool) -> N
     query = "I use from cart import Plan. " + _QUERY
     order = place_factory_handlers(state, rows, query, [])
     assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+
+
+@pytest.mark.parametrize("method", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
+def test_visible_writes_count_even_when_the_helper_is_not_promoted(
+    method: bool, hidden: bool, field: str
+) -> None:
+    state, rows = _case(callback=True)
+    if method:
+        rows[0].body = "    def apply_rules(self, data): self.prepare(); return self.run(data)\n"
+        helper = _unit("api", "Job::prepare", f"    def prepare(self): self.{field} = other", 14)
+    else:
+        rows[
+            5
+        ].body = "def round_off(job, value): set_meter(job); return job.meter.add_fee(value)\n"
+        helper = _unit("ops", "set_meter", f"def set_meter(job): job.{field} = other", 12)
+    if not hidden:
+        rows.append(helper)
+    order = place_factory_handlers(state, rows, _CALLBACK, [helper] if hidden else [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
+    assert helper.unit_id not in state.body_group
+
+
+@pytest.mark.parametrize(
+    ("source", "correct"),
+    [
+        ("from .legacy import Meter", False),
+        ("from .fees import Other as Meter", False),
+        ("from .fees import Meter\nMeter.add_fee = other", False),
+        ("from .fees import Meter", True),
+        ("from cart.fees import Meter as Meter", True),
+    ],
+)
+@pytest.mark.parametrize("hidden", [True, False])
+def test_package_exports_must_match_the_supplied_owner(
+    source: str, correct: bool, hidden: bool
+) -> None:
+    state, rows = _case(callback=True)
+    package = _unit("__init__", "", source, 1, "other")
+    query = "I use from cart import Meter. " + _CALLBACK
+    if not hidden:
+        rows.append(package)
+    order = place_factory_handlers(state, rows, query, [package] if hidden else [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is correct
+
+
+@pytest.mark.parametrize("one_handler", [True, False])
+def test_a_test_outline_before_the_named_owner_does_not_hide_it(one_handler: bool) -> None:
+    state, rows = _case(callback=True)
+    rows.insert(
+        1,
+        rows[1].model_copy(
+            update={
+                "path": "tests/test_fees.py",
+                "symbol": "tests.test_fees::Meter",
+                "unit_id": "example",
+            }
+        ),
+    )
+    query = (
+        _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}") if one_handler else _CALLBACK
+    )
+    order = place_factory_handlers(state, rows, query, [])
+    assert order[:3] == rows[:3]
+    expected = ["round_off", "Meter::add_fee"] if one_handler else ["bundle", "round_off"]
+    assert [u.unit_id for u in order[3:5]] == expected
+
+
+def test_a_second_entry_definition_leaves_the_callback_unresolved() -> None:
+    state, rows = _case(callback=True)
+    other = _unit("api", "Job::apply_rules", "    def apply_rules(self, data): return None", 19)
+    order = place_factory_handlers(state, rows, _CALLBACK, [other])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert "Meter::add_fee" not in state.body_group
