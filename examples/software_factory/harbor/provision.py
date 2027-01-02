@@ -231,7 +231,7 @@ class Provisioner:
         # The Docker client reads bare --env keys from its own environment.
         env_args = [arg for key in variables for arg in ("--env", key)]
         return self._create(
-            "container", name, [*command[:-1], *env_args, command[-1]], env=os.environ | variables
+            "container", name, [*command[:2], *env_args, *command[2:]], env=os.environ | variables
         )
 
     def remove_container(self, name, identifier):
@@ -1668,15 +1668,13 @@ class Provisioner:
             "ALL",
             "--security-opt",
             "no-new-privileges",
-            # The Docker client reads bare --env keys from its own environment.
-            *[arg for key in variables for arg in ("--env", key)],
             "--entrypoint",
             "sh",
             image,
             "-c",
             script,
         ]
-        identifier = self._create("container", name, command, env=os.environ | variables)
+        identifier = self._create_with_env(name, command, variables)
         try:
             self._cmd(["docker", "start", identifier])
             listing = ["docker", "exec", identifier, "sh", "-c", f"ls -A {workdir} || true"]

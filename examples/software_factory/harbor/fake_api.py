@@ -86,7 +86,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(3600)
         with lock:
             count["side"] += 1
-            (self.folder / "side-requests").write_text(str(count["side"]))
+            # Staged and renamed, so a copy of the folder never reads a half-written count.
+            staged = self.folder / ".side-requests"
+            staged.write_text(str(count["side"]))
+            staged.rename(self.folder / "side-requests")
         if path.endswith("/count_tokens"):
             self.reply({"input_tokens": 1})
         elif isinstance(body, dict) and body.get("stream"):

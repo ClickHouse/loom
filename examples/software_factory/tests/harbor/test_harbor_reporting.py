@@ -479,6 +479,15 @@ class HarborReporting(unittest.TestCase):
         for entry in self.entries:
             entry["result"]["first_prompt_input_tokens"] = tokens[entry["result"]["arm"]]
         self.entries[0]["result"]["first_prompt_input_tokens"] = None
+        # A failed treatment had no plugin: its shorter prompt is left out of the mean.
+        schedule = self.protocol["schedule"]
+        failed = next(
+            entry
+            for entry in self.entries
+            if (schedule[entry["order"]]["task_id"], schedule[entry["order"]]["arm"])
+            == (schedule[3]["task_id"], "loom-scip-memory")
+        )
+        failed["result"].update(failed_treatment=True, first_prompt_input_tokens=17000)
         rows = generate_reports(self.protocol, self.entries)["baseline_length_match"]
         self.assertEqual(len(rows), 18)
         by_key = {(row["order"], row["arm"]): row for row in rows}

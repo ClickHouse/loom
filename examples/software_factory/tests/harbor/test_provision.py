@@ -321,6 +321,39 @@ class ProvisioningContracts(unittest.TestCase):
         journal = [json.loads(line) for line in self.provision.journal.read_text().splitlines()]
         self.assertEqual([row["event"] for row in journal], ["intent", "created", "removed"])
 
+    def test_a_measurement_ends_when_the_session_exits_or_the_time_runs_out(self):
+        identifier = "c" * 64
+        for listing, timeout in (("claude-code.txt\nexited\n", 5), ("", 0)):
+            commands = []
+
+            def run(command, listing=listing, commands=commands, **kwargs):
+                commands.append(command)
+                stdout = {"create": identifier, "exec": listing}.get(command[1], "")
+                if command[:3] == ["docker", "container", "inspect"]:
+                    labels = {"loom.factory.owner": "a" * 32}
+                    stdout = json.dumps([{"Id": identifier, "Config": {"Labels": labels}}])
+                return SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+
+            self.run.side_effect = run
+            folder = self.root / f"measured-{timeout}"
+            folder.mkdir()
+            with self.subTest(listing=listing, timeout=timeout):
+                self.provision.run_measurement(
+                    "sha256:image",
+                    {},
+                    "true",
+                    network="none",
+                    workdir="/tmp/measure",
+                    folder=folder,
+                    timeout=timeout,
+                )
+                polls = [command for command in commands if command[:2] == ["docker", "exec"]]
+                self.assertEqual(len(polls), 1 if timeout else 0)
+                self.assertIn(
+                    ["docker", "cp", identifier + ":/tmp/measure/.", str(folder)], commands
+                )
+                self.assertEqual(commands[-1], ["docker", "rm", "-f", "-v", identifier])
+
     def test_namespace_installer_and_attempt_tokens_use_distinct_claim_shapes(self):
         from examples.software_factory.harbor.native_setup import external
 

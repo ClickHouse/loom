@@ -511,11 +511,14 @@ def _engagement_table(arms):
 
 def _length_match(schedule, observed):
     """Each observed baseline attempt's first-prompt input tokens against each Loom arm's
-    mean for its task."""
+    mean for its task. A failed treatment's session had no plugin, so its prompt is no
+    Loom arm's and counts in no mean."""
 
     def tokens(slot):
         entry = observed.get(slot["order"])
-        return entry["result"].get("first_prompt_input_tokens") if entry else None
+        if not entry or entry["result"].get("failed_treatment") is True:
+            return None
+        return entry["result"].get("first_prompt_input_tokens")
 
     rows = []
     for slot in schedule:

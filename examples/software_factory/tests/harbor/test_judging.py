@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from examples.software_factory.evals.flask.grading import validate_candidate
 from examples.software_factory.factory.model import digest
+from examples.software_factory.harbor import native_judge
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.judging import (
     _file_patch,
@@ -273,3 +275,30 @@ class BlindJudging(unittest.TestCase):
         with self.assertRaises(PermissionError):
             run_judging(self.protocol, self.entries, judge=judge)
         judge.assert_not_called()
+
+
+class NativeJudgeImage(unittest.TestCase):
+    def test_the_judge_runs_the_agent_image_without_project_instructions(self):
+        resources = Mock()
+        resources._owned.side_effect = LookupError("stop before docker")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory).resolve()
+            launch = {"kind": "loom-factory-launch", "output_root": str(output)}
+            launch.update(source_root=str(output), owner="a" * 32)
+            (output / "launch.json").write_text(json.dumps(launch))
+            protocol = {
+                "judge": {"model_id": "model", "runtime": "claude-code"},
+                "model_id": "model",
+                "output_root": str(output / "study"),
+                "harbor_images": {
+                    "task": {"agent": {"common": "sha256:common", "baseline": "sha256:neutral"}}
+                },
+            }
+            with (
+                patch.dict(os.environ, {"ANTHROPIC_API_KEY": "key"}),
+                patch.object(native_judge, "Provisioner", return_value=resources),
+                self.assertRaises(LookupError),
+                native_judge.judge(protocol, "task", [], {}),
+            ):
+                pass
+        resources._owned.assert_called_once_with("image", "sha256:common")

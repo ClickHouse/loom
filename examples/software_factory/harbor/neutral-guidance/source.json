@@ -6,6 +6,6 @@
   "source_sha256": "6028935c6cb2c674d5f4d512c7ba6ce2923713b1c47ce1a78adc690db817fc5d",
   "notice": "This document has been placed in the public domain.",
   "vendored": "pep-0008.md",
-  "vendored_sha256": "7b0f5c39c3f665e2775b415e29c32f57554c9edd3d830d73317ba00d518918a6",
-  "transform": "Body prose only: the header, code examples, directives, references and the copyright section are dropped, inline markup is plain text, every sentence that introduces or refers to a dropped example, or names or quotes a person, a tool or a product, is cut, and so is a heading left with no text under it."
+  "vendored_sha256": "fda1cd217039cf3c28ff11c6b7cd15e0c8f8f6a114ee5d0d1254d01d14394901",
+  "transform": "Body prose only: the header, code examples, directives, references and the copyright section are dropped, inline markup is plain text, every sentence or heading that introduces or refers to a dropped example, or names or quotes a person, a tool or a product, is cut, and so is a heading left with no text under it."
 }

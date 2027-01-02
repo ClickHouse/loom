@@ -98,12 +98,13 @@ images against a stand-in for the provider on the container's loopback, which sa
 session's first main request and never answers it, so the session stops before its end
 hook. The container holds a placeholder provider key: the measurement refuses an env
 that holds the provider key, the gateway token or another provider credential Harbor
-reads, and refuses unless it saved exactly one main request. A Loom session there uses a token of its own with the grants of the
-arm's attempts; the memory arm's names a namespace that setup seeds and certifies like a
-history slot, so no attempt's namespace changes, the index audit runs again after the
-measurement, and the namespace goes with the run's ClickHouse volume. A model request
-the Loom server makes meanwhile, for that seeding or its own background work, is metered
-with the rest of setup's spend.
+reads, and refuses unless it saved exactly one main request. A Loom session there uses
+a token of its own with the grants of the arm's attempts; the memory arm's names a
+namespace that setup seeds and certifies like a history slot, so no attempt's namespace
+changes. The index audit runs again after the measurement, and the measurement
+namespace goes with the run's ClickHouse volume. A model request the Loom server makes
+meanwhile, for that seeding or its own background work, is metered with the rest of
+setup's spend.
 
 The size is in characters of the request's system prompt and messages, tools excluded.
 The neutral text ends at the sentence nearest to the Loom arms' mean less the common
