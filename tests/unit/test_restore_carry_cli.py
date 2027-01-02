@@ -3694,10 +3694,10 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     so, as may a value a memory.delete_version of v5 did not check, which the copy holds at
     v7, or an older version under the namespace's other name, or a copy of the deleted
     text, or a write the store kept: with no such row it is named and left, and the run
-    exits 3, but one redacted since, which holds no text. So is a flagged one, a copy of one an earlier delete
-    flagged maybe, unless the delete would have flagged it too: another of its sources is
-    live, or went after it was written, or a person stands behind it where only people
-    change such memories. A delete from before the backup's window judged its summaries
+    exits 3, but one redacted since, which holds no text. So is a flagged one, a copy of one
+    an earlier delete flagged maybe, unless the delete would have flagged it too: another of
+    its sources is live, or went after it was written, or a person stands behind it where
+    only people change such memories. A delete from before the backup's window judged its summaries
     before the backup, and a clear judges none. An apply names one it judged and could not
     flag, for it quotes a value a delete refused, and exits 3; the dry run judges none."""
     import server.memory.store as memory_repo
@@ -3785,10 +3785,12 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         assert ("1 summaries of deleted keys are left" in captured.err) is (left or quoting)
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["carried", "another entry fails"])
 @pytest.mark.parametrize(
     ("case", "named"),
     [
         ("a delete since the point", True),
+        ("a delete since the point, which fails", False),
         ("an old delete", False),
         ("an old delete whose derived rows alone this run retires", False),
         ("an old delete this run carries", True),
@@ -3808,12 +3810,14 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
     capsys: pytest.CaptureFixture[str],
     case: str,
     named: bool,
+    fails: bool,
 ) -> None:
     """A summary of k1 at v3 is live and unflagged when the apply ends: one that quotes a
     refused value is named, with exit 3, where a delete of k1 at v10 judged it here. A
     delete from before the backup's window judged it before the backup, unless this run
     tombstones a head the copy still holds live, which judges one of any version; a delete
-    of a kept version beside another live one and a clear judge none."""
+    of a kept version beside another live one and a clear judge none. A run another entry
+    of which fails names it all the same: a run again may not."""
     import server.memory.store as memory_repo
     from server.memory.app import handlers
 
@@ -3835,8 +3839,18 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
 
     async def retire_headless(key: Any, types: Any, **_: Any) -> int:
         retired.append(key)
+        if case.endswith("which fails"):
+            raise TimeoutError
         return 1
 
+    carry = handlers.carry_tombstone
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> Any:
+        if head.version == 2:  # the other entry's
+            raise TimeoutError
+        return await carry(head, **kwargs)
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
     retired: list[Any] = []
 
     async def refused_heads(keys: Any, *, ch: Any) -> dict[Any, int]:
@@ -3859,11 +3873,14 @@ def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
         entry |= {"label": {"input_namespaces": ["user:u1#kept"]}}
     elif case == "a clear":
         entry |= {"removed_types": []}
-    rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
+    others = [_delete(AFTER, "k9", 11)] * fails
+    copy.heads["k9"] = _head(2)
+    rc = _run(_record(tmp_path, entry, *others), apply=True, ch=copy.ch)
     out = capsys.readouterr().out
     assert (f"s v{row['version']}: left: it quotes a value a delete refused," in out) is named, out
     assert retired or "derived rows alone" not in case
-    assert rc == (restore_carry.UNCARRIED_EXIT if named else 0), out
+    failed = fails or case.endswith("which fails")
+    assert rc == (1 if failed else restore_carry.UNCARRIED_EXIT if named else 0), out
 
 
 @pytest.mark.parametrize(

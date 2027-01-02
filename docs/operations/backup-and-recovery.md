@@ -2472,7 +2472,9 @@ its tombstone: it deletes each one left with no live source and flags the others
 `conflicted`. A backup that copied `loom.memory` between the two holds the tombstone and
 those summaries as they were, still serving the deleted text. The apply judges each such
 summary written below the delete's version as that delete did, one an earlier delete of
-the key had flagged included, and the dry run counts it. One written above it, with no
+the key had flagged included, and the dry run counts it. It judges them too where a
+`memory.delete_version` met a concurrent write of its key, put that write back and left the
+summaries, since the file does not tell. One written above it, with no
 live value of the key in the copy it could be built from, may repeat an older one's text
 or be one written since, which the store kept: once every entry has run, the apply names
 each one no entry has judged, deleted or written again, and exits 3; delete it if its text
@@ -2658,10 +2660,10 @@ served the caller no version tombstoned each one it did not serve, and
 `memory.delete_unreadable` a version that reads for nobody, with neither a refusal nor a
 call that names it. The file holds the newest such tombstone of each key as an
 `unserved_delete` entry, but one that a later `memory.restore` or a later write of the same
-text undid: the store serves that version again. Which of the summaries built from the key went with it depends on
-what its caller read, which no row says, so the apply deletes none of them: it names each
-such key the copy serves again and exits 3. Once the deployment serves, delete each one
-again, with `memory.delete` and a token that reads its labelled version, or with
+text undid: the store serves that version again. Which of the summaries built from the key went
+with it depends on what its caller read, which no row says, so the apply deletes none of
+them: it names each such key the copy serves again and exits 3. Once the deployment serves,
+delete each one again, with `memory.delete` and a token that reads its labelled version, or with
 `memory.delete_unreadable` when nobody reads it. Where the copy serves no such version and
 holds search rows, `memory.set` chunks or a kind's record of it, which a backup copied
 before the delete, the apply retires those within the tombstone's version and time. It

@@ -132,9 +132,9 @@ _REFUSALS = (
 # A memory row's label: its entries, their set and the removals it carries (`audit_label`).
 _LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
 # The columns that say who a memory row is served to: its label and the principals it names
-# (`memory_readers`). The record keeps those a removed row holds, so the history and audit
-# rows an apply writes of a version the copy lacks are served to the readers the store's row
-# was (`_label`).
+# (`memory_readers`). The record keeps those a removed row holds (`_label`), so the history
+# row an apply writes of a version the copy lacks is served to the readers the store's row
+# was. An audit row takes the label alone.
 _SERVED_COLUMNS = (*_LABEL_COLUMNS, "readers")
 # Who wrote a memory row's value and the class of what it was written from, which a removal
 # leaves on its row: the record keeps a removed row's, so the history row an apply writes of
@@ -2887,6 +2887,16 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
         )
     if failed:
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
+    # Before a failed run's end too: a run again names none of `run.judging`'s.
+    unflagged = await _unflagged(run)
+    for (org, namespace, *_, name), (version, sources) in sorted(unflagged.items()):
+        print(
+            f"  summary {org}/{namespace} {name} v{version}: left: it quotes a value a delete "
+            "refused, so it is not flagged for review, though its source "
+            f"{', '.join(sorted(sources))} was deleted: delete it if its text came from the "
+            "deleted value"
+        )
+    if failed:
         return 1
     uncarried += len(run.not_carried)
     if uncarried:
@@ -2917,20 +2927,12 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "says",
             file=sys.stderr,
         )
-    unflagged = await _unflagged(run)
     summaries = {s: at for s, at in (await _summaries_left(run)).items() if s not in unflagged}
     for (org, namespace, *_, name), (version, sources) in sorted(summaries.items()):
         print(
             f"  summary {org}/{namespace} {name} v{version}: left: written after the store's "
             f"tombstone of its source {', '.join(sorted(sources))}, with no live value there "
             "it could be built from: delete it if its text came from the deleted value"
-        )
-    for (org, namespace, *_, name), (version, sources) in sorted(unflagged.items()):
-        print(
-            f"  summary {org}/{namespace} {name} v{version}: left: it quotes a value a delete "
-            "refused, so it is not flagged for review, though its source "
-            f"{', '.join(sorted(sources))} was deleted: delete it if its text came from the "
-            "deleted value"
         )
     summaries |= unflagged
     if summaries:
@@ -4820,7 +4822,7 @@ async def _key_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     from server.memory.domain import lock
     from server.memory.store.rows import identity_key
 
-    head, carried, derived = held[:3]
+    head, carried, derived = held.head, held.carried, held.derived
     if head is None:
         return await _headless(run, e, held)
     # An unproven entry's bound is above every delete of the key the record proves
@@ -4953,12 +4955,16 @@ async def _unflagged(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset[str]
 
     if not run.apply:
         return {}
-    # A delete from before the backup judged its summaries there (`_unjudged`). One whose
-    # key this run tombstoned judged every live one here, whatever its version.
+    # A delete from before the backup judged its summaries there (`_unjudged`), and one that
+    # failed here has still to judge them. One whose key this run tombstoned judged every
+    # live one, whatever its version.
     bounds = [
         (key, max(d.version for d in types.values()))
         for key, (at, types) in run.deleted.items()
-        if types and key not in run.apart and as_aware_utc(at) >= run.since
+        if types
+        and key not in run.apart
+        and key not in run.failed_keys
+        and as_aware_utc(at) >= run.since
     ] + [(key, sys.maxsize) for key in run.judging]
     judged: dict[str, dict[tuple[str, str], int]] = {}
     for key, below in bounds:
