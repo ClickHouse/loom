@@ -4,6 +4,7 @@ Postgres."""
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -121,15 +122,40 @@ def test_a_statement_that_creates_or_replaces_the_view_names_it() -> None:
     creating = [s for s in stmts if _creates_the_view(s)]
     assert len(creating) >= 6
     assert [s for s in stmts if mode_views.defined_by(s) == NAME] == creating
-    assert mode_views.defined_by(f"create or replace view loom.{NAME} as select 1") == NAME
+    for written in (
+        f"create or replace view loom.{NAME} as select 1",
+        f"/* why */\n-- and how\nCREATE OR REPLACE VIEW loom.{NAME} AS SELECT 1",
+        f"CREATE VIEW IF NOT EXISTS `loom`.`{NAME}` AS SELECT 1",
+        f'CREATE OR REPLACE VIEW "loom"."{NAME}" AS SELECT 1',
+        f"CREATE OR REPLACE VIEW loom . {NAME}\nAS SELECT 1",
+        f"CREATE OR REPLACE VIEW {NAME} AS SELECT 1",
+    ):
+        assert mode_views.defined_by(written) == NAME
     for other in (
         f"DROP VIEW IF EXISTS loom.{NAME}",
         f"GRANT SELECT ON loom.{NAME} TO reader",
         f"CREATE OR REPLACE VIEW loom.{NAME}_daily AS SELECT 1",
+        f"CREATE OR REPLACE VIEW other.{NAME} AS SELECT 1",
         f"CREATE OR REPLACE VIEW loom.daily AS SELECT count() FROM loom.{NAME}",
         f"CREATE MATERIALIZED VIEW loom.{NAME} TO loom.t AS SELECT 1",
     ):
         assert mode_views.defined_by(other) is None
+
+
+def test_a_migration_names_the_view_only_to_define_it_or_to_read_it() -> None:
+    """A statement that changes the view in a form `defined_by` does not match, such as a
+    rename or an exchange into its name, would be sent as written under Postgres. So
+    every statement of every migration that names the view outside a `FROM` or a `JOIN`
+    is one `defined_by` matches."""
+    reads = re.compile(rf"\b(?:FROM|JOIN)\s+loom\.{NAME}\b", re.I)
+    named = [
+        (f.name, stmt)
+        for f in MIGRATIONS
+        for stmt in split_statements(f.read_text())
+        if re.search(rf"\b{NAME}\b", reads.sub("", stmt))
+    ]
+    assert len(named) >= 6
+    assert [name for name, stmt in named if mode_views.defined_by(stmt) != NAME] == []
 
 
 # What a migration holds for the view: its ClickHouse-only text.
@@ -145,6 +171,7 @@ class _Server:
 
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.settings: dict[str, dict] = {}  # by statement, as it was last sent
         self.view = ""
         self.tables = True
         self.refuses = ""  # a statement the server refuses
@@ -152,6 +179,7 @@ class _Server:
 
     def command(self, stmt: str, settings: dict | None = None) -> None:
         self.sent.append(stmt)
+        self.settings[stmt] = dict(settings or {})
         if stmt == self.refuses:
             raise RuntimeError("Code: 60. UNKNOWN_TABLE")
         if _creates_the_view(stmt):
@@ -214,7 +242,8 @@ def _applied(runner, name: str) -> dict[str, str]:
 def test_a_file_that_replaces_the_view_sends_the_variant_in_the_statements_place(runner):
     """The tables the variant reads exist: the one statement sent for the view is the
     variant, where the file's statement stands, and the run's end finds it stored and
-    sends nothing more."""
+    sends nothing more. The variant reads `loom` tables, so it is sent with the setting
+    a statement of a file that reads them is."""
     _write(runner.dir, "001_a.sql")
     _write(runner.dir, "002_view.sql", f"{ADD};\n{FILE_VIEW};\n{ADD};\n")
     _write(runner.dir, "003_b.sql")
@@ -229,6 +258,7 @@ def test_a_file_that_replaces_the_view_sends_the_variant_in_the_statements_place
         ADD,
         "record 003_b.sql",
     ]
+    assert runner.ch.settings[VARIANT] == {"select_sequential_consistency": 1}
 
 
 def test_a_file_that_stops_after_its_view_statement_sent_the_variant_for_it(runner):
@@ -246,6 +276,22 @@ def test_a_variant_the_server_refuses_at_the_files_statement_stops_the_run_on_th
     """The variant stands where the file's statement does, so its failure is the file's:
     the run names the file and does not record it."""
     _write(runner.dir, "002_view.sql", f"{FILE_VIEW};\n")
+    runner.ch.refuses = VARIANT
+    assert runner.run() == 1
+    assert mig.FAILED_MIGRATION == "002_view.sql"
+    assert runner.ch.sent == [VARIANT]
+
+
+def test_an_error_the_file_tolerates_is_not_tolerated_for_the_variant(runner):
+    """A file's `tolerate-error` covers the statements the file wrote. The variant is not
+    one of them: the same error from it stops the run on the file, and from a statement
+    of the file after it the error is skipped as before."""
+    tolerate = "-- loom: tolerate-error 60\n"
+    _write(runner.dir, "002_view.sql", f"{tolerate}{FILE_VIEW};\n{ADD};\n")
+    runner.ch.refuses = ADD
+    assert runner.run() == 0
+    assert runner.ch.sent == [VARIANT, ADD, "record 002_view.sql"]
+    runner.ch.sent.clear()
     runner.ch.refuses = VARIANT
     assert runner.run() == 1
     assert mig.FAILED_MIGRATION == "002_view.sql"
@@ -349,9 +395,15 @@ def test_each_migration_that_defines_the_view_is_sent_by_mode(path) -> None:
 @pytest.mark.parametrize("path", DEFINING, ids=lambda f: f.name)
 def test_a_migration_creates_nothing_the_variant_reads_after_it_defines_the_view(path) -> None:
     """A statement for the view that runs before something the variant reads exists is
-    sent as written, and the view keeps that text until the run's end. So a file creates
-    what the variant reads before its statement for the view."""
+    sent as written, and the view keeps that text until the run's end; one that runs
+    before a column the variant reads exists has its variant refused. So a file creates
+    and alters what the variant reads before its statement for the view."""
     stmts = split_statements(path.read_text())
     first = next(i for i, s in enumerate(stmts) if _creates_the_view(s))
     later = {name for s in stmts[first + 1 :] for name in created_objects(s)}
+    later |= {
+        found.group(1)
+        for s in stmts[first + 1 :]
+        for found in re.finditer(r"\bALTER\s+TABLE\s+loom\.(\w+)", s, re.I)
+    }
     assert not later & set(mode_views.MODE_VIEWS[NAME].reads)

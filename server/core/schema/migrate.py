@@ -725,7 +725,8 @@ def _apply_file(
                     settings_for=lambda s: {**_consistency_settings(s), **sync.settings_for(s)},
                 )
             continue
-        stmt = _mode_view_variant(ch, stmt) if postgres else stmt
+        variant = _mode_view_variant(ch, stmt) if postgres else None
+        stmt = variant or stmt
         codec_settings: dict[str, int] = {}
         if coded:
             from server.core.schema.vector_codec_ddl import rewrite_statement
@@ -751,22 +752,25 @@ def _apply_file(
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        issue = _issue(ch, stmt, settings or None, tolerated, nlp_ok, codec)
+        # A variant is not the file's statement: an error the file tolerates fails it.
+        allowed = set() if variant else tolerated
+        issue = _issue(ch, stmt, settings or None, allowed, nlp_ok, codec)
         if mutations is not None and table is not None:
             mutations.run(i, stmt, table, issue)
         else:
             issue()
 
 
-def _mode_view_variant(ch: Client, stmt: str) -> str:
-    """What a Postgres-authority run sends for `stmt`. For one that creates or replaces a
-    `mode_views` view whose tables all exist, the view's variant, so such a view is never
-    stored with the file's ClickHouse-only text. Any other statement is sent as written,
-    and so is the view's while a table the variant reads does not exist: no state row
-    exists before its table, and the run's end puts the variant in (`_finish_views`)."""
+def _mode_view_variant(ch: Client, stmt: str) -> str | None:
+    """What a Postgres-authority run sends in the place of `stmt`: for a statement that
+    creates or replaces a `mode_views` view whose tables all exist, the view's variant, so
+    the statement does not store the file's ClickHouse-only text. None for any other
+    statement, and for the view's while a table the variant reads does not exist: the
+    variant cannot be created yet, the statement is sent as written, and the run's end
+    puts the variant in (`_finish_views`)."""
     name = mode_views.defined_by(stmt)
     if name is None or not mode_views.tables_exist(ch, name):
-        return stmt
+        return None
     print(f"    ~ loom.{name}: the Postgres-mode view, in place of the file's text")
     return mode_views.statement(name)
 

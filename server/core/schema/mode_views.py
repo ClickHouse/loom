@@ -4,10 +4,10 @@ Under the Postgres authority a compacted or undone turn's tombstone is a row of
 `loom.conversation_states`, not a stamp on its `loom.conversations` rows, so the SQL
 surface's conversation view reads both tables. The migrations define the ClickHouse-only
 text; under Postgres the migration runner sends the variant here in the place of a file's
-statement that creates or replaces the view, so a view whose tables exist is never stored
-with the file's text. A statement that runs before a table the variant reads exists is
-sent as the file wrote it, since no state row exists before its table, and the end of
-every run puts the variant into a view that does not hold it (`migrate.py`).
+statement that creates or replaces the view, once every table the variant reads exists,
+so such a statement does not store the file's text. Before they exist the variant cannot
+be created: the statement is sent as the file wrote it, and the end of a run that applied
+its files puts the variant into a view that does not hold it (`migrate.py`).
 """
 
 from __future__ import annotations
@@ -108,8 +108,13 @@ _CHECK = """SELECT
      WHERE database = {db:String} AND name = {name:String})"""
 
 
+# A statement that creates or replaces a view of this schema: after any comments, with the
+# name quoted or bare, with or without the schema's name before it.
 _DEFINES = re.compile(
-    r"\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.I
+    r"(?:\s|/\*.*?\*/|--[^\n]*(?:\n|\Z))*"
+    r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[`\"]?loom[`\"]?\s*\.\s*)?[`\"]?(\w+)[`\"]?(?![\w.])",
+    re.I | re.S,
 )
 
 

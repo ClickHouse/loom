@@ -40948,7 +40948,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `_mode_view_variant` in `server/core/schema/migrate.py`). At a statement that
       creates or replaces a view of `mode_views`, which holds `sql_v1_conversations`,
       N's runner sends the view's variant and not the file's text once every table the
-      variant reads exists, so from then the view is never stored with a file's
+      variant reads exists, so from then such a statement does not store a file's
       ClickHouse-only text, and it sends no second statement for the view after the
       file. While a table the variant reads does not exist it sends the file's statement
       as written, and the end of its run puts the variant in, as the end of an N-1 run

@@ -139,11 +139,11 @@ vector index ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)
 for every mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
 Under the Postgres authority the runner sends the variant of a view of
 `server/core/schema/mode_views.py` in the place of a file's statement that creates or
-replaces the view, so a view whose tables exist is never stored with the file's
-ClickHouse-only text. A statement that runs before a table the variant reads exists is
-sent as written, and the end of every run puts the variant into a view that does not hold
-it ([conversation state](../architecture/storage-layout.md#conversation-state)). A migration
-that changes such a view's columns changes the variant too, which
+replaces the view, so such a statement does not store the file's ClickHouse-only text in a
+view whose tables exist. A statement that runs before a table the variant reads exists is
+sent as written, and the end of a run that applied its files puts the variant into a view
+that lacks it ([conversation state](../architecture/storage-layout.md#conversation-state)).
+A migration that changes such a view's columns changes the variant too, which
 `tests/unit/test_mode_views.py` checks, and replaces the view after the statements of the
 same file that the variant needs, since the variant is sent at the view's statement.
 
