@@ -219,6 +219,10 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
 - **housekeeping**: no reader is served the rows, or a recorded removal already reached
   them (purges, settled queues, retention sweeps, a cascade of a recorded removal).
 
+A path has one class. Where one of its deletes stands on the other ground, its reason
+names that delete and the ground: `store.derived` is a replace path, and its reason names
+the lineage edges whose removal an erasure's record covers.
+
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an
