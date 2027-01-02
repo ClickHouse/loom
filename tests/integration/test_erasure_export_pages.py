@@ -66,6 +66,7 @@ BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
 REQUESTER = "ops@acme.test"
 USER_SECTIONS = (
     "memory",
+    "memory_records",
     "knowledge",
     "conversations",
     "conversation_threads",

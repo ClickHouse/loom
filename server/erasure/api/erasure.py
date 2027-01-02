@@ -806,6 +806,11 @@ class ErasureExportOutput(AudienceEcho):
     # `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows
     # too when `include_tombstoned`.
     memory: ErasureExportSection | None = None
+    # `loom.memory_records` typed record rows in scope, decisions included, with their field
+    # values in `record_json` and `sensitivity` (under the Postgres authority, its active
+    # keyed heads merged with ClickHouse's unkeyed and historical rows); tombstoned rows too
+    # when `include_tombstoned`.
+    memory_records: ErasureExportSection | None = None
     # Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope.
     knowledge: ErasureExportSection | None = None
     # Turns and saved messages in scope with their `sensitivity`, up to

@@ -12452,6 +12452,11 @@ fn erasure_export() {
         "erasure.export:memory"
     );
     assert_eq!(
+        encoded["memory_records"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:memory_records"
+    );
+    assert_eq!(
         encoded["knowledge"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.export:knowledge"

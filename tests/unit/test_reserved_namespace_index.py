@@ -491,6 +491,16 @@ async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[st
         ORG, "user_id", USER, include_tombstoned=False, limit=1000, ch=ch
     )
     reads.append(("erasure export's memory", {r["namespace"] for r in memory}, (("memory",),)))
+    memory_records = await exports.export_memory_records(
+        ORG, "user_id", USER, include_tombstoned=False, limit=1000, ch=ch
+    )
+    reads.append(
+        (
+            "erasure export's memory records",
+            {r["namespace"] for r in memory_records},
+            (("memory_records",),),
+        )
+    )
     turns, _ = await exports.export_conversations(
         ORG,
         "user_id",

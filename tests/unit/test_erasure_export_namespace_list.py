@@ -74,6 +74,7 @@ async def test_every_section_of_a_list_export_reads_each_named_namespace(
         "loom.read_receipts",
         "loom.chunks",
         "loom.memory",
+        "loom.memory_records",
         "loom.conversations",
         "loom.conversation_threads",
         "agent_events",

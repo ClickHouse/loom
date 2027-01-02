@@ -72,6 +72,46 @@ def test_memory_pages_through_the_users_rows_in_key_order(limit: int) -> None:
     assert all(len(p) <= limit for p in pages)
 
 
+@pytest.mark.parametrize("limit", [1, 2, 5])
+def test_memory_records_page_through_the_users_rows_in_key_order(limit: int) -> None:
+    rows = [
+        ("ops", "decision", "d1", "00000000-0000-0000-0000-000000000005", '{"owner":"Ada"}', 1),
+        ("eng", "contact", "c1", "00000000-0000-0000-0000-000000000002", '{"phone":"old"}', 1),
+        ("eng", "contact", "c1", "00000000-0000-0000-0000-000000000002", '{"phone":"new"}', 2),
+        ("eng", "contact", "", "00000000-0000-0000-0000-000000000001", '{"phone":"anon"}', 1),
+        ("eng", "decision", "d0", "00000000-0000-0000-0000-000000000003", '{"category":"bill"}', 1),
+    ]
+    values = ", ".join(
+        f"('{rid}', '{ORG}', '{ns}', '00000000-0000-0000-0000-000000000099', '{schema}',"
+        f" '{key}', 'desk', 'u1', '-', '{payload}', {version})"
+        for ns, schema, key, rid, payload, version in rows
+    )
+    ch = LocalCH(
+        ddl("memory_records"),
+        "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
+        f" memory_key, identity_agent, user_id, session_id, record_json, version) VALUES {values}",
+    )
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        return await exports.export_memory_records(
+            ORG, "user_id", "u1", include_tombstoned=True, limit=n, after=after, ch=ch
+        )
+
+    pages = _walk(read, exports.RECORD_KEY, limit)
+    served = [
+        (r["namespace"], r["schema_name"], r["memory_key"], r["record_json"])
+        for p in pages
+        for r in p
+    ]
+    assert served == [
+        ("eng", "contact", "", '{"phone":"anon"}'),
+        ("eng", "contact", "c1", '{"phone":"new"}'),
+        ("eng", "decision", "d0", '{"category":"bill"}'),
+        ("ops", "decision", "d1", '{"owner":"Ada"}'),
+    ]
+    assert all(len(p) <= limit for p in pages)
+
+
 @pytest.mark.parametrize("limit", [1, 2, 3])
 def test_knowledge_pages_in_the_tables_key_order_a_chunks_versions_on_one_page(
     limit: int,

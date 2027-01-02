@@ -24,7 +24,12 @@ from server.core import pg
 from server.core.ch_params import none_of, one_of
 from server.core.datetimes import to_naive_utc
 from server.core.key_range import after_key_params, after_key_sql, key_from_json
-from server.core.naming import MEMORY_FINAL_SKIPS_RESERVED, NOT_RESERVED_PG, not_reserved_sql
+from server.core.naming import (
+    FINAL_SKIPS_RESERVED,
+    MEMORY_FINAL_SKIPS_RESERVED,
+    NOT_RESERVED_PG,
+    not_reserved_sql,
+)
 from server.core.principals import COLLECTION_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import scope_namespaces
@@ -35,6 +40,7 @@ from server.erasure.store.rows import (
     ConversationExportRow,
     ConversationThreadExportRow,
     MemoryExportRow,
+    MemoryRecordExportRow,
 )
 from server.knowledge.domain import turn_liveness, turn_saves
 from server.memory.domain.sealed_memory import key_sql, open_row
@@ -141,6 +147,14 @@ MEMORY_KEY = Key(
         ("user_id", "String"),
         ("session_id", "String"),
         ("memory_key", "String"),
+    )
+)
+RECORD_KEY = Key(
+    (
+        ("namespace", "String"),
+        ("schema_name", "String"),
+        ("memory_key", "String"),
+        ("record_id", "UUID"),
     )
 )
 KNOWLEDGE_KEY = Key(
@@ -316,6 +330,207 @@ async def export_memory_heads(
         }
         out.append(cast("MemoryExportRow", row))
     return out
+
+
+# The columns of a typed record's export row in ClickHouse `loom.memory_records`.
+# `record_id`, `schema_id` and `memory_id` stay UUID columns so WHERE and ORDER BY use the
+# primary index (`RECORD_KEY`), and are formatted as strings in Python.
+_RECORD_COLUMNS = (
+    "org, namespace, schema_id, schema_name, memory_key, memory_id, record_id, "
+    "identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, "
+    "version, created_at, updated_at, tombstoned_at, source_class, "
+    "input_namespaces, label_set_id, reach_removed"
+)
+# The label fields of a Postgres record head's writer memory row, used when the head was
+# written before `published_label` (`pg_records._WRITER_LABEL`).
+_PG_RECORD_WRITER_LABEL = (
+    "LEFT JOIN LATERAL (SELECT m.row->'input_namespaces' AS input_namespaces, "
+    "m.row->'reach_removed' AS reach_removed, "
+    "(m.row->>'label_set_id')::numeric AS label_set_id FROM loom.memory_current m "
+    "WHERE m.org = r.org AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
+    "AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id) w ON true"
+)
+
+
+def _format_ch_record(row: Mapping[str, Any]) -> MemoryRecordExportRow:
+    return cast(
+        "MemoryRecordExportRow",
+        {
+            **row,
+            "schema_id": str(row["schema_id"]),
+            "record_id": str(row["record_id"]),
+            "memory_id": None if row["memory_id"] is None else str(row["memory_id"]),
+            "input_namespaces": list(row.get("input_namespaces") or []),
+            "label_set_id": int(row.get("label_set_id") or 0),
+            "reach_removed": list(row.get("reach_removed") or []),
+        },
+    )
+
+
+def _pg_record_label(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Label columns for a Postgres record head: `published_label` when stored, else the
+    writer's memory head label from `_PG_RECORD_WRITER_LABEL`."""
+    stored = row.get("published_label")
+    if stored is not None:
+        return {
+            "input_namespaces": [
+                pg.restore_text(v) for v in (stored.get("input_namespaces") or ())
+            ],
+            "label_set_id": int(stored.get("label_set_id") or 0),
+            "reach_removed": [pg.restore_text(v) for v in (stored.get("reach_removed") or ())],
+        }
+    return {
+        "input_namespaces": [str(v) for v in (row.get("input_namespaces") or ())],
+        "label_set_id": int(row.get("label_set_id") or 0),
+        "reach_removed": [str(v) for v in (row.get("reach_removed") or ())],
+    }
+
+
+def _format_pg_record(row: Mapping[str, Any]) -> MemoryRecordExportRow:
+    """A Postgres `loom.records` head shaped in `export_memory_records`' column order."""
+    return cast(
+        "MemoryRecordExportRow",
+        {
+            "org": row["org"],
+            "namespace": row["namespace"],
+            "schema_id": str(row["schema_id"]),
+            "schema_name": row["schema_name"],
+            "memory_key": row["memory_key"],
+            "memory_id": None if row["memory_id"] is None else str(row["memory_id"]),
+            "record_id": str(row["record_id"]),
+            "identity_agent": row["identity_agent"],
+            "user_id": row["user_id"],
+            "session_id": row["session_id"],
+            "record_json": row["record_json"],
+            "status": "active",
+            "valid_at": None if row["valid_at"] is None else to_naive_utc(row["valid_at"]),
+            "valid_to": None if row["valid_to"] is None else to_naive_utc(row["valid_to"]),
+            "version": int(row["version"]),
+            "created_at": to_naive_utc(row["created_at"]),
+            "updated_at": to_naive_utc(row["updated_at"]),
+            "tombstoned_at": None,
+            "source_class": str(row.get("source_class") or ""),
+            **_pg_record_label(row),
+        },
+    )
+
+
+async def export_memory_records(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    include_tombstoned: bool,
+    limit: int,
+    shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+    ch: _CHClient | None = None,
+) -> list[MemoryRecordExportRow]:
+    """Read loom.memory_records rows for one scope (decisions included) in `RECORD_KEY`
+    order past `after`, with the label columns the audit row of a high row names, which
+    the export serves none of."""
+    ch = ch or _default_client()
+    shown_sql, shown_params = shown.clause()
+    scope_clause, scope_params = _scope_clause(scope_type, scope_value)
+    tomb_clause = (
+        "" if include_tombstoned else " AND tombstoned_at IS NULL AND status != 'tombstoned'"
+    )
+    after_sql, after_params = RECORD_KEY.after(after)
+    rows = await ch.query_all(
+        f"""
+        SELECT {_RECORD_COLUMNS}
+        FROM loom.memory_records FINAL
+        WHERE org = {{org:String}} AND {scope_clause}{tomb_clause}{shown_sql}{after_sql}
+        ORDER BY {RECORD_KEY.order()}
+        LIMIT {{lim:UInt64}} WITH TIES
+        """,
+        params={"org": org, "lim": int(limit), **scope_params, **shown_params, **after_params},
+        settings=FINAL_SKIPS_RESERVED,
+    )
+    return [_format_ch_record(r) for r in rows]
+
+
+async def export_memory_record_heads(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    include_tombstoned: bool,
+    limit: int,
+    shown: Shown = _EVERY,
+    after: Sequence[Any] | None = None,
+    ch: _CHClient | None = None,
+) -> list[MemoryRecordExportRow]:
+    """`export_memory_records` under the Postgres authority: the active keyed heads
+    Postgres holds (so a committed write ClickHouse has not received is in and a deleted
+    head is out), merged with the rows only ClickHouse holds (unkeyed records, non-active
+    records, and when `include_tombstoned` tombstoned records). Each in `RECORD_KEY` order
+    past `after`, `limit` rows at most."""
+    pg_rows: list[MemoryRecordExportRow] = []
+    scope = _pg_scope(scope_type, scope_value)
+    if scope is not None and not pg.unstorable(org):
+        scope_sql, scope_arg = scope
+        shown_sql, shown_args = shown.pg_clause(4)
+        after_args: list[Any] = []
+        if after is not None:
+            first = 4 + len(shown_args)
+            shown_sql += (
+                f" AND (namespace, schema_name, memory_key, record_id) > "
+                f"(${first}, ${first + 1}, ${first + 2}, ${first + 3}::uuid)"
+            )
+            after_args = [str(v) for v in after]
+        rows = await pg.fetch(
+            "SELECT r.org, r.namespace, r.schema_id::text AS schema_id, r.schema_name, "
+            "r.memory_key, r.memory_id::text AS memory_id, r.record_id::text AS record_id, "
+            "r.identity_agent, r.user_id, r.session_id, r.record_json, r.valid_at, "
+            "r.valid_to, r.version, r.created_at, r.updated_at, r.source_class, "
+            "r.published_label, w.input_namespaces, w.label_set_id, w.reach_removed "
+            f"FROM loom.records r {_PG_RECORD_WRITER_LABEL} "
+            f"WHERE org = $1 AND {scope_sql}{shown_sql} "
+            "ORDER BY namespace, schema_name, memory_key, r.record_id LIMIT $3",
+            org,
+            scope_arg,
+            int(limit),
+            *shown_args,
+            *after_args,
+        )
+        pg_rows = [_format_pg_record(r) for r in rows]
+    ch = ch or _default_client()
+    shown_ch, shown_params = shown.clause()
+    scope_clause, scope_params = _scope_clause(scope_type, scope_value)
+    after_sql, after_params = RECORD_KEY.after(after)
+    ch_only = (
+        " AND (memory_key = '' OR status != 'active' OR tombstoned_at IS NOT NULL)"
+        if include_tombstoned
+        else " AND tombstoned_at IS NULL AND status != 'tombstoned' "
+        "AND (memory_key = '' OR status != 'active')"
+    )
+    ch_rows = await ch.query_all(
+        f"""
+        SELECT {_RECORD_COLUMNS}
+        FROM loom.memory_records FINAL
+        WHERE org = {{org:String}} AND {scope_clause}{ch_only}{shown_ch}{after_sql}
+        ORDER BY {RECORD_KEY.order()}
+        LIMIT {{lim:UInt64}}
+        """,
+        params={
+            "org": org,
+            "lim": int(limit),
+            **scope_params,
+            **shown_params,
+            **after_params,
+        },
+        settings=FINAL_SKIPS_RESERVED,
+    )
+    seen = {r["record_id"] for r in pg_rows}
+    merged = list(pg_rows)
+    for r in ch_rows:
+        formatted = _format_ch_record(r)
+        if formatted["record_id"] not in seen:
+            merged.append(formatted)
+    merged.sort(key=RECORD_KEY.of)
+    return merged[:limit]
 
 
 async def export_knowledge(

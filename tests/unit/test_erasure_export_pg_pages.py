@@ -52,10 +52,10 @@ class _Authority:
         hidden = arg(r"NOT \(namespace = ANY\(\$(\d+)::text\[\]\)\)") or []
         prefix = arg(r"NOT starts_with\(namespace, \$(\d+)\)")
         readable = arg(r"OR namespace = ANY\(\$(\d+)::text\[\]\)\)")
-        bound = re.search(r"\(([\w, ]+)\) > \(([$\d, ]+)\)", sql)
-        columns = re.search(r"ORDER BY ([\w, ]+) LIMIT \$(\d+)", sql)
+        bound = re.search(r"\(([\w, ]+)\) > \(([$\d,:a-z ]+)\)", sql)
+        columns = re.search(r"ORDER BY ([\w., ]+) LIMIT \$(\d+)", sql)
         assert columns is not None
-        order = [c.strip() for c in columns.group(1).split(",")]
+        order = [c.strip().split(".")[-1] for c in columns.group(1).split(",")]
 
         def kept(r: dict[str, Any]) -> bool:
             ns = r["namespace"]
@@ -65,7 +65,7 @@ class _Authority:
                 return False
             if bound is None:
                 return True
-            after = [args[int(n.strip()[1:]) - 1] for n in bound.group(2).split(",")]
+            after = [args[int(n.strip().split("::")[0][1:]) - 1] for n in bound.group(2).split(",")]
             return [r[c.strip()] for c in bound.group(1).split(",")] > after
 
         found = sorted(filter(kept, self.rows), key=lambda r: [r[c] for c in order])
@@ -186,3 +186,140 @@ async def test_thread_pages_merge_the_heads_and_the_rows_only_clickhouse_holds(
         (ns, f"t{i}", _AT if i % 2 == 0 else None) for ns in ("eng", "ops") for i in range(1, 6)
     ]
     assert all(len(p) <= limit for p in pages)
+
+
+def _record(ns: str, schema: str, key: str, rid: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": ns,
+        "schema_id": "00000000-0000-0000-0000-000000000010",
+        "schema_name": schema,
+        "memory_key": key,
+        "memory_id": None,
+        "record_id": rid,
+        "identity_agent": "desk",
+        "user_id": "u1",
+        "session_id": "-",
+        "record_json": f'{{"k":"{ns}/{schema}/{key}"}}',
+        "status": "active",
+        "valid_at": None,
+        "valid_to": None,
+        "version": 1,
+        "created_at": _AT,
+        "updated_at": _AT,
+        "tombstoned_at": None,
+        "source_class": "asserted",
+        "published_label": {},
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        **kw,
+    }
+
+
+class _NonActiveRecords:
+    """ClickHouse's unkeyed, superseded and tombstoned records past `a0..a3` in `RECORD_KEY`
+    order, filtered by `shown_hidden` and `include_tombstoned`."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_k: Any) -> list[Any]:
+        assert "FROM loom.memory_records FINAL" in sql
+        exclude_tomb = "tombstoned_at IS NULL AND status != 'tombstoned'" in sql
+        hidden = params.get("shown_hidden", [])
+        after = [params["a0"], params["a1"], params["a2"], params["a3"]] if "a0" in params else None
+        found = []
+        for r in self.rows:
+            if r["namespace"] in hidden:
+                continue
+            if exclude_tomb and (r["tombstoned_at"] is not None or r["status"] == "tombstoned"):
+                continue
+            key = [r["namespace"], r["schema_name"], r["memory_key"], r["record_id"]]
+            if after is not None and key <= after:
+                continue
+            found.append(r)
+        found.sort(key=exports.RECORD_KEY.of)
+        return found[: params["lim"]]
+
+
+@pytest.mark.parametrize("limit", [1, 2, 4])
+async def test_memory_record_pages_merge_the_heads_and_the_rows_only_clickhouse_holds(
+    monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """Active keyed heads from Postgres (both with `published_label` and falling back to
+    writer label) merged with ClickHouse's unkeyed, superseded and tombstoned records:
+    each visible record once in `RECORD_KEY` order, Postgres winning on duplicate `record_id`,
+    and tombstoned rows omitted when `include_tombstoned=False`."""
+    rid1 = "00000000-0000-0000-0000-000000000001"
+    rid2 = "00000000-0000-0000-0000-000000000002"
+    rid3 = "00000000-0000-0000-0000-000000000003"
+    rid4 = "00000000-0000-0000-0000-000000000004"
+    rid5 = "00000000-0000-0000-0000-000000000005"
+    live = [
+        _record(
+            "eng",
+            "contact",
+            "k1",
+            rid2,
+            published_label={"reach_removed": ["hr#0:default_label"]},
+        ),
+        _record(
+            "ops",
+            "decision",
+            "d1",
+            rid5,
+            published_label=None,
+            reach_removed=["fin#0:default_label"],
+        ),
+        _record("vault", "contact", "hidden", "00000000-0000-0000-0000-000000000099"),
+    ]
+    ch_only = [
+        _record("eng", "contact", "", rid1),  # unkeyed
+        # Stale superseded copy of rid2 in ClickHouse: Postgres head wins.
+        _record("eng", "contact", "k1", rid2, status="superseded"),
+        _record("eng", "contact", "k2", rid3, status="superseded"),
+        _record("eng", "decision", "d0", rid4, status="tombstoned", tombstoned_at=_AT),
+        _record("vault", "contact", "", "00000000-0000-0000-0000-000000000098"),
+    ]
+    monkeypatch.setattr(pg, "fetch", _Authority(live).fetch)
+    ch = _NonActiveRecords(ch_only)
+
+    async def read(after: Sequence[Any] | None, n: int) -> list[Any]:
+        return await exports.export_memory_record_heads(
+            ORG,
+            "user_id",
+            "u1",
+            include_tombstoned=True,
+            limit=n,
+            shown=Shown(hidden=("vault",)),
+            after=after,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    pages = await _walk(read, exports.RECORD_KEY, limit)
+    served = [r for p in pages for r in p]
+    assert [
+        (r["namespace"], r["schema_name"], r["memory_key"], r["record_id"], r["status"])
+        for r in served
+    ] == [
+        ("eng", "contact", "", rid1, "active"),
+        ("eng", "contact", "k1", rid2, "active"),
+        ("eng", "contact", "k2", rid3, "superseded"),
+        ("eng", "decision", "d0", rid4, "tombstoned"),
+        ("ops", "decision", "d1", rid5, "active"),
+    ]
+    assert served[1]["reach_removed"] == ["hr#0:default_label"]
+    assert served[4]["reach_removed"] == ["fin#0:default_label"]
+    assert all(len(p) <= limit for p in pages)
+
+    live_only = await exports.export_memory_record_heads(
+        ORG,
+        "user_id",
+        "u1",
+        include_tombstoned=False,
+        limit=10,
+        shown=Shown(hidden=("vault",)),
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert [r["record_id"] for r in live_only] == [rid1, rid2, rid3, rid5]

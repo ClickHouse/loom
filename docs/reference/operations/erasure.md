@@ -38,6 +38,7 @@ Export the rows about a user, a namespace, a list of namespaces or a person from
 | `requester` | `str` | Echo of who asked for the export. |
 | `counts` | `dict[str, int]` | Rows this page returns per section it holds: at most `section_limit` each, more only where rows tie on the section's key at the page's end. |
 | `memory` | `ErasureExportSection \| None` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
+| `memory_records` | `ErasureExportSection \| None` | `loom.memory_records` typed record rows in scope, decisions included, with their field values in `record_json` and `sensitivity` (under the Postgres authority, its active keyed heads merged with ClickHouse's unkeyed and historical rows)… |
 | `knowledge` | `ErasureExportSection \| None` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
 | `conversations` | `ErasureExportSection \| None` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text a page plus the turn that crosses it. |
 | `conversation_threads` | `ErasureExportSection \| None` | Threads in scope with their title, metadata and `sensitivity`. |

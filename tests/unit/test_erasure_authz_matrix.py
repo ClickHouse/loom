@@ -132,6 +132,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(handlers, "begin_erasure", _begin)
     for name in (
         "export_memory",
+        "export_memory_records",
         "export_knowledge",
         "export_agent_events",
         "export_audit_namespaces",

@@ -137,6 +137,32 @@ class MemoryExportRow(TypedDict):
     reach_removed: list[str]
 
 
+class MemoryRecordExportRow(TypedDict):
+    org: str
+    namespace: str
+    schema_id: str
+    schema_name: str
+    memory_key: str
+    memory_id: str | None
+    record_id: str
+    identity_agent: str
+    user_id: str
+    session_id: str
+    record_json: str
+    status: str
+    valid_at: datetime | None
+    valid_to: datetime | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+    tombstoned_at: datetime | None
+    source_class: str
+    # The label columns, for the audit row of a high row; the export serves none of them.
+    input_namespaces: list[str]
+    label_set_id: int
+    reach_removed: list[str]
+
+
 class ChunkExportRow(TypedDict):
     org: str
     namespace: str

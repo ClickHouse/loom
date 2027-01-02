@@ -95,6 +95,7 @@ async def test_export_user_id_empty_subject_returns_empty_sections(admin_agent) 
 
     sections = (
         "memory",
+        "memory_records",
         "knowledge",
         "conversations",
         "conversation_threads",
