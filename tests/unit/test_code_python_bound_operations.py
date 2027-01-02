@@ -97,6 +97,15 @@ def _bus() -> list[CodeUnit]:
     return [register, owner, rows[0], check, *rows[1:], accepts, init, complete]
 
 
+def _chunks(path: str, source: str) -> list[CodeUnit]:
+    rows = []
+    for chunk in chunk_file(parse_python(path, source.encode())):
+        unit = unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
+        unit.via = "both"
+        rows.append(unit)
+    return rows
+
+
 def _module_text(rows: list[CodeUnit], path: str) -> str:
     lines = ["\n"] * 40
     for row in rows:
@@ -215,6 +224,85 @@ async def test_unrelated_or_ambiguous_requests_keep_the_ranked_order(query: str)
     rows, st = (_index(), _named("other1")) if "table" in query else (_bus(), _named("Bus"))
     assert await _place(st, rows, query, []) is rows
     assert not st.body_group and not st.direct_sources
+
+
+async def test_a_method_chunk_can_start_after_its_dispatch_decorator() -> None:
+    source = """from functools import singledispatchmethod
+
+class Bus:
+    def __init__(self): self.handlers = {}
+    def register(self, name, strict=False): return lambda fn: fn
+    @singledispatchmethod
+    def accepts(self, name): return False
+    @accepts.register(str)
+    def accept_string(self, name): return True
+"""
+    parts = {u.symbol.rpartition("::")[2]: u for u in _chunks("src/queue.py", source)}
+    assert "@singledispatchmethod" in parts["Bus"].body
+    assert parts["accepts"].body.lstrip().startswith("def accepts")
+    rows = [
+        parts["register"],
+        parts["Bus"],
+        *_other(),
+        parts["accepts"],
+        parts["__init__"],
+        parts["accept_string"],
+    ]
+    st = _state()
+    assert await _place(st, rows, _DECORATOR, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "from other import Parent as Base",
+        "from other import Parent\nBase = Parent",
+        "from other import Parent as Root\nclass Base(Root): pass",
+    ],
+)
+async def test_a_base_alias_can_hide_a_ranked_dispatch_hook(
+    monkeypatch: pytest.MonkeyPatch, binding: str
+) -> None:
+    path = "src/queue.py"
+    source = f"""{binding}
+
+class Bus(Base):
+    def __init__(self, values): self.values = values
+    def accepts(self, name): return False
+    def complete(self, prefix): return list(self.values)
+"""
+    parent = """class Parent:
+    def __getattribute__(self, name):
+        if name == "accepts":
+            return lambda key: True
+        return super().__getattribute__(name)
+"""
+    parts = {u.symbol.rpartition("::")[2]: u for u in _chunks(path, source)}
+    rows = [
+        parts["complete"],
+        parts["Bus"],
+        *_other(),
+        parts["accepts"],
+        parts["__init__"],
+        *_chunks("src/other.py", parent),
+    ]
+    _direct_export(monkeypatch, path, source)
+    st = _state()
+    assert await _place(st, rows, _PAIR, []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("base", ["Base", "object"])
+async def test_an_unqualified_constructor_cannot_prove_its_base(base: str) -> None:
+    rows, st = _bus(), _state()
+    rows[0], rows[-1] = rows[-1], rows[0]
+    rows[1].body = rows[1].body.replace("class Bus:", f"class Bus({base}):")
+    rows.extend(_chunks("src/queue.py", f"from other import Parent as {base}\n"))
+    rows.extend(_chunks("src/other.py", "class Parent:\n    __getattribute__ = lookup\n"))
+    query = _PAIR.replace("queue.Bus", "Bus")
+    assert await _place(st, rows, query, []) is rows
+    assert not st.body_group
 
 
 @pytest.mark.parametrize(
@@ -351,6 +439,13 @@ async def test_a_submodule_requires_the_full_package_export_and_matching_methods
         ("", "Bus.complete = FastBus.complete\n", False),
         ("", "", True),
         ("class Base: pass", "", True),
+        (
+            "import typing as types\nfrom abc import ABC as Root\n"
+            "T = types.TypeVar('T')\nclass Base(types.Generic[T], Root): pass",
+            "",
+            True,
+        ),
+        ("from other import ABC as Base", "", False),
         ("class Base:\n    def __getattribute__(self, name): return lookup(name)", "", False),
         ("class Base:\n    __new__ = factory", "", False),
         ("class Root:\n    __getattribute__ = lookup\nclass Base(Root): pass", "", False),
@@ -368,10 +463,8 @@ async def test_a_direct_module_must_still_bind_the_class_and_its_methods(
         "    def complete(self, prefix): return list(self.values)\n\n"
     ) + (tail or "")
     parts = {}
-    for chunk in chunk_file(parse_python(path, source.encode())):
-        unit = unit_from_chunk(asdict(chunk) | {"chunk_id": chunk.chunk_id("ns")})
+    for unit in _chunks(path, source):
         assert "Bus = FastBus" not in unit.body
-        unit.via = "both"
         if unit.kind == "file_header" or "::Bus" in unit.symbol:
             parts[unit.symbol.rpartition("::")[2]] = unit
     rows = [

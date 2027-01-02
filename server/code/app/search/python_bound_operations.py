@@ -24,12 +24,14 @@ from server.code.app.search.receiver_methods import (
     _calls,
     _consistent_outlines,
     _Function,
+    _outline_class,
     _outline_source,
     _unchanged,
 )
 from server.code.app.search.related_methods import _eligible, _order, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.extract.py_member_reads import _binding_nodes
 from server.code.domain.units import CodeUnit, budget_units
 from server.code.store.index import CodeRepo
 
@@ -176,7 +178,7 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     # Only consider inheritance when both methods are named and the
     # example supplies a qualified constructor.
     direct = not prefix or not example.create or "__getitem__" in example.calls
-    bases = r"(?:object)?" if direct else r"[\w., \[\]]*"
+    bases = "" if direct else r"[\w., \[\]]*"
     if (
         outline.kind != "class_skeleton"
         or outline.via != "both"
@@ -194,6 +196,50 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
     if prefix and ("." in prefix or outline.path.endswith("/__init__.py")):
         return None
     return idx
+
+
+def _local_bases(source: str, owner: str) -> bool:
+    """An imported or rebound base can hide a hook under a different name."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    counts = binding_counts(_binding_nodes(tree))
+    known = set() if counts["object"] else {"object"}
+    markers = {"typing": "Generic", "abc": "ABC"}
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                local = item.asname or item.name
+                if counts[local] != 1:
+                    continue
+                if isinstance(node, ast.Import):
+                    if item.name in markers:
+                        known.add(f"{local}.{markers[item.name]}")
+                elif not node.level and markers.get(node.module or "") == item.name:
+                    known.add(local)
+        if (
+            not isinstance(node, ast.ClassDef)
+            or counts[node.name] != 1
+            or node.decorator_list
+            or node.keywords
+        ):
+            continue
+        # A local class is usable only after all its own bases are known.
+        for expr in node.bases:
+            base = expr.value if isinstance(expr, ast.Subscript) else expr
+            if isinstance(base, ast.Name) and base.id in known:
+                continue
+            if (
+                isinstance(base, ast.Attribute)
+                and isinstance(base.value, ast.Name)
+                and f"{base.value.id}.{base.attr}" in known
+            ):
+                continue
+            break
+        else:
+            known.add(node.name)
+    return owner in known
 
 
 async def _verified_owner(
@@ -243,10 +289,12 @@ async def _verified_owner(
                 return None
         source = texts[outline.path]
         # Matching lines alone can survive a later assignment to the class or a method.
-        if public_import._matches_lines(
-            units, source, source.count("\n") + 1
-        ) and public_import.callback_methods(
-            source, units, direct=True, hooks=frozenset(_DISPATCH_HOOKS)
+        if (
+            public_import._matches_lines(units, source, source.count("\n") + 1)
+            and public_import.callback_methods(
+                source, units, direct=True, hooks=frozenset(_DISPATCH_HOOKS)
+            )
+            and _local_bases(source, name)
         ):
             return outline.symbol
         return None
@@ -350,6 +398,14 @@ def _members(
         or (idx >= _FIRST_PAGE and "." not in example.owner)
     ):
         return None
+    # The method chunk can start at def even when the outline retains a decorator.
+    source = _outline_source(outline)
+    cls = _outline_class(source, bare_name(outline.symbol))
+    if not cls or any(
+        isinstance(stmt, ast.FunctionDef) and stmt.name in required and stmt.decorator_list
+        for stmt in cls.body
+    ):
+        return None
     checked = [methods[n] for n in required]
     symbols = {local[i].symbol for i in checked}
     if any(
@@ -362,7 +418,7 @@ def _members(
             return None
         chain.append(fn)
     helpers = set().union(*(_calls(fn, include_discarded=True) for fn in chain))
-    header = _outline_source(outline).partition("\n")[0]
+    header = source.partition("\n")[0]
     if "(" in header and not header.endswith(("():", "(object):")):
         if (
             not _local_init(chain[0])
