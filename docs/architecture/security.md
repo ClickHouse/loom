@@ -2040,9 +2040,10 @@ exist:
   namespaces an `audit.list` by the caller that names no namespace reads
   (`context.resolve_org_scope`), which for a caller that does not read the org whole, an
   org admin's token for a third-party client's session or a child token included, are the
-  namespaces it reads. Such a caller, and one under a narrowed audience, is listed and
-  counted only the memberships of those namespaces, and is answered 503 where they cannot
-  be told.
+  namespaces it reads. Any caller but the org's access administrator (an org admin's own
+  token, `authz.org_reach`, under no narrowed audience), a `*`-claim session or child
+  token of an org admin included, is listed and counted only the memberships of the
+  namespaces that read admits, and is answered 503 where they cannot be told.
 - The platform-admin diagnostics that name a namespace, an agent or a request
   (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
   grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
@@ -2170,13 +2171,15 @@ exist:
   and the namespace the row is filed under, which its reader reads, in stored order, and
   count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin those are
   every namespace but the restricted namespaces, repositories and collections it does not
-  read and the namespaces whose default label the request does not hold; `admin.users`
-  leaves the memberships of the same restricted and labelled namespaces out, and for a
-  caller that reads the org as a member does, those of every namespace it does not read.
-  The scope is resolved once per read, for the names a row lists besides the namespace it
-  is filed under, and not for rows that list no other; no name takes a viewer check. A
-  scope that cannot be read withholds every name but the row's own namespace and marks the
-  request.
+  read and the namespaces whose default label the request does not hold. `admin.users`
+  lists the org's access administrator, an org admin's own token under no narrowed
+  audience, the memberships of every namespace but the same restricted and labelled ones,
+  the collections and repositories it does not read included, as access administration
+  lets that token list who has access there (`grants.list`); it lists any other caller
+  only the memberships of the namespaces its org-wide read shows. The scope is resolved
+  once per read, for the names a row lists besides the namespace it is filed under, and
+  not for rows that list no other; no name takes a viewer check. A scope that cannot be
+  read withholds every name but the row's own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a

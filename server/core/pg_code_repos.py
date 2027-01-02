@@ -38,8 +38,10 @@ TOKEN = "github_token_enc"
 # The one-time step that fills the head (`server.boot.COPY_CODE_REPOS`).
 STEP = "head_copied:code_repos"
 # A registry row that makes its namespace a repository: an active row but a maintainer's
-# access row. Every read of the registered repositories takes it, on the head and on the
-# ClickHouse table (`!=` is not-equal in both), so none selects rows another does not.
+# access row. Every statement that reads the registered repositories, or writes a change
+# to a repository's active row, takes it, on the head and on the ClickHouse table (`!=` is
+# not-equal in both), so none selects rows another does not. A check over rows already
+# read compares the two columns itself.
 REGISTERED_ROW = "active AND row_kind != 'access'"
 
 # Every column of the ClickHouse table, in its order, with its ClickHouse type. The
@@ -485,8 +487,8 @@ async def change_fields(
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             f"UPDATE loom.code_repos AS c SET {sets}, version = {_NEXT_VERSION} "
-            "WHERE org = $1 AND namespace = $2 AND version = $3 AND active "
-            "AND row_kind <> 'access' RETURNING true",
+            f"WHERE org = $1 AND namespace = $2 AND version = $3 AND {REGISTERED_ROW} "
+            "RETURNING true",
             org,
             namespace,
             version,

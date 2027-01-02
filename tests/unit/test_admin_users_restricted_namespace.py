@@ -290,10 +290,10 @@ async def test_naming_it_answers_as_a_namespace_with_no_members(
     hidden, missing, nothing_hidden = sent
     assert len(hidden) == 2  # the subject read and the count; no page, so nothing else
     assert _apart_from(hidden, "ns") == _apart_from(missing, "ns")
-    assert _apart_from(missing, "ns_hidden") == _apart_from(nothing_hidden, "ns_hidden")
+    assert _apart_from(missing, "ns_unlisted") == _apart_from(nothing_hidden, "ns_unlisted")
     assert [params["ns"] for _, params in hidden + missing] == ["vault"] * 2 + ["nosuch"] * 2
-    assert [params["ns_hidden"] for _, params in missing] == [["vault"]] * 2
-    assert [params["ns_hidden"] for _, params in nothing_hidden] == [[]] * 2
+    assert [params["ns_unlisted"] for _, params in missing] == [["vault"]] * 2
+    assert [params["ns_unlisted"] for _, params in nothing_hidden] == [[]] * 2
 
 
 @needs_clickhouse
@@ -594,12 +594,17 @@ async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_c
         assert "NOT starts_with(lower(subject), 'platform:')" in sql
 
 
-async def test_on_postgres_the_listing_of_a_caller_listed_by_name_keeps_to_its_namespaces(
+async def test_on_postgres_the_listing_of_a_caller_it_scopes_takes_its_org_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the Postgres listing of a caller the listing keeps to the namespaces it
-    reads (`_listed_within`) binds no term for them in the page, the count and the page's
-    rows, or binds one for a caller of the whole org."""
+    """Fails when the Postgres listing of a caller the listing scopes (`_listing_filter`)
+    binds no term of its org scope in the page, the count and the page's rows, each in both
+    halves, or binds one for the access administrator's listing, which takes none: a scope
+    of the whole org's collections, reserved names and hidden names, and a member's
+    namespaces."""
+    from server.auth import sharing
+    from server.core.naming import NOT_RESERVED_PG
+
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -607,14 +612,42 @@ async def test_on_postgres_the_listing_of_a_caller_listed_by_name_keeps_to_its_n
         return [{"subject": "eve", "n": 1}] if "count(" not in sql else [{"n": 1}]
 
     monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
-    term = "($4::text[] IS NULL OR namespace = ANY($4::text[]))"
-    for listed in (["eve"], None):
+    monkeypatch.setattr(context, "org_wide_read_hidden", AsyncMock(return_value=["cellar"]))
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=["col-open"]))
+    monkeypatch.setattr(context, "rollup_member_namespaces", AsyncMock(return_value=["eve"]))
+    scopes = []
+    for caller in (_session("*"), _session("eve")):
+        context.set_current_auth(caller)
+        try:
+            scopes.append(await admin_users._account_scope("o"))
+        finally:
+            context.set_current_auth(None)
+    whole, member = scopes
+    for scope, terms, bound in (
+        (
+            whole,
+            [
+                "(NOT starts_with(namespace, $4::text) OR namespace = ANY($5::text[]))",
+                NOT_RESERVED_PG,
+                "NOT (namespace = ANY($6::text[]))",
+            ],
+            ("col-", ["col-open"], ["cellar"]),
+        ),
+        (member, ["namespace = ANY($4::text[])"], (["eve"],)),
+        (None, [], ()),
+    ):
         sent.clear()
-        await admin_users._pg_page(AdminUsersInput(org="o"), "", ["vault"], listed)
-        assert len(sent) == 3
-        for sql, args in sent:
-            assert sql.count(term) == 2  # the grants and the owners
-            assert args[:4] == ("o", ["vault"], "", listed)
+        await admin_users._pg_page(AdminUsersInput(org="o"), "after", ["vault"], scope)
+        (page, page_args), (_count, count_args), (rows, rows_args) = sent
+        for sql, _args in sent:
+            for term in terms:
+                assert sql.count(term) == 2  # the grants and the owners
+        n = 4 + len(bound)
+        assert f"subject > ${n}" in page and f"LIMIT ${n + 1}" in page
+        assert page_args == ("o", ["vault"], "", *bound, "after", 201)
+        assert count_args == ("o", ["vault"], "", *bound)
+        assert f"subject = ANY(${n}::text[])" in rows
+        assert rows_args == ("o", ["vault"], "", *bound, ["eve"])
 
 
 # eve owns `eve`, whose row holds no contact, and `cellar`, whose row holds her contact
@@ -742,15 +775,22 @@ async def test_a_claim_capped_at_a_revoked_grant_gives_no_contact_and_no_last_ac
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a token that also names `cellar`, where its subject's grant was revoked,
-    reads eve's contact, password flag or last activity from `cellar` although the gate
-    refuses it there, as an org-wide `audit.list` by it hides `cellar`
-    (`every_namespace_scope`): an org admin's `*` token of a third-party client's session,
-    which reads the org whole by its claim and holds no org admin's reach. The listing and
-    the evidence pack's read of every actor answer only `eve`'s row. An org admin's own
-    token that names `cellar` alone reads it, as its reach, which no grant caps, admits it
-    there, and `audit.list` reads it."""
+    is listed a membership of `cellar` or reads eve's contact, password flag or last
+    activity from it although the gate refuses it there, as an org-wide `audit.list` by it
+    hides `cellar` (`every_namespace_scope`): an org admin's `*` token of a third-party
+    client's session, which reads the org whole by its claim and holds no org admin's
+    reach, so no access administration. eve is listed her row on `eve` alone, gus, whose
+    one membership is a grant on `cellar`, is not listed or counted, and the evidence
+    pack's read of every actor answers only `eve`'s row. An org admin's own token that
+    names `cellar` alone is its access administrator: it is listed `cellar`'s members and
+    reads its rows, as its reach, which no grant caps, admits it there, and `audit.list`
+    reads it."""
     monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
-    rows = _contact_rows("cellar", "standard")
+    rows = (
+        *_contact_rows("cellar", "standard"),
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, granted_by, version)"
+        " VALUES ('o', 'cellar', 'gus', 'viewer', 'boss', 1)",
+    )
     session = AuthInfo(
         subject="boss",
         org="o",
@@ -760,12 +800,17 @@ async def test_a_claim_capped_at_a_revoked_grant_gives_no_contact_and_no_last_ac
         session_id="s1",
     )
     assert context.reads_every_namespace(session, "o") and not authz.org_reach(session, "o")
-    users = await _listed_users(monkeypatch, rows, session, revoked=("cellar",))
-    assert {u.subject: (u.contact_email, u.has_password_auth) for u in users} == {
+    out = await _answer(monkeypatch, rows, session, revoked=("cellar",))
+    assert _memberships(out) == {
+        "eve": [("eve", "admin", True, None)],
+        "fay": [("fay", "admin", True, None)],
+    }
+    assert out.total == 2
+    assert {u.subject: (u.contact_email, u.has_password_auth) for u in out.users} == {
         "eve": ("", False),
         "fay": ("", False),
     }
-    assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
+    assert {u.subject: str(u.last_active)[:10] for u in out.users if u.last_active} == {
         "eve": "2026-09-01"
     }
     context.set_current_auth(session)
@@ -775,11 +820,14 @@ async def test_a_claim_capped_at_a_revoked_grant_gives_no_contact_and_no_last_ac
         context.set_current_auth(None)
     assert {s: str(at)[:10] for s, at in (found or {}).items()} == {"eve": "2026-09-01"}
     minted = _caller("boss", "cellar")
-    users = await _listed_users(monkeypatch, rows, minted, revoked=("cellar",))
-    assert {u.subject: str(u.last_active)[:10] for u in users if u.last_active} == {
+    out = await _answer(monkeypatch, rows, minted, revoked=("cellar",))
+    assert _memberships(out)["gus"] == [("cellar", "viewer", False, None)]
+    assert ("cellar", "admin", True, None) in _memberships(out)["eve"]
+    assert out.total == 3
+    assert {u.subject: str(u.last_active)[:10] for u in out.users if u.last_active} == {
         "eve": "2026-09-05"
     }
-    assert {u.subject: u.contact_email for u in users}["eve"] == "eve@example.com"
+    assert {u.subject: u.contact_email for u in out.users}["eve"] == "eve@example.com"
 
 
 @needs_clickhouse
@@ -974,8 +1022,10 @@ async def test_under_a_narrowed_audience_the_listing_keeps_to_what_the_audience_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a caller that reads the org whole, under an audience that reads `eve`
-    alone, is listed a membership of another namespace: its org-wide scope keeps to the
-    audience's namespaces (`OrgScopeFilter.audience`), and so does the listing."""
+    alone, is listed a membership of another namespace: under a narrowed audience no
+    caller's listing is the access administrator's, so it takes the org scope, which keeps
+    to the audience's namespaces (`OrgScopeFilter.audience`). A member, whose claim names
+    `eve` and `fay`, is listed `eve` alone too: its scope is the gate's under the audience."""
     from server.auth import reach
 
     group = reach.Reach(org="o", audience=reach.Audience("group", name="g", sent="group:g"))
@@ -986,10 +1036,11 @@ async def test_under_a_narrowed_audience_the_listing_keeps_to_what_the_audience_
 
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
     monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[]))
-    with reach.bound(group):
-        out = await _answer(monkeypatch, _contact_rows("cellar", "standard"), _caller("boss", "*"))
-    assert _memberships(out) == {"eve": [("eve", "admin", True, None)]}
-    assert out.total == 1
+    for caller in (_caller("boss", "*"), _session("eve", "fay")):
+        with reach.bound(group):
+            out = await _answer(monkeypatch, _contact_rows("cellar", "standard"), caller)
+        assert _memberships(out) == {"eve": [("eve", "admin", True, None)]}
+        assert out.total == 1
 
 
 @needs_clickhouse
@@ -998,10 +1049,17 @@ async def test_a_member_whose_collections_cannot_be_read_is_answered_503(
 ) -> None:
     """Fails when a caller that reads the org as a member does is listed while the
     namespaces it reads cannot be told (its collections unread): its listing keeps to
-    them, so it answers 503 rather than a listing of the org."""
+    them, so it answers 503 rather than a listing of the org, and the evidence pack's read
+    of every actor refuses the same way rather than withholding the last activity."""
     from server.auth import sharing
     from server.auth.namespace_labels import LabelStateUnavailable
 
     monkeypatch.setattr(sharing, "readable", AsyncMock(side_effect=LabelStateUnavailable()))
     with pytest.raises(LabelStateUnavailable):
         await _answer(monkeypatch, _contact_rows("cellar", "standard"), _session("eve"))
+    context.set_current_auth(_session("eve"))
+    try:
+        with pytest.raises(LabelStateUnavailable):
+            await admin_users.last_active_by_subject("o")
+    finally:
+        context.set_current_auth(None)

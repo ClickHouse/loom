@@ -116,11 +116,12 @@ class CodeReposMixin(CodeRepoBase):
         if pg.enabled():
             return await pg_code_repos.is_registered(org, ns)
         row: dict[str, Any] | None = await self._ch.query_one(
-            "SELECT active, row_kind FROM loom.code_repos FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            "SELECT 1 AS registered FROM loom.code_repos FINAL "
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND {pg_code_repos.REGISTERED_ROW} LIMIT 1",
             {"org": org, "ns": ns},
         )
-        return bool(row and row.get("active") and row.get("row_kind") != "access")
+        return bool(row and row.get("registered"))
 
     async def registered_repository_namespaces(self, org: str) -> frozenset[str]:
         """The namespaces of `org` that `is_registered_repository` answers True for, in
@@ -252,10 +253,10 @@ class CodeReposMixin(CodeRepoBase):
             return await pg_code_repos.change_fields(org, ns, changes, version=seen)
 
         # The version of the namespace's active row; 0 when it has none.
-        version = """
+        version = f"""
             SELECT max(version) AS v FROM loom.code_repos FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND active AND row_kind != 'access'
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {pg_code_repos.REGISTERED_ROW}
         """
         key = {"org": org, "ns": ns}
         with decision_reads():
@@ -282,7 +283,7 @@ class CodeReposMixin(CodeRepoBase):
                 FROM (
                     SELECT * FROM loom.code_repos FINAL
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                      AND version = {{seen:UInt64}} AND active AND row_kind != 'access'
+                      AND version = {{seen:UInt64}} AND {pg_code_repos.REGISTERED_ROW}
                 )
                 """,
                 params,
@@ -293,7 +294,7 @@ class CodeReposMixin(CodeRepoBase):
                 f"""
                 SELECT count() AS n FROM loom.code_repos FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND active AND row_kind != 'access' AND version = {{v:UInt64}} AND {wanted}
+                  AND {pg_code_repos.REGISTERED_ROW} AND version = {{v:UInt64}} AND {wanted}
                 """,
                 params,
             )

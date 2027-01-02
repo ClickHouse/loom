@@ -7579,19 +7579,21 @@ answers the summary's 503, and withholds the listing's and the pack's last activ
 same way; a scope that a failed read cut (a grant, the restricted set or the repository
 registry unread) answers the pack's 503, as its scope read does. The listing answers 503
 for a grant or the registry unread, and an empty page naming `identity: restricted_unread`
-for the restricted set unread.
-`admin.users` reads an account's contact email, password flag and the evidence of a person
-its namespace rows give from the namespaces its last activity is read from alone
-(`admin_users._account_scope`); where the collections the caller reads cannot be told it
-withholds them with the last activity and also names `identity: contacts_unread`. A caller
-that reads the org as a member does, or under a narrowed audience, is listed and counted
-only the memberships of the namespaces that scope names, and answered 503 where it cannot
-be told. The retirements that gap counts beside the restore records
-(`loom.chunk_supersessions`, which holds no label column) are read under the names the
-request reads, its target and the shadows it may read, and count the same way: one counts
-only when the first chunk of the ingestion it retired passes the request's label
-condition, in the statement, as the document reads judge that ingestion, and one whose
-chunks are gone or stamped by an erasure counts for no caller.
+for the restricted set unread, as `namespace.list` does: the restricted set is the rule
+the listings of namespaces and their members share, read before the scope, and a page can
+carry the note where a pack's file cannot. `admin.users` reads an account's contact email,
+password flag and the evidence of a person its namespace rows give from the namespaces its
+last activity is read from alone (`admin_users._account_scope`); where the collections the
+caller reads cannot be told it withholds them with the last activity and also names
+`identity: contacts_unread`. Any caller but the org's access administrator, an org admin's
+own token under no narrowed audience, is listed and counted only the memberships of the
+namespaces that scope admits, and answered 503 where it cannot be told. The retirements
+that gap counts beside the restore records (`loom.chunk_supersessions`, which holds no
+label column) are read under the names the request reads, its target and the shadows it
+may read, and count the same way: one counts only when the first chunk of the ingestion it
+retired passes the request's label condition, in the statement, as the document reads
+judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
+caller.
 
 ### Legal hold counts
 

@@ -77,7 +77,8 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
         if outage.down:
             raise OSError("registry down")
         row = REGISTRY.get(params["ns"]) if params["org"] == ORG else None
-        return [row] if row else []
+        # The statement keeps only an active row that is not an access row.
+        return [{"registered": 1}] if row and row["active"] and row["row_kind"] != "access" else []
 
     def org_read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if outage.down:
@@ -91,7 +92,7 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
         ]
 
     ch = RecordingCH(strict=False)
-    ch.on("SELECT active, row_kind FROM loom.code_repos", point_read)
+    ch.on("SELECT 1 AS registered FROM loom.code_repos", point_read)
     ch.on("SELECT namespace FROM loom.code_repos", org_read)
     ch.on("groupArray((namespace, rank, classes))", [{"grants": [], "expires_at": None}])
     return ch.install(monkeypatch)

@@ -77,8 +77,10 @@ as no activity; a row whose last activity was judged carries no such field
 ([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). A
 grant, a restricted set or a repository registry that cannot be read when the last
 activity is read stops the pack with 503, as it does when the list of namespaces in scope
-is read. Each read of a restricted namespace leaves the `namespace.restricted_access`
-audit row its op leaves when called directly, with `transport` `compliance.pack`.
+is read, and so does a label state that cannot be read for any caller but an org admin's
+own token under no narrowed audience, as `admin.users` answers that caller 503 then. Each
+read of a restricted namespace leaves the `namespace.restricted_access` audit row its op
+leaves when called directly, with `transport` `compliance.pack`.
 
 | File          | Read, as the caller                                                                                                                                                                                                          | Fields kept                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
