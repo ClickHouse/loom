@@ -41149,7 +41149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1495. **`admin.users` reads an account's contact email, password flag and evidence of a
+1507. **`admin.users` reads an account's contact email, password flag and evidence of a
       person only from the namespaces its caller reads, and the admin audit aggregates
       leave out the repositories the gate does not show their caller** (no migration, no
       setting, no stored form; `admin_users._account_scope`, `admin_users._contacts`,
