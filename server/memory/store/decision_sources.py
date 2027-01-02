@@ -17,7 +17,6 @@ is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import time
 import uuid
@@ -2016,15 +2015,14 @@ async def written_by_people(
     under the namespace's name) holds a version of the extractor's row, numbered above
     `since`, a person wrote (`by_a_person`); with `content`, one that is no tombstone, a
     delete's or a move's. What it answers decides what the lineage worker and a person
-    erasure's judgement purge, so it is a decision read. With `own_name` or `since` (a
-    person erasure's judgement) it reads at sequential consistency, as the row it judges
-    is read: a version there can be seconds old, which a replica that trails would leave
-    out, and the row would read as no person's. The shadow's versions it reads otherwise
-    are of keys whose newest version there is over an hour old."""
+    erasure's judgement purge, so it is a decision read, and it reads at sequential
+    consistency: a version reaches that history once its commit is published, under the
+    Postgres authority in no fixed order, so a person's older version can land last, and
+    one a person erasure's judgement reads can be seconds old; a replica that trails would
+    leave it out."""
     if not keys:
         return set()
-    sequential = sequential_reads() if own_name or since else contextlib.nullcontext()
-    with decision_reads(), sequential:
+    with decision_reads(), sequential_reads():
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions

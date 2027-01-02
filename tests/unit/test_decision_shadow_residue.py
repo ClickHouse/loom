@@ -1337,20 +1337,25 @@ async def test_the_leg_reads_a_page_a_turn_and_takes_no_shadow_s_own_name(
     assert world.pages == ["", "decision:k2"]
 
 
-async def test_a_head_at_another_version_than_the_page_read_is_left(
+async def test_a_head_at_another_version_than_the_page_read_is_held_for_the_next_walk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The head read after the page stands at a version the history did not hold (an
     extractor re-mine before its edge lands, or under the Postgres authority a version not
-    yet published to ClickHouse). Fails when the pass judges and purges that head over its
-    own version (`held_at` would let the purge through), or when it does not come back to
-    the key at the next pass."""
+    yet published to ClickHouse). The turn holds the key, counted, and the walk moves on.
+    Fails when the pass judges and purges that head over its own version (`held_at` would
+    let the purge through), when the key holds the walk, its page read again at each turn,
+    or when the next walk does not come back to the key."""
     world = _Pass(monkeypatch, *_residue("decision:k1", M1))
     world.head("decision:k1", M1, version=OLD + 5)
-    await world.run()
+    counts = await world.run()
     assert world.purged == [] and world.audited == [] and world.author_reads == []
+    assert counts["residue_waiting"] == 1
     world.heads["decision:k1"].version = OLD
-    await world.run()  # behind: no clock moved
+    await world.run()  # no walk owed: no clock moved
+    assert world.pages == [""]
+    world.clock.wall += dc.FORCED_SWEEP_EVERY.total_seconds()
+    await world.run()
     assert world.pages == ["", ""] and world.purged == [["decision:k1"]]
     assert world.held == [{"decision:k1": OLD}]
 

@@ -2905,17 +2905,23 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # The records of a purge under the erasure cause of a page's keys with no edge: the
     # cascade's audit of it, the versions a person wrote there and, above a person
     # erasure's completion, there or under the namespace's name, and for a row living on the
-    # history under the namespace's name, those read at sequential consistency as the row
-    # they judge is under ClickHouse, and a completed speaker erasure's ledger row, decision
+    # history under the namespace's name, all read at sequential consistency (the wait for
+    # publication before them can publish a person's older version just before, and that
+    # row is read so under ClickHouse), the memory retention window there, which decides
+    # whether such a row is judged, and a completed speaker erasure's ledger row, decision
     # items and decisions step's start, and its wait rows' decision keys.
     await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
-    await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
     before = len(client.sent)
+    await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], since=7, ch=c)
     await decision_sources.written_by_people("acme", "team", ["k1"], since=7, own_name=True, ch=c)
     await decision_sources.histories_here("acme", "team", ["k1"], ch=c)
     people = client.sent[before:]
-    assert people and all(sent.get("select_sequential_consistency") == 1 for _, sent in people)
+    assert len(people) == 4
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in people)
+    before = len(client.sent)
+    await decision_residue._aged_out("acme", "team", {})
+    assert client.sent[before:]
     await ledger.speaker_erasures("acme", ch=c)
     await ledger.decisions_started("acme", ["00000000-0000-0000-0000-0000000000e1"], ch=c)
     await hold_waits.speaker_decision_keys("acme", ["[]"], ch=c)
