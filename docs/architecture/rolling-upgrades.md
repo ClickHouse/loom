@@ -40056,6 +40056,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows. A rollback needs no step. `tests/unit/test_consolidate_per_item_counts.py`
       checks N's side; the mixed-version gate does not check this rule.
 
+1479. **A search at a past time counts a key a hidden version leaves out as the caller's
+      readable head today answers** (no migration, no setting, no stored form, no wire
+      field). Under a label scope that can leave a version out, N's as-of set, in the
+      statement for a caller who reads no shadow of the namespace and in the one that
+      judges each name apart (`past_time_search._by_name`), still ranks a key it leaves
+      out for a hidden version, a deciding, `high` or anonymized one or a consolidation at
+      or before the record time, where the versions the caller may read pass the set's
+      tests alone and a readable head today is a live head above every version of its name
+      the caller may read, or one the retention window removes: the head check counts it
+      `pending` or `retention_window`, where N-1 leaves the key out and counts no gap for
+      it. The coverage gaps, the hits' `rank_score`, `candidates_total` and the statements
+      a request counts can then differ between builds. With a retention window in force, N
+      refuses such a search with the retryable 503 `BACKEND_UNAVAILABLE`, reason
+      `search_outlived_horizon`, when its guards judge after the second the set tested the
+      window at, its build second plus a margin, a leg's deadline but 30 s at least, which
+      N-1 never answers; a client resends it to either build. A search has no cursor, so
+      each request answers whole on the build that serves it. For such a caller N's as-of
+      set also reads the scope's heads today from `loom.memory FINAL`, with more rows,
+      bytes, memory and time (measured in the change), taking a head from the history
+      below another person's kept version on ClickHouse as the guards take it, and binds
+      `now_s`, `w_ns` and `w_fallback` outside the Postgres authority; for a caller with
+      nothing to leave out it is N-1's statement. A rollback needs no step.
+      `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 1479. **The lineage worker judges the row a move stored back under the namespace's name in
       place of the move's tombstone in the derived shadow, and a purge under an erasure
       cause that keeps a row there writes its edges `deleted`, marking why it stays, which

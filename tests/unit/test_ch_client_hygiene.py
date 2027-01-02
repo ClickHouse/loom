@@ -163,6 +163,30 @@ def test_class_deadlines_come_from_settings_and_a_scope_wins(
     assert "max_execution_time" not in ch_mod.statement_settings("SELECT 1")
 
 
+@pytest.mark.parametrize(
+    ("read_s", "ceiling_s", "deadline_s"),
+    [
+        (30.0, 30.0, 30.0),
+        (10.0, 30.0, 10.0),
+        (30.0, 10.0, 10.0),
+        (0.0, 30.0, 30.0),
+        (30.0, 0.0, 30.0),
+        (0.0, 0.0, 0.0),
+    ],
+)
+def test_a_caller_shaped_reads_deadline_is_the_smaller_bound_that_is_set(
+    monkeypatch: pytest.MonkeyPatch, read_s: float, ceiling_s: float, deadline_s: float
+) -> None:
+    """One attempt of a caller-shaped read ends at the smaller of the read class's
+    deadline and the caller-shaped ceiling, a 0 setting bounding nothing, and 0 where
+    neither is set. A `statement_timeout` scope stands in for the read class's."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", read_s)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_execution_s", ceiling_s)
+    assert ch_mod.caller_shaped_read_deadline_s() == deadline_s
+    with ch_mod.statement_timeout(5):
+        assert ch_mod.caller_shaped_read_deadline_s() == 5.0
+
+
 async def test_every_statement_sends_its_class_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeAsync()
     c = _client(
