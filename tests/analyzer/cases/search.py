@@ -115,6 +115,27 @@ async def _bm25_hybrid_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
         codes_state.set_coded(read)
 
 
+async def _seq_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    kind = c["seq"]
+    await _vector_search(
+        ch,
+        _q(
+            search_mode="semantic",
+            seq=18 if kind == "exact" else None,
+            seq_from=41 if kind == "range" else None,
+            seq_to=43 if kind == "range" else None,
+            near_seq=18 if kind == "near" else None,
+            seq_window=1 if kind == "near" else None,
+        ),
+    )
+
+
+async def _seq_probe(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    from server.memory.store.seq_reads import any_numbered
+
+    await any_numbered(ORG, NS, ch=ch)
+
+
 async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _vector_search(
         ch,
@@ -529,5 +550,17 @@ def cases() -> list[Case]:
                 "personalization": (False, True),
             },
             rows=_ROWS,
+        ),
+        Case(
+            "vector_search.seq",
+            MODULE,
+            _seq_filters,
+            {"seq": ("none", "exact", "range", "near")},
+            rows=_ROWS,
+        ),
+        Case(
+            "memory.seq_probe",
+            "server.memory.store.seq_reads",
+            _seq_probe,
         ),
     ]

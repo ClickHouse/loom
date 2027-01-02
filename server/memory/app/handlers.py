@@ -160,7 +160,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
-from server.memory.store.lookups import with_parent_classes
+from server.memory.store.lookups import with_parent_classes, without_chunks_under_high
 from server.memory.store.pg_memory import AdmissionContendedError, SourceDeletedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -362,7 +362,9 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
     `value` field so callers get a coherent passage. The passage names the class of
     the strictest of its chunks (`provenance.chunk_class`), from their traces and their
-    parents' classes (`with_parent_classes`)."""
+    parents' classes (`with_parent_classes`). A chunk of a long value whose writer holds a
+    live `high` head of the key is not read (`without_chunks_under_high`): its id answers
+    as a missing chunk's does, and it is in no passage as a neighbour."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -397,7 +399,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = await ch.query_all(
         f"""
         SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
-               namespace, label_set_id, reach_removed
+               namespace, label_set_id, reach_removed, agent, user_id
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -409,9 +411,11 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         """,
         params=params,
     )
-    if not rows:
-        return MemoryGetOutput(found=False)
-
+    # A `high` write retires its key's chunks: one still live is not served by its key, and
+    # a request for it answers as for a chunk that is not there, with no audit row.
+    rows = await without_chunks_under_high(
+        rows, org=input.org, namespace=input.namespace, session_id=session_id, ch=ch
+    )
     target = next((r for r in rows if int(r["chunk_index"]) == idx), None)
     if target is None:
         return MemoryGetOutput(found=False)

@@ -141,8 +141,10 @@ from server.memory.store.lookups import (
     find_by_key_prefix,
     find_chunks_by_identifier,
     find_chunks_by_session_date,
+    holds_high_head,
     normalize_key_prefix,
     with_parent_classes,
+    without_chunks_under_high,
 )
 from server.memory.store.reads import (
     CONTAINS_PREDICATE,
@@ -429,6 +431,7 @@ __all__ = [
     "whole_rows",
     "with_parent_classes",
     "withheld_writer_keys",
+    "without_chunks_under_high",
     "WriterKey",
     "evidence_marks",
     "EvidenceMarks",
@@ -443,6 +446,7 @@ __all__ = [
     "memory_shadows_holding_other_sets",
     "run_trace_keys",
     "high_memory_ids",
+    "holds_high_head",
     "identity_tally",
     "list_by_namespace",
     "memory_id_where",
