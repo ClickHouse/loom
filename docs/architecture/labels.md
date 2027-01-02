@@ -1248,10 +1248,12 @@ namespace's own name (`reads.pending_heads_by_keys`; `admits` on the Postgres au
 heads, whose read takes no bound), before the scan cap counts them and before a key's
 rows are matched to the hash it was sent, and `whole_rows` returns a Postgres head the
 condition leaves out to no such decision. A key with no row left, or whose row was
-rewritten under a label set the caller does not read before the whole read, is read
-again under the condition (`get_many_by_keys`), so a key whose pending rows the caller
-may not read answers `not_found` with no status and no id, whatever hash, decider or
-number of rows, as a key that holds nothing, and none of those rows is decided.
+rewritten under a label the caller may not read before the whole read, is read again
+under the condition (`get_many_by_keys`), so a key whose pending rows the caller may not
+read answers `not_found` with no status and no id, whatever hash, decider or number of
+rows, as a key that holds nothing, and none of those rows is decided. The owner's rules
+below, the team publication and capture expiry read with no label condition
+(`every_row`, `Decider.reads_every_row`).
 
 The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
 pending rows of the graded keys and their groups with no label condition, so what a grader
