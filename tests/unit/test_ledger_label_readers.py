@@ -641,30 +641,3 @@ def test_a_judging_reader_reports_the_same_figures_with_a_call_its_caller_is_not
     assert reported[0] == reported[1]
     assert "ch;" not in reported[0][0]
     assert not any(key.startswith("out_ch_") for key in reported[0][1])
-
-
-def test_an_insights_report_over_an_event_view_holds_its_figures_by_the_table() -> None:
-    """Fails when an `insights.query` report over an event view answers its store figures:
-    the view tests each row of its window for labels and leaves out those that carry them,
-    so its rows and bytes read grow with a call its caller is not served. The hold is
-    decided by the table: a report that reads no table keeps them."""
-    from server.insights.app import analysis
-    from server.insights.domain import analysis as boundary
-    from server.insights.domain.report import Report
-    from server.transport.http import server_timing_header
-
-    tables = {t.name: t for t in boundary.TABLES}
-    asked: Any = type("Asked", (), {"org": ORG, "namespace": NS})()
-    shown = {}
-    for name in (*boundary.EVENT_VIEWS, None):
-
-        async def answer(name: str | None = name) -> str:
-            request_work.begin()
-            report = Report(table=tables[name] if name else None)
-            assert await analysis._label_scope(asked, report) is None
-            request_work.note_ch_summary({"read_rows": 5, "read_bytes": 50, "elapsed_ns": 10})
-            return server_timing_header(1, narrowed=False)
-
-        with request_work.http_owner({}):
-            shown[name] = "ch;" in asyncio.run(answer())
-    assert shown == {**dict.fromkeys(boundary.EVENT_VIEWS, False), None: True}

@@ -355,16 +355,21 @@ async def test_the_plain_filter_decides_by_the_org_check(
 
 
 @pytest.mark.parametrize("table", boundary.EVENT_VIEWS)
-async def test_a_ledger_report_loads_no_label_scope(
+async def test_a_ledger_report_loads_no_label_scope_and_holds_its_figures(
     table: str,
     scope_of: Callable[[LabelScope], list[Any]],
     org_labels: Callable[[bool], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The request ledger keeps no payload of a request that touched a labelled row and
-    holds no row of a derived shadow: a report over it keeps its figures."""
-    org_labels(True)
+    holds no row of a derived shadow, so a report over it loads no label scope. Its view
+    tests each row of the window for labels and leaves out those that carry them, so the
+    rows it reads grow with a call the caller is not served: the report holds its store
+    figures back, decided by the table, in an org that holds no labelled row too."""
+    org_labels(False)
     asked = scope_of(LEAVES_REMOVED_OUT)
-    timing, held = await _timing(f"SELECT count() AS n FROM {table}", monkeypatch, hidden=False)
-    assert not held and "ch;" in timing
+    sql = f"SELECT count() AS n FROM {table}"
+    shown = [await _timing(sql, monkeypatch, hidden=hidden) for hidden in (False, True)]
+    assert shown[0] == shown[1]
+    assert shown[0][1] and "ch;" not in shown[0][0]
     assert asked == []
