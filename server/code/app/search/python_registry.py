@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 
+from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search.priors import asks_for_implementation, is_generated_file
 from server.code.app.search.ranked_python import production_source, source_lines
 from server.code.app.search.receiver_methods import _calls, _outline_source
@@ -390,19 +391,19 @@ def place_python_registry(
     if not (entry := _entry_calls(ranked, package, entries)):
         return ranked
     public, calls = entry
-    # An entry point and an already leading method can share a name.
-    # Keep that prefix intact. A later callee, even with the same name,
-    # could lose its body to the registry.
-    leading = True
-    for i, unit in enumerate(pool):
-        leaf = bare_name(unnumbered(unit.symbol))
-        if i and (leaf not in entries or _package(unit) != package):
-            leading = False
-        if unit is not public and unit.kind == "function" and leaf in calls and not leading:
-            return ranked
     reserved = tuple(
         i for i, u in enumerate(pool) if bare_name(unnumbered(u.symbol)) in mentioned | calls
     )
+    # A shorter prefix can rescue a direct result only if no new
+    # supporting cards come before it. Check every possible first page
+    # so a cursor retry cannot change the order by requesting more hits.
+    fixed = 1
+    for i in reserved:
+        if pool[i] is public or i >= SEARCH_MAX_RESULTS:
+            continue
+        if i > fixed or i >= _FIRST_PAGE:
+            return ranked
+        fixed = i + 1
     roots = [
         i
         for i in reserved
@@ -424,7 +425,9 @@ def place_python_registry(
         chosen = tuple(dict.fromkeys((0, *roots, method_index, *helpers[:count], builder)))
         if not group_subject(query, pool, tuple(ranked[i].unit_id for i in chosen)):
             continue
-        placed = _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))
+        placed = _place(
+            st, ranked, query, hidden, chosen, reserved=(*reserved, *competing), fixed=fixed
+        )
         if placed is not ranked:
             st.direct_sources = ranked, direct
             return placed

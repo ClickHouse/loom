@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search.python_registry import place_python_registry
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.window import _order_window
@@ -364,6 +365,35 @@ def test_another_package_function_cannot_stand_in_for_the_named_entry_point() ->
     query = "I use filters.apply. What does filters.format('bottom(rows)', data) return?"
     assert place_python_registry(state, rows, query, []) is rows
     assert not state.body_group
+
+
+@pytest.mark.parametrize("slot", range(2, SEARCH_MAX_RESULTS))
+async def test_a_later_class_used_by_the_public_function_keeps_its_source(slot: int) -> None:
+    rows = _rows()
+    rows[0].body = "def apply(expr, rows): return Reader().run(expr, rows)\n"
+    for i in range(SEARCH_MAX_RESULTS):
+        rows.append(
+            rows[1].model_copy(
+                update={"unit_id": f"extra{i}", "symbol": f"filters.runtime::extra{i}"}
+            )
+        )
+    rows.insert(
+        slot,
+        rows[1].model_copy(
+            update={
+                "unit_id": "Reader",
+                "symbol": "filters.runtime::Reader",
+                "kind": "class_skeleton",
+                "body": "class Reader: ...\n",
+                "start_line": 42,
+                "end_line": 42,
+            }
+        ),
+    )
+    for unit in rows:
+        unit.signature = unit.body.splitlines()[0].strip()
+    cap = {4: 430, 5: 510}.get(slot, 150 * (slot + 1))
+    await _check_entry_source(rows, slot, cap, called_method=True)
 
 
 @pytest.mark.parametrize(("slot", "cap"), [(4, 400), (5, 500)])
