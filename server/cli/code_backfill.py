@@ -105,6 +105,26 @@ async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
     return ""
 
 
+async def _embed_refusal(args: argparse.Namespace, embedder: Any, org: str, ns: str) -> str:
+    """Why a run with `--embed` does not start with `embedder`, or "": the fake embedder
+    without `--allow-fake-embedder`, or one that would store every chunk as a stub."""
+    from server.embedding.embedder import cl100k_refusal, provider_for
+
+    if refused := _fake_embedder_refusal(args, embedder):
+        return refused
+    # The credential check answers '' for a count that fails, so every chunk would be
+    # stored as a stub.
+    if (unloaded := cl100k_refusal(provider_for(embedder.model_name))) is not None:
+        return str(unloaded)
+    if refused := await _refused_credential(embedder, org, ns):
+        return (
+            f"the embedding provider refused the credentials for {embedder.model_name!r} "
+            f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
+            "without --embed and fill the stubs with --phase embed after."
+        )
+    return ""
+
+
 def index_counters() -> dict[str, int]:
     return {"files": 0, "chunks": 0, "symbols": 0, "edges": 0, "errors": 0}
 
@@ -518,18 +538,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     # Before the lease: a run refused for its embedder does not wait for a refresh first.
     embedder = get_embedder() if args.embed else None
-    if embedder is not None:
-        if refused := _fake_embedder_refusal(args, embedder):
-            print(refused, file=sys.stderr)
-            return 2
-        if refused := await _refused_credential(embedder, org, ns):
-            print(
-                f"the embedding provider refused the credentials for {embedder.model_name!r} "
-                f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
-                "without --embed and fill the stubs with --phase embed after.",
-                file=sys.stderr,
-            )
-            return 2
+    if embedder is not None and (refused := await _embed_refusal(args, embedder, org, ns)):
+        print(refused, file=sys.stderr)
+        return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
     if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
