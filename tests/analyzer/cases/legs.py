@@ -1969,8 +1969,8 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     # the labelled asks a decision move records the labels of
     await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
-    # a redaction's purge of a key's rows, then a background pass's of the rows on what
-    # the key held below a version: the count it reads, and the purge it then sends
+    # a redaction's purge of a key's rows, then a background pass's of the changes asked
+    # on what the key held below a version: the read of them, and the purge it then sends
     await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
     await change_requests.purge_below(ORG, tuple(key_names(NS)), {("a", "-", "-", "k"): 2}, ch=ch)
 
@@ -1981,8 +1981,10 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
 # holds, which one row answers.
 _CHANGE_ROWS = rows_by_substring(
     {
-        # One row on what the key held below the version, so the purge renders.
-        "count() AS n FROM loom.memory_change_requests": [{"n": 1}],
+        # One change asked on what the key held below the version, so the purge renders.
+        "count() AS n FROM loom.memory_change_requests": [
+            {"memory_id": _REF_MID, "fingerprint": "a" * 64, "n": 1}
+        ],
         " AS agents": [
             {
                 "mid": _REF_MID,

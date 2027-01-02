@@ -344,8 +344,8 @@ async def test_namespace_hints_name_only_a_namespace_holding_a_live_decision(org
         assert await _record(org, scenario, namespace=ns) == key
     await _set_columns(org, key, namespace="hint-expired", expires_at=_second(-60))
     await _anonymize(org, key, namespace="hint-anonymized")
-    # Each namespace still holds the decision's active record, the anonymized one until
-    # the history scrub purges the record of its text: each read meets one of the two.
+    # The history scrub may already have purged the anonymized record: each read meets one
+    # of the two.
     whole = [NS, "hint-anonymized", "hint-expired", "hint-live"]
     kept = [NS, "hint-expired", "hint-live"]
     assert await records.namespaces_holding(org, key, limit=10) in (whole, kept)

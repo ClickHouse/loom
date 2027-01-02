@@ -220,10 +220,11 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
   (purges, settled queues, retention sweeps, a cascade of a recorded removal), or the
   memory tables record the removal themselves. The last is `memory.expiry_sweep` below
   the shell an `anonymize` expiry wrote: the `anonymized_history_scrub` worker deletes
-  the rows derived from the versions it redacts in place, and the shell and the stamp on
-  each of those versions are the record. Where a restore brings such rows back, the
-  worker's next lap scrubs again below every shell stamped since the lap its restored
-  status row names ([lifecycle](memory-architecture.md#lifecycle)).
+  the operands, typed records, chunks, cached answers and change requests of the versions
+  it redacts in place, and the shell and the stamp on each of those versions are the
+  record. Where a restore brings such rows back, the worker's next lap scrubs again below
+  every shell stamped since the lap its restored status row names
+  ([lifecycle](memory-architecture.md#lifecycle)).
 
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside

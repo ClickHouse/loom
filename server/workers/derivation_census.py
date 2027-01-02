@@ -165,7 +165,7 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "anonymized_history_scrub": (
             "carries",
             "redacts versions in place, each keeping its label columns, and deletes the "
-            "rows derived from their text",
+            "operands, records, chunks, cached answers and change requests that hold their text",
         ),
         "orphan_vector_reconcile": (
             "carries",

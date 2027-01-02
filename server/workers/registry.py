@@ -688,9 +688,10 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Always on under the ClickHouse authority: redacts in place the versions below the
-    # shell an `anonymize` expiry wrote and deletes the rows derived from their text, in
-    # laps an hour apart; a pass sends one stamp, and none while the rest of the last one
-    # runs.
+    # shell an `anonymize` expiry wrote and deletes the operands, records, chunks, cached
+    # answers and change requests that hold their text, in laps an hour apart, or one
+    # after another while a namespace is behind; a pass sends one stamp, and none while
+    # the rest of the last one runs.
     _Worker(
         "anonymized_history_scrub",
         "server.memory.workers.anonymized_history",
@@ -1785,8 +1786,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "a deletion"
     ),
     "anonymized_history_scrub": (
-        "removes the text below the version an `anonymize` expiry wrote, and the rows "
-        "derived from it: a deletion its writer asked for"
+        "removes the text below the version an `anonymize` expiry wrote, and the operands, "
+        "records, chunks, cached answers and change requests that hold it: a deletion its "
+        "writer asked for"
     ),
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",

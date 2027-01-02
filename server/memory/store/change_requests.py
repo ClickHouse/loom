@@ -797,14 +797,28 @@ _AT_KEYS = (
     " AND (agent, user_id, session_id, memory_key)"
     " IN {keys:Array(Tuple(String, String, String, String))}"
 )
-# Of those, the rows on what a key held below the version {below} names for it, the two
-# lists in one order: a request asked on a lower version, and a decision recorded before
-# that version was written. A memory's version and a row's here are each its writer's
-# clock at the write (`rows.next_version`), so a decision's compares with a memory's.
-_BELOW = (
-    f"{_AT_KEYS} AND if({_DECIDED}, version, base_version) < arrayElement("
-    "{below:Array(UInt64)}, indexOf({keys:Array(Tuple(String, String, String, String))},"
+# The version {below} names for a row's key, the two lists in one order.
+_PIN: Final = (
+    "arrayElement({below:Array(UInt64)}, indexOf("
+    "{keys:Array(Tuple(String, String, String, String))},"
     " (agent, user_id, session_id, memory_key)))"
+)
+# The changes on those memories, a change being a memory and a fingerprint, whose every
+# ask was filed on a version of its key lower than that one, each with how many rows it
+# holds under the names. A change of which no ask is left counts: its decision answers
+# asks that are gone.
+_ASKED_BELOW: Final = (
+    "SELECT toString(memory_id) AS memory_id, toString(fingerprint) AS fingerprint,"
+    f" count() AS n FROM loom.memory_change_requests WHERE {_AT_KEYS}"
+    " GROUP BY memory_id, fingerprint"
+    f" HAVING maxIf(base_version, {_ASKED}) < max({_PIN})"
+    " ORDER BY memory_id, fingerprint"
+)
+# Every row of {changes}, each a (memory id, fingerprint), under each of {nss}: the sort
+# key of the table after the org.
+_OF_CHANGES: Final = (
+    "org = {org:String} AND namespace IN {nss:Array(String)}"
+    " AND (memory_id, fingerprint) IN {changes:Array(Tuple(UUID, String))}"
 )
 
 
@@ -815,34 +829,37 @@ async def purge_below(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Delete, under each of `namespaces`, the requests asked on a version of each key of
-    `below` lower than the one it names, and the decisions recorded before that version
-    was written (`_BELOW`), waited for on every replica; returns how many rows the counts
-    found. A request on that version or a later one stays with its decision: it answers
-    what the key holds from there on. What a background pass sends: one count, a
-    sequential decision read, and the delete it finds a row for, for each run of keys
-    that fits one bound parameter, which a page of keys does as a rule."""
+    """Delete, under each of `namespaces`, every change on a key of `below` whose asks
+    were all filed on a version of the key lower than the one `below` names for it
+    (`_ASKED_BELOW`): its asks and every decision on it, whenever the decision was
+    recorded, waited for on every replica. Returns how many rows the read found. A
+    change with an ask on that version or on a later one stays whole, with the asks
+    filed below it and its decisions: its asks carry one fingerprint, so one suggested
+    text, and it answers what the key holds from there on. An ask that lands on a
+    change between the read and its delete goes with it, as one that lands during
+    `purge_keys` does. What a background pass sends: one read of the changes, a
+    sequential decision read, for each run of keys that fits one bound parameter, which
+    a page of keys does as a rule, and a delete for each run of the changes it finds."""
     ch = ch or _default_client()
+    names = sorted(namespaces)
     found = 0
     for some in ch_params.chunks_multi(sorted(below.items()), widths=ch_params.pair_widths):
         params = {
             "org": org,
-            "nss": sorted(namespaces),
+            "nss": names,
             "keys": [key for key, _version in some],
             "below": [version for _key, version in some],
         }
         with sequential_reads(), decision_reads():
-            row = await ch.query_one(
-                f"SELECT count() AS n FROM loom.memory_change_requests WHERE {_BELOW}",
-                params=params,
-            )
-        if n := int((row or {}).get("n") or 0):
+            gone = await ch.query_all(_ASKED_BELOW, params=params)
+        changes = [(str(r["memory_id"]), str(r["fingerprint"])) for r in gone]
+        for run in ch_params.chunks(changes):
             await ch.execute(
-                f"DELETE FROM loom.memory_change_requests WHERE {_BELOW}"
+                f"DELETE FROM loom.memory_change_requests WHERE {_OF_CHANGES}"
                 " SETTINGS lightweight_deletes_sync = 2",
-                params=params,
+                params={"org": org, "nss": names, "changes": run},
             )
-            found += n
+        found += sum(int(r["n"]) for r in gone)
     return found
 
 

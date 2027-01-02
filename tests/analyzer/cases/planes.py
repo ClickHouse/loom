@@ -2200,9 +2200,10 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     for s in page:
         await ch.execute(s.update_sql(), params=s.params)
     # The scrub below an anonymized version: the next namespace and a page of its keys
-    # under each rule of a lap, the versions of a page's keys, the chunk rows of their
-    # owners and the heads that still write them, then each count and its statement: the
-    # chunk and answer purges, and the stamp in both tables.
+    # under each rule of a lap, the pins of a page's keys, the other names a move left and
+    # the versions at and below the pins, the chunk rows of their owners and the heads that
+    # still write them, then each count and its statement: the chunk and answer purges, and
+    # the stamp in both tables.
     for full in (False, True):
         await R.anonymized_namespace((ORG, NS), since=0, full=full, ch=ch)
         await R.anonymized_candidates(ORG, NS, (AGENT, "u1", "s1", "k1"), since=0, full=full, ch=ch)
@@ -2212,7 +2213,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.live_key_sessions(ORG, [NS], [owner], ch=ch)
     settled = [
         *R.set_chunk_scrubs(ORG, NS, {owner: ["c" * 64]}),
-        *R.code_answer_scrubs(ORG, ["k1"]),
+        *R.code_answer_scrubs(ORG, [NS], ["k1"]),
         *R.history_stamps([(ORG, NS, AGENT, "u1", "s1", "k1", 1)], _DT),
     ]
     await R.run_scrubs(settled, apply=False, ch=ch)
@@ -6651,7 +6652,19 @@ def cases() -> list[Case]:
                 {
                     "SELECT memory_id, conflict_with, status": [
                         {"memory_id": _UUID, "conflict_with": [], "status": "conflicted"}
-                    ]
+                    ],
+                    # One pin, so the reads of its other name and of the versions at and
+                    # below it render.
+                    "max(shell) AS pin": [
+                        {
+                            "namespace": NS,
+                            "agent": AGENT,
+                            "user_id": "u1",
+                            "session_id": "s1",
+                            "memory_key": "k1",
+                            "pin": 2,
+                        }
+                    ],
                 }
             ),
         ),

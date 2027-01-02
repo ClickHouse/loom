@@ -628,7 +628,7 @@ server/llm/fallback.py::FallbackLLMClient.complete::2                           
 server/llm/identity.py::_kept_read::1                                                  full_answer_fallback  # the kept copy names the same identity; both change only on re-registration
 server/llm/openai.py::_error_body::1                                                   noted_by_caller  # None sends the 400 on: OpenAILLMClient._read raises it in _raise_for_status
 server/memory/app/amend.py::_mirror_start::1                                           write
-server/memory/app/anonymize_scrub.py::Lap.run::1                                       logged_only_nonanswer  # the anonymized history scrub worker's lap: a page's failure that is the namespace's own is noted on the pass, the namespace is counted as left and the lap goes on; any other raises
+server/memory/app/anonymize_scrub.py::Lap._try::1                                      logged_only_nonanswer  # the anonymized history scrub worker's lap: a step's failure that is the store's raises; its own comes back to the lap, which notes it on the pass, counts the namespace or the key as left and goes on
 server/memory/app/apply.py::apply_one::1                                               write
 server/memory/app/apply.py::mirror::1                                                  write
 server/memory/app/ask/cascade.py::_first_answer::1                                     full_answer_fallback
