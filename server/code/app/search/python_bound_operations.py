@@ -210,13 +210,15 @@ async def _verified_owner(
         return True
     related = frozenset({"__init__", *example.calls, *_DISPATCH_HOOKS})
     entry = outline.path.rpartition("/")[0] + "/__init__.py"
-    if _exported(outline, rows, package, name, related):
-        return True
-    # A class in a submodule is evidence only if the package exports it.
-    # An absent initializer can be checked at the same indexed head as
-    # the method bodies. A conflicting visible import remains decisive.
-    if any(u.path == entry for u in rows) or entry.removeprefix("src/") != f"{package}/__init__.py":
+    if outline.symbol.partition("::")[0].removeprefix("src.") == package:
+        return _exported(outline, rows, package, name, related)
+    # The indexed header can stop before an assignment that replaces
+    # the import. Reject visible conflicts and check the full initializer.
+    if entry.removeprefix("src/") != f"{package}/__init__.py" or (
+        any(u.path == entry for u in rows) and not _exported(outline, rows, package, name, related)
+    ):
         return False
+    other = [u for u in rows if u.path != entry]
     names = {outline.symbol + "::" + op for op in {"__init__", *example.calls}}
     units = [
         u.model_copy(update={"body": "".join(source_lines(u))})
@@ -235,8 +237,10 @@ async def _verified_owner(
         # Matching lines alone can survive a later assignment to the class or a method.
         if (
             public_import._matches_lines(units, source, source.count("\n") + 1)
-            and public_import.callback_methods(source, units, direct=True)
-            and _exported(outline, rows, package, name, related, initializer=texts[entry])
+            and public_import.callback_methods(
+                source, units, direct=True, hooks=frozenset(_DISPATCH_HOOKS)
+            )
+            and _exported(outline, other, package, name, related, initializer=texts[entry])
         ):
             return outline.symbol
         return None

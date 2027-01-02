@@ -216,7 +216,9 @@ def _changes_receiver(node: ast.AST) -> bool:
     return False
 
 
-def callback_methods(text: str, chain: list[CodeUnit], *, direct: bool) -> bool:
+def callback_methods(
+    text: str, chain: list[CodeUnit], *, direct: bool, hooks: frozenset[str] = frozenset()
+) -> bool:
     """Check the enclosing class, including writes outside the callback's method."""
     parts = chain[0].symbol.split("::")
     if len(parts) != 3 or not (parsed := _module(text, chain[0].path)):
@@ -230,6 +232,13 @@ def callback_methods(text: str, chain: list[CodeUnit], *, direct: bool) -> bool:
     methods = {unit.symbol.rpartition("::")[2]: unit for unit in chain}
     body = _class_body(tree, module, owner, set(methods))
     if not body or any(_changes_receiver(n) for stmt in body for n in ast.walk(stmt)):
+        return False
+    if hooks and (
+        _changes_export(tree, set(hooks))
+        or hooks.intersection(
+            binding_counts(py_member_reads._binding_nodes(ast.Module(body=body, type_ignores=[])))
+        )
+    ):
         return False
     for node in body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

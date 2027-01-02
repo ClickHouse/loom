@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any, cast
 from unittest.mock import Mock
 
@@ -11,7 +12,9 @@ from server.code.app.search import public_import
 from server.code.app.search.python_bound_operations import place_bound_operations
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
-from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.extract.lang_python import parse_python
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
 from tests.unit.test_code_python_operations import _other, _type
 from tests.unit.test_code_related_methods import _order, _state
 
@@ -257,10 +260,14 @@ async def test_a_nested_package_can_redirect_the_constructor(qualifier: str) -> 
         ("from .legacy import Bus\n", "from .fast import Bus\n", False),
         ("from .legacy import Bus\n", "Bus.accepts = lambda self, name: False\n", False),
         ("from .legacy import Bus\n", "Bus.__init__ = lambda self, values: None\n", False),
+        ("from .legacy import Bus\n", "Bus.__new__ = lambda cls, *args: object()\n", False),
+        ("from .legacy import Bus\n", "Bus.__getattribute__ = lambda self, name: None\n", False),
+        ("from .legacy import Bus\nfrom .fast import FastBus\nBus = FastBus\n", "", False),
+        ("from .legacy import Bus\nfrom .fast import FastBus\n", "", True),
         ("from .legacy import Bus as Bus\n", "", True),
     ],
 )
-async def test_a_missing_initializer_requires_the_package_export_and_matching_methods(
+async def test_a_submodule_requires_the_full_package_export_and_matching_methods(
     monkeypatch: pytest.MonkeyPatch, source: str | None, tail: str | None, verified: bool
 ) -> None:
     rows, st = _bus(), _state()
@@ -278,6 +285,13 @@ async def test_a_missing_initializer_requires_the_package_export_and_matching_me
                 lines[row.start_line - 1] = "class Bus:\n"
     rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
     entry = "src/queue/__init__.py"
+    if source and "FastBus" in source:
+        # The indexed import header ends before a later assignment.
+        (header,) = chunk_file(parse_python(entry, source.encode()))
+        init = unit_from_chunk(asdict(header) | {"chunk_id": header.chunk_id("ns")})
+        assert init.end_line == 2 and "Bus = FastBus" not in init.body
+        init.via = "both"
+        rows.append(init)
     checked = []
 
     async def resolve(
