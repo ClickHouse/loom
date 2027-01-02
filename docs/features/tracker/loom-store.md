@@ -95,21 +95,26 @@ namespace the caller cannot read.
 - **`tracker.similar`.** A `search.query` of the knowledge section alone over the read
   namespaces the caller reads whose items the binding can serve, at most 100 of them, the
   search's own limit; past it, `query.namespaces_unsearched` counts the ones left out. A
-  restricted read namespace is searched only when the tracker namespace is restricted and
-  declares an audience, since the binding serves none of its items otherwise. The query
-  is the item's title and body, the caller's text and frames, at most 4,000 characters.
-  The search keeps to the families' source kinds and, with an item, to documents created
-  no later than it. It sends no literal pass, no query rewrite, no reranker, no
+  restricted read namespace is searched only when the tracker namespace is restricted
+  with an audience that holds one of its containers, since the binding serves none of its
+  items otherwise. The query is the item's title and body, the caller's text and frames,
+  at most 4,000 characters. The search keeps to the families' source kinds, to the item
+  addresses of the requested families in the binding's containers where those prefixes
+  number 8 or fewer (the search's `uri_prefix` limit), and, with an item, to documents
+  created no later than it. It sends no literal pass, no query rewrite, no reranker, no
   preference and no similarity floor, folds copies, keeps one hit per document and asks
   for twice the items requested and one, at most `search_top_k_max`. The hits stay in
   their order when they are items of a requested family that the binding serves the
   caller, other than the query item: in the binding's containers, and a private item only
-  in an audience container. When an item the binding does not serve takes a place and
-  fewer items than requested are kept, the search is sent again once with `top_k` at
-  `search_top_k_max` and its hits answer. Such an item, which the caller may read in its
-  namespace but not through this binding, then takes no place from an item the binding
-  serves within that cap, and the answer is empty only when none the binding serves ranks
-  within it.
+  in an audience container. When hits that add no such item (another document, an item
+  the binding does not serve, a repeat) take places and fewer items than requested are
+  kept, the search is sent again once, asking for as many more hits as those places. It
+  asks for no more than the widest page whose legs each ask a vector index for at most
+  `vector_index_candidate_ceiling` candidates when the first page was within it, so a
+  namespace read through its graph is not scanned for the wider page, else no more than
+  `search_top_k_max`. The items of that reply the first did not hold follow the first
+  reply's, which keep their order and scores. A reply the deadline cuts answers
+  `tracker_unavailable`, as the first does.
   Each item's `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its
   rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
   repository that links this binding and another tracker, it compares with the other

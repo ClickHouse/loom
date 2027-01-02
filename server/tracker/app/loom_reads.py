@@ -35,6 +35,7 @@ figure.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -45,6 +46,8 @@ from typing import Any, Final
 from server.core import naming
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.read_envelope import SERVED_STATES
+from server.core.vectors.index.domain import candidate_count
+from server.knowledge.api.models_docset import URI_PREFIXES_MAX
 from server.knowledge.api.models_knowledge import (
     NAMED_NAMESPACES_MAX,
     FetchItem,
@@ -400,11 +403,23 @@ def _withheld(reach: ItemReach, spec: StoreSpec, namespace: str, address: str) -
 
 def _searched(cfg: TrackerNamespace, scope: ReadScope) -> list[str]:
     """The read namespaces `scope`'s caller reads whose items `cfg`'s binding may serve:
-    a restricted one only when the tracker namespace is restricted and declares an
-    audience, as `ItemReach.admits` serves no item stored there otherwise, so none of its
-    hits takes a place in the search's page."""
+    a restricted one only when the tracker namespace is restricted with an audience that
+    holds one of its containers, as `ItemReach.admits` serves no item stored there
+    otherwise, so none of its hits takes a place in the search's page."""
     reach = _reach(cfg, scope)
-    return [ns for ns in scope.namespaces if ns not in reach.private or reach.audience]
+    return [
+        ns
+        for ns in scope.namespaces
+        if ns not in reach.private or reach.audience & reach.containers
+    ]
+
+
+def _item_prefixes(scope: ReadScope, families: Sequence[Family]) -> list[str]:
+    """The address prefixes of the binding's containers' items of `families`, when they fit
+    a search's `uri_prefix` (`URI_PREFIXES_MAX`); none otherwise, and the search keeps
+    documents of every address."""
+    prefixes = [p for f in families for p in scope.prefixes.get(f, ())]
+    return prefixes if len(prefixes) <= URI_PREFIXES_MAX else []
 
 
 def similar_request(
@@ -424,7 +439,9 @@ def similar_request(
     title and body, the caller's text and frames as the query, cut at
     `SIMILAR_QUERY_CHARS`; the knowledge section alone, so the search never reads the
     tracker back and runs neither the memory nor the tracker section, which ask models;
-    the families' source kinds; with an item, only documents created no later than it;
+    the families' source kinds and, where they fit, the address prefixes of the families'
+    items in the binding's containers (`_item_prefixes`), so no other document takes a
+    place in the page; with an item, only documents created no later than it;
     the query rewrite off and no reranker, the knowledge section's model calls, so the
     search asks no model (it still embeds the query); no literal pass or preference; no
     similarity floor, as the tracker's own legs keep a candidate at any similarity; copies
@@ -433,6 +450,7 @@ def similar_request(
     head = [str(item.get("title") or ""), str(item.get("body") or "")] if item else []
     query = "\n".join(p for p in (*head, text, *frames) if p.strip())[:SIMILAR_QUERY_CHARS]
     kinds = spec.kinds or {}
+    wanted = sorted(f for f in families if f in kinds)
     until = as_aware_utc(item.get("created_at")) if item else None
     searched = _searched(cfg, scope)
     return SearchInput(
@@ -441,7 +459,8 @@ def similar_request(
         namespaces=searched[:NAMED_NAMESPACES_MAX],
         query=query,
         sections=["knowledge"],
-        kinds=sorted({kinds[f].kind for f in families if f in kinds}),
+        kinds=sorted({kinds[f].kind for f in wanted}),
+        uri_prefix=_item_prefixes(scope, wanted),
         until=until,
         date="created" if until is not None else None,
         order="relevance",
@@ -477,11 +496,12 @@ async def similar(source: Any, input: TrackerSimilarInput) -> Similar:
     family asked for that the binding serves the caller (`ItemReach.admits`), other than
     the query item, and each read through the item projection as the tracker's own legs'
     candidates are (`similar._hydrate`). A read namespace none of whose items the binding
-    serves is not searched (`_searched`), and when an item it does not serve took a place
-    among too few kept hits the search is read on once at its cap (`_read_on`). The k-th
-    kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one tracker leg scores, so
-    a repository's fan-out over several trackers ranks it among a single leg's candidates.
-    Beside the search, an issue's record is read as on any binding
+    serves is not searched (`_searched`), the search keeps to the binding's item addresses
+    where they fit its prefixes (`_item_prefixes`), and when hits that added no item took
+    places among too few kept ones the search is read on once, wider by those places
+    (`_read_on`). The k-th kept hit scores `1 / (RRF_K + k)`, as the k-th candidate of one
+    tracker leg scores, so a repository's fan-out over several trackers ranks it among a
+    single leg's candidates. Beside the search, an issue's record is read as on any binding
     (`similar._similar_record`): `query.record` is its status. A caller who reads no read
     namespace the binding serves from, a query with no word or no family asked for
     searches nothing; past `NAMED_NAMESPACES_MAX` such namespaces the rest are not
@@ -574,47 +594,87 @@ type Kept = dict[tuple[Family, str], float]
 
 def _kept(
     spec: StoreSpec, reach: ItemReach, own: str, wanted: frozenset[Family], answer: SearchOutput
-) -> tuple[Kept, bool]:
+) -> tuple[Kept, int]:
     """The items of `answer`'s knowledge hits that are of a family in `wanted`, other than
-    the query item at `own`, that `reach` admits, first hit first; and whether an item of a
-    family in `wanted` that `reach` refuses took a place among the hits. Raises
-    `TrackerUnavailable` when the search's knowledge section did not run to its end."""
+    the query item at `own`, that `reach` admits, first hit first; and how many hits, the
+    query item's aside, added no item: a document that is no item, an item of another
+    family, one `reach` refuses or one an earlier hit named. Raises `TrackerUnavailable`
+    when the search's knowledge section did not run to its end."""
     if (unserved := _knowledge_unserved(answer)) is not None:
         raise TrackerUnavailable(f"the search's knowledge section did not finish: {unserved}")
     kept: Kept = {}
-    refused = False
+    lost = 0
     for hit in (answer.knowledge or {}).get("results") or []:
         address = str(hit.get("source_uri") or "")
-        parsed = store_loom.ref_of_address(spec, address)
-        if parsed is None or address == own or parsed[0] not in wanted:
+        if own and address == own:
             continue
-        if not reach.admits(str(hit.get("namespace") or ""), parsed[1]):
-            refused = True
+        parsed = store_loom.ref_of_address(spec, address)
+        if (
+            parsed is None
+            or parsed[0] not in wanted
+            or parsed in kept
+            or not reach.admits(str(hit.get("namespace") or ""), parsed[1])
+        ):
+            lost += 1
             continue
         score = hit.get("score")
-        kept.setdefault(parsed, float(score) if isinstance(score, int | float) else 0.0)
-    return kept, refused
+        kept[parsed] = float(score) if isinstance(score, int | float) else 0.0
+    return kept, lost
+
+
+def _graph_width(request: SearchInput, cap: int) -> int:
+    """The widest `top_k`, at most `cap`, at which each leg of `request`'s search asks a
+    vector index for no more candidates than `vector_index_candidate_ceiling`, so a
+    namespace read through its graph is not ranked by its scan for the page's size
+    (`vector_index_read._graph_count`); 0 when none does. The legs' rows are the search's
+    own (`plan.knowledge_input`, `knowledge_search.page_rows`, `search_legs.fused_rows`),
+    with no reranker's pool, as `similar_request` asks for none."""
+    from server.knowledge.app.knowledge_search import page_rows
+    from server.knowledge.app.search_legs import fused_rows
+    from server.memory.app.loom_search.plan import knowledge_input  # it imports this plane
+
+    per_row = settings.vector_hnsw_rescore_multiplier
+
+    def candidates(top_k: int) -> int:
+        asked = knowledge_input(
+            request.model_copy(update={"top_k": top_k}), "this", order="relevance"
+        )
+        return candidate_count(fused_rows(page_rows(asked, 0)), per_row)
+
+    widths = range(1, cap + 1)
+    fit = bisect.bisect_right(widths, settings.vector_index_candidate_ceiling, key=candidates)
+    return widths[fit - 1] if fit else 0
+
+
+def _read_on_width(request: SearchInput, lost: int) -> int:
+    """The `top_k` a read-on past the page of `request` asks for: that page's and as many
+    more as it gave to hits that added no item, within `_graph_width` when the page was
+    within it, so the read-on ranks no namespace by its scan that the page read through its
+    graph, else within `search_top_k_max`."""
+    cap = int(settings.search_top_k_max)
+    graph = _graph_width(request, cap)
+    return min(request.top_k + lost, graph if request.top_k <= graph else cap)
 
 
 async def _read_on(
     answer: SearchOutput,
     request: SearchInput,
-    keep: Callable[[SearchOutput], tuple[Kept, bool]],
+    keep: Callable[[SearchOutput], tuple[Kept, int]],
     top_k: int,
 ) -> Kept:
     """The items `keep` keeps of `answer`, the reply to `request`. When it kept fewer than
-    `top_k` and an item it refuses took a place, the search is sent again once at
-    `search_top_k_max` and that reply's items answer, in its order: which items answer,
-    and whether any does, follow from the items the binding serves rather than from those
-    it does not serve ranked above them, up to the search's cap."""
+    `top_k` and some hits added no item, the search is sent again once, wider by those
+    places (`_read_on_width`), and the items of that reply that the first did not keep
+    follow the first reply's, in the wider reply's order. The first reply's items keep
+    their order and scores, so no item's place depends on whether the read-on ran."""
     from server.memory.app.loom_search.handler import handle_search  # it imports this plane
 
-    kept, refused = keep(answer)
-    cap = int(settings.search_top_k_max)
-    if len(kept) >= top_k or not refused or request.top_k >= cap:
+    kept, lost = keep(answer)
+    if len(kept) >= top_k or not lost or (width := _read_on_width(request, lost)) <= request.top_k:
         return kept
-    wider = request.model_copy(update={"top_k": cap})
-    return keep(await _in_own_context(handle_search(wider)))[0]
+    wider = request.model_copy(update={"top_k": width})
+    more, _ = keep(await _in_own_context(handle_search(wider)))
+    return kept | {item: score for item, score in more.items() if item not in kept}
 
 
 def _knowledge_unserved(answer: SearchOutput) -> str | None:

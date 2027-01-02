@@ -201,10 +201,11 @@ REPLAYS_A_COSTLY_READ = {
         "over a tracker database, fuses its legs in an order that ends on each item's source "
         "id, so a replay over the same items ranks them alike; it reads the tracker again, "
         "and its vector leg embeds the query text again unless the item's stored vector "
-        "serves. On a binding over Loom's store, each page runs the knowledge search again "
-        "and embeds the query again; the search orders its hits by `relevance_key`, which "
-        "ends on no unique key, so a replay may reorder tied hits, and the page then says "
-        "`set_changed`"
+        "serves. On a binding over Loom's store, each page runs the knowledge search again, "
+        "twice when the first reply's hits added too few items (the second wider by the "
+        "places they took), and embeds the query again; the search orders its hits by "
+        "`relevance_key`, which ends on no unique key, so a replay may reorder tied hits, "
+        "and the page then says `set_changed`"
     ),
 }
 # The searches that rank what they read, which an op that replays one is listed for.
