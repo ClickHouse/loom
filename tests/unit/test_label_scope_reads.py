@@ -343,6 +343,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lifecycle:_tombstone_ch_heads",
             "server.memory.store.lifecycle:_unlocked_parts",
             "server.memory.store.lifecycle:consolidated_dependents_of",
+            "server.memory.store.lifecycle:deleted_with_source",
             "server.memory.store.lifecycle:live_source_keys",
             "server.memory.store.lifecycle:reject_by_identity",
             "server.memory.store.lifecycle:retire_tombstoned_dependents",

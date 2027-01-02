@@ -1683,7 +1683,7 @@ async def test_a_flagged_summary_written_since_the_delete_is_named_once_no_sourc
     o = _Org(control_plane_url, mint_test_token)
     tag = uuid.uuid4().hex[:8]
     key, summary = f"source-{tag}", f"summary-{tag}"
-    source_id = await o.set("u", key, _DELETED)
+    await o.set("u", key, _DELETED)
     k = {"agent": "a", "user_id": "u", "memory_key": summary}
     tags = ["consolidated", f"src:{key}", f"stale-source:{key}"]
     written = {"value": f"The vault: {_DELETED}.", "tags": tags, "memory_type": "semantic"}
@@ -1719,8 +1719,8 @@ async def test_a_flagged_summary_written_since_the_delete_is_named_once_no_sourc
             )
         out = capsys.readouterr().out
         assert rc == restore_carry.UNCARRIED_EXIT, out
-        (line,) = [x for x in out.splitlines() if f"/{o.ns} {source_id} " in x]
-        assert f": not carried: summaries built from the key, {summary}, were written" in line
+        (line,) = [x for x in out.splitlines() if f"summary {o.org}/{o.ns} {summary} " in x]
+        assert f": left: written after the store's tombstone of its source {key}," in line
         assert (await o.call("memory.get", k))["found"], out
 
 

@@ -1247,13 +1247,7 @@ async def live_source_keys(
         return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "names": names, "keys": keys}
-    since = ""
-    if removed is not None:
-        since = (
-            "AND (agent, user_id, session_id, memory_key) != "
-            "({agent:String}, {uid:String}, {sid:String}, {key:String})"
-        )
-        params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
+    since = "" if removed is None else _but(removed, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
@@ -1264,6 +1258,16 @@ async def live_source_keys(
         params=params,
     )
     return {str(r["memory_key"]) for r in rows}
+
+
+def _but(removed: IdentityKey, params: dict[str, Any]) -> str:
+    """The condition that leaves out the rows at the identity's key `removed`, under either
+    name of its namespace, its values bound in `params`."""
+    params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
+    return (
+        "AND (agent, user_id, session_id, memory_key) != "
+        "({agent:String}, {uid:String}, {sid:String}, {key:String})"
+    )
 
 
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
@@ -1286,21 +1290,42 @@ async def _orphaned(
 
 
 async def deleted_with_source(
-    removed: IdentityKey, summaries: Collection[IdentityKey], *, ch: _CHClient
+    removed: IdentityKey, summaries: Mapping[IdentityKey, int], *, ch: _CHClient
 ) -> set[IdentityKey]:
-    """Those of the live `summaries` a delete of their source `removed` would tombstone, not
-    flag, as the store stands (`_judge_dependents`): none of their sources lives, a row
-    written at `removed` since no source of them, and no person stands behind them where
-    only people change such memories. `loom restore-carry` asks it, under the ClickHouse
-    authority."""
+    """Those of the live `summaries`, by key the version each is at, that a delete of their
+    source `removed` would have tombstoned, not flagged (`_judge_dependents`): no other
+    source of theirs is live in the store or was removed after that version, and no person
+    stands behind them where only people change such memories. A row written at `removed`
+    since is no source of them. `loom restore-carry` asks it of a restored copy, under the
+    ClickHouse authority."""
     if not summaries:
         return set()
     org, namespace, *_, source_key = removed
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
     cited = {k: _sources(row["tags"]) for k, row in found.items() if k in summaries}
     orphaned = await _orphaned(org, namespace, cited, ch=ch, removed=removed)
+    if not orphaned:
+        return set()
+    params: dict[str, Any] = {
+        "org": org,
+        "names": key_names(namespace),
+        "keys": sorted(set().union(*(cited[k] for k in orphaned))),
+    }
+    rows = await ch.query_all(
+        f"""
+        SELECT memory_key, max(version) AS last FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NOT NULL
+          {_but(removed, params)}
+        GROUP BY memory_key
+        {_SEQUENTIAL}
+        """,
+        params=params,
+    )
+    gone = {str(r["memory_key"]): int(r["last"]) for r in rows}
+    taken = [k for k in orphaned if all(gone.get(s, 0) <= summaries[k] for s in cited[k])]
     leaves = await protection_gate.skipper(org, namespace, "delete", counted=False, ch=ch)
-    heads = await memory_rows_by_identity_keys(orphaned, ch=ch, sequential=True)
+    heads = await memory_rows_by_identity_keys(taken, ch=ch, sequential=True)
     return {k for k, head in heads.items() if not leaves(head)}
 
 

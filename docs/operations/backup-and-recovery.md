@@ -2474,14 +2474,15 @@ those summaries as they were, still serving the deleted text. The apply judges e
 summary written below the delete's version as that delete did, one an earlier delete of
 the key had flagged included, and the dry run counts it. One written above it, with no
 live value of the key in the copy it could be built from, may repeat an older one's text
-or be one written since, which the store kept: the apply leaves it, names it on the line
-of its key's delete and exits 3; delete it if its text came from the deleted value. It
-names none that a later delete of a source of it, in the file too, judges. Nor does it name
-one already `conflicted` with a `stale-source:` tag when another source of it is live in
-the copy, or was removed after the summary was written, or a person's pin or verification
-keeps it under `memory_protection`: that is why the store kept it flagged. The apply judges
-the summaries of each delete the file proves that is later than eight times the write limit
-and the clocks' skew before the point: an older one judged its summaries before the backup.
+or be one written since, which the store kept: once every entry has run, the apply names
+each one no entry has judged, deleted or written again, and exits 3; delete it if its text
+came from the deleted value. The dry run may name one that a later entry would take. Neither
+names one that is `conflicted` with a `stale-source:` tag when another source of it is live
+in the copy or was removed after the summary was written, or when a person's pin or
+verification keeps it under `memory_protection`: that is why the store kept it flagged. The
+apply judges the summaries of each delete the file proves that is later than eight times the
+write limit and the clocks' skew before the point: an older one judged its summaries before
+the backup.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after
