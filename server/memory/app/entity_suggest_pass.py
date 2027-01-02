@@ -22,7 +22,9 @@ entry, less the copies a read of the namespace withholds now (`copy_freshness.wi
 read once a window); a window that cannot learn what is withheld plans nothing. Each
 window also checks a page of the open suggestions again from the position its watermark
 keeps (`_recheck`), so a suggestion or a count those items no longer bear out is served
-for at most one lap of them.
+for at most one lap of them; a suggestion whose mention only a withheld copy names is kept
+for when the copy is served again. The watermark names no entity: each position ends in a
+hash.
 """
 
 from __future__ import annotations
@@ -82,7 +84,7 @@ _BACKOFF_SECONDS: Final = 1.0  # not a setting: the pause before each further tr
 # not a setting: the open suggestions a window checks again, half a co-mention read's
 # pairs, so a page's counts and its mentions' own counts mostly take one read
 RECHECK_PAGE: Final = entity_link_reads.CO_MENTION_PAIRS_MAX // 2
-_NO_POSITION: Final = ("", "", "")
+_NO_POSITION: Final = ("", 0)
 
 
 @dataclass
@@ -278,9 +280,10 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
                 exclude=exclude,
                 ch=ch,
             )
-            changed = await records.changed_since(
+            read = await records.changed_since(
                 org, namespace, w.records, upto=upto, limit=PAIRS_PER_PASS_MAX, ch=ch
             )
+        changed = [r for r, _ in read]
         out.full = len(forms) >= PAIRS_PER_PASS_MAX or len(changed) >= PAIRS_PER_PASS_MAX
         plans = await _mention_plans(ch, org, namespace, kinds, [f.address for f in forms])
         out.mentions = len(forms)
@@ -300,8 +303,8 @@ async def namespace_pass(ch: _CHClient, org: str, namespace: str) -> NamespaceOu
         )
         # Each window is read in position order: its last row is where the next starts.
         moved = entity_pairs.Watermark(
-            (forms[-1].version, forms[-1].address) if forms else w.links,
-            (changed[-1].version, changed[-1].kind, changed[-1].key) if changed else w.records,
+            (forms[-1].version, forms[-1].hash) if forms else w.links,
+            (read[-1][0].version, read[-1][0].kind, read[-1][1]) if read else w.records,
             checked,
         )
         if moved != w:
@@ -674,25 +677,29 @@ async def _recheck(
     ch: _CHClient,
     org: str,
     namespace: str,
-    after: tuple[str, str, str],
+    after: tuple[str, int],
     exclude: Callable[[dict[str, Any]], str] | None,
     *,
     actor: str,
-) -> tuple[tuple[str, str, str], int, int]:
+) -> tuple[tuple[str, int], int, int]:
     """Check RECHECK_PAGE of the namespace's open suggestions no decision holds again, in
-    key order past `after`, against the items every reader of it reads now, less those
-    `exclude` leaves out: a suggestion of a mention and a record whose mention no such item
-    names is deleted, every version up to the one read, and any other whose count moved
-    takes a new version with it. A `mention_record` pair's mention is its end no record of the
-    namespace answers; with both ends answered neither is, and with none either may be.
-    One read of the page under sequential consistency, so it holds this window's writes,
-    one record read per kind, then one alias read and one count: the position the next
+    position order past `after` (`entity_pairs.OPEN_AFTER`), against the items every reader
+    of it reads now, less those `exclude` leaves out: a suggestion of a mention and a record
+    whose mention no item every reader reads names is deleted, every version up to the one
+    read, and any other whose count moved takes a new version with it. A mention only
+    copies `exclude` leaves out name keeps its suggestion, counted without them, so it is
+    served whole again once they are. A `mention_record` pair's mention is its end no
+    record of the namespace answers; with both ends answered neither is, and with none
+    either may be. One read of the page under sequential consistency, so it holds this
+    window's writes, one record read per kind, then one alias read and one count, and with
+    `exclude` one more of each for the mentions it left unnamed: the position the next
     window starts from (empty past the last suggestion), and how many were given a new
     count and how many deleted."""
     with sequential_reads():
-        page = await entity_pairs.open_after(org, namespace, after, RECHECK_PAGE, ch=ch)
-    if not page:
+        read = await entity_pairs.open_after(org, namespace, after, RECHECK_PAGE, ch=ch)
+    if not read:
         return _NO_POSITION, 0, 0
+    page = [r for r, _ in read]
     refs = {
         a: ref
         for r in page
@@ -733,10 +740,12 @@ async def _recheck(
         )
         for r, ms in zip(page, mentions, strict=True)
     ]
-    # each mention paired with itself, which counts the items that name it
-    probes = [PairEvidence("", m, m, "mention_record", 0.0, mention=m) for m in named]
-    counts = await _co_mentions(ch, org, namespace, [*evidence, *probes], exclude)
-    bare = {m for m, n in zip(named, counts[len(page) :], strict=True) if not n}
+    counts = await _co_mentions(ch, org, namespace, [*evidence, *_probes(named)], exclude)
+    bare = [m for m, n in zip(named, counts[len(page) :], strict=True) if not n]
+    if bare and exclude is not None:
+        # a mention only a withheld copy names keeps its suggestion for when it is served
+        again = await _co_mentions(ch, org, namespace, _probes(bare), None)
+        bare = [m for m, n in zip(bare, again, strict=True) if not n]
     now_ns = time.time_ns()
     cuts: list[PairCut] = []
     rows: list[dict[str, Any]] = []
@@ -749,6 +758,11 @@ async def _recheck(
     if cuts:
         with governance_journal.not_journalled("entity.suggestion_recheck"):
             await entity_pairs.delete_suggestions(org, namespace, cuts, ch=ch)
-    last = page[-1]
-    checked = _NO_POSITION if len(page) < RECHECK_PAGE else (last.kind, last.left, last.right)
+    last, h = read[-1]
+    checked = _NO_POSITION if len(read) < RECHECK_PAGE else (last.kind, h)
     return checked, len(rows), len(cuts)
+
+
+def _probes(mentions: Sequence[str]) -> list[PairEvidence]:
+    """Each mention paired with itself, which counts the items that name it."""
+    return [PairEvidence("", m, m, "mention_record", 0.0, mention=m) for m in mentions]

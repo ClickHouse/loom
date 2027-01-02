@@ -15,7 +15,7 @@ The builders take the time and version from their caller.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import batched
 from typing import Any, Final, NamedTuple
@@ -80,6 +80,7 @@ _PAIR_NAMES: Final = (
     "version"
 )
 _SCOPE: Final = "org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}"
+_PAIR_HASH: Final = "cityHash64(left_address, right_address)"
 _OPEN: Final = "decision_id = '' AND state = 'open'"
 # A row that holds its pair shut: a decision in force, or a decided or dropped suggestion.
 _SHUT: Final = (
@@ -246,14 +247,16 @@ SUGGESTIONS_NAMING: Final = _naming_address(
 )
 
 
-# A page of the namespace's open suggestions no decision in force holds, in key order past
-# the pair `({ak}, {al}, {ar})`: what the pass checks again of its counts and mentions.
+# A page of the namespace's open suggestions no decision in force holds, by kind and the
+# hash of their ends, past the position `({ak}, {ah})`: what the pass checks again of its
+# counts and mentions. A hash orders them so the stored position names no address.
 OPEN_AFTER: Final = (
-    f"SELECT {_PAIR_NAMES} FROM "
+    f"SELECT {_PAIR_NAMES}, {_PAIR_HASH} AS pair_hash FROM "
     + _open_rows(
-        " AND (kind, left_address, right_address) > ({ak:String}, {al:String}, {ar:String})", ""
+        f" AND kind >= {{ak:String}} AND (kind, {_PAIR_HASH}) > ({{ak:String}}, {{ah:UInt64}})",
+        "",
     )
-    + " ORDER BY kind, left_address, right_address LIMIT {n:UInt32}"
+    + " ORDER BY kind, pair_hash LIMIT {n:UInt32}"
 )
 # Each kind's open suggestions no decision in force holds, and when its oldest opened.
 OPEN_BY_KIND: Final = (
@@ -335,14 +338,16 @@ READ_WATERMARK: Final = (
 
 
 class Watermark(NamedTuple):
-    """Where a namespace's pass has read to: the `(version, address)` of the last mention
-    address and the `(version, kind, key)` of the last record it read, zeros before its
-    first pass; and the `(kind, left, right)` of the last open suggestion it checked
-    again, empty before its first check and after a check reached the last."""
+    """Where a namespace's pass has read to: the `(version, hash of the address)` of the
+    last mention address and the `(version, kind, hash of the key)` of the last record it
+    read, zeros before its first pass; and the `(kind, hash of the ends)` of the last open
+    suggestion it checked again, empty before its first check and after a check reached
+    the last. A hash in place of each address or key: the row names no entity, so no
+    erasure has it to reach."""
 
-    links: tuple[int, str] = (0, "")
-    records: tuple[int, str, str] = (0, "", "")
-    recheck: tuple[str, str, str] = ("", "", "")
+    links: tuple[int, int] = (0, 0)
+    records: tuple[int, str, int] = (0, "", 0)
+    recheck: tuple[str, int] = ("", 0)
 
 
 def pair_row(
@@ -865,19 +870,19 @@ async def open_suggestion_forms(
 async def open_after(
     org: str,
     namespace: str,
-    after: tuple[str, str, str],
+    after: tuple[str, int],
     n: int,
     *,
     ch: _CHClient | None = None,
-) -> list[PairRow]:
-    """At most `n` of the namespace's open suggestions no decision in force holds, in key
-    order past the `(kind, left, right)` position `after`."""
-    kind, left, right = after
+) -> list[tuple[PairRow, int]]:
+    """At most `n` of the namespace's open suggestions no decision in force holds, past the
+    `(kind, hash of the ends)` position `after`, in that order, each with the hash of its
+    ends."""
+    kind, h = after
     rows = await (ch or _default_client()).query_all(
-        OPEN_AFTER,
-        params={"org": org, "ns": namespace, "ak": kind, "al": left, "ar": right, "n": n},
+        OPEN_AFTER, params={"org": org, "ns": namespace, "ak": kind, "ah": h, "n": n}
     )
-    return [_row(r) for r in rows]
+    return [(_row(r), int(r["pair_hash"])) for r in rows]
 
 
 async def open_total(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
@@ -953,21 +958,46 @@ async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None)
 
 
 async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = None) -> Watermark:
-    """The namespace's pass watermark; zeros before its first pass or for a row this
-    build cannot read, and an empty check position for a row that holds none."""
+    """The namespace's pass watermark, each position read on its own: one absent, or one
+    this build cannot read, is its zero, so a bad check position costs a lap of the check
+    and no window. A position whose last part is text, an address or key an earlier build
+    stored, reads as hash 0, before every row of its version, so the window reads that
+    version's rows again rather than skip one."""
     row = await (ch or _default_client()).query_one(
         READ_WATERMARK, params={"org": org, "ns": namespace, "key": STATE_KEY}
     )
     try:
         doc = json.loads(str(row["detail"])) if row else {}
-        v, address = doc.get("links", Watermark().links)
-        rv, kind, key = doc.get("records", Watermark().records)
-        ck, cl, cr = doc.get("recheck", Watermark().recheck)
-        return Watermark(
-            (int(v), str(address)), (int(rv), str(kind), str(key)), (str(ck), str(cl), str(cr))
-        )
-    except (ValueError, TypeError, AttributeError):
-        return Watermark()
+    except ValueError:
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    zero = Watermark()
+
+    def read(name: str, parse: Callable[..., Any], default: Any) -> Any:
+        try:
+            parts = doc[name]
+            if not isinstance(parts, list):
+                raise TypeError(name)
+            return parse(*parts)
+        except (KeyError, ValueError, TypeError):
+            return default
+
+    return Watermark(
+        read("links", lambda v, h: (int(v), _hash(h)), zero.links),
+        read("records", lambda v, kind, h: (int(v), str(kind), _hash(h)), zero.records),
+        read("recheck", lambda kind, h: (str(kind), _hash(h)), zero.recheck),
+    )
+
+
+def _hash(value: object) -> int:
+    """A position's hash as stored; 0 for an address or key an earlier build stored there
+    as text."""
+    if isinstance(value, str):
+        return 0
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    raise TypeError("a position's hash")
 
 
 async def write_watermark(

@@ -39,6 +39,13 @@ def _mentions(owner: str, *to: str, **kw: Any) -> list[dict[str, Any]]:
     return [item_link_rows.link(owner, t, ns=kw.pop("ns", "eng"), **kw) for t in to]
 
 
+def _window(forms: list[entity_link_reads.MentionForm]) -> list[tuple[str, int]]:
+    """The addresses and versions of a window, by address, once it is checked to come in
+    position order."""
+    assert [(f.version, f.hash) for f in forms] == sorted((f.version, f.hash) for f in forms)
+    return sorted((f.address, f.version) for f in forms)
+
+
 async def _links(tmp_path: Path, rows: list[dict[str, Any]], *setup: str) -> Any:
     ch = item_link_rows.kept(tmp_path, *setup)
     await insert(ch, "loom.item_links", rows)
@@ -65,11 +72,11 @@ async def test_the_pass_reads_no_mention_of_an_item_a_removal_or_label_may_hide(
 ) -> None:
     ch = await _links(tmp_path, _mixed())
     forms = await entity_link_reads.mention_forms_since(
-        ORG, "eng", (0, ""), upto=UPTO, limit=100, ch=ch
+        ORG, "eng", (0, 0), upto=UPTO, limit=100, ch=ch
     )
     # The newest version of the later item carries a removal: its older plain version
     # gives no address its version either.
-    assert [(f.address, f.version) for f in forms] == [(BILLING, 1), (NAMED, 1)]
+    assert _window(forms) == [(BILLING, 1), (NAMED, 1)]
 
 
 async def test_co_mentions_count_only_the_items_every_reader_of_the_namespace_reads(
@@ -94,9 +101,9 @@ async def test_a_namespace_of_plain_items_reads_every_mention_and_co_mention(
         ],
     )
     forms = await entity_link_reads.mention_forms_since(
-        ORG, "eng", (0, ""), upto=UPTO, limit=100, ch=ch
+        ORG, "eng", (0, 0), upto=UPTO, limit=100, ch=ch
     )
-    assert [(f.address, f.version) for f in forms] == [(BILLING, 2), (NAMED, 2), (HIDDEN_NAME, 3)]
+    assert _window(forms) == [(BILLING, 2), (NAMED, 2), (HIDDEN_NAME, 3)]
     counts = await entity_link_reads.co_mentions_many(
         ORG,
         "eng",
@@ -163,18 +170,18 @@ async def test_the_link_reads_leave_out_the_copies_a_read_of_the_namespace_withh
 ) -> None:
     ch = await _withholding(tmp_path)
     forms = await entity_link_reads.mention_forms_since(
-        ORG, "eng", (0, ""), upto=UPTO, limit=100, exclude=HELD.sql, ch=ch
+        ORG, "eng", (0, 0), upto=UPTO, limit=100, exclude=HELD.sql, ch=ch
     )
-    assert [f.address for f in forms] == [BILLING, NAMED]
+    assert _window(forms) == [(BILLING, 1), (NAMED, 1)]
     counts = await entity_link_reads.co_mentions_many(
         ORG, "eng", [([key(ORG, BILLING)], [key(ORG, NAMED)])], exclude=HELD.sql, ch=ch
     )
     assert counts == [1]
     # with nothing withheld, the statements are those of a namespace with no withhold
     forms = await entity_link_reads.mention_forms_since(
-        ORG, "eng", (0, ""), upto=UPTO, limit=100, ch=ch
+        ORG, "eng", (0, 0), upto=UPTO, limit=100, ch=ch
     )
-    assert [f.address for f in forms] == [WITHHELD_NAME, BILLING, NAMED]
+    assert _window(forms) == [(WITHHELD_NAME, 1), (BILLING, 1), (NAMED, 1)]
 
 
 # Fails when the pass opens a suggestion from a name only withheld copies mention, or

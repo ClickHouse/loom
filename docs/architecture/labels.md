@@ -5022,10 +5022,11 @@ carry its head's label:
   facet values again, a derive writes again each link of an extractor it holds (one its
   scan stopped at the item's budget, or one the build does not run) that carries other
   label columns than the head's, and a board listing writes again a member link whose
-  owner's label columns changed. A finding's links, which a typed record owns, copy the removals of the
-  record version the namespace itself holds with `label_set_id = 0`, the agent's link and
-  a person's confirmation alike: a record write and a confirmation write again each row of
-  the finding that carries others ([links](links.md#resolution-and-visibility)). A link
+  owner's label columns changed. A finding's links, which a typed record owns, copy the
+  removals of the record version the namespace itself holds with `label_set_id = 0`, the
+  agent's link and a person's confirmation alike: a record write and a confirmation write
+  again each row of the finding that carries others
+  ([links](links.md#resolution-and-visibility)). A link
   target check (`link_target_checks`) carries the removals of its one link row with
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row
@@ -5111,7 +5112,8 @@ carry its head's label:
   carries one opens no suggestion and counts in none, even while every reader reads it. Each
   window checks a page of the open suggestions again against the same items, so a count that
   took in an item given a removal since, or a suggestion whose mention only such an item
-  names, is served for at most one lap of them
+  names, is served for at most one lap of them; a suggestion whose mention only a withheld
+  copy names is kept, counted without it
   ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table

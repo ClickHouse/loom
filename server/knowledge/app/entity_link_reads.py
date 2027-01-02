@@ -58,10 +58,12 @@ class Admit(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class MentionForm:
-    """An entity address a live `mentions` link names, and its newest link version."""
+    """An entity address a live `mentions` link names, its newest link version, and the
+    hash of the address that orders a window's position (`item_links.MENTION_FORMS_SINCE`)."""
 
     address: str
     version: int
+    hash: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +120,7 @@ async def entity_alias_rows(
 async def mention_forms_since(
     org: str,
     namespace: str,
-    after: tuple[int, str],
+    after: tuple[int, int],
     *,
     upto: int,
     limit: int,
@@ -128,12 +130,12 @@ async def mention_forms_since(
     """The entity addresses the live `mentions` links of the namespace's items that every
     reader of it reads name (no label set, no removal entry), less the items the term
     `exclude` binds leaves out (`copy_freshness.Withheld.sql`), each with its newest
-    version up to `upto`, past `after`, a `(version, address)` position, by position, at
-    most `limit`."""
+    version up to `upto`, past `after`, a `(version, hash)` position, by position, at most
+    `limit`."""
     rows = await store.mention_forms_since(
         org, namespace, after, upto=upto, limit=limit, exclude=exclude, ch=ch
     )
-    return [MentionForm(a, v) for a, v in rows]
+    return [MentionForm(a, v, h) for a, v, h in rows]
 
 
 def _pair_widths(item: tuple[int, tuple[Sequence[int], Sequence[int]]]) -> tuple[int, int]:

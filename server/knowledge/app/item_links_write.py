@@ -391,8 +391,8 @@ class Owned:
     keys of its link inserts that rewrite a live link (a new payload) rather than add one,
     its facet rows as read, tombstones too, for a lineage plan the keys of the write's
     asserters it holds, live or tombstoned, that the write does not keep, and the live
-    links of its held asserters written under other label columns than its head's, which
-    the write stores again with the head's (`held`)."""
+    links of its held asserters (`Entry.held`) written under other label columns than its
+    head's, which the write stores again with the head's (`relabelled_held`)."""
 
     entry: Entry
     links: LinkDiff
@@ -404,14 +404,14 @@ class Owned:
     facets: FacetDiff = FacetDiff()
     facets_live: Mapping[FacetKey, LiveFacet] = field(default_factory=dict)
     dropped: frozenset[OwnedKey] = frozenset()
-    held: tuple[LiveRow, ...] = ()
+    relabelled_held: tuple[LiveRow, ...] = ()
 
     @property
     def writes(self) -> bool:
         return bool(
             self.links.inserts
             or self.links.tombstones
-            or self.held
+            or self.relabelled_held
             or self.aliases.inserts
             or self.aliases.tombstones
             or self.facets.writes
@@ -642,14 +642,14 @@ async def plan(
         # a held asserter's live links it did not state again stay as stored: neither
         # diffed nor tombstoned, and counted against the item's cap as the others are
         holds = tuple(e.held)
-        held = {
+        held_rows = {
             k: r
             for k, r in owned.items()
             if holds and k not in kept and not r.removed and owns(r.asserter, holds)
         }
-        if held:
-            owned = {k: r for k, r in owned.items() if k not in held}
-        others = len(held) + sum(
+        if held_rows:
+            owned = {k: r for k, r in owned.items() if k not in held_rows}
+        others = len(held_rows) + sum(
             1 for r in owned.values() if not r.removed and not owns(r.asserter, asserters)
         )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
@@ -730,7 +730,9 @@ async def plan(
                 facets=facet,
                 facets_live=held_facets,
                 dropped=dropped,
-                held=tuple(r for r in held.values() if records and other_label(r, e.item)),
+                relabelled_held=tuple(
+                    r for r in held_rows.values() if records and other_label(r, e.item)
+                ),
             )
         )
     return Plan(org, namespace, tuple(planned), now, now_ns)
@@ -764,7 +766,7 @@ def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, 
                     **label,
                     "version": passing(p.now_ns, r.version),
                 }
-                for r in o.held
+                for r in o.relabelled_held
             ),
         ],
         [

@@ -3,9 +3,10 @@ position it keeps in its watermark: each count is taken again from the items eve
 of the namespace reads now, and a suggestion whose mention no such item names any more is
 deleted, every version of it. So a suggestion an earlier build opened from an item that
 carries a removal entry, and a count that took in an item given one since, are served for
-at most one lap of the open suggestions. A suggestion a decision holds is left. The page
-read runs on clickhouse-local over the production table; the pass runs over the link
-tables there, its other stores in memory."""
+at most one lap of the open suggestions. A suggestion a decision holds is left, and so is
+one whose mention only a copy withheld for now names, counted without it. The page read
+runs on clickhouse-local over the production table; the pass runs over the link tables
+there, its other stores in memory."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 
 from server.core import governance_journal
 from server.core.governance_journal import GovernanceBypass
-from server.knowledge.app import entity_link_reads
+from server.knowledge.app import copy_freshness, entity_link_reads
 from server.memory.app import entity_suggest_pass as sp
 from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import ACTOR, PairEvidence
@@ -27,7 +28,8 @@ from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import KeptCH, ddl
 from tests.unit.item_link_rows import ORG, insert
-from tests.unit.test_entity_resolution_worker import T0, World, _record
+from tests.unit.test_entity_pairs_served_items import HELD, WITHHELD_NAME, _withholding
+from tests.unit.test_entity_resolution_worker import T0, World, _record, position_hash
 
 pytestmark = pytest.mark.skipif(
     clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed"
@@ -41,7 +43,7 @@ HIDDEN = "entity:service/payroll api"  # a removal-carrying item alone names it
 DECIDED = "entity:service/payroll app"  # the same, on a pair a decision holds
 REMOVAL = ("ops#1:everyone",)
 # past every record the world holds, so a window plans none of them
-PAST_RECORDS = pairs_store.Watermark((0, ""), (10**18, "", ""))
+PAST_RECORDS = pairs_store.Watermark((0, 0), (10**18, "", 0))
 CO_MENTIONS = entity_link_reads.co_mentions_many
 
 
@@ -166,17 +168,17 @@ async def test_the_check_reads_a_page_each_window_and_starts_again_past_the_last
     _stored(world, NAMED, BILLING, 2)
     _stored(world, BILLING, PAYROLL, 1, pair_kind="record_record")
     _stored(world, BILLING, BILLING_V2, 1, pair_kind="record_record")
-    first, second, third = sorted(world.suggestions())
+    first, second, third = sorted(world.suggestions(), key=lambda e: position_hash(*e))
 
     assert (await sp.namespace_pass(ch, ORG, "eng")).recounted == 2
-    assert world.marks["eng"].recheck == ("service", *second)
+    assert world.marks["eng"].recheck == ("service", position_hash(*second))
     assert {e: r.co_mentions for e, r in world.suggestions().items()} == {
         first: 1,
         second: 0,
         third: 1,
     }
     assert (await sp.namespace_pass(ch, ORG, "eng")).recounted == 1
-    assert world.marks["eng"].recheck == ("", "", "")
+    assert world.marks["eng"].recheck == ("", 0)
     assert {r.co_mentions for r in world.suggestions().values()} == {0, 1}
 
 
@@ -198,6 +200,7 @@ async def test_the_check_deletes_inside_its_housekeeping_path(
         ),
         "left_address": PAYROLL,
         "right_address": HIDDEN,
+        "pair_hash": 7,
     }
     ch = (
         RecordingCH()
@@ -212,11 +215,11 @@ async def test_the_check_deletes_inside_its_housekeeping_path(
         ch,  # type: ignore[arg-type]
         ORG,
         "eng",
-        ("", "", ""),
+        ("", 0),
         None,
         actor=ACTOR,
     )
-    assert (nxt, recounted, deleted) == (("", "", ""), 0, 1)
+    assert (nxt, recounted, deleted) == (("", 0), 0, 1)
     [delete] = ch.statements("DELETE FROM", kind="execute")
     assert delete.sql == pairs_store.DELETE_SUGGESTIONS
     with pytest.raises(GovernanceBypass):
@@ -289,12 +292,51 @@ async def test_the_page_read_takes_the_open_suggestions_no_decision_holds_in_key
             revoked,
         ],
     )
-    page = await pairs_store.open_after(ORG, "eng", ("", "", ""), 3, ch=kept)
-    assert [(r.kind, r.left, r.right) for r in page] == [
-        ("person", BILLING, BILLING_V2),
-        ("service", BILLING, NAMED),
-        ("service", BILLING, BILLING_V2),
+    page = await pairs_store.open_after(ORG, "eng", ("", 0), 3, ch=kept)
+    rest = await pairs_store.open_after(ORG, "eng", (page[-1][0].kind, page[-1][1]), 3, ch=kept)
+    assert len(page) == 3 and len(rest) == 1
+    got = [*page, *rest]
+    # by kind, then by the hash of the ends, which the store answers as ClickHouse has it
+    assert [(r.kind, h) for r, h in got] == sorted((r.kind, h) for r, h in got)
+    for r, h in got:
+        [row] = await kept.query_all(
+            "SELECT cityHash64({l:String}, {r:String}) AS h", {"l": r.left, "r": r.right}
+        )
+        assert int(row["h"]) == h
+    assert sorted((r.kind, r.left, r.right, r.version) for r, _ in got) == [
+        ("person", BILLING, BILLING_V2, 1_000),
+        ("service", BILLING, NAMED, 1_000),
+        ("service", BILLING, BILLING_V2, 1_000),
+        ("service", NAMED, PAYROLL, 2),
     ]
-    rest = await pairs_store.open_after(ORG, "eng", ("service", BILLING, BILLING_V2), 3, ch=kept)
-    assert [(r.left, r.right, r.version) for r in rest] == [(NAMED, PAYROLL, 2)]
-    assert rest[0].state == "open" and rest[0].co_mentions == 1
+    assert all(r.state == "open" and r.co_mentions == 1 for r, _ in got)
+
+
+# Fails when the check deletes a suggestion whose mention only copies withheld for now
+# name: nothing opens it again once they are served, as the mentions window has passed
+# their links.
+async def test_a_suggestion_only_a_withheld_copy_names_is_kept_and_counted_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(monkeypatch)
+    world.records.append(_record("billing", "Billing API"))
+    world.marks["eng"] = PAST_RECORDS
+    monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
+    withheld = [HELD]
+
+    async def now(org: str, namespaces: list[str], **_: Any) -> copy_freshness.Withheld:
+        return withheld[0]
+
+    monkeypatch.setattr(copy_freshness, "withheld", now)
+    ch = await _withholding(tmp_path)
+    _stored(world, WITHHELD_NAME, BILLING, 2)
+
+    done = await sp.namespace_pass(ch, ORG, "eng")
+    row = world.suggestions()[pair_ends(WITHHELD_NAME, BILLING)]
+    assert (row.state, row.co_mentions, row.opened_at) == ("open", 0, T0)
+    assert (done.recounted, done.unmentioned) == (1, 0)
+
+    withheld[0] = copy_freshness.Withheld()  # both copies are served again
+    await sp.namespace_pass(ch, ORG, "eng")
+    row = world.suggestions()[pair_ends(WITHHELD_NAME, BILLING)]
+    assert (row.state, row.co_mentions, row.opened_at) == ("open", 2, T0)
