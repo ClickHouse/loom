@@ -511,27 +511,6 @@ def text_line(path: Path, i: int, line: bytes) -> tuple[int, str, str] | None:
     return i, text, directory
 
 
-def line_starts(path: Path, lines: Sequence[int]) -> list[int]:
-    """The byte offset at which each of `lines`, line indices of `path` in ascending order,
-    starts: one read of the file up to the last of them. ValueError where the file ends
-    before one."""
-    out: list[int] = []
-    wanted = iter(lines)
-    want = next(wanted, None)
-    offset = 0
-    with path.open("rb") as f:
-        for i, line in enumerate(f):
-            while want == i:
-                out.append(offset)
-                want = next(wanted, None)
-            if want is None:
-                break
-            offset += len(line)
-    if want is not None:
-        raise ValueError(f"{path} ends before line {want + 1}")
-    return out
-
-
 def chunk_texts(text: str, counter: Any) -> list[str]:
     """`text`'s chunks as a write cuts them, under the embedder's count."""
     spec = window_settings.window_spec(text, chunking.TextShape(), counter)

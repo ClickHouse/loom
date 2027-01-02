@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import heapq
 import itertools
 import json
 import multiprocessing
@@ -23,7 +24,6 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
-    Iterable,
     Iterator,
     Mapping,
     Sequence,
@@ -39,6 +39,7 @@ from uuid import UUID, uuid4
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_main as cm
 from bench.content_scale_corpus import uri_of
 from server.auth.reader_identity import ReaderIdentity
@@ -111,7 +112,8 @@ def kept(results: Mapping[str, Any]) -> Kept | None:
 def refusal(args: argparse.Namespace) -> str | None:
     """Why suite `args.name` may not start: no kept services in `--results`, a spend over
     its estimated hours that would pass what is left of the run's cap (`cap_refusal`), no
-    Postgres authority, and what the suite itself needs."""
+    Postgres authority, and what the suite itself needs: the migration suite, a load of the
+    real corpus that ended, whose deal it reads."""
     try:
         results = json.loads(Path(args.results).read_text())
         others = hosted.spend_files(args.spend_file or ())
@@ -130,6 +132,11 @@ def refusal(args: argparse.Namespace) -> str | None:
     if args.name == "migration":
         if not args.texts:
             return "the migration suite writes the corpus the run loaded: --texts"
+        if (results.get("deal") or {}).get("corpus") != "real" or "loaded" not in results:
+            return (
+                "the migration suite writes the documents the run's load landed: --results "
+                "names a run whose load of the real corpus ended"
+            )
         return migration_refusal(services, args)
     if args.name == "leakage":
         return leakage_refusal(services)
@@ -539,8 +546,6 @@ MIGRATION_WAREHOUSE = "ladder-migration"
 # The source whose documents one namespace holds, under the source hold: the smallest.
 MIGRATION_SOURCE = "ladder-source"
 SOURCE_NAMESPACE = load.NAMESPACES[-1]
-# Corpus lines whose documents a probe for the first the load landed looks up at once.
-_PROBE = 10_000
 # The ladder's namespaces on the kept shard, by name: the permissions suite's mirror
 # namespace, placed in the same org, is not one.
 _PLACEMENT = (
@@ -603,14 +608,12 @@ class Landed:
 @dataclass(frozen=True)
 class Main:
     """The org the suite writes into main's tables, the content width the served vectors
-    are cut to and the served width, the kept shard's database, and the documents it
-    writes."""
+    are cut to and the served width, and the kept shard's database."""
 
     org: str
     dims: int
     width: int
     database: str
-    count: int
 
 
 async def landed(
@@ -698,8 +701,8 @@ class ShardVectors:
 
 @dataclass(frozen=True)
 class Piece:
-    """A writer process's lines of the corpus: from `first`, which starts at byte `offset`,
-    up to `end`."""
+    """A writer process's documents: the corpus's lines from `first`, which starts at byte
+    `offset`, up to `end`."""
 
     first: int
     offset: int
@@ -727,57 +730,47 @@ async def kept_shard(
         await c.disconnect()
 
 
-async def landed_lines(
-    c: ch.ContentShardClient, placed: Mapping[str, tuple[int, int]], lines: Iterable[int]
-) -> list[int]:
-    """Those of the corpus's `lines` whose document the load landed whole (`landed`)."""
-    keys: dict[str, dict[bytes, int]] = {}
-    for i in lines:
-        keys.setdefault(load.namespace_of(i), {})[doc_address(uri_of(i))] = i
-    found = []
-    for namespace, at in keys.items():
-        found += [at[k] for k in await landed(c, placed[namespace], list(at))]
-    return sorted(found)
+def deal_folder(args: argparse.Namespace) -> Path:
+    """The folder of the run's load's deal: the run's `--deal-dir`, beside its results by
+    default (`content_scale_loaders.deal_folder`)."""
+    return Path(args.deal_dir) if args.deal_dir else Path(args.results).with_suffix(".deal")
 
 
-async def first_landed(
-    c: ch.ContentShardClient, placed: Mapping[str, tuple[int, int]], path: Path
-) -> int:
-    """The first line of the corpus whose document the load landed: the load holds out its
-    queries, the first documents of distinct first words, and lands the documents after them
-    (`content_scale_loaders.deal_texts`). RuntimeError where it landed none."""
-    with path.open("rb") as f:
-        lines = (i for i, _ in enumerate(f))
-        while window := list(itertools.islice(lines, _PROBE)):
-            if found := await landed_lines(c, placed, window):
-                return found[0]
-    raise RuntimeError(f"the kept shard holds no document of {path}")
-
-
-async def pieces(services: Kept, path: Path, count: int, parts: int) -> list[Piece]:
-    """The `count` lines of the corpus from the first whose document the load landed, the
-    load's documents, cut into `parts` runs as long as each other within one; the offset of
-    each run's first line found in one read of the corpus up to the last run. RuntimeError,
-    before any write, where the load landed no document at the last of those lines."""
-    async with kept_shard(services) as (c, placed):
-        start = await first_landed(c, placed, path)
-        if not await landed_lines(c, placed, [start + count - 1]):
-            raise RuntimeError(
-                f"the load landed no document at line {start + count:,} of {path}, the last "
-                f"of the {count:,} from line {start + 1:,}"
-            )
-    bounds = [start + count * p // parts for p in range(parts + 1)]
-    offsets = await asyncio.to_thread(hosted.line_starts, path, bounds[:-1])
-    return [Piece(bounds[p], offsets[p], bounds[p + 1]) for p in range(parts)]
+def pieces(folder: Path, count: int, parts: int) -> list[Piece]:
+    """The load's first `count` documents, cut into `parts` runs of as many documents as each
+    other within one. The load's deal in `folder` holds each of its documents as its line
+    and the line's offset, each bucket's file in the corpus's order
+    (`content_scale_loaders.deal_texts`): merged, they are the load's documents in that
+    order, and a run's lines that hold none are those the load skipped, blank or with no
+    text. The suite runs on a load that ended (`refusal`), which landed each. RuntimeError
+    where the deal holds fewer."""
+    keys = [path.stem.rpartition("-") for path in sorted(folder.glob("*.deal"))]
+    dealt = heapq.merge(*(loaders.dealt_pairs(folder, (ns, int(b))) for ns, _, b in keys))
+    starts = [count * p // parts for p in range(parts)]
+    wanted = set(starts)
+    firsts: dict[int, loaders.Pair] = {}
+    held, last = 0, -1
+    for i, offset in itertools.islice(dealt, count):
+        if held in wanted:
+            firsts[held] = (i, offset)
+        held, last = held + 1, i
+    if held < count:
+        raise RuntimeError(
+            f"the load's deal in {folder} holds {held:,} documents, fewer than the {count:,} "
+            "to write"
+        )
+    runs = [firsts[n] for n in starts]
+    ends = [i for i, _ in runs[1:]] + [last + 1]
+    return [Piece(i, offset, end) for (i, offset), end in zip(runs, ends, strict=True)]
 
 
 async def write_part(
     main: Main, services: Kept, args: argparse.Namespace, piece: Piece
 ) -> cm.Written:
-    """The documents of `piece`'s lines that the load landed written into main's tables as
-    the fixture's documents (`content_scale_main`), `args.batch` of a namespace's lines a
-    write and `args.in_flight` writes at once; a line whose document the load did not land
-    is skipped. Only the piece's lines of the corpus are read."""
+    """The documents of `piece`'s lines written into main's tables as the fixture's
+    documents (`content_scale_main`), `args.batch` of a namespace's a write and
+    `args.in_flight` writes at once; a document the load did not land whole is skipped.
+    Only the piece's lines of the corpus are read."""
     async with kept_shard(services) as (c, placed):
         types = await copy_types()
         writer = cm.Writer(main.org, get_embedder())
@@ -848,17 +841,17 @@ async def run_all[T](
         raise
 
 
-async def write_main(main: Main, services: Kept, args: argparse.Namespace) -> cm.Written:
-    """The org's documents written into main's tables by `args.processes` processes, each
-    the lines of its piece of the corpus (`pieces`); in this process for one."""
-    parts = max(1, args.processes)
-    found = await pieces(services, Path(args.texts), main.count, parts)
-    if parts == 1:
-        return await write_part(main, services, args, found[0])
+async def write_main(
+    main: Main, services: Kept, args: argparse.Namespace, runs: Sequence[Piece]
+) -> cm.Written:
+    """The org's documents written into main's tables, each of `runs` (`pieces`) by a
+    process of its own; in this process for one."""
+    if len(runs) == 1:
+        return await write_part(main, services, args, runs[0])
     spawn = multiprocessing.get_context("spawn")
     out = cm.Written()
-    with ProcessPoolExecutor(parts, mp_context=spawn) as pool:
-        calls = [(write_process, (main, services, args, piece)) for piece in found]
+    with ProcessPoolExecutor(len(runs), mp_context=spawn) as pool:
+        calls = [(write_process, (main, services, args, piece)) for piece in runs]
         for written in await run_all(pool, calls):
             out.add(written)
     return out
@@ -966,10 +959,11 @@ async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
     assert parsed is not None  # always a cut of the served model
     dims, _ = parsed
     count = args.documents or gates.RUNGS["H1"].documents
+    runs = await asyncio.to_thread(pieces, deal_folder(args), count, max(1, args.processes))
     org = f"{load.ORG}-migration-{secrets.token_hex(3)}"
-    main = Main(org, dims, settings.embedding_dim, services.database, count)
+    main = Main(org, dims, settings.embedding_dim, services.database)
     await cm.register_source(org, SOURCE_NAMESPACE, MIGRATION_SOURCE)
-    written = await write_main(main, services, args)
+    written = await write_main(main, services, args, runs)
     documents = sum(written.documents.values())
     if documents < count:
         raise RuntimeError(f"the kept shard holds {documents:,} documents of {count:,}")

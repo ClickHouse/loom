@@ -2,8 +2,9 @@
 Drive change list the permissions suite drains, refusing an expired token and every token of
 an earlier sequence, its unchanged files sharing one list; the migration suite's fixture
 shares in the org and in each namespace, its superseded versions, its guarded rows' keys,
-its writer processes' runs of the corpus, a failed writer stopping the others, a failed beat
-that does not stop the heartbeat and a delivery that waits while it publishes nothing; the
+its writer processes' runs of the load's documents read from its deal, a short deal refused
+before any write, a failed writer stopping the others, a failed beat that does not stop the
+heartbeat and a delivery that waits once after a pass that publishes nothing; the
 leakage suite's run with its section's plugin and the left-out cases deselected; each suite
 refused without the kept services, the Postgres authority or what it needs itself, or when
 its estimated spend passes what the run's cap leaves; and the suite command naming a spend
@@ -12,7 +13,6 @@ file not written yet and wiring the process before a suite runs."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import multiprocessing
 import os
@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,14 +32,13 @@ from bench import content_scale as cli
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
-from bench.content_scale_corpus import uri_of
 from server.clients import gdrive
 from server.core import pg, retention_stamps
 from server.identity.app import retention_stamp
 from server.knowledge.app import pg_delivery
-from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 
 pytest_plugins = ("pytester",)
@@ -123,67 +122,83 @@ def test_a_superseded_version_is_its_text_without_the_last_window(chunks: int) -
         assert abs(len(text) - len(cut) - len(text) / chunks) <= 1
 
 
-def _corpus(tmp_path: Path, lines: int) -> Path:
+def _corpus(tmp_path: Path, lines: int, empty: Collection[int] = ()) -> Path:
+    """A corpus of `lines` documents, the lines of `empty` a blank line and a document with
+    no text in turn."""
+    rows = [json.dumps({"text": f"document {i}", "path": f"d/{i}"}) for i in range(lines)]
+    for n, i in enumerate(sorted(empty)):
+        rows[i] = json.dumps({"text": "", "path": f"d/{i}"}) if n % 2 else ""
     path = tmp_path / "corpus.jsonl"
-    path.write_text("".join(f'{{"text": "document {i}", "path": "d/{i}"}}\n' for i in range(lines)))
+    path.write_text("".join(row + "\n" for row in rows))
     return path
 
 
-def _loaded(monkeypatch: pytest.MonkeyPatch, lines: range) -> None:
-    """A kept shard on which the load landed the documents of the corpus's `lines`."""
-    keys = {doc_address(uri_of(i)) for i in lines}
+def _dealt(tmp_path: Path, path: Path, after: int, total: int) -> Path:
+    """The deal a run's load of the corpus's `total` documents past line `after` leaves,
+    over a few writer buckets a namespace."""
+    entries = {
+        ns: SimpleNamespace(writer_buckets=1 + n % 3) for n, ns in enumerate(load.NAMESPACES)
+    }
+    folder = tmp_path / "h1.deal"
+    folder.mkdir()
+    loaders.deal_texts(path, after, total, entries, folder, 0)
+    return folder
 
-    async def landed(c: Any, ns: Any, asked: list[bytes]) -> dict[bytes, Any]:
-        return {k: None for k in asked if k in keys}
 
-    @contextlib.asynccontextmanager
-    async def kept_shard(services: Any) -> AsyncIterator[tuple[Any, dict[str, Any]]]:
-        yield None, dict.fromkeys(load.NAMESPACES, (1, 1))
-
-    monkeypatch.setattr(suites, "landed", landed)
-    monkeypatch.setattr(suites, "kept_shard", kept_shard)
-    # Several probes before the first landed line.
-    monkeypatch.setattr(suites, "_PROBE", 3)
+# The load held out the first 7 lines and dealt the 1,000 documents after them, which skip a
+# blank line and a document with no text.
+_EMPTY = (500, 700)
+_DEALT = [i for i in range(7, 1_009) if i not in _EMPTY]
 
 
 @pytest.mark.parametrize("processes", [1, 3, 7, 8, 10, 12])
-async def test_each_writer_process_takes_a_run_of_the_landed_lines_as_long_as_the_next(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, processes: int
+def test_each_writer_process_takes_a_run_of_the_load_s_documents_as_long_as_the_next(
+    tmp_path: Path, processes: int
 ) -> None:
-    # The load held out the first 7 lines and landed the 1,000 after them.
-    path = _corpus(tmp_path, 1_100)
-    _loaded(monkeypatch, range(7, 1_007))
+    path = _corpus(tmp_path, 1_100, _EMPTY)
+    folder = _dealt(tmp_path, path, 6, 1_000)
 
-    found = await suites.pieces(KEPT_SERVICES, path, 1_000, processes)
+    found = suites.pieces(folder, 1_000, processes)
 
     assert len(found) == processes
-    assert (found[0].first, found[-1].end) == (7, 1_007)
+    assert (found[0].first, found[-1].end) == (7, 1_009)
     assert [p.first for p in found[1:]] == [p.end for p in found[:-1]]
-    lengths = [p.end - p.first for p in found]
+    read = [[i for i, _, _ in hosted.texts(path, p.first, p.offset, p.end)] for p in found]
+    assert [i for run in read for i in run] == _DEALT
+    lengths = [len(run) for run in read]
     assert max(lengths) - min(lengths) <= 1
-    for piece in found:
-        read = hosted.texts(path, piece.first, piece.offset, piece.end)
-        assert [i for i, _, _ in read] == list(range(piece.first, piece.end))
 
 
-async def test_the_pieces_refuse_a_load_that_landed_fewer_documents_before_any_write(
+def test_a_deal_of_fewer_documents_is_refused(tmp_path: Path) -> None:
+    path = _corpus(tmp_path, 1_100, _EMPTY)
+    folder = _dealt(tmp_path, path, 6, 1_000)
+    with pytest.raises(RuntimeError, match="holds 1,000 documents, fewer than the 1,001"):
+        suites.pieces(folder, 1_001, 4)
+    with pytest.raises(RuntimeError, match="holds 0 documents"):
+        suites.pieces(tmp_path / "none", 10, 2)
+
+
+async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = _corpus(tmp_path, 1_100)
-    _loaded(monkeypatch, range(7, 1_007))
-    with pytest.raises(RuntimeError, match="no document at line 1,008"):
-        await suites.pieces(KEPT_SERVICES, path, 1_001, 4)
-    _loaded(monkeypatch, range(0))
-    with pytest.raises(RuntimeError, match="holds no document"):
-        await suites.pieces(KEPT_SERVICES, path, 1_000, 4)
+    path = _corpus(tmp_path, 100)
+    _dealt(tmp_path, path, -1, 50)
+    registered: list[str] = []
 
+    async def fresh_directory() -> None:
+        pass
 
-def test_a_line_s_start_is_refused_past_the_end_of_the_corpus(tmp_path: Path) -> None:
-    path = _corpus(tmp_path, 3)
-    width = len(path.read_bytes().splitlines(keepends=True)[0])
-    assert hosted.line_starts(path, [0, 1, 1, 2]) == [0, width, width, 2 * width]
-    with pytest.raises(ValueError, match="ends before line 4"):
-        hosted.line_starts(path, [1, 3])
+    async def register_source(org: str, namespace: str, name: str) -> None:
+        registered.append(org)
+
+    monkeypatch.setattr(suites, "fresh_directory", fresh_directory)
+    monkeypatch.setattr(cm, "register_source", register_source)
+    args = SimpleNamespace(
+        documents=51, processes=2, deal_dir="", results=str(tmp_path / "h1.json")
+    )
+    with pytest.raises(RuntimeError, match="holds 50 documents, fewer than the 51"):
+        await suites.migration(KEPT_SERVICES, args)
+    assert registered == []
 
 
 def test_a_guarded_row_keys_its_document_apart_where_the_sort_key_names_no_address() -> None:
@@ -249,14 +264,17 @@ async def test_the_delivery_waits_while_a_pass_publishes_nothing(
     async def publish_due(limit: int) -> tuple[int, int, int]:
         return passes.pop(0)
 
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    slept: list[float] = []
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(pg_delivery, "publish_due", publish_due)
-    monkeypatch.setattr(cm, "_DELIVERY_WAIT_S", 0.2)
-    started = time.monotonic()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
     await cm.deliver_owed("org-d")
-    # A claim released unpublished (ClickHouse away) waits once; the pass that published
-    # goes on at once.
-    assert 0.2 <= time.monotonic() - started
+    # The pass that published nothing (a claim released with ClickHouse away) waits once;
+    # the pass that published goes on at once.
+    assert slept == [cm._DELIVERY_WAIT_S]
     assert owed == [] and passes == []
 
 
@@ -276,8 +294,7 @@ async def test_a_failed_writer_process_stops_the_others_at_once() -> None:
 def test_only_a_piece_s_lines_of_the_corpus_are_parsed(tmp_path: Path) -> None:
     path = tmp_path / "corpus.jsonl"
     path.write_text('not json\n{"text": "b", "path": "d/1"}\n\n{"text": "d", "path": "d/3"}\nnot\n')
-    [offset] = hosted.line_starts(path, [1])
-    assert list(hosted.texts(path, 1, offset, 4)) == [(1, "b", "d"), (3, "d", "d")]
+    assert list(hosted.texts(path, 1, len("not json\n"), 4)) == [(1, "b", "d"), (3, "d", "d")]
 
 
 def _args(tmp_path: Path, name: str, results: dict[str, Any], **extra: Any) -> Any:
@@ -352,7 +369,14 @@ def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert "--texts" in str(suites.refusal(_args(tmp_path, "migration", KEPT)))
-    args = _args(tmp_path, "migration", KEPT)
+    # The suite reads the deal of a load of the real corpus that ended.
+    deal = {"deal": {"corpus": "real"}}
+    generator = {"deal": {"corpus": "generator"}, "loaded": {}}
+    for results in (KEPT, {**KEPT, **deal}, {**KEPT, **generator}):
+        args = _args(tmp_path, "migration", results)
+        args.texts = "corpus.jsonl"
+        assert "load of the real corpus ended" in str(suites.refusal(args))
+    args = _args(tmp_path, "migration", {**KEPT, **deal, "loaded": {}})
     args.texts = "corpus.jsonl"
     monkeypatch.setattr(settings, "ch_host", "127.0.0.1")
     monkeypatch.setattr(settings, "ch_port", 8123)

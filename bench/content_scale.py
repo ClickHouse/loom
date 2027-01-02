@@ -1287,9 +1287,14 @@ def parser() -> argparse.ArgumentParser:
         "--documents",
         type=int,
         help="permissions: the copies the feed changes, one namespace's at H1 by default; "
-        "migration: the corpus's documents copied, the rung's by default",
+        "migration: the load's first documents written and copied, the rung's by default",
     )
     s.add_argument("--texts", help="migration: the corpus the run loaded")
+    s.add_argument(
+        "--deal-dir",
+        help="migration: the run's --deal-dir, whose deal names the load's documents; "
+        "beside --results by default",
+    )
     s.add_argument(
         "--database",
         default="content_migration",
@@ -1313,7 +1318,7 @@ def parser() -> argparse.ArgumentParser:
         type=int,
         default=8,
         help="migration: the processes that write main's tables, each one run of the "
-        "corpus's lines",
+        "load's documents",
     )
     s.add_argument(
         "--cloud-service",

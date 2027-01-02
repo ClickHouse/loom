@@ -64,6 +64,9 @@ VOLATILE = {
 REQUEST_TABLES = {"ch:audit_log", "ch:stored_advice"}
 # ClickHouse's mirror of the Postgres namespace rows, which are compared.
 MIRRORS = {"namespaces"}
+# A table's rows of the org a comparison reads: of `events`, none of kind `budget_violation`,
+# the transport's latency reading of a slow call, which an op on a busy host writes.
+_ORG_ROWS = {"events": "org = {org:String} AND kind != 'budget_violation'"}
 _CH_TABLES = (
     "SELECT c.table AS table, any(t.engine) AS engine, groupArray(c.name) AS cols "
     "FROM system.columns AS c INNER JOIN system.tables AS t "
@@ -100,9 +103,9 @@ def _value(v: Any) -> Any:
 
 
 async def _rows(org: str) -> dict[str, Counter[Any]]:
-    """Every row of `org` in each table keyed by org, the newest of each key in a table that
-    keeps it, and the org's usage counts summed by unit, as their shards are drawn at
-    random."""
+    """Every row of `org` in each table keyed by org but a slow call's latency reading
+    (`_ORG_ROWS`), the newest of each key in a table that keeps it, and the org's usage
+    counts summed by unit, as their shards are drawn at random."""
     cell = get_client()
     out: dict[str, Counter[Any]] = {}
     for r in await cell.query_all(_CH_TABLES):
@@ -110,8 +113,9 @@ async def _rows(org: str) -> dict[str, Counter[Any]]:
             continue
         final = "" if r["engine"] in _PLAIN else "FINAL"
         cols = ", ".join(f"`{c}`" for c in r["cols"])
+        where = _ORG_ROWS.get(r["table"], "org = {org:String}")
         rows = await cell.query_all(
-            f"SELECT {cols} FROM `{r['table']}` {final} WHERE org = {{org:String}}", {"org": org}
+            f"SELECT {cols} FROM `{r['table']}` {final} WHERE {where}", {"org": org}
         )
         if rows:
             out[f"ch:{r['table']}"] = Counter(_value(dict(x)) for x in rows)

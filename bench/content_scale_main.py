@@ -510,9 +510,15 @@ _KEYS = (
     "SELECT name, sorting_key FROM system.tables WHERE database = currentDatabase() "
     "AND name IN {tables:Array(String)}"
 )
-# The columns a guarded row sets from its document (`guarded_row`), left out of those that
-# take its address.
-_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "doc_version", "revision")
+# The columns a guarded row takes from its document (`guarded_row`), each by the document
+# row's field; none of them takes the address (`address_columns`).
+_FROM_DOCUMENT = {
+    "org": "org",
+    "namespace": "namespace",
+    "source_uri": "source_uri",
+    "doc_version": "version",
+    "revision": "revision",
+}
 
 
 @dataclass(frozen=True)
@@ -549,20 +555,14 @@ def address_columns(key: Sequence[str], types: Mapping[str, str]) -> tuple[str, 
     namespace typed String keeps its own value; none where the key names the address."""
     if "source_uri" in key:
         return ()
-    return tuple(c for c in key if types.get(c) == "String" and c not in _DOCUMENT_COLUMNS)
+    return tuple(c for c in key if types.get(c) == "String" and c not in _FROM_DOCUMENT)
 
 
 def guarded_row(table: Guarded, row: DocumentRow) -> dict[str, Any]:
     """A guarded table's row of the document `row` stores: its address, and the version
     and revision it names where the table keys them; every other column its default."""
-    values: dict[str, Any] = {
-        "org": row.org,
-        "namespace": row.namespace,
-        "source_uri": row.source_uri,
-        "doc_version": row.version,
-        "revision": row.revision,
-        **dict.fromkeys(table.addressed, row.source_uri),
-    }
+    values = {c: getattr(row, name) for c, name in _FROM_DOCUMENT.items()}
+    values |= dict.fromkeys(table.addressed, row.source_uri)
     return {c: v for c, v in values.items() if c in table.columns}
 
 

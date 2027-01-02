@@ -5,14 +5,14 @@ reads with every check measured. The permissions suite: a mirrored Drive source'
 written into a mirror namespace of the ladder's org, one in ten shared anew upstream and
 drained through the server's drain from the stub change list; an expired token and a new
 sequence each refusing the newly granted reader until a listing that started after them
-completed, and the feed resuming from that listing's cursor. The migration suite, after it on
-the same org: the load's documents written into main's tables with every kind of the
-fixture and the writer's author kind, on a Postgres directory of its own, with the vectors
-the load landed copied inside ClickHouse, a batch whose publication failed after its commit
-counted and delivered before the copy, then the cutover's run: the copy into a content
-database of its own, its slices trained and every live vector coded, each step's rows
-copied, the writer service's backup and step 9; and with no hold, the steps that copy the
-holds' rows failing as not measured."""
+completed, and the feed resuming from that listing's cursor. The migration suite, after it
+on the same org: the load's documents, as its deal names them past a line with no text,
+written into main's tables with every kind of the fixture and the writer's author kind, on a
+Postgres directory of its own, with the vectors the load landed copied inside ClickHouse, a
+batch whose publication failed after its commit counted and delivered before the copy, then
+the cutover's run: the copy into a content database of its own, its slices trained and every
+live vector coded, each step's rows copied, the writer service's backup and step 9; and with
+no hold, the steps that copy the holds' rows failing as not measured."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
+from bench import content_scale_loaders as loaders
 from bench import content_scale_main as cm
 from bench import content_scale_suites as suites
 from server.clients import clickhouse_cloud
@@ -47,6 +48,8 @@ pytestmark = pytest.mark.asyncio
 
 # The corpus's documents the migration suite writes: all but a few of the load's.
 DOCUMENTS = 4 * len(load.DEAL) - 3
+# A line of the corpus whose document has no text: the load skips it.
+EMPTY = 9
 # The fixture's shares on an org this small, so each kind falls on documents apart.
 SHARES = {
     "superseded": (10, 1),
@@ -84,7 +87,8 @@ async def _no_mark(n: int) -> None:
 
 
 async def _load(shards: Shards, tmp_path: Path) -> Path:
-    """A small load of the ladder's org on its shard, and the corpus file it loaded."""
+    """A small load of the ladder's org on its shard, and the corpus file it loaded, with
+    the load's deal of it beside it (`h1.deal`), as a run leaves one."""
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=5, dims=load.width(entries[hosted.FIXED]), topics=4, words=30)
     total = 4 * len(load.DEAL)
@@ -103,7 +107,11 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     lines = [
         {"text": f"document {i} holds these words " * 8, "path": f"d/{i}"} for i in range(total)
     ]
+    lines[EMPTY]["text"] = ""
     texts.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    folder = tmp_path / "h1.deal"
+    folder.mkdir()
+    loaders.deal_texts(texts, -1, total - 1, entries, folder, 0)
     return texts
 
 
@@ -132,6 +140,7 @@ async def _migration(
     content_directory.clear()
     database = f"{shards.databases[0]}_migration{'' if held else '_unheld'}"
     args = Namespace(documents=DOCUMENTS, texts=str(texts), database=database)
+    args.deal_dir = str(texts.parent / "h1.deal")
     args.batch, args.in_flight, args.processes, args.cloud_service = 7, 2, 1, "svc-writer"
     # A migrated directory, whose boot steps passed, so the user erasures' steps run.
     async with own_database(steps_passed=True) as dsn:
