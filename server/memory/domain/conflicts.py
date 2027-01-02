@@ -97,6 +97,8 @@ class ConflictPeer:
     # The peer's class as stored; '' when it was not read, which a write's answer names
     # `imported` (`provenance.copied_of`).
     source_class: str = ""
+    # Set when this peer is a superseded row an undo restores: the memory it retired behind.
+    superseded_by: str = ""
 
 
 def conflict_peer(row: Any) -> ConflictPeer:
@@ -127,8 +129,11 @@ class ConflictResult:
     - "duplicate": similarity ≥ duplicate_threshold, canonical differs; insert
                    with status='duplicate' + duplicate_of pointer
     - "conflict":  peer close-but-different; insert + flag both conflicted
-    - "refines":   templated substitution under `newest_wins`; insert active,
+    - "refines":   templated substitution under `newest_wins`, or a correction of
+                   the same subject below the conflict threshold; insert active,
                    supersede refined_peers
+    - "reverts":   undo of a subject that has a superseded value; restore that
+                   row, supersede the live one, insert nothing
     - "rejected":  peer pinned and close-but-different; raise 409 PINNED_CONFLICT
     """
 
@@ -165,6 +170,12 @@ class ConflictResult:
     # row names a merged or refused entry under neither `merged` nor `rejected_pinned`
     # (`bulk_verdicts.BulkVerdictPlan.file`). None otherwise.
     unlabelled: ConflictResult | None = None
+    # verdict=='reverts': the superseded row to make active again. The live rows it
+    # retired behind are `refined_peers`; the caller restores this one and supersedes those.
+    restore_peer: ConflictPeer | None = None
+    # verdict=='refines', when set: the `memory.auto_supersede` reason. Empty keeps
+    # `newest_wins_contradiction`.
+    refine_reason: str = ""
 
 
 # The namespace conflict policy under which the gate never reaches a verdict against a

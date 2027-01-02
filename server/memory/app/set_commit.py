@@ -1346,7 +1346,12 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     yet. The scoped peers' rows are then read from their heads, which no projection trails;
     a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
-    from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
+    from server.memory.app.conflicts import (
+        _peer_read_limit,
+        namespace_conflict_policy,
+        peer_distance,
+        peer_rows,
+    )
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
 
     input = w.input
@@ -1374,6 +1379,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         from_heads=True,
                         label_set_id=_label_set_id(w),
                         per_item=_dry_run_per_item(input),
+                        limit=_peer_read_limit(),
                     )
     return str(policy)
 
@@ -1618,6 +1624,51 @@ async def _set_merge(
     return out
 
 
+async def _set_revert(
+    w: _SetWrite, ch: Any, conflict_result: Any, peers_out: list[Any]
+) -> MemorySetOutput | None:
+    """An undo of a subject: restore the superseded value and store no new row.
+
+    None when the history moved since the check, so the caller stores the text.
+    A dry run reports the verdict and writes nothing.
+    """
+    from server.core.hashing import sha256_value_json
+    from server.memory.app.conflicts import apply_revert
+    from server.observability import degradations as _degradations
+
+    peer = conflict_result.restore_peer
+    if peer is None:
+        return None
+    input = w.input
+    version = 0
+    if not input.dry_run:
+        restored = await apply_revert(
+            org=input.org,
+            namespace=input.namespace,
+            restore=peer,
+            retire=list(conflict_result.refined_peers or []),
+            ch=ch,
+        )
+        if restored is None:
+            return None
+        version = restored
+    count_write("merged")
+    return MemorySetOutput(
+        retyped_from=w.retyped_from,
+        version=version or 0,
+        pinned=input.pinned,
+        memory_id=str(peer.memory_id),
+        content_sha256=sha256_value_json(peer.value) if peer.value else w.new_sha,
+        namespace=input.namespace,
+        memory_key=input.memory_key,
+        degraded=_degradations.current(),
+        conflict_verdict="reverts",
+        peers=peers_out,
+        next=set_next_hint("reverts", peers_out),
+        noop=True,
+    )
+
+
 def _set_dry_run_answer(
     w: _SetWrite, conflict_result: Any, peers_out: list[Any], duplicate_of_id: str
 ) -> MemorySetOutput:
@@ -1797,6 +1848,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 new_memory_key=input.memory_key,
                 refined_peers=conflict_result.refined_peers,
                 ch=ch,
+                reason=conflict_result.refine_reason,
                 follows=w.follows,
                 refused=refused,
                 replaced=w.replaced,

@@ -1403,6 +1403,41 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
     )
 
 
+async def _settle_reverts(
+    input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
+) -> None:
+    """Restore each undo's superseded value and name that row on the entry's result.
+
+    The undo text was not inserted. A restore that misses leaves the result as the
+    check answered it, with no row id.
+    """
+    if not plan.reverts:
+        return
+    from server.memory.app.conflicts import apply_revert
+
+    for key, verdict in plan.reverts:
+        peer = getattr(verdict, "restore_peer", None)
+        if peer is None:
+            continue
+        try:
+            version = await apply_revert(
+                org=input.org,
+                namespace=input.namespace,
+                restore=peer,
+                retire=list(getattr(verdict, "refined_peers", None) or []),
+            )
+        except Exception as e:  # noqa: BLE001 — the undo text was not stored; the history stays
+            log.warning("bulk_set: revert failed for %s: %s", key, e)
+            continue
+        if version is None:
+            continue
+        for res in state.results:
+            if res.memory_key == key and res.conflict_verdict == "reverts" and not res.memory_id:
+                res.memory_id = str(peer.memory_id)
+                res.version = int(version)
+                break
+
+
 async def _bulk_settle_verdicts(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
@@ -1428,6 +1463,7 @@ async def _bulk_settle_verdicts(
                     new_memory_key=new_key,
                     refined_peers=refined,
                     ch=ch,
+                    reason=plan.refine_reasons.get(new_id, ""),
                     record_into=refined_out,
                     refused=refused,
                     replaced=replaced,
@@ -1447,6 +1483,7 @@ async def _bulk_settle_verdicts(
                 reason=reason,
                 agent=input.agent,
             )
+    await _settle_reverts(input, state, plan)
     # After the retirements: a row one entry replaced is no side of another's conflict.
     if plan.conflict_marks:
         from server.memory.app.conflicts import mark_peers_conflicted

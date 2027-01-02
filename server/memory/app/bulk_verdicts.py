@@ -49,6 +49,11 @@ class BulkVerdictPlan:
         # is filed as it is (`bulk_rows._copy_verdict`).
         self.decided_apart: set[int] = set()
         self.unchecked: int = 0
+        # An undo: (memory key, the verdict). The row does not land; the settle restores
+        # the superseded value and retires the live one.
+        self.reverts: list[tuple[str, Any]] = []
+        # new memory id -> `memory.auto_supersede` reason, when the verdict names one.
+        self.refine_reasons: dict[str, str] = {}
 
     def add_refine(self, row: dict[str, Any], key: str, refined: list[Any]) -> None:
         self.refines.append((str(row["memory_id"]), key, refined))
@@ -69,8 +74,9 @@ class BulkVerdictPlan:
             named.append(key)
 
 
-# The verdicts that keep an entry's row out of the insert.
-NOT_LANDING = ("merge", "rejected")
+# The verdicts that keep an entry's row out of the insert. `reverts` restores a
+# superseded row instead of storing the undo text.
+NOT_LANDING = ("merge", "rejected", "reverts")
 
 # A restatement dated within this many days of its peer's first date keeps its own date.
 _FIRST_DATE_MAX_GAP_DAYS = 2
@@ -149,6 +155,9 @@ def _fold_verdict(
     elif verdict == "rejected":
         drop.add(idx)
         plan.file("rejected", key, apart=apart)
+    elif verdict == "reverts":
+        drop.add(idx)
+        plan.reverts.append((key, v))
     elif verdict == "duplicate":
         row["status"] = "duplicate"
         row["duplicate_of"] = str(getattr(v, "duplicate_of_id", "") or "")
@@ -160,6 +169,9 @@ def _fold_verdict(
             _keep_first_event_date(row, embedding_rows, emb_idx_of, idx, refined)
             plan.add_refine(row, key, refined)
             plan.refined.append(key)
+            reason = str(getattr(v, "refine_reason", "") or "")
+            if reason:
+                plan.refine_reasons[str(row["memory_id"])] = reason
     elif verdict == "conflict":
         peers = [str(p.memory_id) for p in (getattr(v, "peers", None) or [])]
         if peers:
