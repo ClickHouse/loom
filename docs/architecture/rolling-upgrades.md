@@ -40632,7 +40632,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_graph_expansion_hops.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1492. **`workers.status` serves the text of a worker's pass to no caller it would leave a
+1493. **`workers.status` serves the text of a worker's pass to no caller it would leave a
       namespace out for, and the memory link and vocabulary ref passes count the
       repositories they skip** (no migration, no setting, no stored column, no wire field;
       `admin_routes._serves_pass_text`, `code_link_pass.PassResult.as_dict`,
