@@ -4,7 +4,7 @@ export type SiteLocale = keyof typeof homeLocales;
 export const siteLocales = homeLocales;
 export type LocaleAlternate = { language: SiteLocale | "x-default"; href: string };
 const localeKeys = Object.keys(homeLocales) as SiteLocale[];
-type LocalizedField = "href" | "enterprise" | "knowledgeFactory";
+type LocalizedField = "href" | "enterprise" | "knowledgeFactory" | "knowledgeBase" | "contextLayer";
 const localizedPaths: Record<SiteLocale, Partial<Record<LocalizedField, string>>> = homeLocales;
 
 function localizedAlternates(field: LocalizedField): LocaleAlternate[] {
@@ -20,6 +20,8 @@ function localizedAlternates(field: LocalizedField): LocaleAlternate[] {
 export const homeAlternates = localizedAlternates("href");
 export const enterpriseAlternates = localizedAlternates("enterprise");
 export const knowledgeFactoryAlternates = localizedAlternates("knowledgeFactory");
+export const knowledgeBaseAlternates = localizedAlternates("knowledgeBase");
+export const contextLayerAlternates = localizedAlternates("contextLayer");
 
 export function enterpriseLink(language: SiteLocale) {
   const locale = homeLocales[language];

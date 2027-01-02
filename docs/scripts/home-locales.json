@@ -3,7 +3,9 @@
     "name": "English",
     "href": "/",
     "enterprise": "/enterprise",
-    "knowledgeFactory": "/knowledge-factory"
+    "knowledgeFactory": "/knowledge-factory",
+    "knowledgeBase": "/knowledge-base",
+    "contextLayer": "/context-layer"
   },
   "ar": { "name": "العربية", "href": "/ar", "enterprise": "/ar/enterprise" },
   "cs": { "name": "Čeština", "href": "/cs" },
@@ -12,17 +14,31 @@
     "name": "Español",
     "href": "/es",
     "enterprise": "/es/enterprise",
-    "knowledgeFactory": "/es/knowledge-factory"
+    "knowledgeFactory": "/es/knowledge-factory",
+    "knowledgeBase": "/es/knowledge-base",
+    "contextLayer": "/es/context-layer"
   },
   "fr": { "name": "Français", "href": "/fr", "enterprise": "/fr/enterprise" },
   "hi": { "name": "हिन्दी", "href": "/hi", "enterprise": "/hi/enterprise" },
   "id": { "name": "Bahasa Indonesia", "href": "/id" },
   "it": { "name": "Italiano", "href": "/it" },
   "ja": { "name": "日本語", "href": "/ja", "enterprise": "/ja/enterprise" },
-  "ko": { "name": "한국어", "href": "/ko", "enterprise": "/ko/enterprise" },
+  "ko": {
+    "name": "한국어",
+    "href": "/ko",
+    "enterprise": "/ko/enterprise",
+    "knowledgeBase": "/ko/knowledge-base",
+    "contextLayer": "/ko/context-layer"
+  },
   "pl": { "name": "Polski", "href": "/pl" },
   "pt-BR": { "name": "Português (Brasil)", "href": "/pt-BR", "enterprise": "/pt-BR/enterprise" },
-  "ru": { "name": "Русский", "href": "/ru" },
+  "ru": {
+    "name": "Русский",
+    "href": "/ru",
+    "enterprise": "/ru/enterprise",
+    "knowledgeBase": "/ru/knowledge-base",
+    "contextLayer": "/ru/context-layer"
+  },
   "tr": { "name": "Türkçe", "href": "/tr" },
   "vi": { "name": "Tiếng Việt", "href": "/vi" },
   "zh-CN": {
