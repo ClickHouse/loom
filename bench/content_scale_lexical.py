@@ -546,7 +546,8 @@ async def write_labelled(
             for i, target in enumerate(beside)
         ]
         for target, share in ((entry, written), *dealt):
-            got = await load.write_batch(target, share, run.layouts[fixed])
+            # As a resumed load writes: a passage a killed run wrote is not written again.
+            got = await load.write_again(target, share, run.layouts[fixed])
             if got.refused or got.vectors_dropped:
                 raise RuntimeError(
                     f"{target.namespace}: {got.refused} passages refused and "
