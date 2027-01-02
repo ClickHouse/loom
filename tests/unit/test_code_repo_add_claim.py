@@ -91,24 +91,21 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
             )
         return ei.value.to_detail()
 
+    # None names the namespace or offers a join: it may be one the caller does not read,
+    # a closed repository included, which `namespace.join` answers as a missing name.
+    taken = "the namespace 'o/x' @ 'main' would get is taken in this org"
     of_an_add = await refusal()
     assert of_an_add["code"] == "REPO_EXISTS"
-    assert of_an_add["message"] == (
-        "o/x @ main is code-x, already in use here (join it if it is indexed); give the "
-        "index another name"
-    )
+    assert of_an_add["message"] == f"{taken}; give the index another name"
     of_an_external_add = await refusal(indexer="external")
     assert of_an_external_add["code"] == "REPO_EXISTS"
     assert of_an_external_add["message"] == (
-        "o/x @ main is code-x, already in use here (join it if it is indexed); a shipment "
-        "fits an entry only under the namespace of the indexer's own entry, so give both "
-        "entries the same other namespace"
+        f"{taken}; a shipment fits an entry only under the namespace of the indexer's own "
+        "entry, so give both entries the same other namespace"
     )
     of_a_branch = await refusal(base_namespace="code-x-trunk")
     assert of_a_branch["code"] == "REPO_EXISTS"
-    assert of_a_branch["message"] == (
-        "o/x @ main is code-x, already in use here (join it if it is indexed)"
-    )
+    assert of_a_branch["message"] == taken
     insert.assert_not_awaited()
     emptied.assert_not_awaited()  # another's tracker links are left alone
     make.assert_not_awaited()

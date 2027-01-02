@@ -543,7 +543,7 @@ async def test_add_registers_every_chosen_branch_and_skips_per_branch(monkeypatc
     assert (
         {s["branch"]: s["reason"] for s in out.skipped}
         == {
-            "26.6": "the namespace code-clickhouse-26-6 is taken",
+            "26.6": "the namespace it would get is taken",
             "26.5": "GRANT_BUSY: another change to the account is running; retry shortly",  # busy: a skip
             "26.4": "code-clickhouse-26-4 is already in use",  # taken during the probe
             # its claim's bound: it may be written, so it is not called a clean skip

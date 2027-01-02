@@ -40942,6 +40942,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **An add refuses a branch already indexed, or a namespace taken, naming no namespace
+      and offering no join** (no migration, no setting, no stored form, no wire field;
+      `repo_admin._indexed_refusal`, `repo_admin._taken_refusal`). N's `code.repo.add` and
+      `code.repo.add_branch` refuse a branch the org indexes with `REPO_EXISTS` and the
+      words `'<repo>' @ '<branch>' is already indexed here`, and a namespace in use with
+      `the namespace '<repo>' @ '<branch>' would get is taken in this org`, then the way
+      to another name where the add has one; an extra branch of the add is skipped as
+      `already indexed here` or `the namespace it would get is taken`. N-1 ends an add's
+      first refusal with `; join it instead`, names the namespace in the second, and in
+      the check under the account claim adds `(join it if it is indexed)`, and names the
+      namespace in an extra branch's reason. The code and the status are the same in both
+      builds; during the upgrade the words are those of the build of the replica that
+      serves the add. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_code_repo_self_service.py`,
+      `tests/unit/test_code_repo_add_claim.py` and
+      `tests/unit/test_code_repo_add_external.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1501. **A failed ingestion job's retry judges its document by the row the address answers
+      the caller by, under the namespace and its derived shadow** (no migration, no
+      setting, no stored form, no wire field; `ingest._require_rerunnable`). N's
+      `knowledge.ingest_retry` reads the newest row of the job's address under the
+      namespace and under its derived shadow, whatever either holds, and compares the
+      job's submission with the newest row the caller's label scope admits of the live
+      ones, else of the newest deleted one (`source_claims.judged_head`). So a document
+      the caller's labels hide, one a labelled write moved into the shadow included,
+      answers as an address that holds nothing and refuses no retry as `superseded`, and
+      a write in the shadow after the job was submitted refuses it for a reader of its
+      label. N-1 reads the row under the namespace alone, whatever the caller's labels: it
+      refuses the retry as `superseded`, for every caller, where a labelled write that
+      moved the document left its tombstone there after the job, and queues the job again
+      where that tombstone predates the job and the shadow holds a later write. During
+      the upgrade a retry is answered by the build of the replica that serves it, and a
+      job either build queued again runs as any retried job does. Nothing is stored, so a
+      rollback needs no step. `tests/unit/test_ingest_retry.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

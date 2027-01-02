@@ -30342,3 +30342,189 @@ async def test_shadow_label_ranges_through_clusters(
     assert probed and {(ns, k) for ns, k, _c in probed} == {(shadow, label)}, routes
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)
+
+
+# ---- an add over a closed repository: refused in words that name nothing of it ----
+
+
+async def test_an_add_over_a_closed_repository_names_nothing_of_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member of the org who holds no grant on a closed restricted repository adds its
+    branch, then another repository under a name that gives the closed namespace. An org
+    indexes a branch once and registers a name once, so both are refused with
+    `REPO_EXISTS`, in the words the branch of an open repository draws, the repository's
+    name aside: no answer names the closed namespace or offers a join, and nothing is
+    registered. Run in this process on the live registry, as `code.repo.add` runs there."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.app.index import sandbox
+    from server.code.app.index.registry import insert_first_row
+    from server.code.store.index import CodeRepo
+    from server.core import pg, pg_code_repos
+    from server.core.ch import get_client
+    from server.core.errors import ValidationError
+    from server.operations.base import Role
+    from server.settings import settings
+    from tests.integration._resources import mirror_sender
+
+    await get_client().connect()
+    monkeypatch.setattr(settings, "code_repos_json", "")
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_platform_admin_only", False)
+    monkeypatch.setattr(sandbox, "_available", True)
+
+    async def remote_ok(*_a: Any, **_k: Any) -> str:
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
+    lowest_live(monkeypatch, instances.schema_version())
+    reg.reset_for_tests()
+    if pg.enabled():
+        pg_code_repos.register_mirror()
+    tag = uuid.uuid4().hex[:8]
+    org = unique_org("leak-repo-add")
+    closed, opened = f"acme/vault-{tag}", f"acme/open-{tag}"
+    held = {closed: f"code-vault-{tag}", opened: f"code-open-{tag}"}
+    access = {closed: (True, "closed"), opened: (False, "open")}
+
+    async def refusal(repo: str, **fields: Any) -> str:
+        with pytest.raises(ValidationError) as ei:
+            await repo_admin.handle_code_repo_add(
+                CodeRepoAddInput(org=org, repo=repo, branch="main", **fields)
+            )
+        detail = ei.value.to_detail()
+        assert detail["code"] == "REPO_EXISTS", detail
+        return str(detail["message"])
+
+    async with mirror_sender():
+        for repo, namespace in held.items():
+            restricted, join_policy = access[repo]
+            await reg.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                branch="main",
+                classification="restricted" if restricted else "standard",
+                join_policy=join_policy,
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                created_by=f"owner-{tag}@example.com",
+            )
+            await insert_first_row(
+                get_client(),
+                org=org,
+                namespace=namespace,
+                description=f"{repo} @ main",
+                restricted=restricted,
+                join_policy=join_policy,
+            )
+        member = AuthInfo(
+            subject=f"sam-{tag}@example.com",
+            org=org,
+            namespaces=("*",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+        set_current_auth(member)
+        try:
+            of_the_closed, of_the_open = await refusal(closed), await refusal(opened)
+            # Another repository whose name gives the closed repository's namespace.
+            named = await refusal(f"other/thing-{tag}", name=f"vault-{tag}")
+        finally:
+            set_current_auth(None)
+            for namespace in held.values():
+                await CodeRepo().deactivate_code_repo(org, namespace)
+            reg.reset_for_tests()
+    assert of_the_closed == f"'{closed}' @ 'main' is already indexed here"
+    assert of_the_closed.replace(closed, opened) == of_the_open
+    assert named == (
+        f"the namespace 'other/thing-{tag}' @ 'main' would get is taken in this org; give "
+        "the index another name"
+    )
+    for message in (of_the_closed, named):
+        assert held[closed] not in message and "join" not in message, message
+
+
+# ---- a failed job's retry over a document a labelled write hides ----
+
+_RETRY_SQL = b"-- Raw events are kept for 30 days.\nCREATE TABLE marmot_events (id UInt64) ENGINE = MergeTree ORDER BY id;\n"
+
+
+@pytest.mark.usefixtures("reference_extractor")
+async def test_a_retry_answers_a_document_a_labelled_write_hides_as_an_empty_address(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two failed ingestion jobs of the target. After both were submitted, an admin wrote
+    the first job's address and a bot that read `r1` wrote it again with a label, which
+    stored it in the derived shadow and left a tombstone under the target. An admin of the
+    target and `r1` is refused that job's retry as `superseded` (the positive control). An
+    admin of the target alone, whom `knowledge.get` answers at that address as at one no
+    write reached, gets the answer the second job, whose address no write reached, gets:
+    queued again."""
+    from server.knowledge.app import ingest_run
+    from server.knowledge.store import ingestions
+    from server.settings import settings
+
+    s = shadow_served
+    admin, reader = s.token(s.c, role="admin"), s.token(s.c, s.r1, role="admin")
+    moved, untouched = "notes/moved.sql", "notes/untouched.sql"
+
+    async def failed_job(uri: str) -> str:
+        """A job of `uri`, submitted now, whose run fails for good: no extractor serves it."""
+        data = _RETRY_SQL + f"-- {uri}\n".encode()
+        up = await s.http.post(
+            "/v1/knowledge.upload",
+            params={
+                "org": s.org,
+                "namespace": s.c,
+                "filename": "retention.sql",
+                "sha256": hashlib.sha256(data).hexdigest(),
+            },
+            content=data,
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert up.status_code == 201, up.text[:300]
+        body = {"namespace": s.c, "upload_id": up.json()["upload_id"], "source_uri": uri}
+        job_id = str((await s.ok(admin, "knowledge.ingest", body))["ingestion_id"])
+        job = await ingestions.get_ingestion(s.org, s.c, job_id)
+        assert job is not None, job_id
+        with monkeypatch.context() as m:
+            m.setattr(settings, "document_extractor_url", "")
+            m.setattr(settings, "document_extractors_json", "{}")
+            assert await ingest_run.take_and_run(job) == "failed"
+        return job_id
+
+    jobs = {uri: await failed_job(uri) for uri in (moved, untouched)}
+    page = {"namespace": s.c, "source_uri": moved, "title": "Retention", "content": "Kept 30 days."}
+    await s.ok(admin, "knowledge.upsert", page)
+    await s.ok(s.bot(s.r1, s.c), "knowledge.upsert", {**page, "labels": [s.r1]})
+    gets = [
+        await s.ok(admin, "knowledge.get", {"namespace": s.c, "source_uri": uri})
+        for uri in (moved, untouched)
+    ]
+    assert gets[0]["found"] is gets[1]["found"] is False, gets
+
+    async def retry(token: str, uri: str) -> httpx.Response:
+        return await s.post(
+            token, "knowledge.ingest_retry", {"namespace": s.c, "ingestion_id": jobs[uri]}
+        )
+
+    control = await retry(reader, moved)
+    assert control.status_code == 409, control.text[:300]
+    assert control.json()["detail"]["reason"] == "superseded", control.text[:300]
+    hidden, nothing = await retry(admin, moved), await retry(admin, untouched)
+    assert hidden.status_code == nothing.status_code == 200, hidden.text[:300]
+    answers = [
+        {k: v for k, v in r.json().items() if k != "next_attempt_at"} for r in (hidden, nothing)
+    ]
+    assert answers[0] == answers[1], answers
+    assert (answers[0]["found"], answers[0]["state"], answers[0]["retried"]) == (
+        True,
+        "pending",
+        True,
+    )

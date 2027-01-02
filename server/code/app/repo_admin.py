@@ -456,6 +456,32 @@ def _way_to_another_namespace(indexer: str = "local", base_namespace: str = "") 
     return "; give the index another name"
 
 
+def _indexed_refusal(repo: str, branch: str) -> ValidationError:
+    """REPO_EXISTS for `repo` @ `branch`, which the org indexes already, under whatever
+    namespace. An org indexes a repository's branch once, so an add tells any caller it
+    reaches this far that the branch is indexed, in the same words whichever index holds
+    it. They name neither that index's namespace nor its owner, and offer no join: it may
+    be a restricted or closed one the caller does not read, which `namespace.join`
+    answers as a missing name."""
+    return ValidationError(
+        f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here",
+        code="REPO_EXISTS",
+    )
+
+
+def _taken_refusal(repo: str, branch: str, way: str = "") -> ValidationError:
+    """REPO_EXISTS for the namespace an add of `repo` @ `branch` would get, which is in use
+    here (`_namespace_taken`), then `way` (`_way_to_another_namespace`). A name is
+    registered once, so an add tells that it is taken. The namespace is not named, nor
+    whose it is, and no join is offered: it may be one the caller does not read, a closed
+    repository included, which `namespace.join` answers as a missing name."""
+    return ValidationError(
+        f"the namespace {quoted_name(repo)} @ {quoted_name(branch)} would get is taken in "
+        "this org" + way,
+        code="REPO_EXISTS",
+    )
+
+
 async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.registration import namespace_claimable
@@ -617,12 +643,7 @@ async def _branch_claimed(
         if by_path:
             _require_name_of_one_checkout(org, repo, git_remote)
         if _indexed(org, repo, git_remote, branch):
-            # The namespace that holds it may be restricted: it is not named.
-            raise ValidationError(
-                f"{quoted_name(repo)} @ {quoted_name(branch)} is already indexed here; "
-                "join it instead",
-                code="REPO_EXISTS",
-            )
+            raise _indexed_refusal(repo, branch)
         yield
 
 
@@ -770,11 +791,7 @@ async def _store_entry(
 
     # Checked again under the account claim sign-up and register hold: the probe took time.
     if await _namespace_taken(org, namespace):
-        raise ValidationError(
-            f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)"
-            + _way_to_another_namespace(indexer, base_namespace),
-            code="REPO_EXISTS",
-        )
+        raise _taken_refusal(repo, branch, _way_to_another_namespace(indexer, base_namespace))
     await _require_branch_claim_fleet(name_stem)
     columns = {**(columns or {}), "trunk": int(trunk)}
     await _require_settings_fleet(columns)
@@ -998,12 +1015,13 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
+        # Neither reason names a namespace: the one that holds the branch, or the one
+        # taken, may be one the caller does not read (`_indexed_refusal`).
         if _indexed(input.org, repo, git_remote, branch):
-            # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
             continue
         if await _namespace_taken(input.org, namespace):
-            skipped.append({"branch": branch, "reason": f"the namespace {namespace} is taken"})
+            skipped.append({"branch": branch, "reason": "the namespace it would get is taken"})
             continue
         try:
             out = await _register(
@@ -1184,10 +1202,7 @@ async def _require_unindexed(
     if by_path:
         _require_name_of_one_checkout(org, repo, git_remote)
     if _indexed(org, repo, git_remote, branch):
-        # The namespace that holds it may be restricted: it is not named.
-        raise ValidationError(
-            f"{repo} @ {branch} is already indexed here; join it instead", code="REPO_EXISTS"
-        )
+        raise _indexed_refusal(repo, branch)
 
 
 def _refused_name(namespace: str) -> str:
@@ -1262,11 +1277,7 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     await _require_repo_room(input.org)
     await _require_unindexed(input.org, repo, git_remote, branch)
     if await _namespace_taken(input.org, namespace):
-        raise ValidationError(
-            f"the namespace {quoted_name(namespace)} is taken in this org"
-            + _way_to_another_namespace("external"),
-            code="REPO_EXISTS",
-        )
+        raise _taken_refusal(repo, branch, _way_to_another_namespace("external"))
     classification = input.classification
     _require_forge(input.forge, git_remote, "external")
     return await _register(
@@ -1359,11 +1370,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_unindexed(input.org, repo, git_remote, branch, by_path=by_path)
     if await _namespace_taken(input.org, namespace):
-        raise ValidationError(
-            f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org"
-            + _way_to_another_namespace(),
-            code="REPO_EXISTS",
-        )
+        raise _taken_refusal(repo, branch, _way_to_another_namespace())
     # Again after the remote calls, the last step before the register: another add of
     # the org may have taken the room meanwhile.
     await _require_repo_room(input.org)
@@ -2301,12 +2308,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         # another checkout that holds this entry's name.
         _require_name_of_one_checkout(input.org, src.repo, src.git_remote)
     if _indexed(input.org, src.repo, src.git_remote, branch):
-        raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
+        raise _indexed_refusal(src.repo, branch)
     if await _namespace_taken(input.org, namespace):
-        raise ValidationError(
-            f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
-            code="REPO_EXISTS",
-        )
+        raise _taken_refusal(src.repo, branch)
     await _require_repo_room(input.org)
     _require_remote_a_row_holds(input.namespace, remote, of_registry=src.source == "registry")
     head = await _branch_head(

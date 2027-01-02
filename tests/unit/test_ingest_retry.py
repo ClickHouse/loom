@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
 from server.core.errors import PreconditionFailedError, ProviderUnavailableError
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import (
     KnowledgeIngestRetryInput,
     KnowledgeIngestRetryOutput,
@@ -201,6 +203,103 @@ def test_a_job_whose_document_was_deleted_after_it_was_submitted_is_refused(
     gone = {**world.documents[-1], "version": time.time_ns(), "superseded_at": _now()}
     world.documents.append(gone)
     assert _refused(job_id) == "superseded"
+
+
+SHADOW = naming.shadow_of("ns")
+# The label set of the labelled write below, and the namespace it read.
+SET_ID, READ = 7, "r1"
+
+
+def _held_by_name(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The document store read as it keys its rows: a row of the shadow is no row of the
+    namespace, and each name answers its own newest row."""
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.documents import DocumentRow
+
+    async def get_one(org: str, ns: str, uri: str, **_: Any) -> DocumentRow | None:
+        rows = [d for d in world.documents if (d["source_uri"], d["namespace"]) == (uri, ns)]
+        if not rows:
+            return None
+        d = max(rows, key=lambda r: r["version"])
+        return DocumentRow(**{k: d[k] for k in DocumentRow.model_fields if k in d})
+
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+
+
+def _reading(*, label: bool) -> None:
+    """A caller that reads the labelled write's set in the shadow, or one that does not."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if label:
+            return LabelScope(targets=targets, shadows={SHADOW: (SET_ID,)})
+        return LabelScope(targets=targets)
+
+    label_scope.install(loader)
+
+
+def _labelled_write(world: World, *, moved: datetime, written: datetime) -> None:
+    """A write by a reader of `READ`, labelled, which stores the document in the shadow at
+    `written` and, at `moved`, left a tombstone under the namespace carrying the label of
+    the row it replaced there, which every reader reads."""
+    stored = world.documents[-1]
+    world.documents.append({**stored, "version": time.time_ns(), "superseded_at": moved})
+    world.documents.append(
+        {
+            **stored,
+            "namespace": SHADOW,
+            "version": time.time_ns(),
+            "ingested_at": written,
+            "superseded_at": None,
+            "label_set_id": SET_ID,
+            "input_namespaces": [READ],
+        }
+    )
+
+
+def test_a_document_a_labelled_write_moved_after_the_job_holds_nothing_to_whom_it_hides(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retry judges the document by its row under the namespace alone: the
+    tombstone the labelled write left there, newer than the job, would refuse the retry
+    as `superseded` to a caller whose labels hide the write, which `knowledge.get` answers
+    as an address that holds nothing. Judged by the row the address answers the caller
+    by, a reader of the label is refused and the job runs again for anyone else, as for
+    an address no write reached."""
+    _held_by_name(world, monkeypatch)
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    world.documents[-1]["ingested_at"] = _now() - timedelta(minutes=10)
+    job_id = _failed(world, monkeypatch)
+    world.jobs[-1]["created_at"] = _now() - timedelta(minutes=5)
+    _labelled_write(world, moved=_now(), written=_now())
+    _reading(label=True)
+    assert _refused(job_id) == "superseded"
+    assert world.job(job_id)["state"] == "failed"  # type: ignore[index]
+    _reading(label=False)
+    out = _retry(job_id)
+    assert (out.found, out.state, out.retried) == (True, "pending", True)
+
+
+def test_a_write_in_the_shadow_after_the_job_is_a_later_write_to_a_reader_of_its_label(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the retry judges the document by its row under the namespace alone: a
+    labelled write moved it into the shadow before the job was submitted, and another
+    wrote it there after, so the tombstone under the namespace predates the job and the
+    job's older file would be queued over the later write that the caller reads."""
+    _held_by_name(world, monkeypatch)
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    world.documents[-1]["ingested_at"] = _now() - timedelta(minutes=20)
+    _labelled_write(
+        world, moved=_now() - timedelta(minutes=10), written=_now() - timedelta(minutes=10)
+    )
+    job_id = _failed(world, monkeypatch)
+    world.jobs[-1]["created_at"] = _now() - timedelta(minutes=5)
+    shadow_row = next(d for d in reversed(world.documents) if d["namespace"] == SHADOW)
+    world.documents.append({**shadow_row, "version": time.time_ns(), "ingested_at": _now()})
+    _reading(label=True)
+    assert _refused(job_id) == "superseded"
+    _reading(label=False)
+    assert _retry(job_id).retried
 
 
 def test_under_postgres_a_failed_job_is_queued_again_with_a_new_token(

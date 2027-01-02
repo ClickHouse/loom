@@ -879,6 +879,23 @@ the change's notice reaches the process. And the refusal of an MCP connection th
 nothing of its checkout names namespaces from the list kept for 60 seconds: one whose
 grant was revoked within that time can still be named, and the gate refuses it.
 
+An add, and the read that prepares it, still tell a caller that a closed repository it does
+not read exists. An org indexes a repository's branch once and registers a name once, so
+`code.repo.add` and `code.repo.add_branch` cannot answer a branch such a repository indexes,
+or the namespace it holds, as they answer a missing one, which they would index; they refuse
+it with `REPO_EXISTS`. The refusal reads the same for every caller and every index, closed
+or open: the branch is already indexed here, or the namespace the add would get is taken. It
+names neither namespace nor owner and offers no join, and an extra branch of the add is
+skipped in the same words. `code.repo.add` answers so only after the branch's remote
+answered the caller's token, but for an entry another Loom instance indexes, which reads no
+remote; `code.repo.add_branch` answers only an admin of the entry the branch is added from;
+and every add answers only for a name within the token's reach (`refuse_unreached_name`),
+where a free name and a taken one get one answer.
+`code.repo.remote_branches`, which prepares the add, lists such a branch as indexed with an
+empty namespace, and the `TRUNK_EXISTS` of an add marked `trunk` says only that the
+repository has its trunk here. `namespace.register` tells that a name is in use the same
+way, by refusing it.
+
 A trusted caller holding the role acts for subjects of its own org only, unless its token is
 org-wide (`*`), and there holds only what the subject's live grants give: its claim names no
 org's namespaces ([operators and tenant content](#operators-and-tenant-content)).

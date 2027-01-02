@@ -148,7 +148,10 @@ Rules:
   `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
   An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
-  with `REPO_EXISTS`; join an index instead, or, where only the namespace is taken, add
+  with `REPO_EXISTS`. The refusal names no namespace and offers no join, since the index
+  may be a closed one you do not read
+  ([what an add tells](../../architecture/security.md#who-wields-platform_admin)): read or
+  join an index `code.repos` lists instead, or, where only the namespace is taken, add
   the repository with a `name`. An entry
   [another Loom instance indexes](#an-index-another-loom-instance-builds) keeps the
   namespace of the indexer's own entry, so both get the other name. A branch of an
@@ -639,7 +642,7 @@ checkout is on, and a refused path is shown with the server's reason.
   branch named `main` or `master`, `code-<name>-<branch-slug>` for any other, the one
   the checkout is on included. Two checkouts whose folders have one name get two
   names, which differ in the hash, and ask for one namespace on one branch: the add of
-  the second answers `REPO_EXISTS`, naming the namespace, where the first holds it, and
+  the second answers `REPO_EXISTS`, for a namespace taken, where the first holds it, and
   is added on a branch whose namespace is free, or with a `name` of its own in the call,
   which stands in the namespace in place of the folder's name. An entry's name is one
   path: where the hash of a second path agrees with it in all ten digits and its folder

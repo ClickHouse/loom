@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import machines
-from server.core import instances, org_quota, pg
+from server.core import audit_label, instances, naming, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.document_formats import (
@@ -64,6 +64,7 @@ from server.knowledge.app import (
     legal_holds,
     mail_guard,
     screening,
+    source_claims,
 )
 from server.knowledge.app import media as app_media
 from server.knowledge.app import sources as source_ops
@@ -701,11 +702,17 @@ def _due(job: dict[str, Any]) -> datetime | None:
 async def _require_rerunnable(job: dict[str, Any]) -> None:
     """409 with a `reason` for a failed job that cannot run again as it is: cancelled,
     its upload no longer stored, or its document's text written, or the document deleted,
-    since it was submitted, which its older file would overwrite or bring back."""
+    since it was submitted, which its older file would overwrite or bring back. The
+    document is the row the address answers the caller by (`source_claims.judged_head`):
+    of the newest row under the job's namespace and under its derived shadow, the live
+    ones, else the newest deleted one, the newest the caller's label scope admits. A
+    document the scope hides, one a labelled write moved into the shadow included,
+    answers as an address that holds nothing, as `knowledge.get` answers it, so no reason
+    tells of a write the caller does not read."""
     from server.knowledge.store import blobs
     from server.knowledge.store import documents as documents_repo
 
-    # not served: the latest row's times alone are compared; no text reaches the caller
+    # not served: the judged row's times alone are compared; no text reaches the caller
     org, ns = job["org"], job["namespace"]
     if await ingest_jobs.cancel_requested(org, ns, job["ingestion_id"]):
         raise PreconditionFailedError(
@@ -717,8 +724,19 @@ async def _require_rerunnable(job: dict[str, Any]) -> None:
             "knowledge.ingest",
             reason="original_gone",
         )
-    # The latest row, a deletion's included: its deletion time is its `superseded_at`.
-    latest = await documents_repo.get_one(org, ns, job["source_uri"], include_superseded=True)
+    # Each name's latest row, a deletion's included: its deletion time is its
+    # `superseded_at`. Both names are read whatever the address holds.
+    scope = await documents_repo.judged_scope(org, ns)
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(org, name, job["source_uri"], include_superseded=True)
+            for name in naming.key_names(ns)
+        )
+    )
+    latest = source_claims.judged_head(found, scope)
+    if latest is not None:
+        # The call's audit rows name the document only to its label's readers.
+        audit_label.note(latest)
     if latest is not None and as_aware_utc(latest.superseded_at or latest.ingested_at) > (
         as_aware_utc(job["created_at"])
     ):

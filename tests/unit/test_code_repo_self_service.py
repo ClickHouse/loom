@@ -3412,6 +3412,59 @@ async def test_a_branch_already_indexed_under_another_name_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_a_branch_a_closed_repository_indexes_is_refused_as_any_indexed_branch_is(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the refusal of a branch already indexed offers a join, or a refusal of
+    a taken namespace names it: a closed repository the caller does not read answers
+    `namespace.join` as a missing name, and `code.repos` leaves it out. An org indexes a
+    branch once, so the add of one a closed restricted index holds is refused, in the
+    words the branch of an open index gets, naming neither index. An add, or an extra
+    branch, whose namespace alone is taken is refused naming no namespace."""
+    from server.settings import settings
+
+    entries = [
+        {"namespace": "code-vault", "repo": "acme/vault", "git_branch": "main"},
+        {"namespace": "code-open", "repo": "acme/open", "git_branch": "main"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    reg.reset_for_tests()
+    monkeypatch.setattr(repos, "_registry_loaded", True)  # as a read leaves it
+    directory = [
+        {"namespace": "code-vault", "classification": "restricted", "join_policy": "closed"},
+        {"namespace": "code-open", "classification": "standard", "join_policy": "open"},
+    ]
+    plane.ch.inserted.append(("loom.namespaces", directory))
+
+    async def refusal(repo: str, **fields: Any) -> str:
+        with pytest.raises(ValidationError) as ei:
+            await admin.handle_code_repo_add(
+                CodeRepoAddInput(org=ORG, repo=repo, branch="main", **fields)
+            )
+        detail = ei.value.to_detail()
+        assert detail["code"] == "REPO_EXISTS"
+        return str(detail["message"])
+
+    closed, opened = await refusal("acme/vault"), await refusal("acme/open")
+    assert closed == "'acme/vault' @ 'main' is already indexed here"
+    assert closed.replace("vault", "open") == opened
+    # Another repository, named so that its namespace is the closed one's.
+    taken = await refusal("other/thing", name="vault")
+    assert taken == (
+        "the namespace 'other/thing' @ 'main' would get is taken in this org; give the "
+        "index another name"
+    )
+    assert not [t for t, _ in plane.ch.inserted if t == "loom.code_repos"]
+    plane.ch.taken.add("code-other-dev")
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/other", branch="main", branches=["dev"])
+    )
+    assert out.skipped == [{"branch": "dev", "reason": "the namespace it would get is taken"}]
+    for message in (closed, opened, taken, out.skipped[0]["reason"]):
+        assert "code-" not in message and "join" not in message, message
+
+
+@pytest.mark.asyncio
 async def test_a_configured_entry_on_another_host_is_matched_by_its_remote(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3588,12 +3641,12 @@ async def test_the_entry_not_the_namespace_name_is_what_refuses(
         await admin.handle_code_repo_add(
             CodeRepoAddInput(org=ORG, repo="ClickHouse/ClickHouse", branch="master")
         )
-    assert "is already indexed here; join it instead" in str(ei.value)
+    assert str(ei.value).endswith("'ClickHouse/ClickHouse' @ 'master' is already indexed here")
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="code-ch", branch="master")
         )
-    assert str(ei.value).endswith("is already indexed here")
+    assert str(ei.value).endswith("'ch' @ 'master' is already indexed here")
 
 
 @pytest.mark.asyncio
@@ -5088,7 +5141,7 @@ async def test_a_path_already_added_is_refused_in_every_spelling(
             await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=again, branch="main"))
     detail = ei.value.to_detail()
     assert detail["code"] == "REPO_EXISTS"
-    assert detail["message"] == f"{first.repo} @ main is already indexed here; join it instead"
+    assert detail["message"] == f"'{first.repo}' @ 'main' is already indexed here"
     assert len(_registered(plane)) == 1
 
 
@@ -6238,8 +6291,8 @@ async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of
     detail = ei.value.to_detail()
     assert detail["code"] == "REPO_EXISTS"
     assert detail["message"] == (
-        f"the namespace code-widgets that {path_repo_name(str(other))} @ main would get is "
-        "taken in this org; give the index another name"
+        f"the namespace '{path_repo_name(str(other))}' @ 'main' would get is taken in this "
+        "org; give the index another name"
     )
     assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
     assert (second.repo, second.namespace, second.remote_head) == (
