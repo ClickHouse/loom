@@ -407,16 +407,19 @@ async def authority_heads(rows: list[MemoryRow]) -> list[MemoryRow | None]:
 
 
 async def served_rows[R](
-    rows: list[R], still: Callable[[R, dict[str, Any]], bool] | None = None
+    rows: list[R],
+    still: Callable[[R, dict[str, Any]], bool] | None = None,
+    *,
+    head_ok: Callable[[dict[str, Any]], bool] | None = None,
 ) -> list[R]:
     """The live rows read from ClickHouse (MemoryRows or row dicts) that the Postgres
     authority still serves: each its key's live head at the version read, or at another
     version `still(row, head)` keeps, with the same redaction state either way, so a
-    delete, a rewrite or a redaction ClickHouse has not published is not read back. On
-    ClickHouse, the rows."""
+    delete, a rewrite or a redaction ClickHouse has not published is not read back.
+    `head_ok` checks the stored head even when the version matches. On ClickHouse, the rows."""
     if not pg.enabled() or not rows:
         return rows
-    return [r for r, _ in await _served_heads(rows, still)]
+    return [r for r, h in await _served_heads(rows, still) if head_ok is None or head_ok(h)]
 
 
 _USAGE_COUNTERS = ("evidence_count", "recall_count", "last_recalled_at")

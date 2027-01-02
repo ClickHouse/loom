@@ -3652,6 +3652,7 @@
 5bccae9add19	SELECT DISTINCT namespace FROM loom.memory WHERE org = {org:String} AND user_id = {uid:String} UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE org = {org:String} AND user_id
 5bd0a350cb9d	SELECT count() AS n FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16} AND
 5bd8356ecbea	SELECT org, namespace, anyIf(value, slot = ?) AS method, anyIf(age_ms, slot = ?) AS method_age_ms, anyIf(toUnixTimestamp64Milli(written_at), slot = ?) AS reset, anyIf(JSONExtractString(detail, ?) = ?
+5be88e53d7cb	SELECT count() AS n FROM loom.memory AS m FINAL INNER JOIN loom.memory_embeddings AS e FINAL ON m.org = e.org AND m.namespace = e.namespace AND m.agent = e.agent AND m.user_id = e.user_id AND m.sessio
 5be9d087cb33	SELECT count() AS n FROM loom.code_registrations WHERE org = {org:String} AND namespace = {ns:String}
 5bec01485f71	SELECT chunk_id, path, scope, kind, start_line, end_line, symbol_ids, toFloat64({idf0:Float32}) * hasAnyTokens(lexemes, [{tok0:String}]) AS lex_score FROM loom.code_chunks FINAL WHERE org = {org:Strin
 5bfb09dcd27a	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

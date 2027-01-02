@@ -594,7 +594,10 @@ async def candidates(
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
     # Under Postgres, only the rows the authority still serves: a delete, a rewrite or a
     # redaction ClickHouse has not published is never merged back in.
-    served: list[dict[str, Any]] = await memory_repo.served_rows(rows)
+    # An equally versioned head can carry a reader list or a position the mirror lacks.
+    served: list[dict[str, Any]] = await memory_repo.served_rows(
+        rows, head_ok=lambda h: h.get("seq") is None and not h.get("readers")
+    )
     kept = await _allowed_members(ch, identity, served)
     return [r for r in served if str(r["memory_id"]) not in kept], left
 

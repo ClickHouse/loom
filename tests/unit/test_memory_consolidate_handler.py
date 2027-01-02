@@ -2707,3 +2707,28 @@ async def test_a_merged_row_of_the_derived_shadow_is_retired_under_its_own_name(
             (shadow, ["chunks", "dog_name"]),
         ]
     )
+
+
+@pytest.mark.parametrize("change", [{"readers": ["reader"]}, {"seq": 0}], ids=["readers", "seq"])
+async def test_a_tied_authority_head_can_take_a_member_out_of_the_preview(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.core import label_scope
+
+    rows = [
+        dict(row, org="o", agent="a", user_id="u", redacted_at=None) for row in _two_row_cluster()
+    ]
+    heads = {identity_key(row): dict(row) for row in rows}
+    heads[identity_key(rows[0])].update(change)
+    monkeypatch.setattr(consolidate.pg, "enabled", lambda: True)
+    monkeypatch.setattr(consolidate.pg_memory, "heads_by_keys", AsyncMock(return_value=heads))
+    monkeypatch.setattr(consolidate.protection_gate, "of", AsyncMock(return_value=frozenset()))
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=label_scope.every_row("n")))
+    monkeypatch.setattr(consolidate, "_allowed_members", AsyncMock(return_value=set()))
+
+    found, _ = await consolidate.candidates(
+        _CH(rows), _input(), age_cutoff=_T0, limit=10, model="m"
+    )
+    assert found == rows[1:]

@@ -2158,19 +2158,23 @@ async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The rows `memory.consolidate` reads to merge, and `memory.consolidate_apply` reads
     again by the ids a preview answered; the ids and keys are bound values, so the whole
     identity's read is the same statement."""
+    from unittest.mock import patch
+
     from server.memory.api.models_common import _Identity
     from server.memory.app import consolidate
 
     one = "00000000-0000-0000-0000-000000000001"
-    await consolidate.candidates(
-        ch,
-        _Identity(org=ORG, namespace=NS, agent=AGENT, user_id="u1"),
-        age_cutoff=datetime(2026, 1, 1),
-        limit=100,
-        model=MODEL,
-        ids=[one],
-        keys=["k1"],
-    )
+    # A protected namespace also counts the rows the merge leaves at their keys.
+    with patch.object(consolidate.protection_gate, "of", return_value=frozenset({(ORG, NS)})):
+        await consolidate.candidates(
+            ch,
+            _Identity(org=ORG, namespace=NS, agent=AGENT, user_id="u1"),
+            age_cutoff=datetime(2026, 1, 1),
+            limit=100,
+            model=MODEL,
+            ids=[one],
+            keys=["k1"],
+        )
 
 
 def _filtered_legs() -> list[Case]:
@@ -2438,6 +2442,7 @@ def cases() -> list[Case]:
             "server.memory.app.consolidate",
             _consolidation_candidates,
             {},
+            rows=rows_by_substring({"SELECT count() AS n\nFROM loom.memory AS m": [{"n": 0}]}),
         ),
         Case("memory_repo.kind_heads", MR, _kind_heads, {"first": (False, True)}),
         Case(
