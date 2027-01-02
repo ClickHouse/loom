@@ -1226,15 +1226,16 @@ async def test_the_copy_raises_a_lease_it_takes_that_another_holds(
 async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a run does not read the copy's end through `copy`, or takes steps 8 and 9
-    without the lease: it would back up from no recorded end, or verify a backup beside
-    another run."""
+    """Fails when a run does not wait through `copy` for the end another process's copy
+    records, or takes steps 8 and 9 without the lease: it would back up from no recorded
+    end, or verify a backup beside another run."""
     did: list[str] = []
-    _lease(monkeypatch, did)
+    _lease(monkeypatch, did, busy=1)
+    ends = iter(["", COPIED_AT])
 
     async def record(name: str, key: str = "") -> str:
         did.append(f"read {name}")
-        return COPIED_AT if name == cutover_store.COPIED else ""
+        return next(ends) if name == cutover_store.COPIED else ""
 
     async def dropped() -> bool:
         return False
@@ -1252,6 +1253,8 @@ async def test_a_run_whose_copy_another_process_ended_takes_steps_8_and_9(
     monkeypatch.setattr(content_cutover_run, "finish", finish)
     report = await content_cutover_run.run()
     assert did == [
+        f"read {cutover_store.COPIED}",
+        "lease busy",
         f"read {cutover_store.COPIED}",
         "took content-cutover",
         f"read {cutover_store.FINISHED}",
