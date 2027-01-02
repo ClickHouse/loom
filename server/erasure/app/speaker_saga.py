@@ -2185,6 +2185,9 @@ async def _rewrite_versions(run: SpeakerRun, ns: str, sel: Mapping[str, tuple[st
 # The census key of the documents on content shards the rewrite still changes, which reopens
 # it (`census.CONTENT_SHARD_SUBSTRATES`).
 SHARD_RESIDUE: Final = "content.heads"
+# The saga's item of each document on a content shard the rewrite changes, recorded before
+# its writes: what the receipt counts beside main's records (`_count_shard_page`).
+SHARD_DOCUMENT: Final = "shard_document"
 # Which versions of a document on a content shard a step ends, by its stored heads.
 ShardPick = Callable[["ShardDocument"], list[tuple[str, int]]]
 # A page of a record's shard picks: wait scope -> namespace -> address -> pick.
@@ -2192,6 +2195,34 @@ ShardPicks = dict[str, dict[str, dict[str, ShardPick]]]
 # The scopes whose shard wait names no versions: its release reads the heads as they are
 # then (`released_ends`), as the cell's release of a held added document does.
 _READ_AT_RELEASE: Final = frozenset({ADDED_ERASE, ADDED_BELOW})
+
+
+async def shard_documents(org: str, ns: str, uris: Sequence[str]) -> dict[str, ShardDocument]:
+    """Under the Postgres authority, each of `uris` a content shard of `ns` holds, loaded
+    (`content_speaker.load`): what a person erasure's reads take, beside main's copies, of a
+    document main holds no row of. {} under ClickHouse alone and for a namespace on none."""
+    if not pg.enabled() or not uris:
+        return {}
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    entries = await content_speaker.placed(org, [ns])
+    return await content_speaker.load(entries[0], uris) if entries else {}
+
+
+async def derived_heads(
+    org: str, ns: str, uris: Sequence[str]
+) -> tuple[dict[str, speaker_documents.DocumentRow], set[str]]:
+    """The head of each document of `uris` a person erasure judges a derived row by
+    (`speaker_documents.derived_heads`), and under the Postgres authority, of those main
+    holds no row of, the one a content shard of `ns` holds (`shard_documents`): (the heads
+    by address, the addresses read on a shard)."""
+    found = await speaker_documents.derived_heads(org, ns, uris)
+    shard = {
+        u: d.row
+        for u, d in (await shard_documents(org, ns, [u for u in uris if u not in found])).items()
+        if d.row is not None
+    }
+    return found | shard, set(shard)
 
 
 def _shard_keys(run: SpeakerRun) -> tuple[str, ...]:
@@ -2317,6 +2348,7 @@ async def _rewrite_shard_page(
     rewrites: list[tuple[LoadedDoc, speaker_documents.PlannedRewrite, list[tuple[str, int]]]] = []
     ended: list[tuple[str, int]] = []
     kept: set[str] = set()
+    records: list[Item] = []
     for uri, (d, p, ends) in sorted(work.items()):
         if uri in held:
             continue
@@ -2327,11 +2359,14 @@ async def _rewrite_shard_page(
             )
             if planned is not None:
                 rewrites.append((d.loaded, planned, ends))
+                records.append((SHARD_DOCUMENT, ns, uri, _shard_record(d, ends, p)))
                 continue
             ends = d.ends(keep=d.head.content_version)
         if _head_kept(d, ends):
             kept.add(uri)
         ended += ends
+        records.append((SHARD_DOCUMENT, ns, uri, _shard_record(d, ends, None)))
+    await run.record(records)
 
     async def rewritten(loaded: LoadedDoc, planned: speaker_documents.PlannedRewrite) -> bool:
         # Audited as it is written, as on the cell (`speaker_documents.rewrite_document`).
@@ -2371,6 +2406,27 @@ async def _rewrite_shard_page(
             retry_after_s=1,
         )
     return written + await _rewrite_shard_page(run, entry, key, sel, moved, again=False)
+
+
+def _shard_record(d: ShardDocument, ends: Collection[tuple[str, int]], p: Plan | None) -> str:
+    """The `shard_document` record of `d`: its head's rewrite by `p`, with the revision it
+    was planned over and what the receipt counts of it, or the versions `ends` ended, of a
+    deleted head with every version (`deleted`) or below a head that stays or of a document
+    with none (`ended`)."""
+    rev = d.head.revision if d.head is not None else 0
+    if p is not None:
+        value: dict[str, Any] = {
+            "action": "rewrite",
+            "rev": rev,
+            "turns": len(p.m.turn_ids),
+            "retitled": p.retitle_at is not None,
+            "new": p.new,
+        }
+    elif d.head is not None and d.head.state == "deleted" and not _head_kept(d, ends):
+        value = {"action": "deleted", "rev": rev}
+    else:
+        value = {"action": "ended", "rev": rev}
+    return speaker_items.dumps(value)
 
 
 async def end_shard_documents(
@@ -3222,7 +3278,8 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     Before each purge, the decisions mined from the versions it takes that quote the
     person are recorded and judged (`_purge_quoting_below`), whichever step and build
     recorded the document. A mirror's documents are counted on its line, each address
-    once (`_purge_namespace`), the scope's in the receipt's counts; the decisions as
+    once (`_purge_namespace`), the scope's in the receipt's counts, with those the rewrite
+    changed on content shards alone (`_count_shard_page`); the decisions as
     `_decision_counts` counts them, each one's namespace reached and its cached answers
     dropped. Each count, and each mirror line, is at least what an earlier run reported
     (`_at_least`)."""
@@ -3306,7 +3363,8 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
     head naming the person written since at an address recorded `erased` or `deleted` is
     recorded again under another kind when `speaker.rewrite` runs again, which the census
     reopens. A page at a time, each page reading the other kinds' records of its
-    addresses."""
+    addresses. Under the Postgres authority the documents the rewrite recorded changing on
+    content shards count last (`_count_shard_page`)."""
     purged = line = 0
     batch = speaker_decisions.PURGE_BATCH
     counts = dict.fromkeys(_DOCUMENT_COUNTS, 0)
@@ -3367,7 +3425,56 @@ async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], in
             line += len(set(free) - counted_earlier)
     async for rows in run.recorded("already_removed", ns):
         counts["already_removed"] += len(rows)
+    # Only the Postgres authority places a namespace on content shards.
+    if pg.enabled():
+        async for rows in run.recorded(SHARD_DOCUMENT, ns, limit=batch):
+            line += await _count_shard_page(run, ns, counts, _by_key(rows))
     return counts, purged, line
+
+
+async def _count_shard_page(
+    run: SpeakerRun, ns: str, out: dict[str, int], recorded: Mapping[str, Mapping[str, Any]]
+) -> int:
+    """The counts of a page of documents the rewrite recorded changing on a content shard
+    (`SHARD_DOCUMENT`) that main's records name under no kind and no wait of the erasure
+    keeps, each address counted once: a rewrite whose head is above the revision recorded as
+    main counts one, a deleted document ended with every version as a deleted one purged,
+    and the versions ended below a head or of a document with none as a copy purged. One
+    main recorded `already_removed`, a listed document that main holds no copy of, is
+    counted so in place of that. Answers how many."""
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    entries = await content_speaker.placed(run.org, [ns])
+    if not entries:
+        return 0
+    page = sorted(recorded)
+    on_main: set[str] = set()
+    for kind in ("document", "deleted", "erased"):
+        on_main.update(await run.values(kind, ns, page))
+    todo = [u for u in page if u not in on_main]
+    todo = sorted(set(todo) - await content_speaker.waited(entries[0], run.erasure_id, todo))
+    rewrites = [u for u in todo if recorded[u].get("action") == "rewrite"]
+    docs = await content_speaker.heads(entries[0], rewrites)
+    gone_on_main = await run.values("already_removed", ns, todo)
+    n = 0
+    for uri in todo:
+        v = recorded[uri]
+        if v.get("action") == "rewrite":
+            head = docs[uri].head if uri in docs else None
+            if head is None or head.revision <= int(v.get("rev") or 0):
+                continue
+            out["documents_rewritten"] += 1
+            out["turns_removed"] += int(v.get("turns") or 0)
+            out["titles_rewritten"] += int(bool(v.get("retitled")))
+            out["found_after_preview"] += int(bool(v.get("new")))
+        elif v.get("action") == "deleted":
+            out["deleted_documents_purged"] += 1
+        else:
+            out["copies_purged"] += 1
+        if uri in gone_on_main:
+            out["already_removed"] -= 1
+        n += 1
+    return n
 
 
 class _ErasedTargets(NamedTuple):

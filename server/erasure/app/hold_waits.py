@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, 
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
@@ -59,6 +59,9 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import audit
 from server.operations.base import Role
 from server.workers import pass_context
+
+if TYPE_CHECKING:
+    from server.knowledge.app.content_holds import WaitCount
 
 log = logging.getLogger(__name__)
 
@@ -389,13 +392,16 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     count under the target, for a caller who reads the target's holds. Counted in SQL per
     group of rows that attribute alike; only the rows an active hold keeps otherwise than
     through their recorded source are read one by one. Where a caller with a principal is
-    answered no count (`hold_counts_withheld`), no wait row is read (`_withheld`)."""
+    answered no count (`hold_counts_withheld`), no wait row is read (`_withheld`). Under the
+    Postgres authority a content shard's waits count beside the cell's, each under the
+    lowest active hold its rows name (`_shard_keeper`); they record no turns."""
     auth = auth_context.current_auth()
     if auth is not None and await hold_counts_withheld(org):
         return await _withheld(org, erasures, auth)
     ids = [e for e, _, _ in erasures]
     counts = await store.hold_counts(org, ids)
-    namespaces = {target_of(str(r["namespace"])) for r in counts}
+    shard = await _shard_counts(org, ids)
+    namespaces = {target_of(str(r["namespace"])) for r in counts} | {w.namespace for w in shard}
     for _, scope_type, scope_value in erasures:
         namespaces.update(_scope_namespaces(scope_type, scope_value))
     org_wide = auth is None or authz.org_reach(auth, org)
@@ -403,11 +409,12 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     if admitted is None or (not org_wide and not admitted):
         return {}
     counts = [r for r in counts if target_of(str(r["namespace"])) in admitted]
+    shard = [w for w in shard if w.namespace in admitted]
     recorded: dict[str, set[str]] = defaultdict(set)  # namespace -> recorded sources waiting
     for r in counts:
         if r["state"] == WAITING:
             recorded[str(r["namespace"])].add(str(r["source_name"]))
-    sets = await _held_sets(org, sorted(recorded))
+    sets = await _held_sets(org, sorted({*recorded, *(w.namespace for w in shard if w.waiting)}))
     # A namespace whose holds are unread attributes by the holds its rows recorded.
     read = {ns: h for ns, h in sets.items() if h is not None}
     apart = sorted(ns for ns, h in read.items() if _read_apart(h, recorded[ns]))
@@ -436,6 +443,7 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
             w = waits[(eid, _keeper(name, stored, sets.get(ns)), target_of(ns))]
             w[0] += d
             w[1] += t
+    _count_shard_waits(shard, sets, skipped, waits)
     by_erasure: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for (eid, keeper, ns), (d, t) in sorted(
         waits.items(), key=lambda kv: (kv[0][2], kv[0][1] is None, kv[0][1] or 0)
@@ -454,6 +462,46 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
             holds_partial=partial,
         )
     return out
+
+
+async def _shard_counts(org: str, erasure_ids: Sequence[str]) -> list[WaitCount]:
+    """Under the Postgres authority, the documents the erasures waited on in the org's
+    namespaces on content shards (`content_holds.wait_counts`), which a shard's own waits
+    record, derived documents apart; none under ClickHouse alone."""
+    if not pg.enabled() or not erasure_ids:
+        return []
+    from server.knowledge.app import content_holds  # Postgres mode only
+
+    return await content_holds.wait_counts(org, erasure_ids, derived=False)
+
+
+def _count_shard_waits(
+    shard: Sequence[WaitCount],
+    sets: Mapping[str, HeldSet | None],
+    skipped: dict[str, int],
+    waits: dict[tuple[str, int | None, str], list[int]],
+) -> None:
+    """The documents waited on on content shards (`shard`) added to `skipped`, and those
+    still waiting to `waits` under the hold that keeps them (`_shard_keeper`), with no
+    turns."""
+    for c in shard:
+        skipped[c.erasure_id] += c.documents
+        if c.waiting:
+            keeper = _shard_keeper(c.holds, sets.get(c.namespace))
+            waits[(c.erasure_id, keeper, c.namespace)][0] += c.documents
+
+
+def _shard_keeper(holds: Sequence[int], held: HeldSet | None) -> int | None:
+    """The hold documents waiting on a content shard are shown under: the lowest of the
+    holds their rows name that is still active, the lowest they name when the namespace's
+    holds are unread; None when none is active any more, whose erasure the release leg
+    finishes on its next pass. A shard's wait names its hold, so none is read one by one."""
+    if held is None:
+        return min(holds) if holds else None
+    active = {
+        n for kept in (held.sources, held.docs, held.repos) for ns in kept.values() for n in ns
+    }
+    return min((h for h in holds if h in active), default=None)
 
 
 async def _partials(

@@ -1015,18 +1015,20 @@ async def waiting_by_hold(
     the rows naming one of its source targets, at one of its document targets or in the
     document set of one of its repository targets, each counted once; a document of a
     derived shadow only where `scope` admits its head (`_Counted.waits`: None counts every
-    row, for a request with no caller). One statement for a page of holds. A released
-    hold answers []; None, noted in `degraded`, when the count is unread."""
+    row, for a request with no caller). One statement for a page of holds, and under the
+    Postgres authority one a content shard of their namespaces, whose waits each name the
+    hold that keeps their document and carry no reference or turns. A released hold
+    answers []; None, noted in `degraded`, when the count is unread."""
     active = [h for h in holds if h.state == "active" and h.hold_no]
     out: dict[tuple[str, int], list[WaitingErasure]] = {
         (h.namespace, h.hold_no): [] for h in holds if h.hold_no
     }
     if not active:
         return out
+    held_ns = sorted({h.namespace for h in active})
     try:
-        rows = await store.waiting_erasure_counts(
-            org, sorted({h.namespace for h in active}), scope=scope
-        )
+        rows = await store.waiting_erasure_counts(org, held_ns, scope=scope)
+        on_shards = await _shard_waiting(org, held_ns)
     except Exception as e:  # noqa: BLE001 — a read never fails on holds
         log.warning("waiting erasures unread: %s", type(e).__name__)
         degradations.partial("knowledge", "hold_counts_unread", e)
@@ -1044,11 +1046,26 @@ async def waiting_by_hold(
                 entry[0] = entry[0] or ref
                 entry[1] += n
                 entry[2] += turns
+        # A shard's wait names the hold that keeps its document.
+        for ns, hold_no, eid, n in on_shards:
+            if (ns, hold_no) == (h.namespace, h.hold_no):
+                per.setdefault(eid, ["", 0, 0])[1] += n
         out[(h.namespace, h.hold_no)] = [
             WaitingErasure(erasure_id=eid, reference=ref, documents=n, turns=t)
             for eid, (ref, n, t) in sorted(per.items())
         ]
     return out
+
+
+async def _shard_waiting(org: str, namespaces: Sequence[str]) -> list[tuple[str, int, str, int]]:
+    """Under the Postgres authority, (namespace, hold number, erasure id, documents) of the
+    waits still waiting on the content shards of `namespaces` (`content_holds.waiting_by_hold`);
+    none under ClickHouse alone."""
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_holds  # Postgres mode only
+
+    return await content_holds.waiting_by_hold(org, namespaces)
 
 
 async def assert_namespace_not_held(org: str, namespace: str, *, removal: str) -> None:

@@ -1,6 +1,7 @@
 """The shard statements of a speaker erasure on content namespaces
 (docs/architecture/content-shards.md#erasure): the documents whose turn maps carry one of a
-person's keyed speaker keys, and the turn map of each version asked. A shard's
+person's keyed speaker keys, the turn map of each version asked, when a deleted version was
+deleted, and the documents whose `derived_from` edges name one of the person's items. A shard's
 `discussion_turns.speaker_keys` holds each speaker key as an HMAC under the org's speaker
 key (`content_seal.speaker_hmacs`), so the keys bound here are those HMACs. Each statement
 goes through the shard's writer client, which sends it under the decision settings and
@@ -10,6 +11,7 @@ sequential consistency. ClickHouse-only and Loom Lite never call this module.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch, ch_params
@@ -114,4 +116,88 @@ async def turn_rows(
     return found
 
 
-__all__ = ["naming", "turn_rows"]
+_DELETED_AT: Final = """/* content:speaker_deleted_at */
+SELECT hex(doc_key) AS doc_key_hex, content_version, ins_time
+FROM heads FINAL
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+  AND (doc_key, content_version) IN {versions:Array(Tuple(FixedString(16), UInt64))}
+  AND state = 'deleted'"""
+
+
+async def deleted_at(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, versions: Sequence[tuple[bytes, int]]
+) -> dict[tuple[bytes, int], datetime]:
+    """When each deleted version of `versions` (doc_key, content_version) was deleted: the
+    time its newest head row, the delete, was written."""
+    found: dict[tuple[bytes, int], datetime] = {}
+    for part in ch_params.chunks(sorted(set(versions))):
+        params = {"org_id": org_id, "ns_id": ns_id, "versions": part}
+        for r in await c.query_all(_DELETED_AT, params):
+            found[(bytes.fromhex(str(r["doc_key_hex"])), int(r["content_version"]))] = r["ins_time"]
+    return found
+
+
+_TARGET_KEY: Final = "Tuple(UInt64, String, UInt64, FixedString(16))"
+
+
+def _derived_from_sql(mine: str) -> str:
+    """The documents of the namespaces past the key `after` with a live `derived_from` edge
+    naming one of the targets, of the documents the shard owns where `mine` keeps them, in
+    key order: one row a (namespace, target, document), with its address."""
+    return f"""/* content:speaker_derived_from */
+SELECT ns_id, target_namespace, target_key, hex(doc_key) AS doc_key_hex,
+  any(source_uri) AS source_uri
+FROM document_link_targets FINAL
+WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}}
+  AND (target_namespace, target_key) IN {{targets:Array(Tuple(String, UInt64))}}
+  AND kind = 'derived_from' AND tombstoned_at IS NULL
+  AND (ns_id, target_namespace, target_key, doc_key) > {{after:{_TARGET_KEY}}}{mine}
+GROUP BY ns_id, target_namespace, target_key, doc_key
+ORDER BY ns_id, target_namespace, target_key, doc_key
+LIMIT {{limit:UInt32}}"""
+
+
+async def derived_from(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_ids: Sequence[int],
+    targets: Sequence[tuple[str, int]],
+    limit: int,
+    *,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+) -> list[tuple[int, str, tuple[str, int]]]:
+    """Every document of `ns_ids` on the shard behind `c` with a live `derived_from` edge
+    naming one of `targets` ((namespace, `document_links.target_key`) of an item), of those
+    the shard owns when `owned` names the namespace: (ns_id, address, target) each, read
+    `limit` a statement."""
+    out: list[tuple[int, str, tuple[str, int]]] = []
+    if not ns_ids:
+        return out
+    for part in ch_params.chunks(sorted(set(targets))):
+        after: tuple[int, str, int, bytes] = (0, "", 0, _START)
+        while True:
+            params: dict[str, Any] = {
+                "org_id": org_id,
+                "ns_ids": sorted(set(ns_ids)),
+                "targets": part,
+                "after": after,
+                "limit": limit,
+            }
+            mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+            rows = await c.query_all(_derived_from_sql(mine), params)
+            for r in rows:
+                target = (str(r["target_namespace"]), int(r["target_key"]))
+                out.append((int(r["ns_id"]), str(r["source_uri"]), target))
+            if len(rows) < limit:
+                break
+            last = rows[-1]
+            after = (
+                int(last["ns_id"]),
+                str(last["target_namespace"]),
+                int(last["target_key"]),
+                bytes.fromhex(str(last["doc_key_hex"])),
+            )
+    return out
+
+
+__all__ = ["deleted_at", "derived_from", "naming", "turn_rows"]

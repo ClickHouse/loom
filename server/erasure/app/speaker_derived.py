@@ -54,9 +54,17 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import namespace_labels
 from server.core import label_scope, pg
@@ -92,6 +100,9 @@ from server.memory.app import labels as label_state
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.sensitivity import reads_high
 
+if TYPE_CHECKING:
+    from server.knowledge.app.content_holds import WaitCount
+
 log = logging.getLogger(__name__)
 
 LISTED_MAX: Final = 500  # not a setting: derived rows listed of each kind, as decisions
@@ -108,6 +119,9 @@ REJUDGE_TRIES: Final = 3
 ITEM: Final = "derived"  # the saga's item kind of each judged row
 # The census key of the documents on content shards the step still ends a version of.
 SHARD_RESIDUE: Final = "derived:content.heads"
+# The key a judged document's value sets true when it was judged on its content shard's
+# copy, main holding no row of it: the step ends it on the shard alone (`_apply_shards`).
+SHARD_MARK: Final = "on_shard"
 # The key a recorded or judged row's value sets true when the row is per-item, whatever
 # its state, beside its mirror line (`LINE`, '' for none).
 PER_ITEM_MARK: Final = "per_item"
@@ -357,19 +371,22 @@ class PreviewFinder:
 
     async def _documents(self, hashes: Mapping[Source, frozenset[str]]) -> None:
         """The documents whose `derived_from` names one of the items of `hashes`, the
-        person's listed items or their copies behind a mirror line: their heads read a
-        `saga.PAGE` at a time, each judged before the next page's texts are read."""
+        person's listed items or their copies behind a mirror line, under the Postgres
+        authority those on content shards too (`_links`): their heads read a `saga.PAGE` at
+        a time (`saga.derived_heads`), each judged before the next page's texts are read."""
         by_doc: dict[tuple[str, str], set[Source]] = defaultdict(set)
-        for link in await derived_rows.documents_from(self.org, sorted(hashes)):
-            by_doc[(link.namespace, link.source_uri)].add((link.item_namespace, link.item_uri))
+        for ns, uri, item_ns, item_uri in await _links(self.org, sorted(hashes)):
+            by_doc[(ns, uri)].add((item_ns, item_uri))
         by_ns: dict[str, list[str]] = defaultdict(list)
         for ns, uri in by_doc:
             by_ns[ns].append(uri)
         for ns, uris in sorted(by_ns.items()):
             rows: dict[str, tuple[_Found, frozenset[str]]] = {}
             deleted: dict[str, int] = {}  # address -> its head revision, read below it
+            on_shard: set[str] = set()
             for i in range(0, len(uris), saga.PAGE):
-                heads = await docs.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
+                heads, shard = await saga.derived_heads(self.org, ns, uris[i : i + saga.PAGE])
+                on_shard |= shard
                 for uri, head in heads.items():
                     row = _Found(
                         kind="document",
@@ -388,7 +405,7 @@ class PreviewFinder:
                     quoting = self._judge(row, [head.title, head.content], runs)
                     if head.superseded_at is not None and not quoting:
                         deleted[uri] = head.revision
-            async for found in derived_rows.revisions_below(self.org, ns, deleted):
+            async for found in _revisions_below(self.org, ns, deleted, on_shard):
                 for uri, v in found:
                     if self._judge(rows[uri][0], v.texts, rows[uri][1]):
                         deleted.pop(uri, None)
@@ -443,6 +460,46 @@ class PreviewFinder:
             self.found[key] = row
         else:
             found.merge(row)
+
+
+async def _links(org: str, items: Sequence[Source]) -> list[tuple[str, str, str, str]]:
+    """(namespace, address, item namespace, item address) of every document built from one
+    of `items` (`derived_rows.documents_from`), and under the Postgres authority of every
+    one on a content shard of the org's namespaces (`content_speaker.documents_from`)."""
+    found = [
+        (link.namespace, link.source_uri, link.item_namespace, link.item_uri)
+        for link in await derived_rows.documents_from(org, items)
+    ]
+    if not pg.enabled() or not items:
+        return found
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    return sorted({*found, *await content_speaker.documents_from(org, items)})
+
+
+async def _revisions_below(
+    org: str, ns: str, below: dict[str, int], on_shard: Collection[str]
+) -> AsyncIterator[list[tuple[str, derived_rows.Version]]]:
+    """`derived_rows.revisions_below` of the addresses of `below` main holds, then those of
+    `on_shard`, read on its content shard (`content_speaker.revisions_below`). An address
+    the caller drops from `below` between pages is read no further."""
+    main = {u: r for u, r in below.items() if u not in on_shard}
+    async for page in derived_rows.revisions_below(org, ns, main):
+        yield page
+        for uri in [u for u in main if u not in below]:
+            del main[uri]
+    shard = {u: r for u, r in below.items() if u in on_shard}
+    if not shard:
+        return
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    entries = await content_speaker.placed(org, [ns])
+    if not entries:  # dropped since its heads were read
+        return
+    async for found in content_speaker.revisions_below(entries[0], shard):
+        yield [(uri, derived_rows.Version(rev, texts)) for uri, rev, texts in found]
+        for uri in [u for u in shard if u not in below]:
+            del shard[uri]
 
 
 def _labelled(f: _Found) -> bool:
@@ -953,12 +1010,14 @@ class _Judge:
         below: dict[str, _Pending] = {}  # judged on the revisions below its head
         heads: dict[str, tuple[int, int]] = {}  # its head's revision and label set
         deleted: set[str] = set()
+        on_shard: set[str] = set()  # read on a content shard: its step ends it there alone
         for i in range(0, len(wanted), saga.PAGE):
             chunk = wanted[i : i + saga.PAGE]
-            read = await docs.derived_heads(run.org, ns, chunk)
+            read, shard = await saga.derived_heads(run.org, ns, chunk)
+            on_shard |= shard
             for uri, p in ((u, p) for u in chunk for p in by_uri[u]):
                 head = read.get(uri)
-                value = out[p.key] = {"kind": "document", "uri": uri}
+                value = out[p.key] = _document_value(uri, on_shard=uri in shard)
                 if head is None:
                     value["action"] = "gone"
                 elif self.runs[p.key] is None or uri in own:
@@ -974,16 +1033,19 @@ class _Judge:
         pending = {u: heads[u][0] for u in below}
         named: dict[str, list[int]] = defaultdict(list)
         quoting: dict[str, Sequence[str]] = {}  # a deleted one's first quoting revision
-        async for page in derived_rows.revisions_below(run.org, ns, pending):
+        async for page in _revisions_below(run.org, ns, pending, on_shard):
             for uri, v in page:
                 if uri in pending and self.quotes(below[uri], v.texts):
                     named[uri].append(v.revision)
                     if uri in deleted:  # one quoting revision decides it
                         quoting[uri] = v.texts
                         del pending[uri]
-        kept = {u: rs for u, rs in named.items() if u not in deleted}
+        kept = {u: rs for u, rs in named.items() if u not in deleted and u not in on_shard}
         plan = await docs.revision_plan(run.org, ns, kept)  # no read when none is kept
-        revisions = _by_uri(plan.pairs)
+        # A shard's versions hold no rows of main's to name: its scrub ends them by revision.
+        revisions = _by_uri(plan.pairs) | {
+            u: sorted(rs) for u, rs in named.items() if u in on_shard and u not in deleted
+        }
         versions, parses = _by_uri(plan.vpairs), _by_uri(plan.ppairs)
         for uri, p in below.items():
             value = out[p.key]
@@ -1061,6 +1123,15 @@ class _Judge:
             else:
                 out[p.key] |= {"action": "scrub" if named[key] else "keep", "versions": named[key]}
         return out
+
+
+def _document_value(uri: str, *, on_shard: bool) -> dict[str, Any]:
+    """A document's judged value before its decision, marked when it is judged on its
+    content shard's copy (`SHARD_MARK`)."""
+    value: dict[str, Any] = {"kind": "document", "uri": uri}
+    if on_shard:
+        value[SHARD_MARK] = True
+    return value
 
 
 def _by_uri(pairs: Iterable[tuple[str, int]]) -> dict[str, list[int]]:
@@ -1222,6 +1293,9 @@ async def _apply_documents(
     judged, or lose their named revisions. Answers whether any was erased or scrubbed
     (again, on a resume), the erased ones whose head a write moved past the judged
     revision, left untouched, and the number of erased ones a purge left."""
+    # One judged on its content shard's copy has no row here.
+    erase = [(k, v) for k, v in erase if not v.get(SHARD_MARK)]
+    scrub = [(k, v) for k, v in scrub if not v.get(SHARD_MARK)]
     if not (erase or scrub):
         return False, [], 0
     todo = [(k, v) for k, v in (*erase, *scrub) if not v.get("held")]
@@ -1282,15 +1356,42 @@ def _at(revisions: frozenset[int]) -> saga.ShardPick:
 
 async def _apply_shards(run: saga.SpeakerRun) -> set[str]:
     """Under the Postgres authority, every recorded erase and scrub of a document done on
-    its copy on a content shard (`_shard_picks`), whatever main's copy was judged. The
-    namespaces it changed."""
+    its copy on a content shard (`_shard_picks`), whatever main's copy was judged, and each
+    one judged on its shard's copy alone that a hold keeps recorded `held`, as
+    `_apply_documents` records main's. The namespaces it changed."""
     if not pg.enabled():
         return set()
     changed: set[str] = set()
     async for rows in run.recorded(ITEM, None, limit=BATCH):
         for scope_type, picks in _shard_picks(rows).items():
             changed |= await saga.end_shard_documents(run, scope_type, picks)
+        await _note_shard_held(run, rows)
     return changed
+
+
+async def _note_shard_held(run: saga.SpeakerRun, rows: Iterable[Item]) -> None:
+    """Each erase and scrub of a page judged on a content shard's copy alone (`SHARD_MARK`)
+    that a wait of the erasure keeps there, recorded again `held`: the receipt counts it at
+    its hold's release (`status_fields`), and the census leaves it to its hold."""
+    todo: dict[str, dict[str, tuple[str, dict[str, Any]]]] = defaultdict(dict)
+    for _k, ns, key, value in rows:
+        v = loads(value)
+        if v.get(SHARD_MARK) and not v.get("held") and v.get("action") in ("erase", "scrub"):
+            todo[ns][str(v.get("uri") or "")] = (key, v)
+    if not todo:
+        return
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    for entry in await content_speaker.placed(run.org, sorted(todo)):
+        by_uri = todo[entry.namespace]
+        kept = await content_speaker.waited(entry, run.erasure_id, by_uri)
+        await run.record(
+            [
+                (ITEM, entry.namespace, key, dumps({**v, "held": True}))
+                for u, (key, v) in sorted(by_uri.items())
+                if u in kept
+            ]
+        )
 
 
 def _wait_revisions(v: Mapping[str, Any]) -> list[int]:
@@ -1419,6 +1520,8 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
                 continue
             if v.get("kind") == "document":
                 uri = str(v.get("uri") or "")
+                if v.get(SHARD_MARK):  # on its content shard alone: `_shard_picks` below
+                    continue
                 if action == "erase":
                     erased_docs[ns].append(uri)
                 else:
@@ -1540,15 +1643,27 @@ async def status_fields(
     A per-item document is neither named nor counted in a derived figure: its release
     counts on its mirror line alone (`PER_ITEM_KEY`), whatever the caller administers,
     since only a platform admin is answered the lines. A done wait row outlives the
-    receipt (`DONE_KEPT_DAYS`)."""
+    receipt (`DONE_KEPT_DAYS`). Under the Postgres authority a content shard's derived
+    waits count too (`_shard_waits`), unnamed: such a wait keeps a document key, not its
+    address. It records no mirror line, so a per-item document there counts on none."""
     groups = await waits_store.derived_wait_counts(
         org, sorted(counts), kept=KEPT_KEY, per_item=PER_ITEM_KEY
     )
+    shard = await _shard_waits(org, sorted(counts))
     waiting: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     released: dict[str, int] = defaultdict(int)
     lines: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    if groups:
-        readable = await hold_waits.admin_namespaces(org, [str(g["namespace"]) for g in groups])
+    if groups or shard:
+        readable = await hold_waits.admin_namespaces(
+            org, [str(g["namespace"]) for g in groups] + [w.namespace for w in shard]
+        )
+        for w in shard:
+            if is_mirror_name(w.namespace) or readable is None or w.namespace not in readable:
+                continue
+            if w.waiting:
+                waiting[w.erasure_id][w.namespace] += w.documents
+            elif w.scope_type == DERIVED_ERASE:  # a scrub's release keeps the head
+                released[w.erasure_id] += w.documents
         for g in groups:
             eid, ns, n = str(g["erasure_id"]), str(g["namespace"]), int(g["n"])
             erased = bool(g["done"]) and not g["kept"]
@@ -1578,6 +1693,17 @@ async def status_fields(
         )
         for eid, c in counts.items()
     }
+
+
+async def _shard_waits(org: str, erasure_ids: Sequence[str]) -> list[WaitCount]:
+    """Under the Postgres authority, the derived documents the erasures waited on in the
+    org's namespaces on content shards (`content_holds.wait_counts`); none under ClickHouse
+    alone."""
+    if not pg.enabled() or not erasure_ids:
+        return []
+    from server.knowledge.app import content_holds  # Postgres mode only
+
+    return await content_holds.wait_counts(org, erasure_ids, derived=True)
 
 
 # ============================================================

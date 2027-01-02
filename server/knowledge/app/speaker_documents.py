@@ -692,6 +692,7 @@ def _miss(team: _Workspace | None) -> SlackMissReason | None:
 
 __all__ = [
     "MAX_OWED_HEADS",
+    "DocumentRow",
     "HeadLabel",
     "IdentifiedId",
     "IdentifiedIds",
@@ -1417,7 +1418,14 @@ async def served_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Serv
     (`request_work.withhold_store_parts_under`), whatever the read finds."""
     label = await label_scope.scope(org, [ns])
     await request_work.withhold_store_parts_under(org, label)
-    heads = await derived_heads(org, ns, uris)
+    return await served_rows(org, ns, await derived_heads(org, ns, uris), label)
+
+
+async def served_rows(
+    org: str, ns: str, heads: Mapping[str, DocumentRow], label: label_scope.LabelScope
+) -> dict[str, ServedHead]:
+    """`heads`, read already, as a read of `ns` under the caller's scope `label` serves them
+    (`served_heads`): one a content shard holds is judged as main's is."""
     if not heads:
         return {}
     fresh = set(await copy_freshness.served(org, ns, sorted(heads)))

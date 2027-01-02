@@ -39,6 +39,7 @@ from server.knowledge.app import (
     window_settings,
     writes,
 )
+from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.speaker_documents import LoadedDoc, PlannedRewrite
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
@@ -48,6 +49,7 @@ from server.knowledge.domain.chunking import turn_spans
 from server.knowledge.domain.content_batch import StoredHead
 from server.knowledge.domain.content_seal import SpeakerKey, doc_address
 from server.knowledge.domain.discussion import TurnMap
+from server.knowledge.domain.document_links import target_key
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store import access_groups as group_store
@@ -111,10 +113,11 @@ async def shard_keys(org: str, keys: Collection[str]) -> dict[str, str] | None:
     return dict(zip(ordered, content_seal.speaker_hmacs(key, ordered), strict=True))
 
 
-async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
-    """The directory rows of `namespaces` on content shards, a namespace being dropped left
-    to its own erasure. NamespaceRestoring while one is being restored: its leases would
-    refuse the step's writes, and the step runs again once the restore ends."""
+async def placed(org: str, namespaces: Sequence[str] | None = None) -> list[Entry]:
+    """The directory rows of `namespaces` (every one of `org`'s with None) on content shards,
+    a namespace being dropped left to its own erasure. NamespaceRestoring while one is being
+    restored: its leases would refuse the step's writes and its reads may miss a document,
+    and the step or the preview runs again once the restore ends."""
     entries = await content_directory.org_entries(org, namespaces)
     for e in entries:
         if e.state == "restoring":
@@ -146,19 +149,33 @@ async def found(
             after = named[-1][0]
 
 
+async def names_any(entry: Entry, keys: Sequence[str]) -> bool:
+    """Whether a turn map of one of `entry`'s documents, at any version, carries one of
+    `keys`: one key read of at most one row a shard, the first shard that finds one
+    ending it."""
+    for shard_id in entry.shard_ids():
+        c = await content_directory.writer_client(shard_id)
+        owned = content_directory.owned_keys([entry], shard_id)
+        if await shard_speaker.naming(c, entry.org_id, entry.ns_id, keys, 1, owned=owned):
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class ShardDocument:
     """A document as a speaker step reads it: the newest head row of each stored version,
-    its head (None when it has none: erased or taken back), live or deleted, and that head's
-    text and turn map (None when the head holds no turn map, stored or read from a
-    discussion's text, or when only the heads were read)."""
+    its head (None when it has none: erased or taken back), live or deleted, the document
+    row main would hold of that head, with its text (`superseded_at` set for a deleted one;
+    None when only the heads were read, or the text does not open), and its turn map (None
+    too when the head holds no turn map, stored or read from a discussion's text)."""
 
     source_uri: str
     heads: tuple[StoredHead, ...]
     head: StoredHead | None
     loaded: LoadedDoc | None = None
+    row: DocumentRow | None = None
 
-    def _open(self) -> list[StoredHead]:
+    def open_versions(self) -> list[StoredHead]:
         """The versions no erasure ended, oldest first."""
         return sorted(
             (h for h in self.heads if h.state not in _ENDED), key=lambda h: h.content_version
@@ -167,7 +184,9 @@ class ShardDocument:
     def ends(self, keep: int | None = None) -> list[tuple[str, int]]:
         """(source_uri, content_version) of each version no erasure ended, but `keep`."""
         return [
-            (self.source_uri, h.content_version) for h in self._open() if h.content_version != keep
+            (self.source_uri, h.content_version)
+            for h in self.open_versions()
+            if h.content_version != keep
         ]
 
     def _head_version(self) -> int | None:
@@ -181,14 +200,16 @@ class ShardDocument:
         """`ends` of the versions at `revision` or below: one above it is a write the
         erasure never judged."""
         return [
-            (self.source_uri, h.content_version) for h in self._open() if h.revision <= revision
+            (self.source_uri, h.content_version)
+            for h in self.open_versions()
+            if h.revision <= revision
         ]
 
     def ends_at(self, revisions: Collection[int]) -> list[tuple[str, int]]:
         """`ends` of the versions at `revisions`, the head kept."""
         return [
             (self.source_uri, h.content_version)
-            for h in self._open()
+            for h in self.open_versions()
             if h.revision in revisions and h.content_version != self._head_version()
         ]
 
@@ -196,7 +217,7 @@ class ShardDocument:
         """`ends` of `versions`."""
         return [
             (self.source_uri, h.content_version)
-            for h in self._open()
+            for h in self.open_versions()
             if h.content_version in versions
         ]
 
@@ -259,14 +280,30 @@ async def load_keys(entry: Entry, doc_keys: Collection[bytes]) -> dict[str, Shar
     lists = await _access_lists(
         entry, {u: h for u, h in current.items() if h and h.state == "live"}
     )
+    deleted = await _deleted_at(entry, [h for h in current.values() if h and h.state == "deleted"])
     out: dict[str, ShardDocument] = {}
     for uri, d in docs.items():
-        loaded = None
-        if d.head is not None and uri in versions:
-            row = _document_row(entry, uri, d.head, versions[uri], lists.get(uri, ""))
-            loaded = speaker_documents.loaded_doc(row, maps.get(uri))
-        out[uri] = replace(d, loaded=loaded)
+        if d.head is None or uri not in versions:
+            out[uri] = d
+            continue
+        row = _document_row(entry, uri, d.head, versions[uri], lists.get(uri, ""))
+        if d.head.state == "deleted":
+            at_ = deleted.get((d.head.doc_key, d.head.content_version))
+            row = row.model_copy(update={"superseded_at": at_ or naive_utc_now()})
+        out[uri] = replace(d, loaded=speaker_documents.loaded_doc(row, maps.get(uri)), row=row)
     return out
+
+
+async def _deleted_at(entry: Entry, heads: Sequence[StoredHead]) -> dict[tuple[bytes, int], Any]:
+    """When each of the deleted `heads` was deleted, by (doc_key, content_version)."""
+    by_shard: dict[int, list[tuple[bytes, int]]] = defaultdict(list)
+    for h in heads:
+        by_shard[entry.shard_of(h.doc_key)].append((h.doc_key, h.content_version))
+    found: dict[tuple[bytes, int], Any] = {}
+    for shard_id, versions in sorted(by_shard.items()):
+        c = await content_directory.writer_client(shard_id)
+        found |= await shard_speaker.deleted_at(c, entry.org_id, entry.ns_id, versions)
+    return found
 
 
 async def _access_lists(entry: Entry, heads: Mapping[str, StoredHead]) -> dict[str, str]:
@@ -346,6 +383,85 @@ async def _turn_maps(
             )
             out[uri] = discussion_turns.turn_map_of(opened, with_turns=True)
     return out
+
+
+async def documents_from(
+    org: str, items: Sequence[tuple[str, str]]
+) -> list[tuple[str, str, str, str]]:
+    """(namespace, address, item namespace, item address) of each document of `org`'s
+    namespaces on content shards with a live `derived_from` edge naming one of `items`
+    ((namespace, address) of the person's items): every document built from an item there,
+    as `derived_rows.documents_from` finds those of main. An edge whose key matches no item
+    (a collision) names nothing. One key read a shard, FOUND_PAGE rows a statement."""
+    keyed = {(ns, target_key(org, ns, uri)): (ns, uri) for ns, uri in items}
+    entries = await placed(org) if keyed else []
+    found: set[tuple[str, str, str, str]] = set()
+    by_shard: dict[int, list[Entry]] = defaultdict(list)
+    for e in entries:
+        for shard_id in e.shard_ids():
+            by_shard[shard_id].append(e)
+    for shard_id, on in sorted(by_shard.items()):
+        c = await content_directory.writer_client(shard_id)
+        names = {e.ns_id: e.namespace for e in on}
+        owned = content_directory.owned_keys(on, shard_id)
+        links = await shard_speaker.derived_from(
+            c, on[0].org_id, sorted(names), sorted(keyed), FOUND_PAGE, owned=owned
+        )
+        for ns_id, uri, target in links:
+            if (item := keyed.get(target)) is not None:
+                found.add((names[ns_id], uri, *item))
+    return sorted(found)
+
+
+async def revisions_below(
+    entry: Entry, below: Mapping[str, int]
+) -> AsyncIterator[list[tuple[str, int, tuple[str, str]]]]:
+    """Each version of the documents of `below` (address -> the revision it is read below)
+    that no erasure ended, (address, revision, (title, text)), by address and then oldest
+    first, one version of each document a read: what a derived document its writer deleted,
+    or a kept one's scrub, is judged by, as `derived_rows.revisions_below` reads main's. An
+    address the caller drops from `below` between pages is read no further, and a version
+    whose text no longer opens is left out."""
+    docs = await heads(entry, sorted(below))
+    todo = {
+        uri: [h for h in d.open_versions() if h.revision < below[uri]]
+        for uri, d in docs.items()
+        if uri in below
+    }
+    while todo := {u: hs for u, hs in todo.items() if hs and u in below}:
+        at = {u: (hs.pop(0).content_version, False) for u, hs in todo.items()}
+        read = await shard_segments.versions_at(entry.org, entry.namespace, at)
+        page = []
+        for uri, (version, _) in sorted(at.items()):
+            if (v := read.get(uri)) is None:
+                continue
+            h = next(h for h in docs[uri].heads if h.content_version == version)
+            page.append(
+                (uri, h.revision, (str(h.row.get("title") or ""), segments.join(v.segments)))
+            )
+        if page:
+            yield page
+
+
+async def head_facts(entry: Entry, uris: Sequence[str]) -> dict[str, HeadFacts]:
+    """The facts of each head of `uris` on `entry`'s shards, live or deleted, as
+    `document_state.head_facts` reads main's: its content version, whether it is deleted, its
+    owner, revision and tags. A shard keeps no document id, nor the metadata's plain text
+    beside its head."""
+    return {
+        uri: HeadFacts(
+            version=d.head.content_version,
+            deleted=d.head.state == "deleted",
+            superseded_at=None,
+            user_id=str(d.head.row.get("user_id") or "-"),
+            doc_id="",
+            revision=d.head.revision,
+            metadata={},
+            tags=d.head.tags,
+        )
+        for uri, d in (await heads(entry, uris)).items()
+        if d.head is not None
+    }
 
 
 async def held(entry: Entry, uris: Collection[str]) -> dict[str, tuple[int, ...]]:
@@ -576,14 +692,18 @@ __all__ = [
     "Freed",
     "ShardDocument",
     "Wait",
+    "documents_from",
     "end",
     "found",
+    "head_facts",
     "heads",
     "held",
     "load",
     "load_keys",
+    "names_any",
     "note_decisions",
     "placed",
+    "revisions_below",
     "rewrite",
     "shard_keys",
     "speaker_key",

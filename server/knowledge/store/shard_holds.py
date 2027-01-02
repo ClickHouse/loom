@@ -25,7 +25,8 @@ from server.knowledge.domain import content_holds as domain
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.content_holds import ShardHolds
 from server.knowledge.domain.content_seal import DocumentKey
-from server.knowledge.store import hold_keys
+from server.knowledge.store import hold_keys, vector_codes
+from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.legal_holds import hold_owners
 
 WAITS: Final = "/* content:hold_waits */"
@@ -64,6 +65,26 @@ _ERASURES_WAITING = (
     "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)} "
     "AND erasure IN {erasures:Array(UUID)} AND done = 0 "
     "AND scope_type NOT IN {apart:Array(String)}"
+)
+# Of the erasures' waits in the org's namespaces, of the scopes of `scopes` or of every other
+# one (`within`): how many documents each (namespace, erasure, scope) has, by whether one of
+# their rows still waits and the holds those rows name. One row a group, never one a
+# document. Each keeps the documents the shard owns where `{mine}` says so.
+_WAIT_COUNTS = (
+    f"{WAITS} SELECT ns_id, erasure, scope_type, waiting, holds, count() AS documents FROM ("
+    "SELECT ns_id, erasure, doc_key, scope_type, max(done = 0) AS waiting, "
+    "arraySort(groupUniqArrayIf(hold, done = 0)) AS holds FROM hold_waits FINAL "
+    "WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}} "
+    "AND erasure IN {{erasures:Array(UUID)}} "
+    "AND (scope_type IN {{scopes:Array(String)}}) = {{within:Bool}}{mine} "
+    "GROUP BY ns_id, erasure, doc_key, scope_type) "
+    "GROUP BY ns_id, erasure, scope_type, waiting, holds"
+)
+# The documents each hold keeps waiting for each erasure in the namespaces, of any scope.
+_WAITING_BY_HOLD = (
+    f"{WAITS} SELECT ns_id, hold, erasure, count() AS documents FROM hold_waits FINAL "
+    "WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns_ids:Array(UInt64)}} AND done = 0"
+    "{mine} GROUP BY ns_id, hold, erasure"
 )
 # Before every wait's key, and the last key a wait can have.
 WAIT_START: Final = (0, UUID(int=0), bytes(16))
@@ -123,6 +144,19 @@ class Waiting:
     scope_type: str
     versions: tuple[int, ...]
     decision_keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class WaitCount:
+    """`documents` documents of the namespace `ns_id` the erasure `erasure` waited on under
+    `scope_type`: still waiting, on rows naming the holds `holds`, or done."""
+
+    ns_id: int
+    erasure: UUID
+    scope_type: str
+    waiting: bool
+    holds: tuple[int, ...]
+    documents: int
 
 
 @dataclass(frozen=True)
@@ -314,6 +348,62 @@ async def erasures_waiting(
         "apart": sorted(apart),
     }
     return {_uuid(r["erasure"]) for r in await c.query_all(_ERASURES_WAITING, params)}
+
+
+async def wait_counts(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_ids: Collection[int],
+    erasures: Collection[UUID],
+    *,
+    scopes: Collection[str],
+    within: bool,
+    owned: Mapping[int, tuple[int, int]],
+) -> list[WaitCount]:
+    """The documents the erasures `erasures` waited on in the namespaces `ns_ids` on the
+    shard behind `c`, of those the shard owns where `owned` names the namespace
+    (`vector_codes.owned_term`), by namespace, erasure, scope, state and the holds their
+    waiting rows name: of the scopes of `scopes`, or `within` false of every other one."""
+    if not ns_ids or not erasures:
+        return []
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "ns_ids": sorted(ns_ids),
+        "erasures": sorted(erasures),
+        "scopes": sorted(scopes),
+        "within": within,
+    }
+    mine = vector_codes.owned_term(params, owned, DOC_KEY8.format("doc_key"))
+    return [
+        WaitCount(
+            int(r["ns_id"]),
+            _uuid(r["erasure"]),
+            str(r["scope_type"]),
+            bool(r["waiting"]),
+            tuple(int(h) for h in r["holds"]),
+            int(r["documents"]),
+        )
+        for r in await c.query_all(_WAIT_COUNTS.format(mine=mine), params)
+    ]
+
+
+async def waiting_by_hold(
+    c: ch.ContentShardClient,
+    org_id: int,
+    ns_ids: Collection[int],
+    owned: Mapping[int, tuple[int, int]],
+) -> list[tuple[int, int, UUID, int]]:
+    """(ns_id, hold, erasure, documents) of the rows still waiting in the namespaces `ns_ids`
+    on the shard behind `c`, of the documents the shard owns where `owned` names the
+    namespace: the documents each hold keeps from each erasure."""
+    if not ns_ids:
+        return []
+    params: dict[str, Any] = {"org_id": org_id, "ns_ids": sorted(ns_ids)}
+    mine = vector_codes.owned_term(params, owned, DOC_KEY8.format("doc_key"))
+    return [
+        (int(r["ns_id"]), int(r["hold"]), _uuid(r["erasure"]), int(r["documents"]))
+        for r in await c.query_all(_WAITING_BY_HOLD.format(mine=mine), params)
+    ]
 
 
 async def waiting_namespaces(c: ch.ContentShardClient, salt: int) -> list[WaitingNamespace]:

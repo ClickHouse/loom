@@ -1365,15 +1365,18 @@ user, which the document's writer writes into the batch log as well as the shard
 restore that writes what a user erasure may have missed over a batch of unknown outcome
 skips a held document the same way, with the same rows on the shard
 ([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
-still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
-hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
-`erasure_hold_waits` alone, so a wait on a shard shows in none of them. A removal request
-does read the shards: while a shard wait of an erasure's, but a derived document's, waits,
-the erasure counts as waiting on its holds (`hold_waits.erasures_waiting`) and its removal
-requests stay held, as for a wait on the cell. **The masking and compaction passes** read no
-holds, and work on a held namespace, or one whose holds cannot be read, as on any other: a
-version whose newest head is `erased` or `withdrawn` is never held, and a superseded or
-deleted version keeps its segments.
+still waits. The hold fields of its status (`held_skipped`, `waiting_on_holds`) count the
+documents a shard's waits keep beside the cell's `erasure_hold_waits`
+(`content_holds.wait_counts`), each under the lowest active hold its rows name and with no
+turns, and a speaker erasure's derived documents apart, in its receipt's derived fields, as
+on the cell. The hold's waiting erasures (`legal_holds.waiting_by_hold`) count, for each
+erasure, the documents whose shard waits name that hold, of every scope, with no reference:
+a shard's wait keeps none. A removal request also reads the shards: while a shard wait of an
+erasure's, but a derived document's, waits, the erasure counts as waiting on its holds
+(`hold_waits.erasures_waiting`) and its removal requests stay held, as for a wait on the
+cell. **The masking and compaction passes** read no holds, and work on a held namespace, or
+one whose holds cannot be read, as on any other: a version whose newest head is `erased` or
+`withdrawn` is never held, and a superseded or deleted version keeps its segments.
 
 **The release leg** (`content_holds.release_holds`, run by the source governance worker)
 takes, each pass, up to `content_hold_release_page` holds with a key and no active record,

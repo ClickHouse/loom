@@ -409,6 +409,79 @@ async def erasures_waiting(org: str, erasure_ids: Collection[str]) -> set[str]:
     return found
 
 
+@dataclass(frozen=True)
+class WaitCount:
+    """`documents` documents of the content namespace `namespace` the erasure `erasure_id`
+    waited on under `scope_type`: still waiting, on rows naming the holds `holds`, or
+    done."""
+
+    namespace: str
+    erasure_id: str
+    scope_type: str
+    waiting: bool
+    holds: tuple[int, ...]
+    documents: int
+
+
+def _by_shard(entries: Sequence[Entry]) -> dict[int, list[Entry]]:
+    """Each shard of `entries` -> those of them with a shard entry on it."""
+    out: dict[int, list[Entry]] = {}
+    for e in entries:
+        for shard_id in e.shard_ids():
+            out.setdefault(shard_id, []).append(e)
+    return out
+
+
+async def wait_counts(org: str, erasure_ids: Collection[str], *, derived: bool) -> list[WaitCount]:
+    """The documents each of `erasure_ids` waited on in `org`'s namespaces on content
+    shards, any state: with `derived` those of a speaker erasure's derived documents alone,
+    which its receipt counts apart as it counts the cell's (`speaker_derived.status_fields`),
+    else those of every other scope, which `erasure.status` and `erasure.list` count their
+    hold fields from beside the cell's rows. Each shard counts the documents it owns."""
+    entries = [e for e in await content_directory.org_entries(org) if e.state != "dropping"]
+    if not entries or not erasure_ids:
+        return []
+    erasures = {erasure_id(e): e for e in erasure_ids}
+    out: list[WaitCount] = []
+    for shard_id, on in sorted(_by_shard(entries).items()):
+        c = await content_directory.writer_client(shard_id)
+        names = {e.ns_id: e.namespace for e in on}
+        for n in await store.wait_counts(
+            c,
+            on[0].org_id,
+            names,
+            erasures,
+            scopes=(DERIVED_ERASE, DERIVED_SCRUB),
+            within=derived,
+            owned=content_directory.owned_keys(on, shard_id),
+        ):
+            saga = erasures[n.erasure]
+            out.append(
+                WaitCount(names[n.ns_id], saga, n.scope_type, n.waiting, n.holds, n.documents)
+            )
+    return out
+
+
+async def waiting_by_hold(org: str, namespaces: Collection[str]) -> list[tuple[str, int, str, int]]:
+    """(namespace, hold number, erasure id, documents) of the waits still waiting in those
+    of `namespaces` on content shards, of any scope: the documents each hold keeps from each
+    erasure there, as a hold's own view counts them. Each shard counts the documents it
+    owns."""
+    entries = [
+        e
+        for e in await content_directory.org_entries(org, sorted(namespaces))
+        if e.state != "dropping"
+    ]
+    out: list[tuple[str, int, str, int]] = []
+    for shard_id, on in sorted(_by_shard(entries).items()):
+        c = await content_directory.writer_client(shard_id)
+        names = {e.ns_id: e.namespace for e in on}
+        owned = content_directory.owned_keys(on, shard_id)
+        for ns_id, hold, erasure, n in await store.waiting_by_hold(c, on[0].org_id, names, owned):
+            out.append((names[ns_id], hold, str(erasure), n))
+    return out
+
+
 def wait_row(
     entry: Entry,
     hold: int,

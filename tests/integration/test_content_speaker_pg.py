@@ -10,7 +10,11 @@ rewritten too; a copy in an included mirror keeps its permission list; a documen
 legal hold names waits for its release, which rewrites it, and counts in no step's census
 once any step of the erasure wrote its wait; a wait written again, or restored from the
 batch logs, keeps the decision keys a release noted on it; and the versions the derived and
-added steps pick end, a held document's at the release, a deleted head kept below."""
+added steps pick end, a held document's at the release, a deleted head kept below. Of
+documents only the shard holds, the preview lists the meeting with its passage, the notes
+built from it and the document added from the identifier search; the steps rewrite or end
+each, judged on the shard's copies; the receipt counts what the rewrite changed there; and a
+held one counts in the erasure's status and the hold's waiting erasures until its release."""
 
 from __future__ import annotations
 
@@ -28,6 +32,12 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, leases, pg
 from server.core.datetimes import naive_utc_now
+from server.erasure.api.models_speaker import (
+    AddedRowsPage,
+    ErasureSpeakerPreviewInput,
+    ErasureSpeakerPreviewOutput,
+    SpeakerIdentifiersInput,
+)
 from server.erasure.app import (
     content_masking,
     hold_waits,
@@ -42,7 +52,13 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import content_passes, speaker_items, speaker_suppressions
+from server.erasure.store import (
+    content_passes,
+    pg_ledger,
+    speaker_items,
+    speaker_suppressions,
+)
+from server.knowledge.api.models_legal_holds import WaitingErasure
 from server.knowledge.app import (
     content_documents,
     content_erasure,
@@ -50,6 +66,7 @@ from server.knowledge.app import (
     content_restore,
     content_speaker,
     embed_drain,
+    legal_holds,
     writer_client,
 )
 from server.knowledge.app import content_writer as cw
@@ -65,6 +82,7 @@ from server.knowledge.domain.content_batch import StoredHead
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, speaker_key
+from server.knowledge.domain.document_links import target_key
 from server.knowledge.domain.legal_holds import Hold, Target
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import source_tag
@@ -77,6 +95,7 @@ from server.knowledge.store import (
     shard_writes,
     source_keys,
 )
+from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
@@ -88,6 +107,10 @@ pytestmark = pytest.mark.asyncio
 MEETING = "zoom://meetings/planning"
 STANDUP = "zoom://meetings/standup"
 THREAD = "slack://threads/launch"
+NOTES = "kb://notes/planning"
+RETRO = "kb://notes/retro"
+CONTACTS = "kb://notes/contacts"
+GONE = "zoom://meetings/retro"
 ANA = Participant("Ana Ruiz", "ana@acme.com", "")
 BEN = Participant("Ben Ode", "ben@acme.com", "")
 # Her Slack account, whose map holds no email: the preview finds it from her email (S10).
@@ -192,6 +215,84 @@ async def _write(
     return written.content_version
 
 
+async def _write_text(
+    entry: content_directory.Entry,
+    uri: str,
+    text: str,
+    *,
+    built_from: str = "",
+    tags: Sequence[str] = (),
+) -> int:
+    """A revision of the plain document at `uri` over its head, with `built_from` built
+    from that address of the namespace: its `derived_from` edge carried as a write carries
+    it. The content version written."""
+    head = await _head(entry, uri)
+    row = dict(
+        build_document_row(
+            prior=None,
+            org=entry.org,
+            namespace=entry.namespace,
+            source_uri=uri,
+            content=text,
+            title="Planning notes",
+            tags=list(tags),
+            revision=head.revision + 1 if head else 1,
+            version=time.time_ns(),
+        )
+    )
+    link = {
+        "target_namespace": entry.namespace,
+        "target_key": target_key(entry.org, entry.namespace, built_from),
+        "kind": "derived_from",
+        "source_uri": uri,
+        "edge_id": uuid.uuid4(),
+        "version": time.time_ns(),
+    }
+    refused = await content_documents.commit(
+        [row],
+        over={uri: head.content_version if head else 0},
+        texts={uri: Text([Chunk(idx=0, text=text, context="notes")])},
+        carried={uri: {"document_link_targets": [link]}} if built_from else {},
+    )
+    assert refused == {}
+    written = await _head(entry, uri)
+    assert written is not None and written.state == "live"
+    return written.content_version
+
+
+async def _delete(entry: content_directory.Entry, uri: str) -> None:
+    """The document at `uri` deleted by its writer: its head's tombstone."""
+    head = await _head(entry, uri)
+    assert head is not None
+    row = build_document_row(
+        prior=None,
+        org=entry.org,
+        namespace=entry.namespace,
+        source_uri=uri,
+        content="",
+        title="Weekly planning",
+        revision=head.revision,
+        version=time.time_ns(),
+        superseded_at=naive_utc_now(),
+    )
+    assert await content_documents.commit([dict(row)], over={uri: head.content_version}) == {}
+
+
+async def _preview(
+    entry: content_directory.Entry, *, added: Sequence[str] = ()
+) -> ErasureSpeakerPreviewOutput:
+    """The preview of Ana's words, asked by her email, in `entry`'s namespace, with the
+    documents `added` from the identifier search, as a call with no principal asks it."""
+    pages = [AddedRowsPage(namespace=entry.namespace, documents=list(added))] if added else []
+    request = ErasureSpeakerPreviewInput(
+        org=entry.org,
+        namespaces=[entry.namespace],
+        identifiers=SpeakerIdentifiersInput(emails=[ANA.email]),
+        added_rows=pages,
+    )
+    return await speaker_preview.speaker_preview(request, caller=None)
+
+
 async def _speaker_key(org: str) -> content_seal.SpeakerKey:
     async with pg.connection() as conn:
         key = await source_keys.speaker_key(conn, org)
@@ -218,12 +319,16 @@ async def _run(
     *,
     found: Sequence[str] = (),
     mirrors: Sequence[str] = (),
+    preview_id: str = "",
 ) -> speaker_saga.SpeakerRun:
     """A run of the erasure of Ana's words, asked by her email, in `entry`'s namespace and
-    the `mirrors` included, its scope stored as `prepare` stores it: with the Slack member
-    ids the preview `found` from her email, whose HMACs its record holds as the preview
-    writes them, and the HMACs of her email's speaker key."""
-    preview_id = str(uuid.uuid4())
+    the `mirrors` included, registered in the ledger, its scope stored as `prepare` stores
+    it: with the Slack member ids the preview `found` from her email, whose HMACs its record
+    holds as the preview writes them, and the HMACs of her email's speaker key. With
+    `preview_id`, a preview's the test ran, confirmed with its added rows and copied under
+    the erasure's id as the saga copies it."""
+    listed = bool(preview_id)
+    preview_id = preview_id or str(uuid.uuid4())
     request = {
         "preview_id": preview_id,
         "namespaces": [entry.namespace],
@@ -234,31 +339,34 @@ async def _run(
         "retitle_later": False,
         "include_naming_decisions": False,
     }
-    ids = {(sm.CHAT_KIND, member) for member in found}
-    hmacs = await speaker_preview._identified_shard_keys(entry.org, ids)
-    matched = [sm.MatchedId(sm.CHAT_KIND, member, "identity") for member in found]
-    rows = speaker_preview._Ctx.shard_row(
-        SimpleNamespace(shard_keys=hmacs), entry.namespace, matched
-    )  # type: ignore[arg-type]
-    await speaker_items.write_preview(entry.org, preview_id, rows, written_at=naive_utc_now())
+    if not listed:
+        ids = {(sm.CHAT_KIND, member) for member in found}
+        hmacs = await speaker_preview._identified_shard_keys(entry.org, ids)
+        matched = [sm.MatchedId(sm.CHAT_KIND, member, "identity") for member in found]
+        rows = speaker_preview._Ctx.shard_row(
+            SimpleNamespace(shard_keys=hmacs), entry.namespace, matched
+        )  # type: ignore[arg-type]
+        await speaker_items.write_preview(entry.org, preview_id, rows, written_at=naive_utc_now())
     clear = scopes.parse_speaker_scope(json.dumps(request))
     keys = await speaker_saga._stored_shard_keys(entry.org, clear)
     assert keys is not None and len(keys) == 1 + len(found)
     identified = IdentifiedHashes(
         slack_ids=frozenset(person_hash(entry.org, "slack_id", member) for member in found)
     )
-    scope = scopes.parse_speaker_scope(
-        scopes.hash_speaker_scope(
-            entry.org,
-            clear,
-            preview_sha256="",
-            narrowed={},
-            decisions_reach="scope",
-            identified=identified,
-            person_keys=[],
-            shard_keys=keys,
-        )
+    added = await speaker_added.plan(entry.org, clear)
+    assert (added.stale, added.withheld) == ([], 0)
+    stored = scopes.hash_speaker_scope(
+        entry.org,
+        clear,
+        preview_sha256="",
+        narrowed={},
+        decisions_reach="scope",
+        identified=identified,
+        added_sha256=added.kept_sha256,
+        person_keys=[],
+        shard_keys=keys,
     )
+    scope = scopes.parse_speaker_scope(stored)
     run = speaker_saga.SpeakerRun(
         org=entry.org,
         erasure_id=str(uuid.uuid4()),
@@ -270,7 +378,20 @@ async def _run(
         reference="T-1",
         namespaces=(entry.namespace, *mirrors),
     )
-    run.chosen = (entry.namespace, {}, {})  # the preview listed nothing here
+    # The saga's ledger row, which its items name.
+    await pg_ledger.record(
+        {
+            "org": entry.org,
+            "id": run.erasure_id,
+            "scope_type": "speaker",
+            "scope_value": stored,
+            "requested_at": WHEN,
+        }
+    )
+    if listed:
+        await speaker_saga._copy_preview(run)
+    else:
+        run.chosen = (entry.namespace, {}, {})  # the preview listed nothing here
     return run
 
 
@@ -456,7 +577,7 @@ async def test_a_copy_in_an_included_mirror_keeps_its_permission_list(shards: Sh
     assert doc.loaded is not None and SHIP not in doc.loaded.text
 
 
-async def _hold(entry: content_directory.Entry) -> None:
+async def _hold(entry: content_directory.Entry) -> Hold:
     """An active legal hold on the zoom source of `entry`'s namespace."""
     now = datetime.now()
     hold = Hold(
@@ -476,6 +597,29 @@ async def _hold(entry: content_directory.Entry) -> None:
         version=time.time_ns(),
     )
     await pg_legal_holds.record([hold_row(hold)])
+    return hold
+
+
+async def _suppressed(entry: content_directory.Entry, run: speaker_saga.SpeakerRun) -> None:
+    """The entry the saga's `speaker.suppress` step stores, which the release judges by."""
+    await speaker_suppressions.insert_entry(
+        entry.org,
+        entry.namespace,
+        entry_id=speaker_entries.entry_id_of(run.erasure_id, entry.namespace),
+        erasure_id=run.erasure_id,
+        reference="T-1",
+        emails=sorted(run.person.emails),
+        slack_ids=[],
+        names=[],
+        title_tokens=[],
+        retitled=[],
+        kept_titles=[],
+        selected={},
+        decision_reach=[entry.namespace],
+        include_naming_decisions=False,
+        retitle_later=False,
+        counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
+    )
 
 
 async def _release(entry: content_directory.Entry) -> content_holds.Released:
@@ -542,25 +686,7 @@ async def test_a_held_document_waits_and_its_release_rewrites_it(
     await speaker_saga._shard_residue(run, residue)
     assert residue == {}
 
-    # The entry the saga's `speaker.suppress` step stores, which the release judges by.
-    await speaker_suppressions.insert_entry(
-        entry.org,
-        entry.namespace,
-        entry_id=speaker_entries.entry_id_of(run.erasure_id, entry.namespace),
-        erasure_id=run.erasure_id,
-        reference="T-1",
-        emails=sorted(run.person.emails),
-        slack_ids=[],
-        names=[],
-        title_tokens=[],
-        retitled=[],
-        kept_titles=[],
-        selected={},
-        decision_reach=[entry.namespace],
-        include_naming_decisions=False,
-        retitle_later=False,
-        counts={"emails": 1, "slack_user_ids": 0, "speaker_names": 0},
-    )
+    await _suppressed(entry, run)
     assert (await _release(entry)).waits == 1
 
     assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
@@ -851,3 +977,155 @@ async def test_a_held_added_documents_release_reads_the_heads_it_finds_then(
         rows = await _version_rows(entry, uri, version)
         assert rows == {**dict.fromkeys(rows, 0), "heads": 1}, (uri, version)
     assert await _named(entry, speaker_key("email", ANA.email)) == []
+
+
+# -- The reads of documents only a shard holds ----------------------------------------------
+
+
+async def test_the_preview_lists_what_only_a_shard_holds(shards: Shards) -> None:
+    """A namespace whose documents only its content shard holds: the preview lists the
+    meeting whose turn map names her with the turn it selects, and records it for the
+    confirmation; among the derived rows the notes built from it that quote her; and the
+    document added from the identifier search with the line that names her. A meeting that
+    does not name her is not listed."""
+    entry = await directory_cases.place(unique_org("sp-shard-preview"), "docs", shards.pooled[0])
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1)
+    await _write(entry, STANDUP, [(BEN, DEMO)], revision=1)
+    await _write_text(entry, NOTES, f"Planning notes: {SHIP}.", built_from=MEETING)
+    await _write_text(entry, CONTACTS, f"Ask {ANA.email} about the export.")
+
+    out = await _preview(entry, added=[CONTACTS])
+
+    [block] = out.namespaces
+    [doc] = block.documents
+    text, turn_map = _discussion([(ANA, SHIP), (BEN, DEMO)])
+    hers = turn_map.turns[0]
+    assert (doc.source_uri, doc.revision, doc.deleted, doc.turns) == (MEETING, 1, False, 1)
+    assert doc.turn_sha256s == [sm.turn_sha256(ANA.name, sm.turn_body(text, hers))]
+    listed = await speaker_items.items_page(
+        entry.org, out.preview_id, speaker_items.PREVIEW_DOC, None, 10
+    )
+    assert [key for _kind, _ns, key, _value in listed] == [MEETING]
+    assert [(r.kind, r.key, r.basis) for r in block.derived_rows] == [("document", NOTES, "quotes")]
+    [added] = out.added_rows
+    assert (added.key, added.label) == (CONTACTS, "erased_whole")
+    assert [line.text for line in added.lines] == [f"Ask {ANA.email} about the export."]
+
+
+async def test_the_receipt_counts_what_the_rewrite_changed_on_a_shard(shards: Shards) -> None:
+    """The rewrite records each document it changes on a content shard before its writes,
+    and `speaker.purge_versions` counts them from that record as it counts main's: a head
+    rewritten without her turn, found past the preview, a deleted document ended whole,
+    and the versions ended below a head that stays."""
+    entry = await directory_cases.place(unique_org("sp-shard-counts"), "docs", shards.pooled[0])
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1)
+    await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=1)
+    await _write(entry, STANDUP, [(BEN, DEMO)], revision=2)
+    await _write(entry, GONE, [(ANA, SHIP)], revision=1)
+    await _delete(entry, GONE)
+    run = await _run(entry)
+
+    assert await speaker_saga._rewrite_shards(run) == 1
+
+    assert _states(await _versions(entry, GONE)) == ["erased"]
+    counts, purged, _line = await speaker_saga._purge_namespace(run, entry.namespace)
+    assert purged == 0  # main holds none of them
+    assert counts == {
+        **dict.fromkeys(counts, 0),
+        "documents_rewritten": 1,
+        "turns_removed": 1,
+        "found_after_preview": 1,
+        "deleted_documents_purged": 1,
+        "copies_purged": 1,
+    }
+
+
+async def test_the_steps_change_what_only_a_shard_holds_and_the_receipt_counts_it(
+    shards: Shards,
+) -> None:
+    """The erasure of that preview: `speaker.rewrite` rewrites the listed meeting on its
+    shard, which the receipt counts once, as rewritten, though main holds no copy of it;
+    `speaker.derived` judges the notes on the shard's copies and ends every version there,
+    a deleted one's by the version below its head that quotes her; `speaker.added` judges
+    the added document by its shard's head and ends it whole."""
+    entry = await directory_cases.place(unique_org("sp-shard-steps"), "docs", shards.pooled[0])
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1)
+    await _write_text(entry, NOTES, f"Planning notes: {SHIP}.", built_from=MEETING)
+    await _write_text(entry, RETRO, f"Retro notes: {SHIP}.", built_from=MEETING)
+    await _write_text(entry, RETRO, "Retro notes: nothing to add.", built_from=MEETING)
+    await _delete(entry, RETRO)
+    await _write_text(entry, CONTACTS, f"Ask {ANA.email} about the export.")
+    out = await _preview(entry, added=[CONTACTS])
+    [block] = out.namespaces
+    assert sorted(r.key for r in block.derived_rows) == [NOTES, RETRO]
+    run = await _run(entry, preview_id=out.preview_id)
+
+    assert await speaker_saga.step_rewrite(run) == 1
+
+    assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
+    await speaker_saga.step_purge_versions(run)
+    counts = {k: run.counts[k] for k in ("documents_rewritten", "turns_removed")}
+    assert counts == {"documents_rewritten": 1, "turns_removed": 1}
+    assert (run.counts["already_removed"], run.counts["found_after_preview"]) == (0, 0)
+
+    assert await speaker_derived.step(run) == 2
+
+    assert _states(await _versions(entry, NOTES)) == ["erased"]
+    assert _states(await _versions(entry, RETRO)) == ["erased", "erased"]
+    assert run.counts["derived_erased_document"] == 2
+    assert speaker_derived.SHARD_RESIDUE not in await speaker_derived.residue(run)
+
+    assert await speaker_added.step(run) == 1
+
+    assert _states(await _versions(entry, CONTACTS)) == ["erased"]
+    assert run.counts["added_erased_document"] == 1
+    assert speaker_added.SHARD_RESIDUE not in await speaker_added.residue(run)
+
+
+async def test_a_held_document_on_a_shard_counts_as_waiting_until_its_release(
+    shards: Shards,
+) -> None:
+    """A document a hold keeps on a content shard counts in the erasure's `held_skipped`
+    and under that hold in its `waiting_on_holds`, and among the hold's waiting erasures, as
+    a cell's wait does; a derived document's wait counts apart, in the receipt's derived
+    fields. Once the hold is let go the waits are done: the status counts the document
+    skipped and waiting on no hold, and the derived one erased."""
+    entry = await directory_cases.place(unique_org("sp-shard-status"), "docs", shards.pooled[0])
+    zoom = [source_tag("zoom")]
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, tags=zoom)
+    await _write_text(entry, NOTES, f"Planning notes: {SHIP}.", tags=zoom)
+    hold = await _hold(entry)
+    # Main's copy too, which the status reads the holds from, as placing a hold writes it.
+    await holds_store.write(hold_row(hold))
+    run = await _run(entry)
+    assert await speaker_saga._rewrite_shards(run) == 0
+    picks = {entry.namespace: {NOTES: speaker_derived._through(1)}}
+    assert await speaker_saga.end_shard_documents(run, held_scope.DERIVED_ERASE, picks) == set()
+    scope = await pg.fetchval(
+        "SELECT scope_value FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+        entry.org,
+        uuid.UUID(run.erasure_id),
+    )
+    erasures = [(run.erasure_id, "speaker", scope)]
+    waiting = [{"hold_id": "H-1", "namespace": entry.namespace, "documents": 1, "turns": 0}]
+
+    assert await hold_waits.hold_fields(entry.org, erasures) == {
+        run.erasure_id: hold_waits.HoldFields(
+            held_skipped=1, waiting_on_holds=waiting, holds_partial=False
+        )
+    }
+    assert await legal_holds.waiting_by_hold(entry.org, [hold], None) == {
+        (entry.namespace, 1): [WaitingErasure(erasure_id=run.erasure_id, documents=2)]
+    }
+    [derived] = (await speaker_derived.status_fields(entry.org, {run.erasure_id: {}})).values()
+    assert (derived.held_total, derived.erased["document"]) == (1, 0)
+
+    await _suppressed(entry, run)
+    assert (await _release(entry)).waits == 2
+
+    assert await hold_waits.hold_fields(entry.org, erasures) == {
+        run.erasure_id: hold_waits.HoldFields(held_skipped=1, holds_partial=False)
+    }
+    assert await legal_holds.waiting_by_hold(entry.org, [hold], None) == {(entry.namespace, 1): []}
+    [derived] = (await speaker_derived.status_fields(entry.org, {run.erasure_id: {}})).values()
+    assert (derived.held_total, derived.erased["document"]) == (0, 1)

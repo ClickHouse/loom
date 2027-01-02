@@ -453,7 +453,7 @@ class Resolver:
         no_match: list[str] = []
         for i in range(0, len(uris), PAGE):
             page = uris[i : i + PAGE]
-            served = await docs.served_heads(self.org, ns, page)
+            served, on_shard = await _served(self.org, ns, page)
             heads = {u: h.row for u, h in served.items() if not h.withheld}
             missing += [u for u in page if u not in heads]
             lines = {
@@ -463,7 +463,8 @@ class Resolver:
             no_match += [u for u in page if u in lines and not lines[u]]
             kept = [u for u in page if lines.get(u)]
             # The turn maps of the heads just read: one revision is matched and recorded.
-            loaded = await docs.loaded(self.org, ns, [heads[u] for u in kept])
+            loaded = await docs.loaded(self.org, ns, [heads[u] for u in kept if u not in on_shard])
+            loaded |= {u: d for u, d in on_shard.items() if u in kept}
             for u in kept:
                 found[u] = _Matched(
                     revision=heads[u].revision,
@@ -1020,6 +1021,21 @@ class _Head:
     served: Callable[[], str] | None
 
 
+async def _served(
+    org: str, ns: str, uris: Sequence[str]
+) -> tuple[dict[str, docs.ServedHead], dict[str, docs.LoadedDoc]]:
+    """Each head of `uris` as a read of `ns` serves it to the caller
+    (`speaker_documents.served_heads`), under the Postgres authority a content shard's of
+    one main holds no row of (`speaker_saga.shard_documents`) among them; and the turn map
+    of each turn-mapped one read on a shard."""
+    served = await docs.served_heads(org, ns, uris)
+    shard = await saga.shard_documents(org, ns, [u for u in uris if u not in served])
+    rows = {u: d.row for u, d in shard.items() if d.row is not None}
+    if rows:
+        served |= await docs.served_rows(org, ns, rows, await label_scope.scope(org, [ns]))
+    return served, {u: d.loaded for u, d in shard.items() if u in rows and d.loaded is not None}
+
+
 async def _heads(
     org: str, rows: Sequence[Row]
 ) -> AsyncIterator[tuple[str, str, Mapping[str, Any], _Head]]:
@@ -1040,7 +1056,8 @@ async def _heads(
             pairs.append((ns, key))
     for ns, uris in sorted(by_ns.items()):
         for i in range(0, len(uris), PAGE):
-            for u, h in (await docs.served_heads(org, ns, uris[i : i + PAGE])).items():
+            served, _loaded = await _served(org, ns, uris[i : i + PAGE])
+            for u, h in served.items():
                 yield ns, u, values[(ns, u)], _Head(h.row.content, None if h.withheld else h.served)
     for (ns, key), m in (await _memory_heads(org, pairs)).items():
         yield ns, key, values[(ns, key)], _Head(m.text, None if m.withheld else m.served)
@@ -1369,13 +1386,17 @@ async def _documents(
     resume)."""
     facts = await document_state.head_facts(run.org, ns, [k for k, _v in items])
     held, on_hold = await legal_holds.held_now(run.org, ns, sorted(facts))
+    # One main holds no row of is judged by its content shard's head and holds, and only
+    # `_apply_shards` writes it.
+    shard, shard_held = await _shard_facts(run, ns, [k for k, _v in items if k not in facts])
     plans: dict[str, Plan] = {}
     judged: list[str] = []
     for uri, v in items:
-        f, prior = facts.get(uri), recorded.get(uri)
+        f, prior = facts.get(uri) or shard.get(uri), recorded.get(uri)
+        is_held = uri in on_hold or uri in shard_held
         if prior is None:
-            plan = _judged(v, f, held=uri in on_hold)
-        elif (again := _rejudged(v, f, prior, held=uri in on_hold)) is not None:
+            plan = _judged(v, f, held=is_held)
+        elif (again := _rejudged(v, f, prior, held=is_held)) is not None:
             plan = again
         else:
             plans[uri] = (cast(Outcome, prior["outcome"]), prior)
@@ -1399,8 +1420,9 @@ async def _documents(
             await hold_waits.record_waits(
                 run.org, ns, run.erasure_id, scope_type, docs_, reference=run.reference
             )
+    main = {u: p for u, p in plans.items() if u not in shard}
     erase = sorted(
-        u for u, (o, v) in plans.items() if o == "erased" and v.get("label") != "head_clear"
+        u for u, (o, v) in main.items() if o == "erased" and v.get("label") != "head_clear"
     )
     await _erase(run.org, ns, erase, run.erasure_id, held)
     # The person's items, a held one too, which the rewrite leaves to its hold. In a
@@ -1409,16 +1431,35 @@ async def _documents(
     rewrite: list[str] = []
     if ns not in run.scope.namespaces:
         rewrite = sorted(
-            u for u, (o, _v) in plans.items() if o == "units_removed" or u in held_items
+            u for u, (o, _v) in main.items() if o == "units_removed" or u in held_items
         )
     for i in range(0, len(rewrite), PAGE):
         await saga.rewrite_page(run, ns, {}, rewrite[i : i + PAGE], set(), held=held)
-    kept = sorted(u for u, (o, _v) in plans.items() if o == "head_kept")
-    clear = [u for u, (o, v) in plans.items() if o == "erased" and v.get("label") == "head_clear"]
+    kept = sorted(u for u, (o, _v) in main.items() if o == "head_kept")
+    clear = [u for u, (o, v) in main.items() if o == "erased" and v.get("label") == "head_clear"]
     below = [*kept, *clear, *(u for u in rewrite if u not in held_items)]
     await _purge_below(run, ns, below)
-    await _settle_heads(run, ns, kept, plans)
+    await _settle_heads(
+        run, ns, sorted(u for u, (o, _v) in plans.items() if o == "head_kept"), plans
+    )
     return bool(erase or below)
+
+
+async def _shard_facts(
+    run: saga.SpeakerRun, ns: str, uris: Sequence[str]
+) -> tuple[dict[str, HeadFacts], set[str]]:
+    """Under the Postgres authority, the head facts of those of `uris` a content shard of
+    `ns` holds (`content_speaker.head_facts`), and those an active legal hold names there;
+    none under ClickHouse alone and for a namespace on no shard."""
+    if not pg.enabled() or not uris:
+        return {}, set()
+    from server.knowledge.app import content_speaker  # Postgres mode only
+
+    entries = await content_speaker.placed(run.org, [ns])
+    if not entries:
+        return {}, set()
+    facts = await content_speaker.head_facts(entries[0], uris)
+    return facts, set(await content_speaker.held(entries[0], sorted(facts)))
 
 
 async def _erase(org: str, ns: str, uris: Sequence[str], erasure_id: str, held: HeldSet) -> None:
@@ -1458,7 +1499,7 @@ async def _settle_heads(
     clear: list[str] = []
     for i in range(0, len(uris), PAGE):
         page = uris[i : i + PAGE]
-        heads = await docs.derived_heads(run.org, ns, page)
+        heads, _shard = await saga.derived_heads(run.org, ns, page)
         clear += [
             u for u in page if u in heads and not ar.matched_lines(run.org, heads[u].content, forms)
         ]

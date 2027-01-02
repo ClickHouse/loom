@@ -27,6 +27,7 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.erasure.app import (
+    hold_waits,
     saga,
     saga_steps,
     speaker_added,
@@ -37,11 +38,13 @@ from server.erasure.app import (
 from server.erasure.domain import held_scope, scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.speaker_match import label_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.app import (
     content_documents,
     content_erasure,
+    content_holds,
     content_speaker,
+    legal_holds,
     speaker_documents,
     writes,
 )
@@ -211,7 +214,9 @@ class Shard:
         self.loads = 0
         self.placed_calls = 0
         self.applies = False  # whether `end` erases the versions it ends in `docs`
+        self.records: list[speaker_items.Item] = []  # the saga's items written
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: True)
+        monkeypatch.setattr(speaker_items, "insert_items", self.insert_items)
         monkeypatch.setattr(content_speaker, "placed", self.placed)
         monkeypatch.setattr(content_speaker, "speaker_key", self.speaker_key)
         monkeypatch.setattr(content_speaker, "found", self.found)
@@ -225,6 +230,11 @@ class Shard:
         monkeypatch.setattr(content_speaker, "rewrite", self.rewrite)
         monkeypatch.setattr(content_speaker, "end", self.end)
         monkeypatch.setattr(speaker_documents, "audit_rewritten", AsyncMock())
+
+    async def insert_items(
+        self, org: str, erasure_id: str, at: Any, rows: Sequence[speaker_items.Item]
+    ) -> None:
+        self.records += rows
 
     async def placed(self, org: str, namespaces: Sequence[str]) -> list[Any]:
         self.placed_calls += 1
@@ -320,6 +330,55 @@ async def test_the_step_rewrites_and_ends_what_each_plan_names(
     assert shard.rewritten == [URI]
     assert shard.ended == [([(URI, 1), (URI, 2), (OTHER, 1), (OTHER, 2)], {URI})]
     speaker_documents.audit_rewritten.assert_awaited_once()  # type: ignore[attr-defined]
+    # Recorded before the writes, for the receipt: the rewrite, over the revision planned,
+    # and the deleted document ended whole.
+    rewrite = {"action": "rewrite", "rev": 2, "turns": 1, "retitled": False, "new": True}
+    assert [(kind, ns, uri, json.loads(v)) for kind, ns, uri, v in shard.records] == [
+        (speaker_saga.SHARD_DOCUMENT, sw.NS, URI, rewrite),
+        (speaker_saga.SHARD_DOCUMENT, sw.NS, OTHER, {"action": "deleted", "rev": 2}),
+    ]
+
+
+async def test_the_receipt_counts_each_recorded_shard_document_main_did_not_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rewrite counts once its head is past the revision recorded, a deleted document
+    ended whole as a deleted one purged, versions ended below a head as a copy purged; an
+    address main's records name is counted by main's, and one a wait of the erasure keeps
+    by its release. A listed one main found no copy of counts as the shard's change, not as
+    already removed."""
+    shard = Shard(
+        monkeypatch,
+        {URI: _doc(["live"], ANAS), OTHER: _doc(["live"], ANAS_OTHER, uri=OTHER)},
+    )
+    shard.waited = {"kb://eng/held": held_scope.SPEAKER_WAIT}
+    recorded = {
+        URI: {"action": "rewrite", "rev": 0, "turns": 2, "retitled": True, "new": True},
+        OTHER: {"action": "rewrite", "rev": 1, "turns": 1},  # its head did not move
+        "kb://eng/gone": {"action": "deleted", "rev": 1},
+        "kb://eng/below": {"action": "ended", "rev": 1},
+        "kb://eng/main": {"action": "ended", "rev": 1},
+        "kb://eng/held": {"action": "ended", "rev": 1},
+    }
+    run = _run()
+
+    main = {"document": {"kb://eng/main": "{}"}, "already_removed": {"kb://eng/below": ""}}
+
+    async def values(kind: str, ns: str, keys: Sequence[str]) -> dict[str, str]:
+        return {k: v for k, v in main.get(kind, {}).items() if k in keys}
+
+    run.values = values  # type: ignore[method-assign]
+    out = {**dict.fromkeys(speaker_saga._DOCUMENT_COUNTS, 0), "already_removed": 1}
+    assert await speaker_saga._count_shard_page(run, sw.NS, out, recorded) == 3
+    assert out == {
+        **dict.fromkeys(out, 0),
+        "documents_rewritten": 1,
+        "turns_removed": 2,
+        "titles_rewritten": 1,
+        "found_after_preview": 1,
+        "deleted_documents_purged": 1,
+        "copies_purged": 1,
+    }
 
 
 async def test_a_held_document_waits_for_its_hold_and_the_rest_are_written(
@@ -435,6 +494,41 @@ async def test_clickhouse_alone_reads_and_writes_no_shard(
     assert await speaker_preview._identified_shard_keys(sw.ORG, {("slack", "U1")}) is None
     assert out == {} and shard.placed_calls == 0 and shard.loads == 0
     read.assert_not_awaited()
+
+
+async def test_the_reads_of_documents_only_a_shard_holds_read_main_alone_under_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The preview, the steps and the status read no directory row and no shard under
+    ClickHouse alone: each answers main's reads as they are."""
+    monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
+    refused = AsyncMock(side_effect=AssertionError("a shard read under ClickHouse alone"))
+    for name in ("placed", "shard_keys", "load", "heads", "documents_from", "head_facts"):
+        monkeypatch.setattr(content_speaker, name, refused)
+    for name in ("wait_counts", "waiting_by_hold"):
+        monkeypatch.setattr(content_holds, name, refused)
+    main = {URI: ANAS.row}
+    monkeypatch.setattr(speaker_documents, "derived_heads", AsyncMock(return_value=main))
+    link = SimpleNamespace(namespace=sw.NS, source_uri=OTHER, item_namespace=sw.NS, item_uri=URI)
+    monkeypatch.setattr(derived_rows, "documents_from", AsyncMock(return_value=[link]))
+    version = derived_rows.Version(1, ("t", sw.SHIP))
+
+    async def below(org: str, ns: str, revs: dict[str, int]) -> AsyncIterator[list[Any]]:
+        yield [(u, version) for u in revs]
+
+    monkeypatch.setattr(derived_rows, "revisions_below", below)
+
+    assert await speaker_preview._placed(sw.ORG, [sw.NS]) == {}
+    assert await speaker_saga.shard_documents(sw.ORG, sw.NS, [URI]) == {}
+    assert await speaker_saga.derived_heads(sw.ORG, sw.NS, [URI, OTHER]) == (main, set())
+    assert await speaker_derived._links(sw.ORG, [(sw.NS, URI)]) == [(sw.NS, OTHER, sw.NS, URI)]
+    pages = speaker_derived._revisions_below(sw.ORG, sw.NS, {URI: 2}, set())
+    assert [page async for page in pages] == [[(URI, version)]]
+    assert await speaker_added._shard_facts(_run(), sw.NS, [URI]) == ({}, set())
+    assert await speaker_derived._shard_waits(sw.ORG, [sw.ERASURE_ID]) == []
+    assert await hold_waits._shard_counts(sw.ORG, [sw.ERASURE_ID]) == []
+    assert await legal_holds._shard_waiting(sw.ORG, [sw.NS]) == []
+    refused.assert_not_awaited()
 
 
 # -- the keys a confirmation stores ---------------------------------------------------------
