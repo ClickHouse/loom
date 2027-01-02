@@ -669,13 +669,15 @@ def _collection_result(query: str) -> str:
         or _EVIDENCE.search(inputs)
         or re.search(
             r"\b(?:call|dependency|reference|import)[ -](?:graph|tree|chain|hierarchy)s?\b"
-            r"|\b(?:need|want|require|give|show|include|find|trace|locate|provide|enumerate)\b",
+            r"|\b(?:need|want|would like|require|give|show|include|find|trace|locate|"
+            r"provide|enumerate)\b",
             prose,
             re.I,
         )
         or re.search(
             r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible|usages?|uses? of|"
-            r"occurrences?|matches? of|calls? to|invocations? of)\b",
+            r"occurrences?|matches? of|calls? to|invocations? of|"
+            r"(?:its|their|all) (?:uses|invocations|callers))\b",
             prefix,
             re.I,
         )
