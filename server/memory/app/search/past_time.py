@@ -360,6 +360,27 @@ def seats(
     return {seat.key: seat for seat in cap_rows_per_key(ranked, cap)}
 
 
+def _about_the_text(input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow) -> dict[str, Any]:
+    """The fields of a hit that a read by key serves only with the version's text: its
+    excerpt, `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id`,
+    whether an attestation binds the text, and its tags. A hit whose text is refused
+    carries none of them, as the marker of that read carries none
+    (`get_output.past_output`); `valid_from`, `valid_to` and `valid_basis` stay on both."""
+    if answer.refused:
+        return {"content_excerpt": "", "tags": [] if input.include_tags else None}
+    return {
+        "content_excerpt": _text(row),
+        "temporal_anchor": _iso(row.temporal_anchor),
+        "temporal_confidence": float(row.temporal_confidence or 0.0),
+        "valid_at": _iso(row.valid_at),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        "verified": attests(row.verified_by, row.verified_sha256, row.content_sha256),
+        "source_resource_id": row.source_resource_id or "",
+        "tags": list(row.tags) if input.include_tags else None,
+    }
+
+
 def _hit(
     input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow, c: _Fused, seat: Seat
 ) -> _MemorySearchHit:
@@ -375,14 +396,10 @@ def _hit(
     hit = _MemorySearchHit(
         memory_key=row.memory_key,
         memory_type=row.memory_type,
-        content_excerpt="" if answer.refused else _text(row),
         distance=distance,
         similarity=max(0.0, 1.0 - distance),
         rank_score=seat.rank_score,
         score_components=seat.score_components,
-        temporal_anchor=_iso(row.temporal_anchor),
-        temporal_confidence=float(row.temporal_confidence or 0.0),
-        valid_at=_iso(row.valid_at),
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
@@ -391,11 +408,6 @@ def _hit(
         version=row.version,
         created_at=_iso(row.created_at),
         source_class=fenced_class(row.source_class),
-        # whether an attestation binds the text of the version served, which memory.ask
-        # at that time reads for its probation
-        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
-        source_resource_id=row.source_resource_id or "",
-        tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
         matched_on="vector" if by_vector else "words",
         recorded_at=answer.recorded_at,
@@ -406,8 +418,10 @@ def _hit(
         since="current" if answer.since == "current" else "changed",
         status_dated=decision.status_dated,
         withheld="refused" if answer.refused else None,
+        **_about_the_text(input, answer, row),
     )
-    hit._row_tags = tuple(row.tags)
+    # What a later stage orders and clips by: a hit without its text has no tag there.
+    hit._row_tags = () if answer.refused else tuple(row.tags)
     hit._row_identity = (row.agent, row.user_id, row.session_id)
     hit._row_content_sha256 = str(row.content_sha256)
     return hit

@@ -39890,6 +39890,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_audit_counts.py` and `tests/unit/test_decision_narrowing.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1474. **A hit that a search with a time field serves without its text carries none of the
+      fields a read by key of that version serves only with its text** (no migration, no
+      setting, no wire field; no stored row changes; `_about_the_text` and `_hit` in
+      `server/memory/app/search/past_time.py`). On N a hit with `withheld: "refused"` of
+      `memory.search`, of `memory.ask` and of the memory section of `search.query` carries
+      an empty `temporal_anchor`, `valid_at` and `source_resource_id`, a
+      `temporal_confidence` of 0, `verified: false` and no tag, as the marker a read by
+      key serves for that version carries none of them (`get_output.past_output`). Its
+      `valid_from`, `valid_to` and `valid_basis` stay, as on the marker, and a hit served
+      with its text carries each field as before. A `retrieval_only` answer of
+      `memory.ask` at that time counts no date of such a hit in its
+      `temporal_consistency`, over MCP `loom_search` keeps the hit's `created_at`, and
+      under `kinds_first` `search.query` orders such a hit as a row of no kind. While both
+      builds serve, a call gets the answer of the build that serves it, so those fields,
+      that score and that order can differ between two answers. A rollback needs no step.
+      `tests/unit/test_past_time_search.py` and
+      `tests/integration/test_past_time_search.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 1474. **The limit on open change requests counts the changes its caller is shown** (no
       migration, no setting; one output field). N refuses `memory.suggest_change` with 429
       `CHANGE_REQUEST_LIMIT` while 200 open changes wait of those `memory.change_requests`
