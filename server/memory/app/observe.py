@@ -293,7 +293,7 @@ async def _blacklisted(input: ObserveRecordInput, texts: tuple[str, ...]) -> boo
     for text in texts:
         hit = await blacklist_guard.find_match(org=input.org, namespace=input.namespace, value=text)
         if hit is not None:
-            await blacklist_guard.note_hit(hit.pattern_id)
+            await blacklist_guard.note_hit(hit.pattern_id, org=input.org, namespace=input.namespace)
             return True
     return False
 

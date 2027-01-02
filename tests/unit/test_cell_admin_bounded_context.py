@@ -167,13 +167,14 @@ async def test_the_registered_bot_is_read_through_the_ordinary_owners(
 async def test_long_text_is_shortened_when_shown_not_when_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The global list reads rows through the ordinary blacklist.list; a long reason or
-    author is shortened only in what the action answers."""
+    """The global list reads the live global patterns and their refusals in every org; a
+    long reason or author is shortened only in what the action answers."""
     from server.insights.app import cell_admin_security_actions as security
     from server.memory.store import blacklist as blacklist_repo
 
+    pattern_id = "00000000-0000-4000-8000-000000000001"
     row = {
-        "pattern_id": "00000000-0000-4000-8000-000000000001",
+        "pattern_id": pattern_id,
         "org": "*",
         "namespace": "*",
         "pattern": "\x01" * 4096,
@@ -181,20 +182,28 @@ async def test_long_text_is_shortened_when_shown_not_when_read(
         "scope": "global",
         "reason": "r" * 600,
         "created_by": "a" * 300,
-        "hit_count": 0,
-        "last_hit_at": None,
         "created_at": datetime(2026, 1, 1),
     }
     asked: list[dict[str, Any]] = []
+    counted: list[tuple[list[str], dict[str, Any]]] = []
+    last = datetime(2026, 1, 2)
 
     async def list_for_scope(org: str, namespace: str, **kwargs: Any) -> list[dict[str, Any]]:
         asked.append({"org": org, "namespace": namespace, **kwargs})
         return [row, {**row, "reason": "short", "created_by": "author"}]
 
+    async def hit_totals(pattern_ids: list[str], **kwargs: Any) -> dict[str, dict[str, Any]]:
+        counted.append((list(pattern_ids), kwargs))
+        return {pattern_id: {"hit_count": 7, "last_hit": last}}
+
     monkeypatch.setattr(blacklist_repo, "list_for_scope", list_for_scope)
+    monkeypatch.setattr(blacklist_repo, "hit_totals", hit_totals)
     out = await security.blacklist_global_list(SimpleNamespace(limit=1))  # type: ignore[arg-type]
     assert asked == [{"org": "*", "namespace": "*", "scope": "global", "limit": 2}]
+    # Every org's refusals: the read names no org and no scope.
+    assert counted == [([pattern_id, pattern_id], {})]
     (listed,) = out["rows"]
+    assert (listed["hit_count"], listed["last_hit_at"]) == (7, last.isoformat())
     assert listed["pattern"] == row["pattern"]
     assert listed["reason"] == "r" * 512 and listed["reason_truncated"] is True
     assert listed["created_by"] == "a" * 256 and listed["created_by_truncated"] is True

@@ -2176,6 +2176,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
+    # A listing's hit counts: over the namespaces a member's org scope lists, or, for the
+    # cell administrator's global list, over every org.
+    if f:
+        member = " AND namespace IN {ns_list:Array(String)}"
+        await B.hit_totals([_UUID], org=ORG, where=member, params={"ns_list": [NS]}, ch=ch)
+    else:
+        await B.hit_totals([_UUID], ch=ch)
     # A found row as find_active_pattern returns it; the recording client answers that read
     # with none.
     found = {

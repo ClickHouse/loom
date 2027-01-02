@@ -48,6 +48,6 @@ async def _blacklisted(org: str, namespace: str, texts: Iterable[str]) -> set[st
     for text in dict.fromkeys(t for t in texts if t):
         hit = await blacklist_guard.find_match(org=org, namespace=namespace, value=text)
         if hit is not None:
-            await blacklist_guard.note_hit(hit.pattern_id)
+            await blacklist_guard.note_hit(hit.pattern_id, org=org, namespace=namespace)
             blocked.add(text)
     return blocked

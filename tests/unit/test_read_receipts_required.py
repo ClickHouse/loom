@@ -14,7 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.auth.context import set_current_auth
+from server.auth import context
+from server.auth.context import OrgScopeFilter, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import instances
 from server.core.diagnostics import private_work
@@ -945,6 +946,20 @@ def test_under_a_budget_a_flush_whose_receipts_are_not_stored_raises(
     assert stored.queued == [] and stored.refused == [store.TABLE]
 
 
+async def _member_scope(org: str, **_kw: Any) -> OrgScopeFilter:
+    """The org scope of a caller who reads only `shared`, as `blacklist.list` resolves it
+    for its patterns' hit counts."""
+    return OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": ["shared"]},
+    )
+
+
+async def _no_hits(*_a: Any, **_k: Any) -> dict[str, Any]:
+    return {}
+
+
 def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1009,6 +1024,9 @@ def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(authz, "_lookup_grant", no_grant)
     monkeypatch.setattr(blacklist, "list_for_scope", rows)
+    # No refusal of a listed pattern in the caller's namespaces.
+    monkeypatch.setattr(context, "resolve_org_scope", _member_scope)
+    monkeypatch.setattr(blacklist, "hit_totals", _no_hits)
     monkeypatch.setattr(store, "insert_committed", down)
     monkeypatch.setattr(http, "_emit_event", emitted)
     app = FastAPI()

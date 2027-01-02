@@ -338,7 +338,7 @@ def env(monkeypatch):
         hit = any(re.search(p, value) for p in ch.blocked)
         return SimpleNamespace(pattern_id="bl-1", scope="namespace", reason="r") if hit else None
 
-    async def fake_note_hit(pattern_id):
+    async def fake_note_hit(pattern_id, **_where):
         return None
 
     monkeypatch.setattr(blacklist, "find_match", fake_find_match)

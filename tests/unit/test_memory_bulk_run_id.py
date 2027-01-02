@@ -53,7 +53,7 @@ async def test_bulk_set_preserves_run_id_on_memory_and_embedding_rows(
     async def _find_match(**_: Any) -> None:
         return None
 
-    async def _note_hit(*_: Any) -> None:
+    async def _note_hit(*_: Any, **__: Any) -> None:
         return None
 
     monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _find_match)

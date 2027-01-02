@@ -219,10 +219,10 @@ async def test_each_refused_row_of_a_copy_counts_one_hit_of_its_pattern(
     pattern = blacklist_guard.BlacklistPattern(
         "p", "o", "n", "blocked", "substring", "namespace", ""
     )
-    written: list[tuple[str, int]] = []
+    written: list[tuple[tuple[str, str, str], int]] = []
 
-    async def write(pattern_id: str, n: int) -> None:
-        written.append((pattern_id, n))
+    async def write(key: tuple[str, str, str], n: int) -> None:
+        written.append((key, n))
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
@@ -235,7 +235,7 @@ async def test_each_refused_row_of_a_copy_counts_one_hit_of_its_pattern(
         await snapshot_rows.insert_version_rows(rows, ch=object())
     assert error.value.detail["refused_rows_total"] == 3
     await blacklist_guard.flush_hits()
-    assert {pattern_id for pattern_id, _ in written} == {"p"}
+    assert {key for key, _ in written} == {("o", "n", "p")}
     assert sum(n for _, n in written) == 3
 
 

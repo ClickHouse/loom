@@ -147,7 +147,7 @@ async def _refuse(entry: Entry, e: Exception, ch: _CHClient) -> None:
     reason = "blacklisted" if isinstance(e, _Blacklisted) else "refused"
     metrics.record_memory_drop(stage=DROP_STAGE, reason=reason)
     if isinstance(e, _Blacklisted):
-        await blacklist_guard.note_hit(e.pattern_id)
+        await blacklist_guard.note_hit(e.pattern_id, org=entry.org, namespace=entry.namespace)
 
 
 def _leave(entries: Sequence[Entry], e: Exception, out: Landed, *, settled: bool = False) -> None:

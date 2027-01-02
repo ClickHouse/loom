@@ -334,7 +334,7 @@ async def test_a_blacklisted_text_is_stored_empty_and_named(
             "p", org, namespace, "codename", "substring", "namespace", ""
         )
 
-    async def counted(pattern_id: str) -> None:
+    async def counted(pattern_id: str, **_: str) -> None:
         return None
 
     monkeypatch.setattr(blacklist_guard, "find_match", match)
@@ -830,7 +830,7 @@ async def test_a_blacklisted_check_text_is_stored_empty(monkeypatch: pytest.Monk
             "p", org, namespace, "codename", "substring", "namespace", ""
         )
 
-    async def counted(pattern_id: str) -> None:
+    async def counted(pattern_id: str, **_: str) -> None:
         return None
 
     monkeypatch.setattr(blacklist_guard, "find_match", match)
@@ -862,7 +862,7 @@ async def test_a_derived_id_hashes_the_cleaned_command_whatever_the_blacklist(
             return None
         return blacklist_guard.BlacklistPattern("p", org, namespace, "x", "substring", "", "")
 
-    async def counted(pattern_id: str) -> None:
+    async def counted(pattern_id: str, **_: str) -> None:
         return None
 
     monkeypatch.setattr(blacklist_guard, "find_match", match)
@@ -997,7 +997,7 @@ async def test_a_blacklisted_subject_is_stored_empty_and_named(
     async def match(**kw: Any) -> Any:
         return SimpleNamespace(pattern_id="p1") if "token" in kw["value"] else None
 
-    async def noted(pattern_id: str) -> None:
+    async def noted(pattern_id: str, **_: str) -> None:
         return None
 
     monkeypatch.setattr(blacklist_guard, "find_match", match)

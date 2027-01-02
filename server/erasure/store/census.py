@@ -2371,6 +2371,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "profile built from one is a loom.memory row."
     ),
     "loom.blacklist": "consent patterns authored by admins; policy, not subject data.",
+    "loom.blacklist_hits": (
+        "refusal counts per pattern id and the namespace of the refused write, with the "
+        "latest time; no value, key or person."
+    ),
     "loom.memory_refusals": (
         "durable deletion consent fingerprints; no removed plaintext or TTL. "
         "Retained so erasure cannot permit the same value to be learned again."

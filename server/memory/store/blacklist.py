@@ -7,7 +7,9 @@ predicates in one place.
 
 Soft-delete via tombstoned_at; an ALTER UPDATE flips it. The in-process
 cache and when it refreshes live in server.memory.app.blacklist_guard; the
-statements it runs (the active patterns, the version watermark) are here.
+statements it runs (the active patterns, the version watermark) are here. A pattern's
+refusals are counted apart, by the org and namespace of the refused write
+(loom.blacklist_hits), so a listing counts only those in the namespaces its caller reads.
 Those, the lookup by id and a scope's regexes are decision statements
 (docs/architecture/clickhouse.md, "Decision statements"): a pattern one leaves
 out refuses nothing, or is one a remove cannot find.
@@ -21,9 +23,11 @@ from typing import Any
 
 from server.core import governance_journal
 from server.core.ch import decision_reads
+from server.core.ch_writes import async_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.blacklist"
+HITS_TABLE = "loom.blacklist_hits"
 
 
 async def insert_row(
@@ -72,7 +76,7 @@ async def list_for_scope(
     return await ch.query_all(
         f"""
         SELECT pattern_id, org, namespace, pattern, pattern_type, scope,
-               reason, created_by, hit_count, last_hit_at, created_at
+               reason, created_by, created_at
         FROM loom.blacklist FINAL
         WHERE tombstoned_at IS NULL AND {where}
         ORDER BY created_at DESC
@@ -80,6 +84,66 @@ async def list_for_scope(
         """,
         params={"org": org, "ns": namespace, "lim": int(limit)},
     )
+
+
+async def add_hits(
+    org: str,
+    namespace: str,
+    pattern_id: str,
+    n: int,
+    at: datetime,
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Count `n` refusals by `pattern_id` of writes into (`org`, `namespace`), the last at
+    `at`: one row, which the table's merges add to the key's others."""
+    client = ch or _default_client()
+    await client.insert(
+        HITS_TABLE,
+        [
+            {
+                "org": org,
+                "namespace": namespace,
+                "pattern_id": pattern_id,
+                "hits": int(n),
+                "last_hit_at": at,
+            }
+        ],
+        settings=async_insert_settings(background=True),
+    )
+
+
+async def hit_totals(
+    pattern_ids: Sequence[str],
+    *,
+    org: str | None = None,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Each of `pattern_ids`' refusals, by pattern id: how many (`hit_count`) and when the
+    latest was counted (`last_hit`); a pattern nothing refused is left out. With `org`, the
+    refusals of writes into its namespaces that `where` admits (an org scope's filter over
+    `namespace`, bound in `params`); without, those of every org, for a reader of the whole
+    deployment."""
+    if not pattern_ids:
+        return {}
+    client = ch or _default_client()
+    bound: dict[str, Any] = {**(params or {}), "pids": list(pattern_ids)}
+    head = ""
+    if org is not None:
+        head, bound["org"] = "org = {org:String} AND ", org
+    rows = await client.query_all(
+        f"""
+        SELECT pattern_id, sum(hits) AS hit_count, max(last_hit_at) AS last_hit
+        FROM loom.blacklist_hits
+        WHERE {head}pattern_id IN {{pids:Array(UUID)}}{where}
+        GROUP BY pattern_id
+        LIMIT {{lim:UInt32}}
+        """,
+        params={**bound, "lim": len(pattern_ids)},
+    )
+    return {str(r["pattern_id"]): r for r in rows}
 
 
 async def find_active_pattern(

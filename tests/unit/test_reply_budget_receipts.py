@@ -16,7 +16,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import authz
+from server.auth import authz, context
+from server.auth.context import OrgScopeFilter
 from server.auth.jwt import mint_token
 from server.core.read_envelope import Coverage, LegCoverage
 from server.memory.app import read_receipts as rr
@@ -67,6 +68,20 @@ def _pattern_items(_input: Any, out: Any) -> list[Item]:
     return [Item(LIST_ENTRY, row.namespace, row.pattern_id) for row in out.rows]
 
 
+async def _member_scope(org: str, **_kw: Any) -> OrgScopeFilter:
+    """The org scope of a caller who reads only `_NS`, as `blacklist.list` resolves it for
+    its patterns' hit counts."""
+    return OrgScopeFilter(
+        accessible=True,
+        where=" AND namespace IN {ns_list:Array(String)}",
+        params={"ns_list": [_NS]},
+    )
+
+
+async def _no_hits(*_a: Any, **_k: Any) -> dict[str, Any]:
+    return {}
+
+
 @pytest.fixture
 def http_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, dict[str, str]]]:
     """`blacklist.list` over HTTP, receipted, answering three long rows."""
@@ -98,6 +113,9 @@ def http_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, d
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(authz, "_lookup_grant", no_grant)
     monkeypatch.setattr(blacklist, "list_for_scope", rows)
+    # No refusal of a listed pattern in the caller's namespaces.
+    monkeypatch.setattr(context, "resolve_org_scope", _member_scope)
+    monkeypatch.setattr(blacklist, "hit_totals", _no_hits)
     app = FastAPI()
     http.attach(app)
     token = mint_token(

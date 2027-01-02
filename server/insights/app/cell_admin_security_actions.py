@@ -19,7 +19,7 @@ from server.insights.api.models_cell_admin import (
     CellSubjectRevokeInput,
 )
 from server.insights.app.cell_admin_actions import shown
-from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistListInput
+from server.memory.api.models_blacklist import BlacklistAddInput
 from server.memory.app import blacklist
 from server.observability import audit
 
@@ -72,9 +72,7 @@ async def signing_keys_retire(input: CellSigningKeysRetireInput) -> dict[str, An
 
 async def blacklist_global_list(input: CellBlacklistGlobalListInput) -> dict[str, Any]:
     # One more than shown says whether more rows exist.
-    listed = await blacklist.handle_blacklist_list(
-        BlacklistListInput(org="*", namespace="*", scope="global", limit=input.limit + 1)
-    )
+    listed = await blacklist.list_global(input.limit + 1)
     rows = []
     for row in listed.rows[: input.limit]:
         reason, reason_truncated = shown(row.reason, REASON_CHARS)

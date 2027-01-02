@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
@@ -161,7 +161,6 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
             "scope": input.scope,
             "reason": input.reason,
             "created_by": created_by,
-            "hit_count": 0,
             "created_at": now,
             "tombstoned_at": None,
         }
@@ -269,10 +268,43 @@ async def handle_blacklist_list(
         scope=input.scope,
         limit=input.limit,
     )
-    return BlacklistListOutput(
-        rows=[
+    return _listed(rows, await _hits_read(input.org, rows))
+
+
+async def list_global(limit: int) -> BlacklistListOutput:
+    """The live global patterns, newest first, each with its refusals in every org: the
+    listing of a cell administrator, who reads the whole deployment."""
+    rows = await blacklist_repo.list_for_scope("*", "*", scope="global", limit=limit)
+    return _listed(rows, await blacklist_repo.hit_totals([str(r["pattern_id"]) for r in rows]))
+
+
+async def _hits_read(org: str, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The refusals of each of `rows`' patterns in the namespaces of `org` the caller reads
+    (`resolve_org_scope`): an org or a global pattern refuses writes in namespaces and orgs
+    the caller cannot read, and a count over those would tell when such a write was refused.
+    None where the caller's namespaces cannot be told."""
+    if not rows:
+        return {}
+    from server.auth.context import resolve_org_scope
+
+    scope = await resolve_org_scope(org)
+    if not scope.accessible:
+        return {}
+    return await blacklist_repo.hit_totals(
+        [str(r["pattern_id"]) for r in rows], org=org, where=scope.where, params=scope.params
+    )
+
+
+def _listed(rows: list[dict[str, Any]], hits: dict[str, dict[str, Any]]) -> BlacklistListOutput:
+    """`rows` as the listing serves them, each with its pattern's `hits`, none where it
+    has none."""
+    out = []
+    for r in rows:
+        pattern_id = str(r["pattern_id"])
+        counted = hits.get(pattern_id, {})
+        out.append(
             _BlacklistRow(
-                pattern_id=str(r["pattern_id"]),
+                pattern_id=pattern_id,
                 org=r["org"],
                 namespace=r["namespace"],
                 pattern=r["pattern"],
@@ -280,13 +312,12 @@ async def handle_blacklist_list(
                 scope=r["scope"],
                 reason=r["reason"],
                 created_by=r["created_by"],
-                hit_count=int(r["hit_count"]),
-                last_hit_at=r.get("last_hit_at"),
+                hit_count=int(counted.get("hit_count") or 0),
+                last_hit_at=counted.get("last_hit"),
                 created_at=r["created_at"],
             )
-            for r in rows
-        ]
-    )
+        )
+    return BlacklistListOutput(rows=out)
 
 
 async def handle_blacklist_remove(
