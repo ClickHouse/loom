@@ -40133,6 +40133,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`test_an_erasure_that_keeps_the_row_there_writes_its_edges_deleted`) check N's side;
       the mixed-version gate does not check this rule.
 
+1481. **The SQL surface's memory views list no row that carries a label removal, and serve
+      a version without the tags about its text where they withhold its value**
+      (`562_sql_views_leave_out_label_removals.sql`, which replaces two views and stores
+      nothing; no setting; no wire field added or removed; no stored row changes shape).
+      The migration replaces `sql_v1_memories` and `sql_v1_memory_history` with the same
+      columns, sources and scope. Each leaves out a row whose `reach_removed` is not empty,
+      and the history also every version of a key whose newest version carries a removal; a
+      version it leaves out still counts for the key's `high` label and for its newest
+      `anonymize` expiry. On a row or a version whose `value` is NULL, both serve `tags`
+      without a tag that holds `set-aside-note:`, `sensitivity:` or `attribute:` in any
+      case; N's `memory.history` drops the same tags from a version it lists without its
+      text, where N-1's drops a tag that starts with one of the three as stored, so while
+      both builds serve, `memory.history` answers as the build that serves it. The
+      dashboard of N leaves a tag out of what it compares beside a version listed without
+      its text by the same test, and a people tag by its prefix in lower case; a dashboard
+      page loaded from N-1 leaves out only a tag that starts with one of these prefixes as
+      stored, so over an answer of N it shows each other tag N drops there as a tag added
+      or removed. Every SQL user reads the replaced views from the moment the migration
+      applies, whichever build serves, and a grant on a view stays. `sql_v1_conversations`
+      is not replaced: a turn is stored with no removal. No build parses a view, or states
+      one outside its migration and `mode_views`: a server reads the views only in the
+      Postgres authority's login check (`sql_surface_pg.view_counts`), which counts their
+      rows. Both builds read and write the same stored rows, so a rollback needs no step:
+      N-1's SQL users read N's views. `tests/unit/test_sql_views_label_removals.py` and
+      `tests/unit/test_history_fields_served_with_the_text.py` check N's side; the
+      mixed-version gate does not check this rule.
+
 1481. **A derive writes again each held extractor link that carries other label columns
       than its owner head** (no migration, no setting, no wire field, no stored form;
       `item_links_write.plan`, `Owned.relabelled_held`). An extractor whose scan stopped at

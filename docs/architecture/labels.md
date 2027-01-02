@@ -924,10 +924,14 @@ reader's rows never serve another. A count kept once per namespace for all its r
 such as the document sets of a catalogue card, counts only rows that carry no entry, with
 `empty(reach_removed)` in every org, one with no removal entry too: an entry can lapse
 while the count is kept, and the count would then hold a row that a reader who does not
-hold the entry is not served. A write that rewrites rows it already holds, or that refuses
-or scrubs by rows a plain read found, reads every row, so each rewrite carries the row's
-label columns and no refusal is skipped; so do a write's draft limits and its check that a
-row every reader of the namespace reads cites no one user's document.
+hold the entry is not served. The memory views of the
+[SQL surface](../reference/sql-surface.md#what-the-views-never-show) follow the same rule,
+since a SQL user carries no label scope: `sql_v1_memories` and `sql_v1_memory_history` list
+no row that carries an entry, and the history lists no version of a key whose newest
+version carries one. A write that rewrites rows it already holds, or that refuses or scrubs
+by rows a plain read found, reads every row, so each rewrite carries the row's label
+columns and no refusal is skipped; so do a write's draft limits and its check that a row
+every reader of the namespace reads cites no one user's document.
 
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
