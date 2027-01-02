@@ -1480,10 +1480,14 @@ async def _target_redacted(
     the target's records only where the pairing (`_records_gone`) names one taken. A record
     the target still holds where a purge of records deletes it first
     (`records.records_held`: its row in `loom.memory_records`; under the Postgres authority
-    the key's head, a row a pending send carries, or a row there at a status other than
-    active) is one no redaction there began to take, so it is never left out, whatever the
+    a head, a row a pending send carries, or a row there at a status other than active) is
+    one no purge of records there has reached yet, so it is never left out, whatever the
     pairing names: the source's state of it, such as an erasure's rewrite, is copied over
-    it. One a purge stopped partway through goes as the pairing names it."""
+    it. One a purge stopped partway through goes as the pairing names it. A redaction there
+    between its scrub and its purge of records, or whose purge stopped after its Postgres
+    step, thus leaves its records held: the move writes the source's state of them over
+    them, a tombstone too (under Postgres then the key's head), and the proposals built on
+    them, which a rerun of the redaction removes again."""
     if there is None:
         return _NOTHING_REDACTED
     ids = sorted(versions.ids | {str(there.memory_id)})

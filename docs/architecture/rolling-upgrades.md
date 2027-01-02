@@ -40071,19 +40071,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with none no redaction there takes, and it is copied; a record an erasure scrubbed,
       which states no text, is paired at the newest version up to that newest one holding
       the text of the version its own stamp falls on; and a record the target still holds
-      where a purge of records deletes it first, in its records table, and under Postgres,
-      whose purge deletes the key's head and the rows pending sends carry first, also as
-      that head or such a row, an active record's row counting only beside the head, is
-      never left out, so the source's later state of it, such as an erasure's rewrite, is
-      copied over it, while one a purge that stopped partway left only in the later
-      stores, such as the version mirror, goes as the pairing names it), none of the
-      proposals built on them, no search document but a fence and one holding the live
-      head's text once the copy lands, no chunk but one the target holds at the same index
-      and text and a live one of the source head's value where that value is the live
-      head's once the copy lands, and every code link, one the target holds too, with its
-      suggestion and judged hash blanked unless made from a value the target's links hold
-      a suggestion from, of at most `SUGGESTED_MAX` such values read. A redaction that
-      runs after that read is not seen, and the rows it deletes may be written again. Nor
+      where a purge of records deletes it first, one no purge of records there has reached
+      yet, in its records table, and under Postgres, whose purge first deletes the heads
+      of the records it takes and the rows pending sends carry, also as a head or such a
+      row, an active record counting only while it is the key's head, is never left out,
+      so the source's later state of it, such as an erasure's rewrite, is copied over it,
+      while one a purge that stopped partway left only in the later stores, such as the
+      version mirror, goes as the pairing names it), none of the proposals built on them,
+      no search document but a fence and one holding the live head's text once the copy
+      lands, no chunk but one the target holds at the same index and text and a live one
+      of the source head's value where that value is the live head's once the copy lands,
+      and every code link, one the target holds too, with its suggestion and judged hash
+      blanked unless made from a value the target's links hold a suggestion from, of at
+      most `SUGGESTED_MAX` such values read. A redaction that runs after that read is not
+      seen, and the rows it deletes may be written again; nor is one between its scrub and
+      its purge of records, or whose purge stopped after its Postgres step: its records
+      still read as held, so the move writes the source's state of them over them, a
+      tombstone too (under Postgres then the key's head), and the proposals built on them,
+      which a rerun of the redaction removes again. Nor
       does the pairing count a version written in the target while a copy ran, between its
       versions and its records; a version written there after its redaction ran, which,
       repeating a taken record's text after another text, pairs that record with a version

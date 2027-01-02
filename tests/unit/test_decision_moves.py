@@ -2589,6 +2589,24 @@ def test_an_active_record_whose_head_a_purge_in_the_target_deleted_is_still_left
     assert _target_redacted(world).records == frozenset({_RID})
 
 
+def test_a_tombstoned_record_a_purge_in_the_target_has_not_reached_reads_as_held(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, a person deleted the key in the collection, which retired the head
+    and left the head's record's row `tombstoned` in `loom.memory_records`, then redacted
+    the newest text, whose purge of that record stopped before that table. No purge of
+    records reached the row, so the record reads as held and is not left out, the window
+    the docs name among the move's limits. Fails when a row at a status other than active
+    and with no head is read as one a purge stopped partway through."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    world.target_history = list(_NEWEST_SCRUBBED)
+    world.source_stamps = list(_STAMPS)
+    world.pg = held.pg = True
+    held.there = {_RID: 45, _OLD: 45}
+    held.states_there = {_RID: "tombstoned"}
+    assert _target_redacted(world).records == frozenset()
+
+
 def _target_redacted(world: _World) -> decision_moves._Redacted:
     """What a move of the source's head, the copy adding no version, reads a redaction of
     the copy in the collection removed there."""
@@ -4741,13 +4759,15 @@ _FIELDS = {
 class _Records:
     """The source's records of the key (each at version 5, stating its text of `texts`
     where it has one), what the target holds in `loom.memory_records` (record id ->
-    version; a copy keeps each record's status) and receives, and under Postgres the
+    version; a copy keeps each record's status, unless `states_there` names another) and
+    receives, and under Postgres the
     authority's heads at the source and at the target, the rows its jobs owe ClickHouse
     there, the ids and the rows each copy of the heads was sent."""
 
     ids: list[str] = field(default_factory=lambda: sorted([_RID, _OLD]))
     heads_copied: list[list[str]] = field(default_factory=list)
     there: dict[str, int] = field(default_factory=dict)
+    states_there: dict[str, str] = field(default_factory=dict)
     active_there: set[str] = field(default_factory=set)
     inserted: list[dict[str, Any]] = field(default_factory=list)
     fields: list[dict[str, Any]] = field(default_factory=list)
@@ -4787,7 +4807,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         org: str, namespace: str, schema: str, key: str, wanted: Any
     ) -> dict[str, str]:
         assert namespace == COLLECTION
-        return {r: rows[r][0] for r in state.there if r in wanted}
+        return {r: state.states_there.get(r, rows[r][0]) for r in state.there if r in wanted}
 
     async def stored(org: str, namespace: str, schema: str, key: str, wanted: Any, names: Any):
         assert namespace == MIRROR

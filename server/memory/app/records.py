@@ -2030,14 +2030,16 @@ async def records_held(
 ) -> set[str]:
     """The records of `record_ids` the extractor's decision key `memory_key` of `namespace`
     holds where a purge of records deletes them first (`redaction.purge_kind_records`), so
-    no purge began on them. In ClickHouse alone that is `loom.memory_records`, which goes
-    before the version mirror. Under the Postgres authority a purge first deletes, in one
-    transaction, the key's head and the rows pending `record.publish` jobs carry
-    (`pg_records.record_ids_of`, which reads both), and only then the ClickHouse rows. A
-    key's head is its active record alone, so a record `loom.memory_records` holds at
-    another status, superseded as most records a move copies are, has nothing a purge
-    deletes before that row and is held too, while an active one there whose head is gone is
-    one a purge stopped partway through. Reads nothing for no ids."""
+    no purge of records has reached them yet. In ClickHouse alone that is
+    `loom.memory_records`, which goes before the version mirror. Under the Postgres
+    authority a purge first deletes, in one transaction, the heads of the records it takes
+    and the rows pending `record.publish` jobs carry of them (`pg_records.record_ids_of`
+    reads both), and only then the ClickHouse rows. A key's head is its active record
+    alone, so a record `loom.memory_records` holds at another status, superseded as most
+    records a move copies are, is held too: of it that step deletes at most a row a pending
+    job carries, and its row there stands until the purge reaches it. An active one there
+    that is not the key's head is taken for one a purge stopped partway through. Reads
+    nothing for no ids."""
     if not record_ids:
         return set()
     schema = decision_schema.SCHEMA_NAME
@@ -2045,11 +2047,11 @@ async def records_held(
         states = await record_rewrites.record_states(org, namespace, schema, memory_key, record_ids)
     if not pg.enabled():
         return set(states)
-    ahead = await pg_records.record_ids_of(
+    in_authority = await pg_records.record_ids_of(
         org, namespace, [memory_key], writer=EXTRACTOR_WRITER, schemas=[schema]
     )
     closed = {r for r, state in states.items() if state != "active"}
-    return (ahead.get(memory_key, set()) | closed) & set(record_ids)
+    return (in_authority.get(memory_key, set()) | closed) & set(record_ids)
 
 
 async def _copy_read(
