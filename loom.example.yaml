@@ -4610,11 +4610,11 @@ settings:
   # its web processes. [restart]
   # content_writer_ports: 64
 
-  # Document versions a user erasure reads from a content shard at a time, and those the
-  # release of a held erasure ends at a time
-  # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
-  # to its writers as one batch per writer bucket, with a head row per version. Read at
-  # each page; the default is an estimate. [live]
+  # Document versions a user erasure reads from a content shard at a time, the documents
+  # a label reach reads there at a time, and the versions a label reach or the release
+  # of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each
+  # namespace's part of a page goes to its writers as one batch per writer bucket, with
+  # a head row per version. Read at each page; the default is an estimate. [live]
   # content_erasure_page_versions: 1000
 
   # Released legal holds a release pass takes, the rest waiting for the next pass, and
