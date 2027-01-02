@@ -512,16 +512,18 @@ async def test_a_second_case_can_populate_the_pair(
     await _keeps_lead(rows, monkeypatch)
 
 
-_SCAN = """    reset := func() { b.sheet = alternate(mode) }
-    i := 0
+_SCAN_LOOP = """    i := 0
     for i < len(b.input) {
         key := b.input[i]
-        switch key {
-        case "x": reset(); return
-%s        }
-        i++
+%s        i++
     }
 """
+_SCAN_SWITCH = """        switch key {
+        case "x": reset(); return
+%s        }
+"""
+_SCAN_RESET = "    reset := func() { b.sheet = alternate(mode) }\n" + _SCAN_LOOP
+_SCAN = _SCAN_RESET % _SCAN_SWITCH
 
 
 @pytest.mark.parametrize("dispatch", ["    switch mode {\n%s    }\n", _SCAN])
@@ -566,6 +568,12 @@ async def test_both_inputs_exclude_a_guard_and_the_writer_keeps_its_case(
 @pytest.mark.parametrize(
     "wrapper",
     [
+        'switch { case mode == "b": return; default:\n%s}',
+        'switch mode { default:\n%s case "a", "b": return }',
+        "switch key := mode; key { default:\n%s}",
+        "select { default:\n%s}",
+        _SCAN_LOOP % 'switch key { case "x": b.sheet = replacement(); return; default:\n%s}',
+        _SCAN_LOOP % 'switch key { case "x": fallthrough; default:\n%s}',
         'switch mode { case "a", "b": return; default:\n%s}',
         'switch mode { case "a", "b": return; case "x":\n%s}',
         'switch { case mode == "x":\n%s}',
@@ -625,11 +633,14 @@ async def test_the_question_must_only_read_the_bound_result(change: str) -> None
     await _keeps_lead(_rows(), budget=700, query=query)
 
 
+@pytest.mark.parametrize("label", ['case "a"', "default"])
 @pytest.mark.parametrize("effect", ["reset()", "apply(reset)", "alias := reset; alias()"])
-async def test_a_closure_from_another_case_cannot_run_in_the_window(effect: str) -> None:
+async def test_a_closure_from_another_case_cannot_run_in_the_window(
+    label: str, effect: str
+) -> None:
     rows = _rows()
     writer = rows[9]
-    case = '        case "a":\n' + _BRANCH.replace("return", effect + "; return")
+    case = f"        {label}:\n" + _BRANCH.replace("return", effect + "; return")
     rows[9] = _unit("collect", writer.body.replace(_BRANCH, _SCAN % case), writer.start_line)
     await _keeps_lead(rows, budget=700)
 
@@ -747,3 +758,38 @@ async def test_simple_inspections_and_an_end_of_input_break_keep_the_writer() ->
     _pin(st, rows[4])
     order = await _order(st, rows, _QUERY)
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+
+
+@pytest.mark.parametrize(
+    ("outer", "dispatch"),
+    [
+        ("%s", "    switch mode {\n%s    }\n"),
+        ("%s", "    switch {\n%s    }\n"),
+        (_SCAN_LOOP, "        switch key {\n%s        }\n"),
+        (_SCAN_RESET, _SCAN_SWITCH),
+        (_SCAN_LOOP, '        switch key {\n%s        case "z": return\n        }\n'),
+    ],
+)
+async def test_a_default_writer_shows_the_entire_dispatch(outer: str, dispatch: str) -> None:
+    rows, st = _rows(), _state()
+    writer = rows[9]
+    switch = dispatch % ("        default:\n" + _BRANCH)
+    rows[9] = _unit("collect", writer.body.replace(_BRANCH, outer % switch), writer.start_line)
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        order,
+        top_k=5,
+        bodies="auto",
+        token_budget=700,
+        question=_QUERY,
+        track_path="",
+        embedder=None,
+    )
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+    assert st.result.units[3].body == switch
+    assert st.result.tokens_returned <= 700

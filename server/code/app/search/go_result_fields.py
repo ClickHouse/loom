@@ -304,13 +304,18 @@ def _guard(branch: Any, obj: str, params: set[str]) -> Any:
     scan = None
     while branch.type != "function_declaration":
         parent = branch.parent
-        if parent.type in {"if_statement", "expression_case"}:
+        if parent.type in {"if_statement", "expression_case", "default_case"}:
             window = parent
         elif parent.type == "expression_switch_statement":
             key = _field(parent, "value")
-            if not key or key.type != "identifier" or _field(parent, "initializer"):
+            if _field(parent, "initializer") or (key and key.type != "identifier"):
                 return None
-            if len(_parts(parent)) == 2:
+            if not key:
+                if window.type != "default_case" or _parts(parent) != [window]:
+                    return None
+                window = parent
+            elif len(_parts(parent)) == 2:
+                scan = scan or _scan_index(parent, obj)
                 window = parent
             elif scan or not (scan := _scan_index(parent, obj)):
                 return None
@@ -395,7 +400,12 @@ def _branch(
             return None
         if use.type == "func_literal":
             name, value = _binding(use.parent.parent)
-            if not name or value != use or not window or window.type != "expression_case":
+            if (
+                not name
+                or value != use
+                or not window
+                or window.type not in {"expression_case", "default_case"}
+            ):
                 return None
             closures.add(name)
         if use.type != "identifier":
@@ -433,6 +443,9 @@ def _branch(
         return None
     if not window:
         return []
+    # A default arm depends on every other label, including the ones that follow it.
+    if window.type == "default_case":
+        window = window.parent
     return [(window.start_point.row, window.end_point.row - int(window.end_point.column == 0))]
 
 
