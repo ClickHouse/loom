@@ -40453,7 +40453,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_tier_problem.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1479. **A `knowledge.source.consolidate` withheld for `read_per_item` retires the
+1488. **A `knowledge.source.consolidate` withheld for `read_per_item` retires the
       registrations without counts when it sends neither `extend` nor `keep_reason`** (no
       migration, no setting, no stored form; on the wire a confirm can answer 422
       `VALIDATION_FAILED` with reason `per_item_into_collection_wide`, and
