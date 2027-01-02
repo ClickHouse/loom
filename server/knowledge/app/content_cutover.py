@@ -25,15 +25,15 @@ For a namespace it:
    (`vector_training.cover`), recomputes the trained centres, then rebuilds the bitmaps
    with their counts;
 5. recounts `term_df` and writes its rollup;
-6. writes the `held_keys` row of each copied version a document target of a hold active
-   on main names and wraps each source key a source or repository target keeps under its
-   hold's key (`content_holds`); makes the key of each active hold and copies every
-   original main's catalog holds of the namespace into `document_blobs`, sealed under the
-   namespace's source-0 sealing subkey, or, for one no stored version or head names while a
-   hold is active, once under each active hold's key with that hold's number; and carries
-   each `waiting` row of a user erasure in `loom.erasure_hold_waits` as a `hold_waits` row
-   per (hold, erasure, document). A waiting row of another scope refuses the namespace
-   before step 1 places it: no shard's release leg runs its step;
+6. makes the key of each hold active on main, once, and wraps each source key a source or
+   repository target keeps under its hold's key; writes the `held_keys` row of each copied
+   version a document target names (`content_holds`); copies every original main's catalog
+   holds of the namespace into `document_blobs`, sealed under the namespace's source-0
+   sealing subkey, or, for one no stored version or head names while a hold is active, once
+   under each active hold's key with that hold's number; and carries each `waiting` row of a
+   user erasure in `loom.erasure_hold_waits` as a `hold_waits` row per (hold, erasure,
+   document). A waiting row of another scope refuses the namespace before step 1 places it:
+   no shard's release leg runs its step;
 7. verifies what the shard holds against what main holds, and records the namespace done.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
@@ -818,17 +818,20 @@ async def _document_keys(
 
 
 async def _holds(c: ch.ContentShardClient, entry: Entry) -> content_holds.Holds:
-    """Write the `held_keys` row of each copied version a document target of a hold active
-    on main names, and wrap each source key a source or repository target keeps under its
-    hold's key, each hold's key made where it has none. The holds read."""
+    """Make the key of each hold active on main where it has none, once, for these writes,
+    `_originals` and `_verify_holds`, and in the same transaction wrap each source key a
+    source or repository target keeps under its hold's key; then write the `held_keys` row
+    of each copied version a document target names. The holds read."""
     holds = await content_holds.read(entry)
     if not holds.numbers:
         return holds
-    lacking = await content_holds.lacking_rows(entry, holds)
-    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     kept = await content_holds.kept_source_keys(entry, holds)
     async with pg.transaction() as conn:
-        await content_holds.rewrap(conn, entry, holds, kept)
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+        # A wrap joins its hold's key: made first, or it writes nothing.
+        await hold_keys.rewrap(conn, entry.org, kept)
+    lacking = await content_holds.lacking_rows(entry, holds)
+    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     return holds
 
 
@@ -899,7 +902,7 @@ async def _original_keys(
     entry: Entry, holds: content_holds.Holds
 ) -> tuple[content_seal.SealingKey, list[tuple[int, content_seal.SealingKey]]]:
     """The namespace's source-0 sealing subkey, and each active hold's number with its
-    sealing subkey (`hold_sealing_key`), the hold's key made where it has none."""
+    sealing subkey (`hold_sealing_key`) of the key `_holds` made."""
     address = (entry.namespace, content_seal.DIRECT)
     async with pg.transaction() as conn:
         found = await source_keys.writer_keys(conn, entry.org, [address], registered=True)
@@ -908,8 +911,7 @@ async def _original_keys(
     _, sealing = content_seal.subkeys(found[address][1])
     if not holds.numbers:
         return sealing, []
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+    async with pg.connection() as conn:
         keys = await hold_keys.unwrapped(conn, entry.org, holds.owner, list(holds.numbers))
     return sealing, [(n, content_seal.hold_sealing_key(keys[n])) for n in sorted(holds.numbers)]
 

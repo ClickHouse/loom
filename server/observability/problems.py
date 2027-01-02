@@ -1808,10 +1808,11 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
             f"The memory links of {_repositories(count, st)} have trailed the indexed code "
             "for longer than a link pass may take: a memory linked there reads `fresh`, "
             "`changed` or `missing` as of an older commit.",
-            "Read the memory_code_links worker's last passes in /v1/admin/workers.status: "
-            "a failed leg names the repository, `skipped` names one whose git mirror is "
-            "not on the worker's host and why, and a pass cut at its deadline needs a "
-            "longer LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
+            "Read the memory_code_links worker's last passes in /v1/admin/workers.status "
+            "and the server log: the log names each failed leg's repository and error; "
+            "`skipped` counts the legs whose git mirror is not on the worker's host, which "
+            "the log names with why; and a pass cut at its deadline needs a longer "
+            "LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS.",
             source="workers",
         )
     ]
@@ -1851,12 +1852,15 @@ def _document_anchor_problems(st: HealthState) -> list[Problem]:
             f"The document anchors of {_repositories(count, st)} have trailed the indexed code "
             "for longer than an anchor pass may take: sections there may be stale and not yet "
             "marked.",
-            "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status: a "
-            "failed repository names its error, `skipped` names one whose git mirror is not "
-            "on the worker's host, and `gate: documents` one whose repository documents are "
-            "not written yet. When repositories trail with none of these, raise "
-            "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY; if they still trail, the deployment "
-            "follows more repositories than its one worker process can parse.",
+            "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status "
+            "and the server log: a repository's row under `repositories`, where the caller "
+            "may read it, holds a failure's error, a skip's reason, and `gate: documents` "
+            "while its repository documents are not written yet; the pass's `skipped` "
+            "counts the repositories whose git mirror is not on the worker's host; and the "
+            "log names each failed or skipped one with why. When repositories trail with "
+            "none of these, raise LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY; if they still "
+            "trail, the deployment follows more repositories than its one worker process "
+            "can parse.",
             source="workers",
         )
     ]
