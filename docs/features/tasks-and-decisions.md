@@ -279,10 +279,24 @@ task through every transition the state machine has: from the panel's buttons (S
 lease held by `loom-ui`; Mark done and Fail are `task.complete` / `task.fail`, fenced with the current lease), or by
 dragging a row or card onto another group, which runs the one-step move there (into To do accepts, unblocks, resumes
 or reopens; into In progress starts; into Waiting blocks; into Closed marks done or won't do). Groups a task cannot
-reach in one step are dimmed while it is held. Inbox settings pick posters from the identities Loom already knows in
-the org (`inbox.principals`, admin). The page answers and dismisses questions too
+reach in one step are dimmed while it is held. The page answers and dismisses questions too
 ([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
 a link.
+
+Inbox settings pick posters from the identities Loom already knows in the org (`inbox.principals`, admin). Every
+person administers a namespace of their own, so the picker answers only from the namespaces a grant, a service
+account's claim or the inbox names that its caller reads: it lists the holders of a grant on one, the service accounts
+whose claim names one, a `*` service account whose creator such a grant shows, the subjects the ledger saw calling in
+one in the last 30 days with a call that succeeded (a person who reaches it through a group among them), and the
+inbox's listed posters, each with the namespaces and roles it holds among those. A principal known only through a
+namespace the caller cannot read is not listed, and `truncated` counts only the principals shown. `last_seen` is a
+principal's newest such call, null when there is none; a call the ledger files with the labels of the row it reached
+counts only for a caller served those labels. A namespace whose reach cannot be read is left out, and `degraded`
+carries `identity: principals_unverified`, which names no namespace.
+
+`inbox.list` with `mine_everywhere` lists, beside the inboxes the namespace owns, every inbox of the org the caller
+may post to, by name: one whose owner namespace it may write, or whose posters list names it. Its `limit` counts the
+inboxes listed, and the inboxes the caller cannot post to change nothing in the answer.
 
 From a terminal, `loom tasks list --namespace <ns> --inbox <name>` lists an inbox's unfinished tasks and
 `loom tasks show <task_id>` prints one, with `--history` its events. `loom tasks accept <task_id>` moves a task in

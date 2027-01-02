@@ -152,11 +152,25 @@ class FakeRepo:
         row = self.inboxes.get((org, inbox))
         return None if row is None or row.get("is_deleted") else dict(row)
 
-    async def list_inboxes(self, org, *, namespace=None, owner_agent=None, limit=200):
-        rows = [r for (o, _), r in self.inboxes.items() if o == org and not r.get("is_deleted")]
+    def _live_inboxes(self, org):
+        return [r for (o, _), r in self.inboxes.items() if o == org and not r.get("is_deleted")]
+
+    async def list_inboxes(
+        self, org, *, namespace=None, owner_agent=None, owners=None, poster="", limit=200
+    ):
+        rows = self._live_inboxes(org)
         if namespace:
             rows = [r for r in rows if r["owner_namespace"] == namespace]
-        return [dict(r) for r in rows][:limit]
+        if owners is not None:
+            rows = [
+                r
+                for r in rows
+                if r["owner_namespace"] in owners or (poster and poster in r["posters"])
+            ]
+        return [dict(r) for r in sorted(rows, key=lambda r: r["inbox"])][:limit]
+
+    async def inbox_owner_namespaces(self, org):
+        return sorted({r["owner_namespace"] for r in self._live_inboxes(org)})
 
     async def insert_inbox_version(self, row):
         self.inboxes[(row["org"], row["inbox"])] = dict(row)
@@ -407,7 +421,8 @@ class FakeRepo:
     # principals
     service_accounts: list[dict[str, Any]] = []
     grants: list[dict[str, Any]] = []
-    last_seen: dict[str, Any] = {}
+    # The ledger: (subject, namespace, ts) of each call.
+    calls: list[tuple[str, str, datetime]] = []
 
     async def list_service_accounts(self, org):
         return [dict(r) for r in self.service_accounts]
@@ -415,8 +430,12 @@ class FakeRepo:
     async def list_grant_subjects(self, org):
         return [dict(r) for r in self.grants]
 
-    async def subjects_last_seen(self, org):
-        return dict(self.last_seen)
+    async def subjects_seen(self, org, namespaces, *, lookback_days):
+        seen: dict[str, datetime] = {}
+        for subject, namespace, ts in self.calls:
+            if namespace in namespaces and ts > seen.get(subject, datetime.min):
+                seen[subject] = ts
+        return seen
 
     async def lease_backend(self):
         return self.leases
@@ -433,6 +452,35 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRepo:
 
 def _caller(namespace: str, agent: str = "-") -> dict[str, Any]:
     return {"org": ORG, "namespace": namespace, "agent": agent}
+
+
+def gate_answers(
+    monkeypatch: pytest.MonkeyPatch, verdict: Any, subject: str = "alice@example.com"
+) -> list[tuple[str, Any]]:
+    """The inbox handlers' caller holds a verified token for `subject` whose gate
+    (`authz.CachedGate`) answers `verdict(namespace, role)`: True, False, or None for a
+    refusal it could not verify. Returns the (namespace, role) pairs asked, in order."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    auth = AuthInfo(
+        subject=subject,
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=subject.startswith("sa:"),
+    )
+    asked: list[tuple[str, Any]] = []
+
+    async def _verdict(self, namespace, required_role, *, administers_access=False):
+        asked.append((namespace, required_role))
+        return verdict(namespace, required_role)
+
+    monkeypatch.setattr(inboxes, "current_auth", lambda: auth)
+    patch_handlers(monkeypatch, "_caller_subject", lambda _org, fallback="": subject)
+    monkeypatch.setattr(authz.CachedGate, "verdict", _verdict)
+    return asked
 
 
 async def _register(fake: FakeRepo, inbox: str = "private-bot", owner_ns: str = "private") -> Any:
@@ -1462,6 +1510,119 @@ async def test_inbox_list_and_policy_list(fake: FakeRepo) -> None:
     assert pol.policies == []
 
 
+@pytest.mark.asyncio
+async def test_inbox_list_everywhere_is_bound_before_its_limit(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `mine_everywhere`, the inboxes the caller may post to are chosen in the
+    statement, before its limit: the owner namespaces the gate admits at writer, each asked
+    once, and the posters lists that name the caller. So `limit` counts inboxes listed, and
+    the answer is the same however many inboxes the caller cannot post to the org holds."""
+    from server.operations.base import Role
+
+    await _register(fake, inbox="b-team", owner_ns="team")
+    await _register(fake, inbox="c-listed", owner_ns="elsewhere")
+    await _register(fake, inbox="d-own", owner_ns="public")
+    for row in fake.inboxes.values():
+        row["posters"] = []
+    fake.inboxes[(ORG, "c-listed")]["posters"] = ["alice@example.com"]
+    asked = gate_answers(monkeypatch, lambda ns, role: ns == "team")
+    listing = wire.InboxListInput(**_caller("public", "x"), mine_everywhere=True, limit=3)
+
+    async def listed() -> list[str]:
+        return [i.inbox for i in (await inboxes.handle_inbox_list(listing)).inboxes]
+
+    shown = ["b-team", "c-listed", "d-own"]
+    assert await listed() == shown
+    first = sorted(asked)
+
+    # Inboxes the caller cannot post to, sorting before and among its own, change nothing.
+    for n in range(40):
+        await _register(fake, inbox=f"a-hidden-{n:02d}", owner_ns=f"hidden-{n % 7}")
+        fake.inboxes[(ORG, f"a-hidden-{n:02d}")]["posters"] = ["sa:other"]
+    asked.clear()
+    assert await listed() == shown
+    assert first == [(ns, Role.WRITER) for ns in ("elsewhere", "public", "team")]
+    assert len(asked) == len(set(asked)) == 3 + 7  # each owner namespace asked once
+    listing = wire.InboxListInput(**_caller("public", "x"), mine_everywhere=True, limit=2)
+    assert await listed() == shown[:2]
+
+
+@pytest.mark.asyncio
+async def test_admitted_reads_the_registry_and_derives_the_code_entries_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_admitted` asks the gate about each name once, every check inside one read of the
+    repository registry and one derivation of the configured code entries, and yields the
+    event loop every `_CHECKS_AT_ONCE` checks, which changes nothing it answers."""
+    from types import SimpleNamespace
+
+    from server.auth import authz, directory
+    from server.auth.jwt import AuthInfo
+    from server.code.domain.index import repos
+    from server.operations.base import Role
+
+    shared: set[tuple[int, int]] = set()
+    asked: list[str] = []
+
+    async def _verdict(self, namespace, required_role, *, administers_access=False):
+        read, derived = directory.repositories_read(), repos._block()
+        assert read is not None and derived is not None
+        shared.add((id(read), id(derived)))
+        asked.append(namespace)
+        return namespace.endswith("0")
+
+    yields: list[float] = []
+
+    async def _sleep(delay: float) -> None:
+        yields.append(delay)
+        await asyncio.sleep(delay)
+
+    monkeypatch.setattr(authz.CachedGate, "verdict", _verdict)
+    monkeypatch.setattr(inboxes, "asyncio", SimpleNamespace(sleep=_sleep))
+    auth = AuthInfo(
+        subject="alice@example.com",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    gate = authz.CachedGate(auth, ORG, hides_answer=False)
+    names = [f"ns-{n:03d}" for n in range(450)]
+    admitted = await inboxes._admitted(gate, [*names, *names[:10]], Role.WRITER)
+    assert admitted == {name for name in names if name.endswith("0")}
+    assert asked == names  # each once, in order
+    assert len(shared) == 1  # one registry read and one derivation for every check
+    assert yields == [0] * (len(names) // inboxes._CHECKS_AT_ONCE)
+
+
+@pytest.mark.asyncio
+async def test_a_platform_grant_leaves_audit_rows_only_for_the_namespaces_answered(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator a platform grant admits: `inbox.list` with `mine_everywhere` leaves a
+    `namespace.platform_access` row for the owner namespace of each inbox it lists, not
+    for each owner namespace its checks admitted. (The picker is admin-only, and a platform
+    grant admits at writer at most.)"""
+    from server.core import request_work
+
+    for n in range(5):
+        await _register(fake, inbox=f"t-{n}", owner_ns=f"team-{n}")
+
+    def _platform(namespace, role):
+        # What the gate keeps for a platform grant's admission (`check_authorized`).
+        request_work.note_platform_access(ORG, namespace)
+        return True
+
+    gate_answers(monkeypatch, _platform, subject="ops@example.com")
+    listing = wire.InboxListInput(**_caller("team-0", "x"), mine_everywhere=True, limit=2)
+    with request_work.bind(request_work.RequestWork()):
+        out = await inboxes.handle_inbox_list(listing)
+        kept = request_work.take_platform_access()
+    assert [i.inbox for i in out.inboxes] == ["t-0", "t-1"]
+    assert kept == [(ORG, "team-0"), (ORG, "team-1")]
+
+
 # ------------------------------------------------------------ principals (the poster picker)
 
 
@@ -1497,7 +1658,11 @@ async def test_principals_come_from_the_directory_not_from_typing(fake: FakeRepo
         {"subject": "alice@example.com", "namespace": "public", "role": "viewer"},
         {"subject": "bob@example.com", "namespace": "elsewhere", "role": "writer"},
     ]
-    fake.last_seen = {"sa:public-bot": datetime(2026, 9, 20, 7, 0), "ghost": datetime(2026, 9, 1)}
+    fake.calls = [
+        ("sa:public-bot", "public", datetime(2026, 9, 20, 7, 0)),
+        ("sa:public-bot", "public", datetime(2026, 9, 19)),
+        ("ghost", "private", datetime(2026, 9, 1)),
+    ]
     fake.inboxes[(ORG, "private-bot")]["posters"] = ["sa:public-bot", "forgotten@example.com"]
 
     out = await inboxes.handle_inbox_principals(
@@ -1521,7 +1686,9 @@ async def test_principals_come_from_the_directory_not_from_typing(fake: FakeRepo
     assert pub.last_seen == datetime(2026, 9, 20, 7, 0) and not pub.can_already_post
     prv = by["sa:private-bot-1a2b"]
     assert prv.can_already_post and prv.namespaces == ["private"]  # ns_roles admin on the owner ns
-    assert by["ghost"].kind == "human" and by["ghost"].last_seen is not None
+    # Seen calling in the namespace, with no grant of its own (a group's member, say).
+    assert by["ghost"].kind == "human" and by["ghost"].last_seen == datetime(2026, 9, 1)
+    assert by["ghost"].namespaces == []
     assert by["forgotten@example.com"].listed  # a listed poster the directory forgot still shows
     # a query narrows by subject or label
     narrowed = await inboxes.handle_inbox_principals(
@@ -1539,6 +1706,167 @@ async def test_principals_work_for_an_inbox_not_registered_yet(fake: FakeRepo) -
     )
     assert [p.subject for p in out.principals] == ["alice@example.com"]
     assert out.principals[0].can_already_post and not out.principals[0].listed
+
+
+@pytest.mark.asyncio
+async def test_principals_name_only_the_namespaces_the_caller_reads(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every person administers a namespace of their own, so the picker answers from what
+    its caller reads: a grant or a bot's claim on a namespace it cannot read is left out,
+    a principal known only through them is not listed, a call made in one dates no one,
+    and `truncated` counts only the principals shown. A person seen calling in a namespace
+    it reads is listed without a grant. A bot whose claim is `*` reads through its
+    creator's grants and is listed where its creator is. A namespace whose reach cannot be
+    read is left out, and `degraded` carries `identity: principals_unverified`."""
+    from server.auth import authz
+    from server.observability import degradations
+    from server.operations.base import Role
+
+    await _register(fake)  # owned by "private", posters ["sa:public-bot"]
+    reach = {"private": True, "public": True, "hidden": False, "shaky": None}
+
+    async def _row_reach(org, namespace, required_role=Role.VIEWER):
+        return reach[namespace]  # the admin side on the inbox's owner namespace
+
+    def _viewer(namespace, role):
+        assert role == Role.VIEWER
+        return reach[namespace]  # a `*` claim is never asked about: it names no namespace
+
+    monkeypatch.setattr(authz, "row_reach", _row_reach)
+    asked = gate_answers(monkeypatch, _viewer)
+    bot = {"kind": "service_account", "client": "", "created_at": datetime(2026, 9, 1)}
+    fake.service_accounts = [
+        {
+            **bot,
+            "name": "hidden-bot",
+            "sa_subject": "sa:hidden-bot-1",
+            "namespaces": ["hidden"],
+            "roles": ["writer"],
+            "ns_roles": "{}",
+            "created_by": "alice@example.com",
+        },
+        {
+            **bot,
+            "name": "mixed-bot",
+            "sa_subject": "sa:mixed-bot-2",
+            "namespaces": ["private", "hidden"],
+            "roles": ["admin", "writer"],
+            "ns_roles": '{"private": "writer", "hidden": "admin"}',
+            "created_by": "alice@example.com",
+        },
+        {
+            **bot,
+            "name": "alice-bot",
+            "sa_subject": "sa:alice-bot-3",
+            "namespaces": ["*"],
+            "roles": [],
+            "ns_roles": "{}",
+            "created_by": "Alice@example.com",
+        },
+        {
+            **bot,
+            "name": "carol-bot",
+            "sa_subject": "sa:carol-bot-4",
+            "namespaces": ["*"],
+            "roles": [],
+            "ns_roles": "{}",
+            "created_by": "carol@example.com",
+        },
+        {
+            **bot,
+            "name": "granted-bot",
+            "sa_subject": "sa:granted-bot-5",
+            "namespaces": ["hidden"],
+            "roles": ["admin"],
+            "ns_roles": "{}",
+            "created_by": "carol@example.com",
+        },
+        {
+            **bot,
+            "name": "seen-bot",
+            "sa_subject": "sa:seen-bot-6",
+            "namespaces": ["hidden"],
+            "roles": ["writer"],
+            "ns_roles": "{}",
+            "created_by": "carol@example.com",
+        },
+    ]
+    fake.grants = [
+        {"subject": "alice@example.com", "namespace": "private", "role": "admin"},
+        {"subject": "alice@example.com", "namespace": "hidden", "role": "viewer"},
+        {"subject": "bob@example.com", "namespace": "public", "role": "writer"},
+        {"subject": "carol@example.com", "namespace": "hidden", "role": "admin"},
+        {"subject": "dave@example.com", "namespace": "shaky", "role": "writer"},
+        {"subject": "sa:granted-bot-5", "namespace": "public", "role": "viewer"},
+    ]
+    fake.calls = [
+        ("alice@example.com", "private", datetime(2026, 9, 10)),
+        ("alice@example.com", "hidden", datetime(2026, 9, 25)),
+        ("bob@example.com", "public", datetime(2026, 9, 20)),
+        ("carol@example.com", "hidden", datetime(2026, 9, 21)),
+        ("grace@example.com", "public", datetime(2026, 9, 15)),
+        ("ghost@example.com", "hidden", datetime(2026, 9, 22)),
+        ("sa:seen-bot-6", "public", datetime(2026, 9, 18)),
+    ]
+
+    async def principals(limit: int = 200) -> Any:
+        return await inboxes.handle_inbox_principals(
+            wire.InboxPrincipalsInput(
+                **_caller("private", "alice"), inbox="private-bot", limit=limit
+            )
+        )
+
+    degradations.begin()
+    out = await principals()
+    by = {p.subject: p for p in out.principals}
+    assert set(by) == {
+        "alice@example.com",
+        "bob@example.com",
+        "grace@example.com",
+        "sa:mixed-bot-2",
+        "sa:alice-bot-3",
+        "sa:granted-bot-5",
+        "sa:seen-bot-6",
+        "sa:public-bot",
+    }
+    alice = by["alice@example.com"]
+    assert (alice.namespaces, alice.roles) == (["private"], ["admin"])
+    assert alice.last_seen == datetime(2026, 9, 10)  # its call in `hidden` dates nothing
+    assert by["bob@example.com"].last_seen == datetime(2026, 9, 20)
+    grace = by["grace@example.com"]
+    assert (grace.namespaces, grace.last_seen) == ([], datetime(2026, 9, 15))
+    mixed = by["sa:mixed-bot-2"]
+    assert (mixed.namespaces, mixed.roles, mixed.can_already_post) == (
+        ["private"],
+        ["writer"],
+        True,
+    )
+    mine = by["sa:alice-bot-3"]
+    assert (mine.label, mine.namespaces, mine.can_already_post) == ("alice-bot", ["*"], False)
+    # Its grant on `public` shows it; its claim, on `hidden` alone, is left out.
+    granted = by["sa:granted-bot-5"]
+    assert (granted.label, granted.namespaces, granted.roles) == (
+        "granted-bot",
+        ["public"],
+        ["viewer"],
+    )
+    # Seen calling in `public`, it is listed under its name; its claim, on `hidden`
+    # alone, names nothing.
+    seen = by["sa:seen-bot-6"]
+    assert (seen.label, seen.kind, seen.namespaces, seen.roles, seen.last_seen) == (
+        "seen-bot",
+        "service_account",
+        [],
+        [],
+        datetime(2026, 9, 18),
+    )
+    assert by["sa:public-bot"].listed and by["sa:public-bot"].namespaces == []
+    assert len(asked) == len(set(asked))  # each namespace asked once
+    assert "identity: principals_unverified" in degradations.current()
+    assert not out.truncated
+    assert not (await principals(limit=len(by))).truncated
+    assert (await principals(limit=len(by) - 1)).truncated
 
 
 @pytest.mark.asyncio
@@ -2095,3 +2423,96 @@ async def test_the_subject_filter_never_matches_an_agent_label_on_clickhouse() -
     none = rows.NONE_LEFT_OUT
     assert await repo.list_tasks("o", from_subject="public-bot", left_out=none, ch=_Local()) == []
     assert len(await repo.list_tasks("o", posted_by="public-bot", left_out=none, ch=_Local())) == 1
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+@pytest.mark.asyncio
+async def test_the_postable_listing_binds_its_owners_and_poster_on_clickhouse() -> None:
+    setup = [
+        clickhouse_local.ddl("task_inboxes"),
+        "INSERT INTO loom.task_inboxes (org, inbox, owner_namespace, posters, version) VALUES"
+        " ('o', 'a-hidden', 'hidden', ['sa:other'], 1),"
+        " ('o', 'b-team', 'team', [], 1),"
+        " ('o', 'c-listed', 'elsewhere', ['alice'], 1),"
+        " ('o', 'd-gone', 'team', [], 1), ('o', 'd-gone', 'team', [], 2),"
+        " ('p', 'e-other-org', 'team', ['alice'], 1)",
+        "INSERT INTO loom.task_inboxes (org, inbox, owner_namespace, version, is_deleted)"
+        " VALUES ('o', 'd-gone', 'team', 3, 1)",
+    ]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            return clickhouse_local.run(setup, sql, params)
+
+    async def listed(**kw: Any) -> list[str]:
+        return [r["inbox"] for r in await repo.list_inboxes("o", ch=_Local(), **kw)]
+
+    assert await repo.inbox_owner_namespaces("o", ch=_Local()) == ["elsewhere", "hidden", "team"]
+    assert await listed(owners=["team"], poster="alice") == ["b-team", "c-listed"]
+    assert await listed(owners=["team"]) == ["b-team"]
+    assert await listed(owners=[], poster="alice") == ["c-listed"]
+    assert await listed(owners=["team"], poster="alice", limit=1) == ["b-team"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
+@pytest.mark.asyncio
+async def test_the_ledger_dates_only_calls_in_the_namespaces_named_on_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only calls that succeeded, in the namespaces named, in the window, of the org, by a
+    subject, and not a worker's replay, count: a refusal's row is filed under the
+    namespace the call named. A call whose row carries labels counts only when the
+    request is served them."""
+    from server.core import audit_label, request_work
+    from server.core.sql_literal import sql_string
+
+    served = sql_string(
+        json.dumps({"row_labels": [{"namespace": "public~derived", "label_set_id": 7}]})
+    )
+    other = sql_string(
+        json.dumps({"row_labels": [{"namespace": "public~derived", "label_set_id": 8}]})
+    )
+    columns = "ts, org, namespace, agent, subject, kind, success, row_labels"
+    setup = [
+        clickhouse_local.ddl("agent_events"),
+        clickhouse_local.ddl("agent_events_private"),
+        f"INSERT INTO loom.agent_events ({columns}) VALUES"
+        " (now() - toIntervalDay(2), 'o', 'public', 'a', 'bob', 'op', 1, ''),"
+        " (now() - toIntervalDay(1), 'o', 'hidden', 'a', 'bob', 'op', 1, ''),"
+        " (now() - toIntervalHour(1), 'o', 'public', 'a', 'bob', 'worker', 1, ''),"
+        " (now() - toIntervalHour(3), 'o', 'public', 'a', 'bob', 'op', 0, ''),"
+        f" (now() - toIntervalHour(2), 'o', 'public', 'a', 'bob', 'op', 1, {other}),"
+        f" (now() - toIntervalDay(1), 'o', 'public', 'a', 'carol', 'op', 1, {served}),"
+        f" (now() - toIntervalDay(1), 'o', 'public', 'a', 'dave', 'op', 1, {other}),"
+        " (now() - toIntervalDay(1), 'o', 'public', 'a', 'eve', 'op', 0, ''),"
+        " (now() - toIntervalDay(40), 'o', 'public', 'a', 'old', 'op', 1, ''),"
+        " (now() - toIntervalDay(3), 'o', 'public', 'a', '', 'op', 1, ''),"
+        " (now() - toIntervalDay(3), 'p', 'public', 'a', 'other-org', 'op', 1, '')",
+        f"INSERT INTO loom.agent_events_private ({columns}) VALUES"
+        " (now() - toIntervalDay(4), 'o', 'public', 'a', 'grace', 'op', 1, '')",
+        # A call a mirror marked: its outcome is masked, so it reads as failed.
+        f"INSERT INTO loom.agent_events_private ({columns}, mirror_marked) VALUES"
+        " (now() - toIntervalDay(2), 'o', 'public', 'a', 'frank', 'op', 1, '', 1)",
+    ]
+
+    class _Local:
+        async def query_all(self, sql: str, params: Any = None) -> Any:
+            return clickhouse_local.run(setup, sql, params)
+
+    async def judge(org: str, labels: list[str]) -> list[bool]:
+        return [sql_string(label) == served for label in labels]
+
+    monkeypatch.setattr(audit_label, "served", judge)
+    with request_work.bind(request_work.RequestWork()):
+        seen = await repo.subjects_seen("o", ["public"], lookback_days=30, ch=_Local())
+    assert set(seen) == {"bob", "carol", "grace"}
+    now = datetime.now(UTC).replace(tzinfo=None)
+    # bob's newest call in `public`: not the one in `hidden`, a worker's replay, a failed
+    # call or a call whose labels the request is not served; eve's only call failed, and
+    # frank's was marked by a mirror
+    age = now - datetime.fromisoformat(str(seen["bob"]))  # clickhouse-local answers text
+    assert timedelta(days=1, hours=23) < age < timedelta(days=2, hours=1)
+    # Outside a request no label is served.
+    seen = await repo.subjects_seen("o", ["public"], lookback_days=30, ch=_Local())
+    assert set(seen) == {"bob", "grace"}
+    assert await repo.subjects_seen("o", [], lookback_days=30, ch=_Local()) == {}

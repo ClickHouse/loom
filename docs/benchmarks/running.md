@@ -2481,13 +2481,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
   gate whose section no file holds fails as not measured. A list section's rows are joined
   across the files. Two files that hold another section with different values are refused,
-  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
-  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
-  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
-  from a report another harness wrote, such as rung `H1`'s embedder section from
-  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
-  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
-  line.
+  with exit 2 and the section named, so no verdict rests on the order of the files. A
+  results, section or model file that is missing or holds no JSON object is refused with
+  exit 2 too, naming the file. A run's own record, such as its `rung` and `loaded` sections,
+  is read by no gate and left out (`RUN_RECORD` in `bench/content_scale.py`).
+  `--section NAME=FILE` reads a section whole from a report another harness wrote, such as
+  rung `H1`'s embedder section from `bench/embedder_cost.py`'s report, in place of the
+  files' own, which are not merged. A hosted rung's spend, summed over the runs whose
+  results it reads, is recorded beside its line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
@@ -2631,7 +2632,9 @@ leave the run's own running. It also refuses until rung `L` passes: `--rung-l` n
 rung `L`'s results files and `--rung-l-section NAME=FILE` each section read whole, which are
 judged with `--model` as `judge --rung L` judges its `--results` and `--section`. It refuses
 without `--model`, and names each gate that fails with its failing checks and their details.
-A fault rung `L` can find costs nothing there and hosted days here.
+A fault rung `L` can find costs nothing there and hosted days here. `run` exits 2 on every
+refusal, at any rung, and when one of its JSON input files is missing or holds no JSON
+object, the refusal names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \

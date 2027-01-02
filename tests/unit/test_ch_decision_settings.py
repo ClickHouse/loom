@@ -2800,8 +2800,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     holds, its residue check, by id too, a move's check of the change requests the store it
     moves the keys to lacks, the keys' rows under their other name, the versions there that
     state a text a version plan purges or scrubs, the page of the shadow's keys whose rows a
-    purge of the namespace's name alone left there, and the keys and edges of an erasure's
-    keep the lineage worker's residue pass deletes."""
+    purge of the namespace's name alone left there, the records of such a purge under the
+    erasure cause, the authors of the rows the lineage worker's residue pass judges, and the
+    keys and edges of an erasure's keep that pass deletes."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2847,7 +2848,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # version it scrubs under the namespace's name, which the redaction reads again to
     # tell whether it landed; and those stating a text the extractor wrote under either
     # name, which the lineage worker's residue pass redacts from the history of a row it
-    # keeps, in the shadow and, for a row living on, under the namespace's name.
+    # keeps, in the shadow and, for a row living on, under the namespace's name; and every
+    # version in the shadow, which the pass redacts from the history of a key a speaker
+    # erasure took whole whose row living on it keeps.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2864,6 +2867,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         keeping=["sha-b"],
         written_by=["worker:knowledge-source-sync"],
         ch=c,
+    )
+    await decision_purge_store.versions_stating(
+        "acme", ("team~derived", "agent-x", "u1", "s1", "k"), [], every_through=7, ch=c
     )
     await decision_purge.stating_under_own_name(
         "acme",
@@ -2897,6 +2903,38 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # The rows under the namespace's name of the keys whose head in the shadow is a move's
     # tombstone: whether the memory lives on there, and after a purge, whether it went.
     await decision_residue._heads_here("acme", "team", ["k1"])
+    # The records of a purge under the erasure cause of a page's keys with no edge: the
+    # cascade's audit of it, the versions a person wrote there and, for a row living on, the
+    # history under the namespace's name, both read at sequential consistency (the wait for
+    # publication before them can publish a person's older version just before, and that
+    # row is read so under ClickHouse), the memory retention window there, which decides
+    # whether such a row is judged, and a completed speaker erasure's ledger row, decision
+    # items and decisions step's start, and its wait rows' decision keys.
+    await decision_sources.erasure_purges_audited("acme", "team", ["m1"], 0, ch=c)
+    before = len(client.sent)
+    await decision_sources.written_by_people("acme", "team", ["k1"], ch=c)
+    await decision_sources.histories_here("acme", "team", ["k1"], ch=c)
+    people = client.sent[before:]
+    assert len(people) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in people)
+    before = len(client.sent)
+    await decision_residue._aged_out("acme", "team", {})
+    assert client.sent[before:]
+    # The authors of the texts of the served rows the pass judges, which decide whether a
+    # row is kept: for a row living on, under the shadow, then under the namespace's name,
+    # both at sequential consistency, as the wait for publication may have just published
+    # a person's older version.
+    before = len(client.sent)
+    await decision_residue._authors("acme", "team", {"deploy_day": _HEAD}, ("deploy_day",))
+    authors = client.sent[before:]
+    assert len(authors) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in authors)
+    await ledger.speaker_erasures("acme", ch=c)
+    await ledger.decisions_started("acme", ["00000000-0000-0000-0000-0000000000e1"], ch=c)
+    await hold_waits.speaker_decision_keys("acme", ["[]"], ch=c)
+    await speaker_items.recorded_decisions(
+        "acme", ["00000000-0000-0000-0000-0000000000e1"], "team", ["[]"], ch=c
+    )
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:

@@ -1,5 +1,5 @@
 """The content scale ladder's rungs and gates (`bench/content_scale.py`). No I/O but reading
-a JSON file (`read_json`), such as the model file (`Model.read`).
+a file's JSON object (`read_object`), such as the model file (`Model.read`).
 
 Four rungs measure the content shards' search path at growing sizes: L, 10^6 documents in
 local containers, and H1, H2 and H3, 10^8, 10^9 and 10^10 documents on services of their
@@ -285,6 +285,7 @@ POOLED_RUNBOOK = (
 )
 POOLED_AGAIN = "the pooled shard restored again as the runbook says"
 RESTORE_FITS = "content_shard_target_bytes falls until the restore fits"
+RESTORE_LOST = "find why the restore lost an acknowledged write or brought an erased row back"
 # What runs more of a restore's recount statements at once: the setting bounds them across
 # the namespaces it brings back, whose other steps take the same slots, and the Postgres
 # pool bounds the namespaces. Its default, since `_pooled_run` holds the run to it.
@@ -307,8 +308,9 @@ RECOVERY_HOURS = 24.0
 MOVE_PAUSE_S = 300.0
 # The longest a split's moved buckets' writes may wait: its pause holds its range's
 # `term_df` recount, and half a full shard, 3.7e10 word postings, takes about 39 minutes at
-# 1.6e7 a second, 8 ranges at once on writer replicas of 2 x 32 vCPU. An erasure the pause
-# meets runs again without counting its attempt (`MoveHoldsWriters`).
+# 1.6e7 a second, at the recount's default concurrency on writer replicas of `RECOVERY_VCPU`
+# vCPU in all. An erasure the pause meets runs again without counting its attempt
+# (`MoveHoldsWriters`).
 SPLIT_PAUSE_S = 3600.0
 CONTROL_CELL = ("unwraps", "lease renewals", "batch statements")
 ORG_DELETION_TIMES = (
@@ -334,13 +336,17 @@ LISTS_PROBED = "the one-namespace class probes its lists"
 COLD_ORG = "cold org"  # the whole org's cold answers: complete or marked incomplete
 
 
-def read_json(path: str) -> Any:
-    """The JSON a file holds. ValueError naming the file when it holds none, since a decode
-    or parse error's own message names no file."""
+def read_object(path: str) -> dict[str, Any]:
+    """The JSON object a file holds. ValueError naming the file when it holds no JSON or
+    JSON of another type, since a parse error's own message names no file; OSError, whose
+    message names it, when it cannot be read."""
     try:
-        return json.loads(Path(path).read_text())
+        found = json.loads(Path(path).read_text())
     except ValueError as e:
         raise ValueError(f"{path}: {e}") from e
+    if not isinstance(found, dict):
+        raise ValueError(f"{path}: not a JSON object")
+    return found
 
 
 @dataclass(frozen=True)
@@ -394,7 +400,7 @@ class Model:
     @classmethod
     def read(cls, path: str | None) -> Model:
         """The model file's lines, none without one."""
-        return cls.from_json(read_json(path) if path else {})
+        return cls.from_json(read_object(path) if path else {})
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -2107,34 +2113,34 @@ def restore(results: Results, model: Model) -> GateResult:
     if not section:
         return outcome("restore", [_missing("the restore")])
     pooled, then = _pooled_shard(section.get("pooled") or {})
-    checks = [
-        _measured_against(
-            section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
-        ),
-        *pooled,
-    ]
+    serving = _measured_against(
+        section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
+    )
     cold = section.get("cold_p99_ms") or {}
+    cold_checks: list[Check] = []
     for cls in CLASSES:
         name, got, line = f"{cls} cold after the restore", cold.get(cls), TARGETS[cls].cold_p99_ms
         if got is None or line is None:
-            checks.append(
+            cold_checks.append(
                 _missing(name) if got is None else Check(name, "recorded", f"p99 {got:.0f} ms")
             )
         else:
-            checks.append(_check(name, got <= line, f"p99 {got:.0f} ms against {line:.0f}"))
-    checks += _nothing_lost(section)
-    checks.append(
-        _measured_against(
-            section.get("replica_serving_s"),
-            REPLICA_SERVING_S,
-            "a lost replica serving",
-            " s",
-            above=False,
-        )
+            cold_checks.append(_check(name, got <= line, f"p99 {got:.0f} ms against {line:.0f}"))
+    lost = _nothing_lost(section)
+    replica = _measured_against(
+        section.get("replica_serving_s"),
+        REPLICA_SERVING_S,
+        "a lost replica serving",
+        " s",
+        above=False,
     )
-    if any(c.verdict == "fail" for c in checks if c not in pooled):
+    # A smaller shard restores sooner, but brings back no write the restore lost. A count
+    # never measured fails too, yet shows no loss.
+    if any(c.verdict == "fail" for c in (serving, *cold_checks, replica)):
         then.append(RESTORE_FITS)
-    return outcome("restore", checks, then)
+    if section.get("acknowledged_lost") or section.get("erased_back"):
+        then.append(RESTORE_LOST)
+    return outcome("restore", [serving, *pooled, *cold_checks, *lost, replica], then)
 
 
 POOLED_FIGURES = (
@@ -2314,8 +2320,9 @@ def moves(results: Results, model: Model) -> GateResult:
     then: list[str] = []
     if split_pause.verdict == "fail":
         then.append(
-            "the split's target given writer replicas of 2 x 32 vCPU before its step 4, and "
-            "its move run with knowledge_content_recount_now_concurrency at its default 8"
+            f"the split's target given writer replicas of {RECOVERY_VCPU} vCPU in all before "
+            "its step 4, and its move run with knowledge_content_recount_now_concurrency at "
+            f"its default {POOLED_RUN['concurrency']}"
         )
     if erasures.verdict == "fail":
         then.append("find why an erasure during the split's pause did not finish")
