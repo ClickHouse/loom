@@ -385,7 +385,7 @@ async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
         for entry in entries:
             if len(entry.shards) != 1:
                 raise CutoverRefused(f"{entry.quoted()} spans shards since its copy")
-            waiting = await content_cutover.user_waits(entry.org, entry.namespace)
+            waiting = await content_cutover.carried_waits(entry.org, entry.namespace)
             onto = replace(entry, shards=tuple(replace(r, shard=target) for r in entry.shards))
             await content_cutover.copy_namespace(c, onto, target, waiting)
 

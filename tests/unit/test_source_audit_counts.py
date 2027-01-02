@@ -1,5 +1,7 @@
-"""The counts of a source removal's, a retention change's and an exclusion rule's audit row
-as `audit.list` and `erasure.export` serve them.
+"""The counts of a source removal's, a retention change's and an exclusion rule's audit row,
+and the `retired` count of a source exclusion's, as `audit.list` and `erasure.export` serve
+them. The cases that write an exclusion's row through its op are in
+`test_source_exclusions.py`, whose fixtures that op needs.
 
 Each case writes the op's row in two worlds that differ only by one copy some reader is
 not served, a copy of the source with a removal entry that reader does not hold, then reads
@@ -56,19 +58,21 @@ from tests.unit.test_source_set_retention import World
 from tests.unit.test_source_set_retention import world as world  # the fixture
 from tests.unit.test_source_set_rules import w as w  # the fixture
 
-REMOVE, RETENTION, RULES = (
+REMOVE, RETENTION, RULES, EXCLUDE = (
     "knowledge.source.remove",
     "knowledge.source.set_retention",
     "knowledge.source.set_rules",
+    "knowledge.source.exclude",
 )
 # The namespace each op's row is filed under.
-NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal"}
+NAMESPACES = {REMOVE: REMOVE_NS, RETENTION: retention.NS, RULES: "legal", EXCLUDE: "fleet"}
 # The keys each op's row records its counts under, and their values in each world: without
 # the hidden copy, and with it.
 COUNTED: dict[str, tuple[str, ...]] = {
     REMOVE: ("documents_pending", "documents_on_hold"),
     RETENTION: ("documents", "by_type"),
     RULES: ("matches", "documents"),
+    EXCLUDE: ("retired",),
 }
 WHOLE: dict[str, tuple[tuple[Any, ...], tuple[Any, ...]]] = {
     REMOVE: ((2, 1), (3, 2)),
@@ -189,12 +193,16 @@ def _rules_row(w: GovWorld, hidden: bool) -> dict[str, Any]:
 def _written(
     event: str, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, hidden: bool
 ) -> dict[str, Any]:
-    """The subject the op of `event` writes in one world."""
+    """The subject the op of `event` writes in one world. An exclusion's op needs the
+    fixtures of `test_source_exclusions.py`, whose cases write its row through it
+    (`_counted`, `_audited` there), so it has no writer here."""
     if event == REMOVE:
         return _removal_row(request.getfixturevalue("fake"), monkeypatch, hidden)
     if event == RETENTION:
         return _retention_row(request.getfixturevalue("world"), hidden, dry_run=True)
-    return _rules_row(request.getfixturevalue("w"), hidden)
+    if event == RULES:
+        return _rules_row(request.getfixturevalue("w"), hidden)
+    raise ValueError(f"{event}: its row is written in test_source_exclusions.py")
 
 
 # ---- how a reader reads them ----
@@ -553,11 +561,12 @@ EARLIER = {
     REMOVE: {"name": "s", "delete_documents": True, "documents_pending": 3, "documents_on_hold": 2},
     RETENTION: {"name": "s", "action": "preview", "documents": 3, "by_type": {"other": 3}},
     RULES: {"name": "s", "action": "preview", "matches": 3, "documents": 3},
+    EXCLUDE: {"name": "s", "add": 1, "remove": 0, "excluded": 1, "retired": 3},
 }
 
 
 @pytest.mark.parametrize("labelled", [False, True])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_row_that_names_no_entry_serves_its_counts_only_where_no_row_is_labelled(
     monkeypatch: pytest.MonkeyPatch, event: str, labelled: bool
 ) -> None:
@@ -647,7 +656,7 @@ def test_a_removal_that_keeps_its_documents_is_served_as_stored(
 
 
 @pytest.mark.parametrize("stored", ["not json", "[3, 2]", '"s"'])
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
 def test_a_source_row_whose_subject_is_no_object_is_withheld_whole(event: str, stored: str) -> None:
     """Fails when a source op's row whose subject is no JSON object, which no builder
     writes, is served as stored to any reader: its counts cannot be told from the rest of
@@ -747,19 +756,15 @@ def test_only_a_namespace_that_files_a_source_row_computes_the_entries_held(
     assert shown["b"].labels == {served_counts.label_hmac(ORG, "b", ENTRY)}
 
 
-@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES])
-async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
-    monkeypatch: pytest.MonkeyPatch, event: str
-) -> None:
-    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
-    tail leaves the server in a file read later by people no scope check saw, so it
-    withholds them for every caller, one whose labels hide no row included."""
+async def _tailed(
+    monkeypatch: pytest.MonkeyPatch, event: str, stored: dict[str, Any]
+) -> dict[str, Any]:
+    """The subject a snapshot's audit tail carries of the row `stored`, taken by a caller
+    whose labels hide no row."""
     import server.identity.app.namespace as namespace_registry
     import server.identity.app.namespace_snapshot as ns_handlers
     import server.memory.app.namespace_types as types
     from server.identity.api.models import NamespaceSnapshotInput
-
-    stored = {**EARLIER[event], "label_hmacs": []}
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
@@ -785,7 +790,67 @@ async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_calle
         NamespaceSnapshotInput(org=ORG, namespace=REMOVE_NS, include_audit_tail_n=5)
     )
     [tail] = out.audit_tail
-    _withheld(event, json.loads(tail.subject_json))
+    subject: dict[str, Any] = json.loads(tail.subject_json)
+    return subject
+
+
+@pytest.mark.parametrize("event", [REMOVE, RETENTION, RULES, EXCLUDE])
+async def test_the_snapshot_tail_withholds_a_source_rows_counts_from_every_caller(
+    monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """Fails when a snapshot's audit tail serves a source op's counts or its entries: the
+    tail leaves the server in a file read later by people no scope check saw, so it
+    withholds them for every caller, one whose labels hide no row included."""
+    _withheld(event, await _tailed(monkeypatch, event, {**EARLIER[event], "label_hmacs": []}))
+
+
+# An exclusion row an earlier build wrote for a mirrored source: it lists an address,
+# answers a list of no entry and names no label state.
+MIRRORED_EARLIER = {
+    "org": ORG,
+    "namespace": NAMESPACES[EXCLUDE],
+    "name": "s",
+    "reason": "other",
+    "add": 1,
+    "remove": 0,
+    "excluded": 0,
+    "retired": 1,
+    "address_hmacs": ["a1"],
+    "released_hmacs": [],
+}
+# As this build writes a mirrored source's row, which every reader reads it as.
+MIRRORED_SHOWN = {k: MIRRORED_EARLIER[k] for k in ("org", "namespace", "name", "reason")}
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+@pytest.mark.parametrize("reader", [None, "whole", "removal"])
+def test_an_earlier_exclusion_row_of_a_mirrored_source_is_read_without_its_list(
+    monkeypatch: pytest.MonkeyPatch, reader: str | None, labelled: bool
+) -> None:
+    """Fails when an exclusion row an earlier build wrote for a mirrored source, whose
+    list is shown to no reader, serves any reader a count of it or the hash of an address
+    it named, in an org that may hold a labelled row or none, a request with no caller
+    included: its served row is the one this build writes for such a source, its hash
+    blanked. That build's row of a source whose copies live in the namespace answers the
+    entries it lists and keeps them, and so does a row that only let entries back in,
+    which cannot be told from one that emptied a namespace source's list."""
+    _as(monkeypatch, reader, labelled=labelled)
+    served, row_hash = _read(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert (served, row_hash) == ({**MIRRORED_SHOWN, "excluded": 0}, "")
+    listed = {**MIRRORED_EARLIER, "excluded": 1}
+    assert _read(monkeypatch, EXCLUDE, listed)[0]["address_hmacs"] == ["a1"]
+    released = {**MIRRORED_EARLIER, "add": 0, "remove": 1, "retired": 0}
+    released |= {"address_hmacs": [], "released_hmacs": ["a1"]}
+    assert _read(monkeypatch, EXCLUDE, released)[0]["released_hmacs"] == ["a1"]
+
+
+async def test_the_snapshot_tail_reads_an_earlier_mirrored_exclusion_row_without_its_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a snapshot's audit tail carries the list of an exclusion row an earlier
+    build wrote for a mirrored source."""
+    tailed = await _tailed(monkeypatch, EXCLUDE, MIRRORED_EARLIER)
+    assert tailed == {**MIRRORED_SHOWN, "excluded": 0}
 
 
 async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subject() -> None:
@@ -795,8 +860,8 @@ async def test_the_evidence_pack_estimate_adds_no_length_of_a_source_rows_subjec
     window = SimpleNamespace(since=datetime(2000, 1, 1), until=datetime(2000, 1, 2))
     await compliance.audit_estimate(ORG, "", {}, window, row_bytes=100, ch=ch)  # type: ignore[arg-type]
     [statement] = ch.statements("FROM loom.audit_log")
-    assert {REMOVE, RETENTION, RULES} <= set(statement.params["cut"])
-    assert {REMOVE, RETENTION, RULES} <= CUT_EVENTS
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= set(statement.params["cut"])
+    assert {REMOVE, RETENTION, RULES, EXCLUDE} <= CUT_EVENTS
 
 
 def test_a_user_export_never_matches_a_user_id_against_the_keyed_hashes(
