@@ -16,61 +16,66 @@ bound and the two versions a change compares are judged where the statement reso
 them, and a version read whole after the caller decided it on its own row. A statement
 that only names keys or versions, or reads a fact of a key's whole history (whether any
 version is `high`, the newest version an expiry anonymized), reads the names alone. The
-bounds a key is judged by under each name beside those (its newest version, newest
-delete, next version above the bound, newest content and status, and first write) are
-those of the versions the request may read, under the whole condition on each version in
-the same statement (`bounds_and_heads`). Where the namespace's history starts, which a
-read reports, is read under the whole condition on each version (`oldest_version`,
-`before_retained_history`). The statements that read a key's versions or heads at the
-keys or id a read asks for, a list's statements that name its keys and read the heads
-its history lacks (`keys_at`, `heads_behind`), and the change read's, which scan the
-namespace's version range (`changed_keys`, `change_counts`), read the ones the condition
-leaves out too, so a request holds its store figures back by its scope
-(`request_work.withhold_store_parts_under`), in `Server-Timing` and its ledger row
-alike.
+ladder of the keys a run was served (`ladder`) names versions by the names alone too,
+and tests the whole condition on each to count only the readable ones toward the
+versions each list names. The bounds a key is judged by under each name beside those
+(its newest version, newest delete, next version above the bound, newest content and
+status, and first write) are those of the versions the request may read, under the whole
+condition on each version in the same statement (`bounds_and_heads`). Where the
+namespace's history starts, which a read reports, is read under the whole condition on
+each version (`oldest_version`, `before_retained_history`). The statements that read a
+key's versions or heads at the keys or id a read asks for, a list's statements that name
+its keys and read the heads its history lacks (`keys_at`, `heads_behind`), and the
+change read's, which scan the namespace's version range (`changed_keys`,
+`change_counts`), read the ones the condition leaves out too, so a request holds its
+store figures back by its scope (`request_work.withhold_store_parts_under`), in
+`Server-Timing` and its ledger row alike.
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
 same identity. The statements that read the names alone and group a key's versions
-(`versions_at`, `versions_naming`, `bounds_and_heads`, the search's as-of set, the change
-aggregate of `changed_keys` and `change_counts`, `ladder`, `holders_at`) and the keys an
-erasure's fence drops for a consolidated version (`fenced_and`) leave out the rows of the
-kept sets the request does not read (`label_scope.unkept_and`) before they group, so among
-the versions they group another person's kept version decides nothing a reader is
-answered: no delete, `high` label, bound, change, holder, ladder rung or fenced key. The
-statements that test the whole condition on each row (`scope_reduction`, the history
-`heads_behind` checks, the change read's narrow pass and span end, `oldest_version`,
-`before_retained_history`) leave such a version out already, and take the term only
-inside the fence. Nor is it a head: a row key keeps one stored row, so a kept version
-stored over a readable version under the same name and identity is that name's stored
-head. On ClickHouse the heads leg, the change statement's heads and the heads of the keys
-a list reads for a hidden version (`heads_behind`) take the head of a row key whose
-stored head the term leaves out from its history instead, its newest version the term
-keeps, judged under the whole condition once taken (`_heads_taken`), and read the history
-only for such row keys. A row key whose history holds no version at or above its stored
-head gives no head, so the head check drops the key under that name
-(`app.past_time.head_verdict`), as for a version the history does not hold yet that may
-be a delete. Under the Postgres authority the authority's heads (`_authority_heads`) are
-read under the whole condition, and so are the change statement's and the list's: where
-one is another person's kept version, the reader may not read that name's head, so the
-name contributes nothing to the key, and a key held under that name alone answers as one
-the reader may not read at every bound (`app.past_time.judge_names`). The term is sent
-whenever the request reads a set of the shadow, with an empty list when the shadow holds
-no kept set it does not read, so whether the shadow holds one changes no statement and no
-column it reads, only the values it binds and, past one form field of sets, how many
-parameters bind them. Every other hidden version stays, and still hides the key under its
-name where it decides and labels it `high`, but moves none of the bounds above. The other
-statements read rows under the whole label condition, which leaves such a version out, or
-read the names alone for a fact no kept version changes: `version_rows`, `rows_today` and
-the change details read under the condition; `key_of_id` names a key, which a kept
-version shares with the shared one; `namespaces_of_id` names no shadow; the shared copies
-carry no label.
+(`versions_at`, `versions_naming`, `bounds_and_heads`, the search's as-of set, the
+list's naming statement `scope_reduction` and its grouping of the keys it leaves out for
+a hidden version in `heads_behind`, the change aggregate of `changed_keys` and
+`change_counts`, `ladder`, `holders_at`) and the keys an erasure's fence drops for a
+consolidated version (`fenced_and`) leave out the rows of the kept sets the request does
+not read (`label_scope.unkept_and`) before they group, so among the versions they group
+another person's kept version decides nothing a reader is answered: no delete, `high`
+label, named key, bound, change, holder, ladder rung or fenced key. The statements that
+test the whole condition on each row (the history `heads_behind` checks, the change
+read's narrow pass and span end, `oldest_version`, `before_retained_history`) leave such
+a version out already, and take the term only inside the fence. Nor is it a head: a row
+key keeps one stored row, so a kept version stored over a readable version under the
+same name and identity is that name's stored head. On ClickHouse the heads leg, the
+change statement's heads and the heads of the keys a list reads for a hidden version
+(`heads_behind`) take the head of a row key whose stored head the term leaves out from
+its history instead, its newest version the term keeps, judged under the whole condition
+once taken (`_heads_taken`), and read the history only for such row keys. A row key
+whose history holds no version at or above its stored head gives no head, so the head
+check drops the key under that name (`app.past_time.head_verdict`), as for a version the
+history does not hold yet that may be a delete. Under the Postgres authority the
+authority's heads (`_authority_heads`) are read under the whole condition, and so are
+the change statement's and the list's: where one is another person's kept version, the
+reader may not read that name's head, so the name contributes nothing to the key, and a
+key held under that name alone answers as one the reader may not read at every bound
+(`app.past_time.judge_names`). The term is sent whenever the request reads a set of the
+shadow, with an empty list when the shadow holds no kept set it does not read, so
+whether the shadow holds one changes no statement and no column it reads, only the
+values it binds and, past one form field of sets, how many parameters bind them. Every
+other hidden version stays, and still hides the key under its name where it decides and
+labels it `high`, but moves none of the bounds above. The other statements read rows
+under the whole label condition, which leaves such a version out, or read the names
+alone for a fact no kept version changes: `version_rows`, `rows_today` and the change
+details read under the condition; `key_of_id` names a key, which a kept version shares
+with the shared one; `namespaces_of_id` names no shadow; the shared copies carry no
+label.
 
 A list names its keys with one more statement (`scope_reduction`): one row a key of the
 scope, in key order after a cursor, named where the head the history had at the record
 bound under some name passes, each name reduced apart. It tests the whole condition on
-each version and names a key only where, under some name, a version that may decide at
-the bound is one the request may read. It reads without `FINAL` (measured at an eighth
-more time with it over 2,500,000 version rows and half again over 50,000:
+each version it reads, those of the kept sets the request does not read left out, and
+names a key only where, under some name, a version that may decide at the bound is one
+the request may read. It reads without `FINAL` (measured at an eighth more time with it
+over 2,500,000 version rows and half again over 50,000:
 `tests/integration/test_past_time_list_scale.py`), so it flags a key whose head version
 holds rows that differ and leaves that key to the statements above, which do read with
 `FINAL`.
@@ -712,6 +717,22 @@ class HiddenKey:
     # reads to drop a head past its own expiry. The head check reads nothing else of a
     # key, so the other fields are empty.
     bounds: ByName[KeyBounds]
+    # Under each name, the newest version at or below the bound the request may read
+    # there, 0 for none: what the list's rule ranks the name's answer by where it serves
+    # no version and none it may read decides (`app.past_time._picked`).
+    at_bound: ByName[int]
+    # The names where the version that decides at the bound, of the versions a read by key
+    # reads (another person's kept version left out), is one the request may read that
+    # the list's rule finds, and those where it is one the request may not read, for
+    # which the rule answers the name as one that never existed. A name in neither has a
+    # delete or no version deciding there, or one the rule answers without finding
+    # (`_decides`).
+    readable_decides: frozenset[str]
+    hidden_decides: frozenset[str]
+    # Under each name, the version that decides at the bound where the request may read
+    # it, 0 where it may not or none decides: what the rule ranks the name's answer by
+    # under a head it serves (`_decides`).
+    decided: ByName[int]
 
 
 # One key's bounds, or heads, under each name the request reads it under (the target and
@@ -792,13 +813,14 @@ async def _versions_filled(
     params: dict[str, Any],
     org: str,
     namespace: str,
+    list_rows: int | None = None,
 ) -> str:
     """`plain` under a label scope of `namespace` with nothing to leave out, else
-    `labelled` with the rows a name returns at most (`LIST_ROWS_MAX`), filled as
-    `scope_filled` fills a read of the history."""
+    `labelled` with the rows a list returns at most (`list_rows`, else `LIST_ROWS_MAX`),
+    filled as `scope_filled` fills a read of the history."""
     label = await label_scope.scope(org, [namespace])
     if label.reads_labels:
-        params["list_rows"] = LIST_ROWS_MAX
+        params["list_rows"] = LIST_ROWS_MAX if list_rows is None else list_rows
     sql = labelled if label.reads_labels else plain
     return await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
 
@@ -964,9 +986,14 @@ async def version_rows(
     }
 
 
-# not a setting: the most versions of one key under one identity a ladder names; a key
-# with more is reported as cut
+# not a setting: the most versions of one key under one identity and name a ladder names
+# that the request may read; a list with more is reported as cut
 LADDER_VERSIONS = 512
+# not a setting: the most rows of one key under one identity and name a ladder returns
+# under a label scope, hidden ones included: twice the rows a list returns with nothing
+# to leave out, so each list holds the newest rows a ladder of them whatever their labels
+# holds. A list that reaches it is cut at its lowest row (`ladder`)
+LADDER_ROWS_MAX = 2 * (LADDER_VERSIONS + 1)
 
 # Every version of each key, under every identity that holds it and each name apart,
 # with no value column. A receipt names a key and no identity, so the inner read names
@@ -985,14 +1012,7 @@ LADDER_VERSIONS = 512
 # person's kept version is no version of the key (`label_scope.unkept_and`): the outer
 # read leaves it out after `FINAL`, before the `LIMIT`, so it is not listed above the
 # version a run was served, nor takes a place in a cut list.
-_LADDER_SQL = (
-    """
-        SELECT namespace, agent, user_id, session_id, memory_key, version,
-               toStringCutToZero(content_sha256) AS sha256, (/*label*/) AS readable,
-               isNotNull(tombstoned_at) AS deleted, toString(status) AS status,
-               """
-    + _COUNTS_FROM
-    + """ AS counts_from
+_LADDER_FROM = """
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key) IN (
@@ -1000,11 +1020,49 @@ _LADDER_SQL = (
               FROM loom.memory_versions
               WHERE org = {org:String} AND /*key*/
                 AND memory_key IN {keys:Array(String)}/*scope*/
-          )/*scope*//*unkept_where*/
-        ORDER BY memory_key, version DESC
-        LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
-        """
+          )/*scope*//*unkept_where*/"""
+_LADDER_COLUMNS = (
+    """
+               (/*label*/) AS readable,
+               isNotNull(tombstoned_at) AS deleted, toString(status) AS status,
+               """
+    + _COUNTS_FROM
+    + " AS counts_from"
 )
+
+# Under a scope with nothing to leave out, every version is one the request may read:
+# each list's newest `per` versions.
+_LADDER_SQL = f"""
+        SELECT namespace, agent, user_id, session_id, memory_key, version,
+               toStringCutToZero(content_sha256) AS sha256,{_LADDER_COLUMNS}{_LADDER_FROM}
+        ORDER BY memory_key, version DESC
+        LIMIT {{per:UInt32}} BY namespace, agent, user_id, session_id, memory_key
+        """
+
+# Under a label scope, each list's versions down to its `per`-th one the label condition
+# admits, and the hidden ones above the one before it, or every hidden one of a list with
+# fewer readable versions, up to `list_rows` rows: `readable_above` counts the admitted
+# rows of the list above each row, newest first. A hidden version thus neither takes the
+# place of a readable one nor fills a list, and the `per`-th readable one, which says the
+# list is cut, comes without the hidden ones above it. A hidden version comes with no
+# content hash, so no receipt's hash names it. The name comes after the key in the
+# partition, as `_readable_per_key` partitions.
+_READABLE_LADDER_SQL = f"""
+        SELECT * EXCEPT (readable_above)
+        FROM (
+        SELECT namespace, agent, user_id, session_id, memory_key, version,
+               if(readable, toStringCutToZero(content_sha256), '') AS sha256,{_LADDER_COLUMNS},
+               countIf(readable) OVER (
+                   PARTITION BY agent, user_id, session_id, memory_key, namespace
+                   ORDER BY version DESC
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+               ) AS readable_above{_LADDER_FROM}
+        )
+        WHERE readable_above < {{per:UInt32}}
+          AND (readable OR readable_above + 1 < {{per:UInt32}})
+        ORDER BY memory_key, version DESC
+        LIMIT {{list_rows:UInt32}} BY namespace, agent, user_id, session_id, memory_key
+        """
 
 # Today's row of each key under each name, a live one, whole: a primary-key range a key.
 _TODAY_SQL = (
@@ -1027,16 +1085,20 @@ async def ladder(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
     """The versions the history holds of each of `memory_keys`, newest first, with no
-    text; and, for each key an identity holds more than `LADDER_VERSIONS` versions of
-    under one name whose newest version the request may read, the lowest version that
-    name's list names (the highest such, when several lists of the key are cut): a
-    version below it may be held and not listed. Each name's list is limited apart, so
-    another name's versions never crowd a name's out. A list whose newest version the
-    request may not read cuts nothing: a read by key leaves that name's head out, so the
-    versions below it serve under no name the caller reads. A key the history holds no
-    version of is absent. A version the request may not read is listed too, marked so:
-    the caller reads the versions it serves under the label condition, and the read holds
-    the request's store figures back by its scope
+    text; and, for each key an identity holds more than `LADDER_VERSIONS` versions the
+    request may read of under one name whose newest version the request may read, the
+    lowest version that name's list names (the highest such, when several lists of the
+    key are cut): a version below it may be held and not listed. Each name's list is
+    limited apart, so another name's versions never crowd a name's out. A list whose
+    newest version the request may not read cuts nothing: a read by key leaves that
+    name's head out, so the versions below it serve under no name the caller reads. A
+    key the history holds no version of is absent. A version the request may not read is
+    listed too, marked so and with an empty hash, while fewer than `LADDER_VERSIONS`
+    readable versions of its list lie above it: below the lowest readable one listed of a
+    list with fewer, and every one of a list with none. A list stops at `LADDER_ROWS_MAX`
+    rows, and one that reaches them with fewer readable versions is cut at its lowest
+    row. The caller reads the versions it serves under the label condition, and the read
+    holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`). Another person's kept version is not
     listed (`label_scope.unkept_and`)."""
     if not memory_keys:
@@ -1047,22 +1109,35 @@ async def ladder(
         "keys": list(memory_keys),
         "per": LADDER_VERSIONS + 1,
     }
-    sql = await scope_filled(_LADDER_SQL, scope, params, org=org, namespace=namespace)
+    sql = await _versions_filled(
+        _LADDER_SQL, _READABLE_LADDER_SQL, scope, params, org, namespace, LADDER_ROWS_MAX
+    )
     out: dict[str, list[LadderVersion]] = {}
     listed: dict[tuple[str, KeyId], list[int]] = {}
+    # The readable versions each list names, and the rows the statement returned of it.
+    counted: dict[tuple[str, KeyId], int] = {}
+    returned: dict[tuple[str, KeyId], int] = {}
     # The lists whose newest version the request may read, the first row of each read.
     readable: set[tuple[str, KeyId]] = set()
     cut: dict[str, int] = {}
+
+    def cut_at(held: tuple[str, KeyId]) -> None:
+        if held in readable:
+            key = held[1][3]
+            cut[key] = max(cut.get(key, 0), listed[held][-1])
+
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id = _key_id(r)
         held = (str(r["namespace"]), key_id)
         versions = listed.setdefault(held, [])
+        returned[held] = returned.get(held, 0) + 1
         if not versions and r["readable"]:
             readable.add(held)
-        if len(versions) >= LADDER_VERSIONS:
-            if held in readable:
-                cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
-            continue
+        if r["readable"]:
+            if counted.get(held, 0) >= LADDER_VERSIONS:
+                cut_at(held)
+                continue
+            counted[held] = counted.get(held, 0) + 1
         versions.append(int(r["version"]))
         out.setdefault(key_id[3], []).append(
             LadderVersion(
@@ -1076,6 +1151,10 @@ async def ladder(
                 int(r["counts_from"]),
             )
         )
+    # A list the row bound stopped may leave readable versions below its last row.
+    for held, rows in returned.items():
+        if rows >= LADDER_ROWS_MAX:
+            cut_at(held)
     return out, cut
 
 
@@ -1491,7 +1570,8 @@ class _Reduced:
     # namespace without the versions the request may not read.
     named: str
     # The test that the condition admits the version that decides at the bound, judged
-    # over every version (`_admitted`); '' under a scope with nothing to leave out.
+    # over every version the statement reads (`_admitted`); '' under a scope with nothing
+    # to leave out.
     admitted: str
 
 
@@ -1505,8 +1585,9 @@ def _reduced(
     the versions the condition admits, so a hidden row that shares the head's version
     neither turns a head the reader reads down nor flags it as differing, and the key is
     named as in a namespace without that row; whether the condition admits the version
-    that decides is judged over every version, hidden ones too (`admitted`). A scope with
-    nothing to leave out passes '' and tests nothing by label."""
+    that decides is judged over every version the statement reads, hidden ones too
+    (`admitted`). A scope with nothing to leave out passes '' and tests nothing by
+    label."""
     heads = {"head_version": "version", "head_deleted": "isNotNull(tombstoned_at)"}
     having = ["NOT head_deleted"]
     # The columns a head filter tests, beside the status and the delete stamp.
@@ -1602,6 +1683,12 @@ def scope_reduction(
     still judges each key it names over its versions, read by the names alone with their
     label columns.
 
+    Under a scope that reads label columns the statement reads the names alone less the
+    kept sets the request does not read (`label_scope.unkept_and`), as a read by key
+    reads a key's versions: another person's kept version decides nothing at the bound
+    and labels no key `high`, so where a version the reader may read decides below such
+    a version, the key is named as in a namespace without it.
+
     The statement leaves out one kind of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
     and a restore writes a snapshot's older first write at a new version. Where such a
@@ -1622,20 +1709,18 @@ def scope_reduction(
     if after is not None:
         where += _AFTER
         params |= dict(zip(("c_agent", "c_user", "c_session", "c_key"), after, strict=True))
-    where += _UNFENCED
+    unkept = label_scope.unkept_and(label, query.namespace, params, table="loom.memory_versions")
+    where += unkept + _UNFENCED
     heads = _reduced(query, world, params, _READABLE if label.reads_labels else "")
     selected = f",\n               {heads.admitted} AS admitted" if heads.admitted else ""
     kept = " AND admitted" if heads.admitted else ""
-    # Under a label-reading scope each name's versions are read by the names alone, so
-    # `admitted` judges the versions the rule judges, and the head and its rows are those
-    # the condition admits.
     names = "/*key*/" if heads.admitted else "/*label*/"
     ever_high, never_high, written_by = "", "", _BEGUN_BY_UNTIL
     head = query.head
     if head is not None and not keeps_high(head.tag_filter):
         # Outside the head test, which a key whose head rows differ passes untested, and
-        # over every version of the key under the name, those of a life begun after the
-        # bound too.
+        # over every version of the key under the name the statement reads, those of a
+        # life begun after the bound too.
         ever_high = f",\n               {_EVER_HIGH}"
         never_high = f" AND {_NEVER_HIGH}"
         written_by = ""
@@ -1729,13 +1814,19 @@ _WINDOW_DUE = (
 @dataclass(frozen=True, slots=True)
 class Listed:
     """What a list asks `heads_behind` beside its scope: the world time it names its keys
-    about, and the retention window in force with the instant the head check judges it
-    at (`app.past_time.window_due`)."""
+    about, the retention window in force with the instant the head check judges it at
+    (`app.past_time.window_due`), and what the rule the list judges the keys it names by
+    serves (`app.past_time.read_scope`), which the statement ranks the names of a key it
+    reads for a hidden deciding version by (`_decides`)."""
 
     world: datetime | None
     # The window's days; None when no window is in force.
     window_days: int | None
     now: datetime
+    # The statuses the list serves about either time (`domain.past_time.list_served_statuses`).
+    served: tuple[str, ...]
+    # The list serves a version only by a start its writer stated (`stated_dates_only`).
+    stated_dates_only: bool
 
 
 async def heads_behind(
@@ -1871,13 +1962,19 @@ def _with_hidden_keys(
     by key and that namespace judge the key (`app.past_time.judge_names`), and whether
     the key is `high` in a version under a name whose head the request may read, another
     person's kept version left out, as a read by key takes it (`bounds_and_heads`,
-    `app.past_time.key_wide`): `_behind` makes them a `HiddenKey`. Only a key one of whose
-    heads the head check answers for before the label check is returned: one not deleted
-    above every history row the request may read under its name (`pending`), or one the
+    `app.past_time.key_wide`), and under each name what the page ranks that name by
+    (`app.past_time._picked_name`): the newest version at or below the bound the request
+    may read there, and whether the version that decides there is one the condition
+    admits that the list's rule finds, one the condition does not admit, or neither
+    (`_decides`). `_behind` makes them a `HiddenKey`. Only a key one of whose heads the
+    head check answers for before the label check is returned: one not deleted above
+    every history row the request may read under its name (`pending`), or one the
     retention window removes (`_WINDOW_DUE`), deleted or not. Its heads carry
     `Head.consolidated`. Under a head tag filter that names a people tag a key `high` in
-    any version under a name passes under no name, as in the naming statement. The term
-    `unkept` (`label_scope.unkept_and`) leaves out another person's kept versions.
+    any version under a name passes under no name, as in the naming statement.
+
+    Its grouping reads the versions the naming statement reads: the names alone, less
+    another person's kept versions (`unkept`, the term of `label_scope.unkept_and`).
 
     It groups by name and key only the keys of the range that hold a hidden version
     counted at the bound, which `created_at` finds in the partitions written by the
@@ -1912,14 +2009,11 @@ def _with_hidden_keys(
         unhidden = f", {_admitted(listed.world, params, _READABLE)} AS unhidden"
         tested = " AND unhidden"
     # Under a head tag filter that names a people tag no namespace names a key under a
-    # name with a `high` version, hidden or not, as the naming statement does not: that
-    # test reads the names alone (`ever_high`), as the naming statement does, while the
-    # key's `high` leaves out another person's kept version (`high_here`).
+    # name with a `high` version, hidden or not, but for another person's kept version
+    # (`ever_high`), which is also the key's `high` under that name.
     never_high = ""
     if query.head is not None and not keeps_high(query.head.tag_filter):
         never_high = f" AND {_NEVER_HIGH}"
-    # The fence leaves out another person's kept versions (`fenced_and`), as the read by
-    # key does, so the consolidated flag does too (`unkept`).
     # A head the head check answers for before the label check, under its name's
     # readable newest version (`held`, 0 for none).
     answers = "head_tombstoned_at IS NULL AND newest > held"
@@ -1927,6 +2021,10 @@ def _with_hidden_keys(
         params["w_days"] = int(listed.window_days)
         params["now_s"] = math.floor(as_aware_utc(listed.now).timestamp())
         answers = f"({answers}) OR {_WINDOW_DUE}"
+    # What the list's rule ranks each name's answer by (`app.past_time._picked`): the
+    # newest version at or below the bound the request may read there (`at_bound`, 0 for
+    # none), and what decides there and its version (`_decides`).
+    decides = _decides(listed, params)
     # The keys no name passes where a name's readable versions alone pass, of those
     # holding a hidden counted version, with each name's readable newest version and
     # newest delete, and `Head.consolidated`: those one of whose heads answers, judged
@@ -1937,9 +2035,11 @@ def _with_hidden_keys(
     return f"""
         SELECT {_KEY_COLS}, newest, first_write, head_tombstoned_at, head_expires_at,
                newest_state, namespace, label_set_id, actor, plain, hidden, held,
-               held_delete, consolidated, high
+               held_delete, consolidated, high, at_bound, decides, decided
         FROM (
             SELECT *, held_by[namespace] AS held, deleted_by[namespace] AS held_delete,
+                   at_bound_by[namespace] AS at_bound, decides_by[namespace] AS decides,
+                   decided_by[namespace] AS decided,
                    head_tombstoned_at IS NULL
                      AND first_write <= toDateTime({{k_settle:UInt32}}, 'UTC')
                      AND {unread} AS plain
@@ -1947,7 +2047,9 @@ def _with_hidden_keys(
             LEFT ANY JOIN (
                 SELECT {_KEY_COLS}, 1 AS hidden, any(held_by) AS held_by,
                        max(high_by[namespace]) AS high,
-                       any(deleted_by) AS deleted_by, any(consolidated) AS consolidated
+                       any(deleted_by) AS deleted_by, any(consolidated) AS consolidated,
+                       any(at_bound_by) AS at_bound_by, any(decides_by) AS decides_by,
+                       any(decided_by) AS decided_by
                 FROM (
                     SELECT *, held_by[namespace] AS held
                     FROM ({heads})
@@ -1957,8 +2059,14 @@ def _with_hidden_keys(
                                    AS held_by,
                                mapFromArrays(groupArray(namespace), groupArray(held_delete))
                                    AS deleted_by,
-                               mapFromArrays(groupArray(namespace), groupArray(high_here))
+                               mapFromArrays(groupArray(namespace), groupArray(ever_high))
                                    AS high_by,
+                               mapFromArrays(groupArray(namespace), groupArray(at_bound_here))
+                                   AS at_bound_by,
+                               mapFromArrays(groupArray(namespace), groupArray(decides_here))
+                                   AS decides_by,
+                               mapFromArrays(groupArray(namespace), groupArray(decided_here))
+                                   AS decided_by,
                                max(consolidated_here) AS consolidated
                         FROM (
                             SELECT namespace, {_KEY_COLS},
@@ -1968,16 +2076,17 @@ def _with_hidden_keys(
                                    maxIf(version, /*label*/) AS held,
                                    maxIf(version, tombstoned_at IS NOT NULL AND /*label*/)
                                        AS held_delete,
-                                   maxIf(has(tags, 'consolidated'),
-                                         version <= {{k:UInt64}}{unkept})
+                                   maxIf(has(tags, 'consolidated'), version <= {{k:UInt64}})
                                        AS consolidated_here,
-                                   maxIf(sensitivity = 'high', 1{unkept}) AS high_here
+                                   maxIf(version, version <= {{k:UInt64}} AND /*label*/)
+                                       AS at_bound_here,
+                                   {decides}
                             FROM loom.memory_versions
-                            WHERE org = {{org:String}} AND /*key*/{where}
+                            WHERE org = {{org:String}} AND /*key*/{where}{unkept}
                               AND ({_KEY_COLS}) IN (
                                   SELECT {_KEY_COLS}
                                   FROM loom.memory_versions
-                                  WHERE org = {{org:String}} AND /*key*/{where}
+                                  WHERE org = {{org:String}} AND /*key*/{where}{unkept}
                                     AND {_SETTLED} AND {_COUNTED} AND NOT /*label*/)
                             GROUP BY namespace, {_KEY_COLS})
                         GROUP BY {_KEY_COLS}
@@ -1992,6 +2101,86 @@ def _with_hidden_keys(
         LIMIT {{page:UInt32}}
         {INDEX_SET_CAP}, join_use_nulls = 0
         """
+
+
+def _decides(listed: Listed, params: dict[str, Any]) -> str:
+    """The select-list columns that say what decides a key at the record bound under one
+    name, of the versions a read by key reads there, which the statement reads, as the
+    list's rule judges it where the list names the key (`app.past_time.judge` under the
+    rule `Listed` carries): `decides_here` is 2 for a version the label condition admits
+    that the rule finds, 1 for one the condition does not admit, for which the rule
+    drops the name, and 0 otherwise: no version that decides, or one the condition
+    admits that the rule answers without finding, of a status the list does not serve,
+    with `stated_dates_only` one with no stated start that is not redacted, which it
+    withholds, or about the world time of `listed` one that ended by then.
+    `decided_here` is the version that decides where the condition admits it, which the
+    rule ranks the name by when it finds none, and 0 otherwise. Its parameters are set
+    in `params`, the window's by the caller. They are aggregates over the versions of a
+    key under one name.
+
+    The rule drops a version whose first write the window has passed before it decides
+    (`app.past_time.aged_out`), so no test counts one. About the record alone the version
+    that decides is the newest counted one, where it is not a delete. About a world time
+    it is the newest counted version that is not a delete and may hold then
+    (`_holds_by`), where it is above the newest counted delete, as `decide` walks the
+    versions above the last delete; none decides where none is. The condition admits it
+    where the newest such version it admits is that one, as `_admitted` compares plain
+    versions; the rule's other tests are of that version alone, which `decider_unserved`
+    keeps as one number."""
+    counted = _COUNTED
+    if listed.window_days is not None:
+        counted += (
+            " AND toUInt64(toUnixTimestamp(created_at)) + {w_days:UInt64} * 86400 > {now_s:UInt64}"
+        )
+    params["rule_served"] = list(listed.served)
+    unserved = ["toString(status) NOT IN {rule_served:Array(String)}"]
+    decides = f"{counted} AND tombstoned_at IS NULL"
+    if listed.world is not None:
+        holds, ended = _holds_by(listed.world, params)
+        decides += f" AND {holds}"
+        unserved.append(ended)
+    if listed.stated_dates_only:
+        # A redacted version answers as redacted before the rule withholds it.
+        unserved.append("valid_at IS NULL AND redacted_at IS NULL")
+    tests = " OR ".join(f"({test})" for test in unserved)
+    deletes = f"{counted} AND tombstoned_at IS NOT NULL"
+    return ",\n".join(
+        (
+            f"maxIf(version, {decides}) AS decider_version",
+            f"decider_version > maxIf(version, {deletes}) AS decider_live",
+            f"maxIf(version, {decides} AND /*label*/) = decider_version AS decider_read",
+            f"argMaxIf(toUInt8({tests}), version, {decides}) AS decider_unserved",
+            "multiIf(NOT decider_live, 0, NOT decider_read, 1, decider_unserved, 0, 2)"
+            " AS decides_here",
+            "if(decider_live AND decider_read, decider_version, 0) AS decided_here",
+        )
+    )
+
+
+def _holds_by(world: datetime, params: dict[str, Any]) -> tuple[str, str]:
+    """The tests of a version about the world time `world`, as `decide` judges one above
+    the last delete: whether it may hold then, its start at or before `world`, to the
+    second, or no start, as `domain.past_time.world_start` takes it; and whether it
+    ended by then. Their parameter is set in `params`. No stored start or end is at or
+    before a world time before 1970, and every one is at or before a world time past the
+    end of a DateTime column. A bounded correction is read as any version: `decide`
+    passes over one whose span ended by `world`, where these tests take it as one that
+    ended."""
+    world_s = math.floor(as_aware_utc(world).timestamp())
+    if fits_datetime_column(world):
+        params["w_s"] = world_s
+        by = "{col} <= toDateTime({{w_s:UInt32}}, 'UTC')"
+        ended = "ifNull(toUnixTimestamp(valid_to) <= {w_s:UInt32}, 0)"
+    else:
+        by = "0" if world_s < 0 else "1"
+        ended = "0" if world_s < 0 else "valid_to IS NOT NULL"
+    holds = (
+        f"ifNull(multiIf(valid_at IS NOT NULL, {by.format(col='valid_at')},"
+        " temporal_anchor IS NOT NULL AND (valid_to IS NULL OR temporal_anchor < valid_to),"
+        f" {by.format(col='temporal_anchor')},"
+        f" valid_to IS NULL OR created_at < valid_to, {by.format(col='created_at')}, 1), 0)"
+    )
+    return holds, ended
 
 
 def _whole_keys(rows: list[Any]) -> list[Any]:
@@ -2012,6 +2201,11 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
     plain: dict[KeyId, Head] = {}
     heads: dict[KeyId, ByName[Head]] = {}
     bounds: dict[KeyId, ByName[KeyBounds]] = {}
+    at_bound: dict[KeyId, ByName[int]] = {}
+    decided: dict[KeyId, ByName[int]] = {}
+    # By key, the names where a version the request may read decides at the bound and the
+    # list's rule finds it, and those where one it may not read decides.
+    decides: dict[KeyId, tuple[set[str], set[str]]] = {}
     for r in rows:
         key, name, head = _key_id(r), str(r["namespace"]), _head(r)
         order[key] = None
@@ -2020,6 +2214,13 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
         if not r["hidden"]:
             continue
         heads.setdefault(key, {})[name] = head
+        at_bound.setdefault(key, {})[name] = int(r["at_bound"])
+        decided.setdefault(key, {})[name] = int(r["decided"])
+        readable, hidden = decides.setdefault(key, (set(), set()))
+        if int(r["decides"]) == 2:
+            readable.add(name)
+        elif int(r["decides"]) == 1:
+            hidden.add(name)
         if int(r["held"]):
             bounds.setdefault(key, {})[name] = KeyBounds(
                 newest=int(r["held"]),
@@ -2032,7 +2233,18 @@ def _behind(rows: Iterable[Any]) -> dict[KeyId, Head | HiddenKey]:
                 newest_status="",
             )
     return {
-        key: HiddenKey(heads[key], bounds.get(key, {})) if key in heads else plain[key]
+        key: (
+            HiddenKey(
+                heads=heads[key],
+                bounds=bounds.get(key, {}),
+                at_bound=at_bound[key],
+                readable_decides=frozenset(decides[key][0]),
+                hidden_decides=frozenset(decides[key][1]),
+                decided=decided[key],
+            )
+            if key in heads
+            else plain[key]
+        )
         for key in order
     }
 

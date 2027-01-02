@@ -223,6 +223,7 @@ async def test_an_explicit_competing_type_prevents_a_suffix_match(setup: str) ->
     "declaration",
     [
         "I have a `FileTree tree`.",
+        "I have a `BST tree` with two keys.",
         "I have a `FileTree<?> tree`.",
         "FileTree<String, List<Value>> tree = other.",
         "Here tree is a FileTree.",

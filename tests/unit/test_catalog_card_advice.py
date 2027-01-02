@@ -33,6 +33,17 @@ PROMOTE = Move(
     {"live_calls_per_day": 60.0, "live_p95_share": 0.6},
 )
 
+# A move to drop the copies of a data set read at `index`: its rule reads the reads of the
+# indexed copies and the sync spend, both taken over every copy.
+DEMOTE = Move(
+    "documents",
+    Rung("index"),
+    Rung("live"),
+    "demote_live",
+    ("reads_low", "cost_high"),
+    {"reads_per_week": 1.0, "sync_cost_usd": 4.0},
+)
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> cards._World:
@@ -132,3 +143,41 @@ def test_unread_cards_show_no_advice(world: cards._World) -> None:
 def test_a_stored_generation_names_rungs_by_their_shape(world: cards._World) -> None:
     body = json.loads(world.stats[0]["body"])
     assert body["moves"][0]["to"] == {"name": "rolling", "days": 28, "ttl_s": None}
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["admin", "reader"])
+@pytest.mark.parametrize("partial", [True, False], ids=["labels_may_hide", "every_row"])
+@pytest.mark.parametrize("base", [PROMOTE, DEMOTE], ids=["promote_index", "demote_live"])
+def test_a_withheld_card_s_advice_shows_no_figure_and_no_move_read_over_every_copy(
+    world: cards._World, monkeypatch: pytest.MonkeyPatch, partial: bool, base: Move, admin: bool
+) -> None:
+    """A shared source's sync spend books every copy's writes, a hidden one's included, and
+    the reads its `demote_live` rule counts are of every indexed copy. Fails when the
+    catalogue answers a caller whose labels may hide a document of the namespace a move's
+    figures, which tell the world with one more booked ledger row behind the stored
+    generation from the one without it, or a `demote_live` move, which only those figures
+    raise, whether or not it administers the namespace, or does not mark the card withheld;
+    or does not answer them to one served every row, the figures to an admin alone."""
+    cards._install(monkeypatch, partial=partial)
+    world.admin = {cards.NS} if admin else set()
+    if base.rule == "demote_live":
+        standing = _standing(Rung("index"))
+        monkeypatch.setattr(catalog.contract_view, "standing", lambda *_: standing)
+    answers = []
+    for hidden in (0, 1):
+        # The hidden copy's writes: one more ledger row in the spend the generation read.
+        signals = {**base.signals, "sync_cost_usd": 4.0 + 0.01 * hidden}
+        world.stats = [_advice(replace(base, signals=signals))]
+        out = _ask(fields=["mode_advice"])
+        (card,) = out.sources
+        answers.append((card.counts_withheld, [(m.to.name, m.signals) for m in _moves(out)]))
+    shown = "live" if base.rule == "demote_live" else "rolling"
+    if not partial and admin:
+        assert [a[0] for a in answers] == [False, False]
+        assert answers[0][1] != answers[1][1] and all(len(a[1]) == 1 for a in answers)
+    elif not partial:
+        assert answers == [(False, [(shown, None)])] * 2
+    elif base.rule == "demote_live":
+        assert answers == [(True, [])] * 2
+    else:
+        assert answers == [(True, [("rolling", None)])] * 2

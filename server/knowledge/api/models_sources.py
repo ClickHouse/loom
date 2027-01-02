@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
@@ -108,8 +109,10 @@ from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
+    BOT_THREAD_PREFIX_RE,
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
+    bot_thread_prefix,
 )
 from server.knowledge.domain.source_containers import (
     CONTAINER_ID_MAX,
@@ -451,16 +454,21 @@ _STORE_CHECK = (
 )
 _COUNTS_WITHHELD = (
     "True when your labels may hide a document of the namespace, or could not be read, so "
-    "the counts the source's retention, store check, exclusion rules and turn maps make "
-    "over every document are not answered: retention_pending and retention_unknown_time "
-    "read 0, excluded_items and an inspect's time_precision_counts {}, the store check's "
-    "error '', and each pending change's documents and by_type, each rule's removed, "
-    "excluded and unchecked, the store check's counts and times and "
-    "sync.store_deleted_held are null. Of a source assigned to a worker subject whose copies "
-    "live in the namespace, it is true on the same terms: its sync block's turn counts and "
-    "held files read 0 or empty, its expiry and last full listing times empty, its access "
-    "counts and unread counts are left out and its progress names no figure. Absent "
-    "otherwise."
+    "the counts the source's sync turns, decision mining, retirements, retention, store "
+    "check, exclusion rules and turn maps make over every document are not answered. The "
+    "entry's retention_pending and retention_unknown_time read 0, excluded_items and an "
+    "inspect's time_precision_counts {}, the store check's error '', and each pending change's "
+    "documents and by_type, each rule's removed, excluded and unchecked, the store check's "
+    "counts and times and sync.store_deleted_held are null. Of a source with a shared "
+    "connection, the sync block keeps only its times, status, holds and health, progress "
+    "has no figure, each last good pass counts 0, the extractors', re-derivation's, teams' "
+    "and channels' counts read 0, null or empty, and the mining view answers 0 and false. "
+    "Of a source assigned to a worker subject whose copies live in the namespace, its sync "
+    "block's turn counts and held files read 0 or empty, its expiry and last full listing "
+    "times empty, its access counts and unread counts are left out, its progress names no "
+    "figure, and the mining view answers 0 and false. Of any source whose copies live in "
+    "the namespace, a worker's registration included, inspect answers no retirements. "
+    "Absent otherwise."
 )
 _SECRET_POLICY = (
     "What the source's document writes do with a credential-shaped value: redact, hold or "
@@ -546,7 +554,8 @@ _EXCLUDE_AUTHORS_VIEW = (
 )
 _BOT_THREADS_VIEW = (
     "Namespace admins only, for a chat source: whether it leaves out the threads no person "
-    "wrote in, and the channels and authors whose such threads it keeps; null for others."
+    "wrote in, and the channels, channel name prefixes and authors whose such threads it "
+    "keeps; null for others."
 )
 
 
@@ -573,6 +582,35 @@ class KnowledgeSourceBotThreads(ClosedModel):
         description="Bot and member ids, as `exclude_authors` names them, whose threads are "
         "kept in any channel; none by default.",
     )
+    keep_channel_prefixes: list[Annotated[str, Field(pattern=BOT_THREAD_PREFIX_RE.pattern)]] = (
+        Field(
+            default_factory=list,
+            max_length=BOT_THREAD_KEEPS_MAX,
+            description="Channel name prefixes, such as `alerts-` (1-80 characters once "
+            "casefolded, no whitespace or `#`, matched case-insensitively), whose channels' "
+            "bot-only threads are kept while the channel's current name starts with one, a "
+            "name the sync has not read matching none; none by default.",
+        )
+    )
+
+    @field_validator("keep_channel_prefixes", mode="before")
+    @classmethod
+    def _casefold_prefixes(cls, v: Any) -> Any:
+        """Each prefix as the rule stores and matches it: casefolded, without surrounding
+        spaces."""
+        if isinstance(v, list):
+            return [p.strip().casefold() if isinstance(p, str) else p for p in v]
+        return v
+
+    @field_validator("keep_channel_prefixes")
+    @classmethod
+    def _stored_prefixes(cls, v: list[str]) -> list[str]:
+        """Refuse a prefix the stored check (`bot_thread_prefix`) would refuse: the pattern
+        runs on the wire's regex engine, whose whitespace class is narrower than Python's,
+        and a stored rule the check refuses blocks the source."""
+        if not all(bot_thread_prefix(p) for p in v):
+            raise ValueError("a channel name prefix holds whitespace or `#`")
+        return v
 
 
 class KnowledgeSourceSetRetentionOutput(BaseModel):
@@ -796,12 +834,29 @@ class PreviewBackfill(BaseModel):
     """What an apply of the change would re-derive."""
 
     # The source's stored items the backfill after an apply re-derives; 0 when no rule
-    # class it applies changes, and where the source's other sync counts are not shown,
-    # as for a mirrored source.
+    # class it applies changes, where the source's other sync counts are not shown, as for
+    # a mirrored source, and where your labels may hide a document of the namespace.
     items: int = 0
     # The profile classes whose rules the change alters, sorted: blocks, extractors,
     # facets, keys, links.
     classes: list[str] = Field(default_factory=list)
+    # Not answered: whether `items` was withheld from the caller (`withheld`), which the
+    # update answer says in `counts_withheld`.
+    _items_withheld: bool = PrivateAttr(default=False)
+
+    @classmethod
+    def withheld(cls, classes: list[str]) -> PreviewBackfill:
+        """The backfill of `classes` whose `items`, a count over every copy, a hidden one's
+        included, is withheld from a caller whose labels may hide a document of the
+        namespace (`source_profile._backfill`): 0, and marked."""
+        out = cls(classes=classes)
+        out._items_withheld = True
+        return out
+
+    @property
+    def items_withheld(self) -> bool:
+        """Whether `items` was withheld (`withheld`)."""
+        return self._items_withheld
 
 
 class ProfilePreview(BaseModel):
@@ -1150,11 +1205,12 @@ class KnowledgeSourceChannel(BaseModel):
     # never before the source retention's cut-off. '' in a probe's answer.
     read_floor: str = ""
     # The UTC day (YYYY-MM-DD) of the oldest message Slack returned for the channel in its
-    # last completed walk; '' before one, and when that walk returned no message.
+    # last completed walk; '' before one, when that walk returned no message, and on a
+    # shared source to a caller whose labels may hide a document of the namespace.
     oldest_seen: str = ""
     # Stored copies older than oldest_seen that Slack no longer returns and Loom keeps, as
     # the last completed walk counted them: Slack's history stops showing old messages,
-    # which is no evidence that they were deleted.
+    # which is no evidence that they were deleted. 0 where oldest_seen is withheld.
     beyond_api_window: int = 0
     # A channel the follow or propose item found: pending_notice (nothing read until its
     # notice is confirmed), reading, stopped (the app left it, or a pattern no longer
@@ -1182,9 +1238,11 @@ class KnowledgeSourceChannel(BaseModel):
     # next sync pass, or a place under knowledge_source_follow_max_channels once a sync
     # pass found none; '' otherwise.
     hint: str = ""
-    # On list, inspect and update: the channel's copies the caller may read, as the
-    # catalogue last counted them; null when not counted or shown by name alone, and in
-    # the channels of a probe, an add and a check.
+    # On list, inspect and update: the channel's copies as the catalogue last counted
+    # them, of a mirrored source those the caller may read and of another every copy;
+    # null when not counted or shown by name alone, on a shared source to a caller whose
+    # labels may hide a document of the namespace, and in the channels of a probe, an add
+    # and a check.
     documents: int | None = None
     # On list, inspect and update: a member-access source's access lists, fresh, stale
     # (its copies admit nobody) or unknown; '' for another source, and in the channels of
@@ -1295,7 +1353,8 @@ class KnowledgeSourceTeam(BaseModel):
     withheld: int | None = None
     # The copies of the team's issues the caller may read: on a member-access source as
     # the catalogue last counted them, null when not counted; on another source as its
-    # last turn counted them. Null to a caller shown the team's name alone.
+    # last turn counted them, null on a shared source to a caller whose labels may hide a
+    # document of the namespace. Null to a caller shown the team's name alone.
     documents: int | None = None
     # A member-access source's access lists, fresh, stale (its copies admit nobody) or
     # unknown; '' for another source.
@@ -2044,11 +2103,15 @@ class KnowledgeSourceRevalidation(BaseModel):
 
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
-    pass over the source did. Of a source assigned to a worker subject whose copies live
-    in the namespace, a caller whose labels may hide a document of the namespace, or could
-    not be read, is shown none of the last turn's counts, no held file and neither when its
-    copies were last retired for their age nor when its last full listing completed, as for
-    a source whose copies are in a mirror."""
+    pass over the source did. Of a source with a shared connection, a caller whose labels
+    may hide a document of the namespace, or could not be read, is shown only when it was
+    asked for and synced, its status and why, what holds, pauses or disables it, its
+    token's revocation clock, when it began rolling, a recording walk's days and users,
+    and its health; of a source assigned to a worker subject whose copies live in the
+    namespace, none of the last turn's counts, no held file and neither when its copies
+    were last retired for their age nor when its last full listing completed, as for a
+    source whose copies are in a mirror: the turns and the mining worker counted every
+    document (`counts_withheld`)."""
 
     # When `knowledge.source.sync_now` or an update asked for a sync pass that has not
     # finished yet, ISO UTC; '' = none waiting. The request worker starts the sync pass of
@@ -2095,10 +2158,11 @@ class KnowledgeSourceSync(BaseModel):
     last_full_at: str = Field(
         default="",
         description="When a sync pass that lists every document last completed its listing, "
-        "ISO UTC; empty when none has, for a source assigned to a worker subject while such a "
-        "listing has started and not completed or its copies were since retired for their "
-        "age, and where the last turn's counts are withheld (a mirrored assignment, and one "
-        "whose entry says counts_withheld).",
+        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
+        "such a listing has started and not completed, when its copies were since retired for "
+        "their age, and where its last turn's counts are withheld (a mirrored assignment, and "
+        "one whose entry says counts_withheld). A source with a shared connection answers it "
+        "whether or not its counts are withheld.",
     )
     first_full_at: str = Field(
         default="",
@@ -4944,9 +5008,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         None,
         description="Namespace admins only, for a chat source, sent with no other change but "
         "`secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source "
-        "leaves out the threads no person wrote in, and the channels and authors whose such "
-        "threads it keeps. It replaces the stored rule, which is off by default, from the "
-        "next pass; null leaves it as stored.",
+        "leaves out the threads no person wrote in, and the channels, channel name prefixes "
+        "and authors whose such threads it keeps. It replaces the stored rule, which is off "
+        "by default, from the next pass; null leaves it as stored.",
     )
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
@@ -5192,10 +5256,14 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     )
     counts_withheld: bool = Field(
         default=False,
-        description="With `copies` `expiring`: true where your labels may hide a document of "
-        "the namespace, or could not be read, so whether the paused source holds a copy you "
-        "can read was not counted; any copy it holds is withheld and deleted at the two "
-        "times. False otherwise.",
+        description="True where your labels may hide a document of the namespace, or could "
+        "not be read, so a count over every document was not made: with `copies` `expiring`, "
+        "whether the paused source holds a copy you can read, and any copy it holds is "
+        "withheld and deleted at the two times; with `derivation` of a source with a shared "
+        "connection, the lap's counts and times, which read 0, empty and ''; with `channels` "
+        "of a chat source with a shared connection, each channel's documents, oldest message "
+        "and copies past the window, which read null, '' and 0; with `preview`, the "
+        "backfill's items, which read 0. False otherwise.",
     )
     # Slack only: each channel as now stored, as the caller may see it
     # (docs/features/knowledge.md#channels-per-viewer), with `documents`,
@@ -5755,7 +5823,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     hold_counts_withheld: bool | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
     # and its newest listing decision, for its namespace's admins; absent for other callers,
-    # and for a mirrored source.
+    # for a source whose copies live in a mirror, and, with `counts_withheld`, where your
+    # labels may hide a document of the namespace or could not be read, since they count
+    # every document the source's turns retired or listed.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
@@ -6249,8 +6319,8 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
         description="With `retry`: the items of each class asked for that get one more "
         "try, counted when the request was recorded. A class asked for while a retry "
         "request for another waits joins that request, and a full request already waiting "
-        "tries them too. Null without `retry`, and for a mirrored source, whose `sync` "
-        "shows no counts.",
+        "tries them too. Null without `retry`, for a mirrored source, whose `sync` shows no "
+        "counts, and where your labels may hide a document of the namespace.",
     )
 
 

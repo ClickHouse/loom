@@ -149,9 +149,16 @@ _COUNT_SQL = (
 )
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
-# a count over it is a lower bound; a result lists fewer rows than matched, each of whose
-# counts stays exact.
-_SET_CUT = ' When a document set reports truncated, say the count is a lower bound ("at least N").'
+# a count over it is a lower bound and any other value covers only the documents it kept,
+# unless a categorisation tests the set, when a document it lost is counted under a later
+# label; a result lists fewer rows than matched, each of whose counts stays exact.
+_SET_CUT = (
+    ' When a document set reports truncated, say a count over it is a lower bound ("at least'
+    ' N") and any other value, such as a sum, an average, a minimum or a maximum, covers only'
+    " the documents it kept, naming the set; unless a truncated set reports tested: then say"
+    " no count is a bound, as a document it lost is counted under a later label, and name"
+    " that set."
+)
 _RESULT_CUT = " When a result reports truncated, say more rows matched than it lists."
 
 

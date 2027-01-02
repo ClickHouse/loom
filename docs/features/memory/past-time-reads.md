@@ -200,7 +200,11 @@ caller may read out of a read and changes no `cut`, though one that decides stil
 as a key that never existed. It comes without its value and the columns drawn from it. The
 512 versions hold the newest 256 under the name whatever the caller may read, so the
 version that decides among those is always read, and a key the caller may read no version
-of answers as one that never existed. Only a name with fewer than 256 versions the caller
+of answers as one that never existed. A key whose every version counted at the record
+time is one the caller may not read, and which a read about a world time passes over for
+its start, under a head the caller reads, answers as one with no version counted there
+(`pending`, a `cut` list, `not_retained` or `no_recorded_assertion`), as the namespace
+without them does. Only a name with fewer than 256 versions the caller
 may read among its newest 512 depends on the versions it may not read: it is `cut` when
 none of them decides, and a version it serves with no version the caller may read below it
 among them reports `status_dated: false`, as a read of the newest 256 whatever the caller
@@ -397,39 +401,56 @@ under (the namespace or its derived shadow), the caller's labels let it read a v
 that may decide at the time asked. With `known_as_of` alone that is the newest version
 under that name then. With `as_of` it is that version too when it starts by the world
 time; otherwise, and for any world time before 1970, any live version not below that
-name's last delete counts. A key it leaves out costs a page no statement, as in a
-namespace that never held it, though the statement's rows and bytes read still include its
-versions. A key whose versions are all hidden from the caller, with a readable newest
-version the history lacks, adds a `pending` gap, as it does where those versions were
-never written. So does a key the statement leaves out for a hidden version that decides
-then under one name, which its readable versions there alone would have named, where no
-other name names the key, when the row a read of the key serves today (of the key's rows
-the caller reads, under any name, a deleted one too) is above every version of the key
-under its name the caller may read, whenever that row was first written; it counts under
-`retention_window` instead when the retention window removes that row. Where a read serves
-that row, the key adds `pending` when another name's row is above every version of the key
-under that name the caller may read and was first written by the end of the settle window
-after the time asked. Each such key counts once. A read of the key by its key answers the
-same, and so does a namespace without the hidden versions, except while a user erasure is
-unfinished and a consolidation wrote a hidden version of the key at or below the time
-asked: a read by key then drops the key, and so does the list when a hidden version
-decides, where that namespace counts the key; a key whose versions are all hidden still
-adds `pending`. With `known_as_of` alone and a tag filter that names a people tag, the
-count of such a key follows the statement, which names no key with a `high` version under
-such a filter: a key with a `high` version, hidden or not, counts in no gap, though a read
-of it by its key, which takes no tag filter, can answer `pending`, and where that `high`
+name's last delete counts. It reads the versions a read of the key reads, so another
+person's kept version is none of them: it decides nothing, and under a tag filter that
+names a people tag its `high` leaves no key out. A key it leaves out costs a page no
+statement, as in a namespace that never held it, though the statement's rows and bytes
+read still include its versions. A key whose versions are all hidden from the caller, with
+a readable newest version the history lacks, adds a `pending` gap, as it does where those
+versions were never written. So does a key the statement leaves out for a hidden version
+that decides then under one name, which its readable versions there alone would have
+named, where no other name names the key, when the row a read of the key serves today (of
+the key's rows the caller reads, under any name, a deleted one too) is above every version
+of the key under its name the caller may read, whenever that row was first written; it
+counts under `retention_window` instead when the retention window removes that row. Where
+a read serves that row, the key counts by the name whose answer the list picks, as it
+judges a key it names: a name where the list serves the version the caller may read that
+decides at the time asked first, then one it does not answer as never held, as a hidden
+version deciding under a row a read serves makes it, then the one with the newer version
+the caller may read at that time, which under a row a read serves is the version that
+decides there where the caller may read it. The key counts under `retention_window` when
+the window removes that name's row, and under `pending` when that row is above every
+version of the key under that name the caller may read; otherwise it adds `pending` when
+another name's row is above every version of the key under that name the caller may read
+and was first written by the end of the settle window after the time asked. Each such key
+counts once. A namespace without the hidden versions counts the key the same, except in
+the shapes listed under [reading labelled
+rows](../../architecture/labels.md#reading-labelled-rows). Two more shapes differ. Where a
+hidden version decides under the name whose row a read serves, that namespace answers by
+the version the caller may read there. While a user erasure is unfinished and a
+consolidation wrote a hidden version of the key at or below the time asked, a read by key
+drops the key, and so does the list when a hidden version decides, where that namespace
+counts the key; a key whose versions are all hidden still adds `pending`. A read of the
+key by its key answers as the key counts, except in those shapes and where its rule finds
+another version than the list's under a name: it hides a version past its expiry, and
+serves every status about the record alone and the live ones about a world time, where the
+list serves its own statuses on both clocks and tests no expiry. With `known_as_of` alone
+and a tag filter that names a people tag, the count of such a key follows the statement,
+which names no key with a `high` version under such a filter: a key with a `high` version,
+hidden or not, but for another person's kept version, counts in no gap, though a read of
+it by its key, which takes no tag filter, can answer `pending`, and where that `high`
 version is hidden, a namespace without it names the key and counts it. The other counts
 that can still differ from that namespace's are listed under [reading labelled
 rows](../../architecture/labels.md#reading-labelled-rows). The statement also leaves out
 the keys of a user whose erasure is unfinished. It matches the user id as the erasure
-spells it: a key of that user under another spelling of the id, and a key with a version a
-consolidation wrote, are named and then dropped after their versions are read. A key whose
-row an erasure removed or stamped deleted is known only by its head, which is read after
-the keys are named. When the keys named first leave a page short, the list names the keys
-that follow, 4,096 at a time, and reads their heads in runs of four times the last run. It
-reads the versions of the keys the page still needs, and of four times the keys the last
-read left unlisted, up to the keys the page may still judge. A request that cannot find
-its page in time fails as any request does.
+spells it: a key of that user under another spelling of the id, and a key with a
+version a consolidation wrote, are named and then dropped after their versions are read. A
+key whose row an erasure removed or stamped deleted is known only by its head, which is
+read after the keys are named. When the keys named first leave a page short, the list
+names the keys that follow, 4,096 at a time, and reads their heads in runs of four times
+the last run. It reads the versions of the keys the page still needs, and of four times
+the keys the last read left unlisted, up to the keys the page may still judge. A request
+that cannot find its page in time fails as any request does.
 
 A key whose row is stored while the history holds no version of it under the row's name,
 as a write cut off between the two leaves it, is named by no page unless the history holds
@@ -448,8 +469,12 @@ rows and its version rows count together against the limit on a caller-shaped re
 page that ends a list is refused with the same 422 when the two together pass the limit.
 For a caller whose labels read label columns, it also finds the keys left out for a hidden
 version: it groups by name and key only the keys that hold a version the caller may not
-read counted at the time asked, which it finds in the version rows written by the settle
-window after that time. It then reads the version rows up to three times and the heads
+read, other than another person's kept version, counted at the time asked, which it finds
+in the version rows written by the settle window after that time. The heads of those keys
+and the rows with no readable version share the 1,000 rows in key order, with the rest of
+the last key's heads: the keys past them count in neither `pending` nor
+`retention_window`, so a page with many rows the window removes can leave out keys it
+would count as `pending`. It then reads the version rows up to three times and the heads
 twice, and those rows count against the same limit: over N keys of V versions each it
 reads up to N(2 + 3V) rows, where the statement without that search reads N(1 + V). Where
 the range holds at most 10,000 such keys, the grouping reads only their granules, and with
@@ -1338,14 +1363,15 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                                                                                   | Default       |
-| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
-| Versions of one key the rule walks                  | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
-| Keys one list page judges without listing them      | 1,000                                                                                              | fixed         |
-| Rows with no version in the history one read counts | 1,000                                                                                              | fixed         |
+| Limit                                                | Setting or bound                                                                                   | Default       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------- |
+| Rows one statement may read                          | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                                                           | 500,000,000   |
+| Seconds one statement may run                        | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                                                            | 30            |
+| Bytes of memory one statement may use                | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                                                           | 4,000,000,000 |
+| Versions of one key the rule walks                   | under each name, the newest 256 the caller may read at or below the record time, among at most 512 | fixed         |
+| Versions of one key a run's revisions are matched on | under each writer and name, the newest 512 the caller may read, among at most 1,026                | fixed         |
+| Keys one list page judges without listing them       | 1,000                                                                                              | fixed         |
+| Rows with no version in the history one read counts  | 1,000                                                                                              | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.
@@ -1448,6 +1474,20 @@ when no gap is listed. The removal rules above apply to each text: an erased key
 answers as one the history never held, a redacted version is its marker, and a `high`
 key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
 kind.
+
+A memory revision is matched on the versions of its key under each writer and name: the
+newest 512 the caller may read, and the versions it may not read above the 512th of them,
+every one of a list with fewer, at most 1,026 versions a list. `cut` is listed under
+memory for a key whose list under a name whose newest version the caller may read holds
+more than 512 readable versions or reaches 1,026 versions, and a revision named below the
+lowest version of that list answers `match: "none"` unless a readable version holds its
+content hash. A version the caller may not read takes none of the 512 places, holds no
+content hash a receipt can match, and makes no writer hold the key whose version of today
+`now` shows. The run may have been served such a version, so a revision answers
+`match: "none"` when it names that version exactly, when that version lies at or below it
+under another writer, and when it is the newest version at or below it of the one writer
+that holds the key; the item's `now` still shows the version of today of the one writer
+whose versions the caller may read.
 
 ## A client checks the coverage
 

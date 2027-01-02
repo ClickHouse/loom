@@ -694,7 +694,8 @@ def test_the_journal_files() -> None:
         "558_change_request_labels.sql",
         "559_memory_code_link_identity_keys.sql",
         "560_sql_history_anonymized_keys.sql",
-        "561_review_comment_definition.sql",
+        "561_bot_thread_channel_prefixes.sql",
+        "562_review_comment_definition.sql",
     ]
 
 

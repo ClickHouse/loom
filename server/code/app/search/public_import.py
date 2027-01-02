@@ -216,7 +216,7 @@ def _changes_receiver(node: ast.AST) -> bool:
     return False
 
 
-def callback_methods(text: str, chain: list[CodeUnit]) -> bool:
+def callback_methods(text: str, chain: list[CodeUnit], *, direct: bool) -> bool:
     """Check the enclosing class, including writes outside the callback's method."""
     parts = chain[0].symbol.split("::")
     if len(parts) != 3 or not (parsed := _module(text, chain[0].path)):
@@ -236,7 +236,18 @@ def callback_methods(text: str, chain: list[CodeUnit]) -> bool:
             continue
         if not (unit := methods.pop(node.name, None)):
             continue
-        if any(
+        if direct and node.decorator_list:
+            # An unshadowed static method can compute a value without binding self.
+            if (
+                unit is not chain[-1]
+                or len(node.decorator_list) != 1
+                or not isinstance(node.decorator_list[0], ast.Name)
+                or node.decorator_list[0].id != "staticmethod"
+                or "staticmethod" in module.get_identifiers()
+                or module.lookup(owner).get_namespaces()[0].lookup("staticmethod").is_local()
+            ):
+                return False
+        elif any(
             not isinstance(d, ast.Name) or d.id in {"staticmethod", "classmethod", "property"}
             for d in node.decorator_list
         ):

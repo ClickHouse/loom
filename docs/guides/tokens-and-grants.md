@@ -1155,7 +1155,12 @@ cannot be read, access is denied.
   handler has admitted the caller there and before the answer: `memory.get_by_id`,
   `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id,
   `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern, and
-  `erasure.status` of the erasure of a namespace or of a session. `memory.copy_to`,
+  `erasure.status` of the erasure of a namespace or of a session. A call by the id of a
+  per-item decision reaches its collection only through the decision, so its row there
+  names the decision's key and is listed only to a reader the list of the decision's item
+  admits, and to none when the call fails before that list admits its caller
+  ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)).
+  `memory.copy_to`,
   `memory.cross_promote` and `code.draft_doc` write one for the namespace they write
   to, and `blacklist.sweep` with a namespace's pattern one for the pattern's namespace
   where the call names another. Of the ops whose
@@ -1175,8 +1180,9 @@ cannot be read, access is denied.
   call by a row's id does, and one its handler does
   not admit is judged by no rule and writes none. A call by a row's id answered from a
   stored idempotent result writes the row for the namespace that result records, once
-  the caller holds the op's role there; one the namespace does not admit runs its
-  handler, as a call sent with no key does. `memory.verify` by key answered from a
+  the caller holds the op's role there, listed to no reader when the result served a
+  mirrored item; one the namespace does not admit runs its handler, as a call sent with
+  no key does. `memory.verify` by key answered from a
   stored result writes the row as a call by a row's id does. A stored result of any
   other op, `blacklist.sweep` with a pattern of another namespace included, runs no
   handler and writes none from a handler's check. It is served while the caller holds

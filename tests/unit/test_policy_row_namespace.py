@@ -78,8 +78,9 @@ from tests.unit.test_ledger_row_handler_namespace import (
     _MID,
     _THEN,
     _UNHELD,
+    _a_high_row_past_its_expiry,
     _a_key_first_written_after_the_time_asked,
-    _a_row_past_its_retention,
+    _an_unlabelled_row_past_its_expiry,
     _another_users_row,
     _Directory,
     _held_row,
@@ -633,7 +634,8 @@ _NOT_THERE: list[tuple[str, str, Callable[..., Any]]] = [
     *((*case, _on_a_namespace_out_of_reach) for case in _over(sorted(set(_CALLS) - set(_COPIES)))),
     *((*case, _head_gone) for case in _over(_HEAD_READERS)),
     *((*case, _another_users_row) for case in _over(["memory.get_by_id"])),
-    *((*case, _a_row_past_its_retention) for case in _over(["memory.get_by_id"])),
+    *((*case, _a_high_row_past_its_expiry) for case in _over(["memory.get_by_id"])),
+    *((*case, _an_unlabelled_row_past_its_expiry) for case in _over(["memory.get_by_id"])),
 ]
 
 
@@ -648,11 +650,12 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
 ) -> None:
     """Fails when a call by id that its handler answers as for an id no namespace holds
     (the id is held by a namespace the token has no role on, the head is gone when it is
-    read, the row is another user's under a narrowed read scope or `high` and past its
-    retention) reads a rule of the namespace that holds the id, leaves a decision row, or
-    is answered otherwise than the same call of an id no namespace holds. A code read of
-    a repository whose trunk the token has no role on is answered as the read of a
-    repository that is not configured, and reads no rule of the trunk."""
+    read, the row is another user's under a narrowed read scope or past its expiry,
+    whatever its level) reads a rule of the namespace that holds the id, leaves a
+    decision row, or is answered otherwise than the same call of an id no namespace
+    holds. A code read of a repository whose trunk the token has no role on is answered
+    as the read of a repository that is not configured, and reads no rule of the
+    trunk."""
     rules.stored[("o", "other")] = [_rule()]
     op, body = _by_id(served, monkeypatch, call)
     not_there(served, monkeypatch)
