@@ -176,10 +176,10 @@ def _items(mapping: ast.Dict) -> dict[str, ast.expr]:
     return items if len(items) == len(mapping.keys) else {}
 
 
-def _targets(data: ast.expr, table: ast.Dict) -> list[tuple[str, str]]:
+def _targets(data: ast.expr, table: ast.Dict) -> dict[str, tuple[str, str]]:
     # A dictionary under an unrelated option can contain keys that look like operations.
     handlers = _items(table)
-    found: list[tuple[str, str]] = []
+    found: dict[str, tuple[str, str]] = {}
     pending = [data]
     while pending:
         value = pending.pop()
@@ -188,17 +188,17 @@ def _targets(data: ast.expr, table: ast.Dict) -> list[tuple[str, str]]:
         elif isinstance(value, ast.Dict):
             items = _items(value)
             if not items and value.keys:
-                return []
+                return {}
             for key, child in items.items():
                 if key not in handlers:
                     continue
                 match handlers[key]:
                     case ast.Attribute(value=ast.Name(id=module), attr=fn):
-                        found.append((module, fn))
+                        found[key] = module, fn
                         pending.append(child)
                     case _:
-                        return []
-    return list(dict.fromkeys(found))
+                        return {}
+    return found
 
 
 def _handler_table(options: list[ast.keyword]) -> tuple[str, ast.Dict] | None:
@@ -1152,7 +1152,66 @@ def _imported(
     return f"{package}.{imported}"
 
 
-def _entry_nodes(fn: ast.FunctionDef, table: str) -> list[ast.AST] | None:
+def _dispatch_receiver(
+    nodes: list[ast.AST], receiver: str, field: str, keys: set[str], choices: set[ast.BoolOp]
+) -> bool | None:
+    """An indexed call must use the registered map. Only the original job owns the callback."""
+    counts = binding_counts(nodes)
+    aliases = {
+        name.id: node.value
+        for node in nodes
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+        for name in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(name, ast.Name)
+    }
+
+    def resolve(value: ast.expr) -> ast.expr | None:
+        while isinstance(value, ast.Name) and value.id in aliases:
+            source = aliases[value.id]
+            if counts[value.id] != 1 or (source.lineno, source.col_offset) >= (
+                value.lineno,
+                value.col_offset,
+            ):
+                return None
+            value = source
+        return value
+
+    def original(value: ast.expr) -> bool:
+        obj = resolve(value)
+        return isinstance(obj, ast.Name) and obj.id == receiver
+
+    same_job = True
+    for call in nodes:
+        if not isinstance(call, ast.Call):
+            continue
+        match resolve(call.func):
+            case None | ast.BoolOp() | ast.IfExp():
+                return None
+            case ast.Subscript(value=mapping, slice=key):
+                pass
+            case ast.Call(func=lookup, args=[key, *_]) if isinstance(
+                method := resolve(lookup), ast.Attribute
+            ) and method.attr in {"get", "__getitem__"}:
+                mapping = method.value
+            case _:
+                continue
+        table = resolve(mapping)
+        source = _copy_source(table) if table is not None else None
+        if source not in choices and not (
+            isinstance(source, ast.Attribute) and source.attr == field and original(source.value)
+        ):
+            return None
+        index = resolve(key)
+        if index is None or isinstance(index, ast.Constant) and index.value not in keys:
+            return None
+        if not call.args or not original(call.args[0]):
+            same_job = False
+    return same_job
+
+
+def _entry_nodes(
+    fn: ast.FunctionDef, table: str, keys: set[str]
+) -> tuple[list[ast.AST], bool] | None:
     """Only the entry method must take its dispatch table from the example's receiver."""
     nodes = list(ast.walk(fn))
     params = fn.args.posonlyargs + fn.args.args
@@ -1172,9 +1231,6 @@ def _entry_nodes(fn: ast.FunctionDef, table: str) -> list[ast.AST] | None:
     choices = set()
     for node in nodes:
         match node:
-            case ast.Attribute(attr=field, value=obj) if field == table:
-                if not isinstance(obj, ast.Name) or obj.id != receiver:
-                    return None
             case ast.Subscript(
                 value=ast.BoolOp(
                     op=ast.Or(),
@@ -1183,11 +1239,19 @@ def _entry_nodes(fn: ast.FunctionDef, table: str) -> list[ast.AST] | None:
                 ctx=ast.Load(),
             ) if name == field == table and name in optional and owner == receiver:
                 choices.add(choice)
-    return [node for node in nodes if node not in choices]
+    same_job = _dispatch_receiver(nodes, receiver, table, keys, choices)
+    if same_job is None:
+        return None
+    return [node for node in nodes if node not in choices], same_job
 
 
 def _callback_sources(
-    units: list[CodeUnit], hidden: list[CodeUnit], entry: CodeUnit, module: str, field: str
+    units: list[CodeUnit],
+    hidden: list[CodeUnit],
+    entry: CodeUnit,
+    module: str,
+    factory: _Factory,
+    keys: set[str],
 ) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
     first = plain_function(entry, hidden)
@@ -1195,9 +1259,24 @@ def _callback_sources(
     owner = entry.symbol.rpartition("::")[0]
     scopes = {module, owner, owner.partition("::")[0]}
     remaining = 4 * MAX_BODY_CHARS
-    sources = _entry_nodes(first, field) if first else []
-    if sources is None:
+    sources = []
+    # The ranked entry can be a protocol whose implementation lives inside the factory.
+    methods = [
+        n
+        for n in factory.nodes
+        if isinstance(n, ast.FunctionDef) and n.name == bare_name(entry.symbol)
+    ]
+    if first:
+        methods.append(first)
+    elif not _source_intact(entry, hidden, factory.field):
         return None, False
+    for method in methods:
+        if not (checked := _entry_nodes(method, factory.field, keys)):
+            return None, False
+        body, same_job = checked
+        complete = complete and same_job
+        if method is first:
+            sources.extend(body)
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
     for unit in units:
         if (
@@ -1349,7 +1428,8 @@ def _select(
     ):
         return None
     unit, table, factory, definition = registration
-    targets = _targets(setup.args[0], table)
+    requested = _targets(setup.args[0], table)
+    targets = dict.fromkeys(requested.values())
     aliases = {alias for alias, _ in targets}
     names = {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory.nodes, names):
@@ -1401,12 +1481,10 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    sources, complete = _callback_sources(units, hidden, entry, module, factory.field)
+    sources, complete = _callback_sources(units, hidden, entry, module, factory, set(requested))
     if sources is None or _mutated(sources, factory.field):
         return None
-    if not complete and not all(
-        _source_intact(u, hidden, factory.field) for u in [entry, *(rows[i] for i in selected)]
-    ):
+    if not complete and not all(_source_intact(rows[i], hidden, factory.field) for i in selected):
         return None
     if callbacks and complete:
         sources.extend(factory.nodes)

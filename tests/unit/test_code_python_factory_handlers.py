@@ -1734,6 +1734,122 @@ async def test_an_omitted_override_must_leave_the_registered_map_in_use(default:
     assert (order is not rows) is (default == "None")
 
 
+@pytest.mark.parametrize(
+    ("signature", "dispatch"),
+    [
+        ("", "return self._handlers['round'](self, data)"),
+        ("", "table = self._handlers; return table.get('round')(self, data)"),
+        ("", "run = DEFAULTS['round']; return run(self, data)"),
+        ("", "run = self._handlers.get('round'); apply = run; return apply(self, data)"),
+        (
+            "",
+            "run = self.handlers['round'] if data else self._handlers['round']; return run(self, data)",
+        ),
+        ("", "run = self._handlers.get('round') or fixed_round; return run(self, data)"),
+        ("", "return self.handlers['bundle'](self, data)"),
+        ("", "key = 'bundle'; return self.handlers[key](self, data)"),
+        (
+            ", handlers={'round': fixed_round}",
+            "if handlers is None: handlers = self.handlers\n        return handlers['round'](self, data)",
+        ),
+        (
+            ", table=DEFAULTS",
+            "if table is None: table = self.handlers\n        apply = table['round']\n        return apply(self, data)",
+        ),
+    ],
+)
+async def test_an_entry_can_dispatch_through_a_different_table_or_key(
+    signature: str, dispatch: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        f"    def apply_rules(self, data{signature}):\n        {dispatch}",
+        10,
+    )
+    rows[0].via = "both"
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.meter = meter; self.handlers = handlers\n"
+        "        self._handlers = {'round': fixed_round}",
+        6,
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("receiver", ["self", "self.child"])
+@pytest.mark.parametrize(
+    "dispatch",
+    [
+        "return self.handlers['round'](RECEIVER, data)",
+        "job = RECEIVER; table = self.handlers; run = table['round']; return run(job, data)",
+        "run = self.handlers.get('round'); apply = run; return apply(RECEIVER, data)",
+        "run = self.handlers.__getitem__('round'); return run(RECEIVER, data)",
+        "read = self.handlers.get; return read('round')(RECEIVER, data)",
+        "other = self.child.handlers['round']; return self.handlers['round'](RECEIVER, data)",
+        "return (handlers or self.handlers)['round'](RECEIVER, data)",
+    ],
+)
+async def test_a_registered_handler_can_receive_a_different_job(
+    receiver: str, dispatch: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = (
+        "    def apply_rules(self, data, handlers=None): "
+        + dispatch.replace("RECEIVER", receiver)
+        + "\n"
+    )
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        "        self.meter = meter; self.handlers = handlers\n"
+        "        self.child = Child()",
+        6,
+    )
+    rows[4] = _unit("api", "Child", "class Child:\n    meter = FlatFee()", 3, "class_skeleton")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[2].unit_id == "round_off"
+    assert ("Meter::add_fee" in state.body_group) is (receiver == "self")
+
+
+@pytest.mark.parametrize(
+    ("call", "handler", "callback"),
+    [
+        ("self.RULES['round'](self, data)", True, True),
+        ("self.RULES['round'](self.child, data)", True, False),
+        ("self._other['round'](self, data)", False, False),
+    ],
+)
+async def test_the_factory_class_can_implement_the_ranked_protocol(
+    call: str, handler: bool, callback: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        def __init__(self, data, meter): self.meter = meter\n"
+        f"        def apply_rules(self, data): return {call}\n"
+        "    return Runner",
+        5,
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    await _order(state, rows, query)
+    assert ("round_off" in state.body_group) is handler
+    assert ("Meter::add_fee" in state.body_group) is callback
+
+
 def _base_case(
     arguments: str, params: str, body: str
 ) -> tuple[_SearchState, list[CodeUnit], CodeUnit]:
