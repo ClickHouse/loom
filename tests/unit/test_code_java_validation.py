@@ -108,6 +108,7 @@ async def test_the_check_and_the_selected_implementation_appear_with_the_public_
         "returned",
         "local",
         "throws",
+        "method_not_argument",
         "assigned",
         "nested",
         "named",
@@ -142,6 +143,8 @@ def test_a_named_action_needs_a_unique_check_on_the_returned_object(change: str)
             rows[5].body = rows[5].body.replace("validate(frame)", "other.validate(frame)")
         case "throws":
             rows[6].body = rows[6].body.replace("throw new", "log(new").replace("();", "());")
+        case "method_not_argument":
+            rows[6].body = rows[6].body.replace("result.isEmpty()", "result() == null")
         case "assigned":
             rows[5].body = rows[5].body.replace("return frame", "frame = other; return frame")
         case "nested":
@@ -295,9 +298,11 @@ def test_the_base_can_forward_arguments_to_the_selected_rule(indirect: bool) -> 
         (10, "if (active)", "token = fallback; if (active)"),
         (10, "final void", "void"),
         (10, "FrameReader", "OtherReader"),
+        (10, "Frame frame)", "Frame frame, boolean valid)"),
         (5, "stage.process", "stage.store"),
         (5, "stage.process", "stage.consumeSilently"),
         (9, "token.isBlank()", "other.isBlank()"),
+        (9, "token.isBlank()", "token() == null"),
         (9, "if (token", "token = other; if (token"),
     ],
 )
@@ -307,6 +312,26 @@ def test_an_unrelated_dispatcher_does_not_show_the_override(i: int, old: str, ne
     rows[i].body = rows[i].body.replace(old, new)
     ordered = place_java_context(st, rows, _QUERY, [])
     assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
+    assert st.body_group == ("6", "7")
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+def test_an_override_for_another_token_type_keeps_only_the_result_check(forwarded: bool) -> None:
+    rows, st = _forwarder() if forwarded else _rows()
+    for u in rows[9:]:
+        u.body = u.body.replace("String token", "Integer token").replace(
+            "token.isBlank()", "token == null"
+        )
+    rows.append(
+        _function(
+            12,
+            "consume",
+            "protected void consume(FrameReader reader, String token, Frame frame) { log(token); }",
+            "Field",
+        )
+    )
+    order = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in order[:3]] == ["1", "6", "7"]
     assert st.body_group == ("6", "7")
 
 

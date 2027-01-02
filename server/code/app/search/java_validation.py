@@ -30,6 +30,11 @@ _THROWS = re.compile(r"\bif *\(([^;{}]+)\) *\{? *throw new [A-Z]\w* *\(")
 _INDIRECT = re.compile(r"\b(?:try|catch|finally)\b|->")
 
 
+def _reads(condition: str, name: str) -> bool:
+    # A call with the same name does not read the local variable.
+    return bool(re.search(rf"(?<![\w.]){name}\b(?! *\()", condition))
+
+
 def _rejects(guard: _Method, returned: str) -> bool:
     """The rejection must depend on the argument, directly or through a local value."""
     signature = re.fullmatch(
@@ -47,7 +52,7 @@ def _rejects(guard: _Method, returned: str) -> bool:
         local = re.fullmatch(rf" *[\w<>?,. ]+ (\w+) *= *(?:this\.)?\w+\( *{arg} *\) *", statement)
         if local and len(re.findall(rf"\b{local[1]} *=(?!=)", prefix)) == 1:
             values.add(local[1])
-    return any(re.search(rf"(?<![\w.]){name}\b", thrown[1]) for name in values)
+    return any(_reads(thrown[1], name) for name in values)
 
 
 def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _Method] | None:
@@ -106,17 +111,30 @@ def _concrete(factory: _Method) -> tuple[str, str] | None:
     return match[1].partition("<")[0], match[3]
 
 
+def _direct(action: _Method, result: str, token: str) -> str:
+    calls = list(re.finditer(rf"\.(\w+) *\( *this *, *(\w+) *, *{result} *\) *;", action.body))
+    if len(calls) != 1:
+        return ""
+    call = calls[0]
+    # Only a declared local or a loop binding identifies the middle argument's type.
+    prefix = action.body[: call.start()]
+    if not re.search(rf"(?:^|;|for *\() *(?:final )?{token} {call[2]} *(?:=(?!=)|:)", prefix):
+        return ""
+    return call[1]
+
+
 def _invoked(
     action: _Method,
-    result: str,
+    direct: str,
     types: tuple[str, str, str],
     dispatcher: _Method,
     methods: list[_Method],
 ) -> bool:
     """Look for a matching call on the reader or in its argument handlers."""
     name = dispatcher.name
-    if re.search(rf"\.{name} *\( *this *, *\w+ *, *{result} *\) *;", action.body):
-        return True
+    extra = dispatcher.declaration.count(",") - 2
+    if direct == name:
+        return extra == 0
     _, token, returned = types
     for method in methods:
         if method.owner != action.owner or _INDIRECT.search(method.body):
@@ -124,7 +142,12 @@ def _invoked(
         params = re.search(rf"\b{token} (\w+) *, *{returned} (\w+) *\)", method.declaration)
         if not params or re.search(rf"\b(?:{params[1]}|{params[2]}) *=(?!=)", method.body):
             continue
-        if re.search(rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]} *(?:,|\))", method.body):
+        call = re.search(
+            rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]}"
+            r"((?: *, *(?:#|\w+(?:\.\w+)*(?: *\( *\))?))*) *\) *;",
+            method.body,
+        )
+        if call and call[1].count(",") == extra:
             return True
     return False
 
@@ -138,10 +161,11 @@ def _dispatch(
     methods: list[_Method],
 ) -> bool:
     """The public operation or the declared base must pass the caller and its result."""
-    if re.search(rf"\.{name} *\( *this *, *\w+ *, *{result} *\) *;", action.body):
-        return True
-    if not re.search(rf"\.\w+ *\( *this *, *\w+ *, *{result} *\) *;", action.body):
+    direct = _direct(action, result, types[1])
+    if not direct:
         return False
+    if direct == name:
+        return True
     parameters = " *, *".join(rf"{kind} (\w+)" for kind in types)
     for method in methods:
         if method.owner != base or _INDIRECT.search(method.body):
@@ -157,7 +181,7 @@ def _dispatch(
             args = " *, *".join(values.groups())
             if re.search(
                 rf"(?<![\w.])(?:this\.)?{name} *\( *{args} *\) *;", method.body
-            ) and _invoked(action, result, types, method, methods):
+            ) and _invoked(action, direct, types, method, methods):
                 return True
     return False
 
@@ -211,7 +235,7 @@ def _configured(
         )
         and not _INDIRECT.search(m.body)
         and (thrown := _THROWS.search(m.body))
-        and re.search(rf"(?<![\w.]){signature[2]}\b", thrown[1])
+        and _reads(thrown[1], signature[2])
         and not re.search(rf"\b{signature[2]} *=(?!=)", m.body[: thrown.end()])
         and _dispatch(action, result, (action.owner, signature[1], returned), m.name, base, methods)
     ]
