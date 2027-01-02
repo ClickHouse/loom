@@ -6828,11 +6828,16 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     its permission clock has been past its bound for more than 7 days or is not known; 409
     copies_unresolved while a registration's copies cannot be found; 409
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
-    a collection-wide survivor holds. A caller whose labels may hide a copy in a namespace
-    it counts is answered no count, and its confirm is refused 422 labels_leave_rows_out.
-    While its removal entries cannot be judged (they or its label scope cannot be read, the
-    gate check of a lapsed one cannot verify, or the org holds more than
-    label_removals_max), it is answered no count and its confirm is refused 503
+    a collection-wide survivor holds. Where a registration it counts is read per item, whose
+    copies each item's list admits, a request with a principal, or narrowed to an audience,
+    is answered no count (read_per_item), and its confirm is refused 422 read_per_item:
+    grant the readers who lose reach first, add the duplicate's items to a survivor that
+    reads an item list with knowledge.source.update (add_items), then remove the duplicate
+    with knowledge.source.remove, or record its duplicate_reason. A caller whose labels may
+    hide a copy in a namespace it counts is answered no count, and its confirm is refused
+    422 labels_leave_rows_out. While its removal entries cannot be judged (they or its label
+    scope cannot be read, the gate check of a lapsed one cannot verify, or the org holds
+    more than label_removals_max), it is answered no count and its confirm is refused 503
     label_state_unavailable: past the bound, again until the org holds fewer entries or an
     operator raises LOOM_LABEL_REMOVALS_MAX."""
 
@@ -6918,7 +6923,9 @@ class ConsolidateGrantOffer(BaseModel):
 class ConsolidateRetiring(BaseModel):
     """One retiring registration: what it holds against the survivor and what the confirm
     does with it. Each count is null, and the answer's `counts_withheld` true, for a caller
-    whose labels may hide a copy in a namespace the consolidation counts."""
+    whose labels may hide a copy in a namespace the consolidation counts, and for a request
+    with a principal, or narrowed to an audience, where a registration it counts is read
+    per item."""
 
     namespace: str = Field(description="The registration's namespace.")
     name: str = Field(description="The registration's name.")
@@ -6950,9 +6957,9 @@ class ConsolidateRetiring(BaseModel):
         ge=0,
         description="Labelled and kept rows carrying a per-item copy of an item only it "
         "holds, among the first 2,000 of its copies, at most 1,000: served to nobody after "
-        "it is retired, and listed label_item_gone. Null when counts_withheld, and for a "
-        "registration read per item in an org that may hold a labelled row: those rows sit "
-        "in any namespace, under labels each item's list decides.",
+        "it is retired, and listed label_item_gone; 0 for one read collection-wide. Null "
+        "when counts_withheld, as it is for every request with a principal where a "
+        "registration is read per item.",
     )
     labelled_rows_truncated: bool | None = Field(
         False,
@@ -7025,9 +7032,21 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     )
     counts_withheld: bool = Field(
         False,
-        description="True when your labels may hide a copy in a namespace the consolidation "
-        "counts, or the org's removal entries could not be read or number more than "
-        "label_removals_max: each retiring registration's counts are null and no item is "
-        "named. Only a caller whose labels hide no copy confirms it, and no caller while the "
-        "entries cannot be judged (503 label_state_unavailable).",
+        description="True when a registration the consolidation counts is read per item "
+        "(read_per_item), or your labels may hide a copy in a namespace it counts, or the "
+        "org's removal entries could not be read or number more than label_removals_max: "
+        "each retiring registration's counts are null and no item is named. The same "
+        "caller's confirm is refused: 422 read_per_item, 422 labels_leave_rows_out where its "
+        "labels may hide a copy, or 503 label_state_unavailable while the entries cannot be "
+        "judged.",
+    )
+    read_per_item: bool = Field(
+        False,
+        description="True when the counts are withheld because a registration the "
+        "consolidation counts is read per item, whose copies each item's list admits: only "
+        "a request with no principal and not narrowed to an audience is answered them or "
+        "confirms it (422 read_per_item). Finish by hand: grant the readers who lose reach "
+        "first, add the duplicate's items to a survivor that reads an item list with "
+        "knowledge.source.update (add_items), then remove the duplicate with "
+        "knowledge.source.remove, or record its duplicate_reason.",
     )
