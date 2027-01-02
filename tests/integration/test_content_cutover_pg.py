@@ -15,48 +15,84 @@ their own sources; the shard heads, the text and the source document reads answe
 Postgres twins; the sync consumer's members read the same, a head with no source id left
 out; a copy verified is not run again, one stopped before it verified copies again from the
 start, one refused under one served model copies under the next, and one that built fewer
-rows than main holds or a shard that holds other rows does not verify."""
+rows than main holds or a shard that holds other rows does not verify. The runner carries a
+row of every per-document table, the catalog as Postgres serves it, the sealed originals,
+the holds and a user erasure's wait of a populated cell, and drops and truncates only after
+every shard's backup verified: a killed run resumes, copies started together copy once and
+wait for the end, step 9 refuses before the copy ended for every org or with a shard with no
+verified backup and is not held by a namespace made since, the namespaces owed a copy are
+those main holds heads or sync members of, a run after the copy ended copies nothing and its
+step 9 refuses them while the served writes and a namespace made on its shard since keep
+their rows, a namespace erasure's wait refuses its namespace before it is placed, a
+ClickHouse-only cell keeps its rows, and a shard lost before its backup verified, found by a
+connected process or one that connects first, is rebuilt from main's tables with what was
+written since replayed, while a restore from its backup taken before the copy ended is
+refused."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import hashlib
 import itertools
 import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import numpy as np
 import pytest
+from clickhouse_connect.driver.binding import quote_identifier
 
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ch, content_directory, pg, pg_cursors, shard_replaced_tables
-from server.core.content_directory import Entry
+from server.core import (
+    ch,
+    content_directory,
+    content_keys,
+    leases,
+    pg,
+    pg_cursors,
+    shard_replaced_tables,
+)
+from server.core.content_backups import Backup, backup_name
+from server.core.content_directory import Entry, Shard, ShardRefused
+from server.core.datetimes import naive_utc_now_ms
 from server.core.hashing import sha256_document_text
-from server.core.listed_names import LISTED_BYTES, quoted_name
+from server.core.listed_names import LISTED_BYTES, quoted_name, quoted_scope
 from server.core.naming import is_mirror_name, new_mirror_name
 from server.core.vectors.prefix import parse_prefix_label, project
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeOutlineInput, KnowledgeOutlineOutput
 from server.knowledge.app import (
+    content_backups,
     content_cutover,
+    content_cutover_run,
+    content_restore,
     content_search,
     document_reads,
     pg_serving,
     search,
     shard_reads,
+    writer_client,
 )
+from server.knowledge.app import content_writer as cw
+from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_seal
-from server.knowledge.domain.access_groups import list_group, principals
+from server.knowledge.domain.access_groups import list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList, from_json, to_json
 from server.knowledge.domain.chunking import Chunk, chunk_document
+from server.knowledge.domain.content_batch import Op, Read
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
+from server.knowledge.domain.legal_holds import Hold, Target
+from server.knowledge.domain.sealed_documents import name_key_id
+from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
     mirror_uri,
@@ -64,17 +100,25 @@ from server.knowledge.domain.sources import (
     source_tag,
 )
 from server.knowledge.domain.vector_copy import copy_rows
-from server.knowledge.store import content_cutover as store
 from server.knowledge.store import (
+    blobs,
     document_text,
+    hold_keys,
+    pg_blobs,
+    pg_datasets,
     pg_documents,
+    pg_legal_holds,
     shard_documents,
     shard_heads,
     shard_segments,
     shard_sync,
+    shard_writes,
     source_documents,
     source_keys,
 )
+from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_cutover as store
+from server.knowledge.store import datasets as dataset_store
 from server.memory.app import assistant_learnings, stack_knowledge
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.store import learnings
@@ -366,9 +410,9 @@ async def _entry(org: str, ns: str = NS) -> Entry:
     return (await content_directory.resolve(org, [ns])).placed[ns]
 
 
-async def _shard_rows(entry: Entry, sql: str) -> list[dict[str, Any]]:
+async def _shard_rows(entry: Entry, sql: str, **params: Any) -> list[dict[str, Any]]:
     c = await content_directory.writer_client(entry.shard_of_bucket(0))
-    return await c.query_all(sql, {"org_id": entry.org_id, "ns_id": entry.ns_id})
+    return await c.query_all(sql, {"org_id": entry.org_id, "ns_id": entry.ns_id, **params})
 
 
 async def _versions(entry: Entry, table: str) -> dict[tuple[bytes, int], int]:
@@ -1133,3 +1177,934 @@ async def test_the_copy_reads_main_past_the_guard_and_a_stale_reader_raises(
         "AND ns_id = {ns_id:UInt64}",
     )
     assert int(row["n"]) > 0
+
+
+# -- the rest of the copy, the runner, step 8 and step 9 ------------------------------------
+
+UPLOADED, HELD = b"uploaded file bytes", b"held file bytes"
+
+
+class Carried:
+    """What `_populate_carried` wrote beside `_populate`'s documents: the originals' shas,
+    the erasure that waits on hold 1, and the content key of a memory."""
+
+    def __init__(self, named: str, held: str, erasure: uuid.UUID, memory_key: uuid.UUID) -> None:
+        self.named = named
+        self.held = held
+        self.erasure = erasure
+        self.memory_key = memory_key
+
+
+def _dataset(
+    org: str, uri: str, doc_version: int, dataset_id: str, **fields: Any
+) -> dict[str, Any]:
+    """A catalog row of `uri`'s dataset `dataset_id` at `doc_version`, every column set,
+    `fields` in place of the defaults they name."""
+    columns: dict[str, Any] = {
+        "snapshot_id": 1,
+        "revision": 1,
+        "table_id": "t1",
+        "position": 0,
+        "name": dataset_id,
+        "sheet": "",
+        "row_start": 0,
+        "row_end": 1,
+        "schema": "[]",
+        "schema_state": "inferred",
+        "clarifications": "[]",
+        "row_count": 1,
+        "rejected_rows": 0,
+        "rejected": "[]",
+        "complete": True,
+        "artifact_sha256": "",
+        "agent": "importer",
+        "user_id": "ana",
+        "session_id": "-",
+        "actor": "",
+        "source_class": "",
+    }
+    return dataset_store.dataset_row(
+        org=org,
+        namespace=NS,
+        source_uri=uri,
+        dataset_id=dataset_id,
+        doc_version=doc_version,
+        **{**columns, **fields},
+    )
+
+
+async def _populate_datasets(org: str, f: Fixture) -> None:
+    """The catalog as the Postgres authority keeps it: an approval Postgres committed over
+    ClickHouse's stale projection, a row ClickHouse alone holds (an older build wrote it), a
+    row whose projection failed, and a row ClickHouse holds newer than Postgres's; and a
+    row of the approved dataset's snapshot."""
+    cell = ch.get_client()
+    stale = _dataset(org, "doc://edited", f.v + 10, "approved")
+    approved = dataset_store.dataset_row(stale, approved_by="ana", schema_state="approved")
+    older = _dataset(org, "doc://renamed", f.v + 40, "newer", name="as Postgres holds it")
+    newer = dataset_store.dataset_row(older, name="as ClickHouse holds it")
+    await pg_datasets.upsert(
+        [approved, older, _dataset(org, "doc://hidden", f.v + 30, "unprojected")]
+    )
+    await cell.insert(
+        "datasets", [stale, newer, _dataset(org, "doc://renamed", f.v + 40, "older build")]
+    )
+    await cell.insert(
+        "dataset_rows",
+        [
+            {
+                "org": org,
+                "namespace": NS,
+                "dataset_id": "approved",
+                "snapshot_id": 1,
+                "row_id": 0,
+                "source_uri": "doc://edited",
+                "doc_version": f.v + 10,
+                "s1": "a cell",
+            }
+        ],
+    )
+
+
+async def _populate_links_and_marks(org: str) -> None:
+    """A code anchor, a link to the renamed document with its target row, an item's
+    derivation, the renamed document's mark and open mark, and an item the hidden document
+    holds back: keys with enums and UUIDs among their columns."""
+    cell = ch.get_client()
+    ids = {"org": org, "namespace": NS}
+    await cell.insert(
+        "document_anchors",
+        [
+            {
+                **ids,
+                "code_namespace": "code",
+                "path": "src/plan.py",
+                "qualified_name": "plan.ship",
+                "source_uri": "doc://edited",
+                "anchor_key": "k1",
+                "section_key": "s1",
+                "section_path": ["Plan"],
+                "channel": "inline",
+                "kind": "symbol",
+                "declared": "plan.ship",
+                "cited_names": ["plan.ship"],
+                "state": "fresh",
+                "version": 1,
+            }
+        ],
+    )
+    # The cell's view of the links fills their targets.
+    await cell.insert(
+        "document_links",
+        [
+            {
+                **ids,
+                "source_uri": "doc://edited",
+                "kind": "rests_on",
+                "edge_id": uuid.uuid4(),
+                "declared_by": "field",
+                "target_namespace": NS,
+                "target_uri": "doc://renamed",
+                "target_key": 42,
+                "state": "live",
+                "version": 1,
+            }
+        ],
+    )
+    await cell.insert(
+        "item_derivations",
+        [
+            {
+                **ids,
+                "source_uri": "doc://edited",
+                "revision": 2,
+                "content_sha256": "sha",
+                "state": "current",
+                "counts": {},
+                "actor": "agent:deriver",
+            }
+        ],
+    )
+    mark = {
+        **ids,
+        "source_uri": "doc://renamed",
+        "section_key": "s1",
+        "cause": "code",
+        "mark_id": uuid.uuid4(),
+        "section_path": ["Kept"],
+        "worst_state": "changed",
+        "parts": '[{"part": 1}]',
+        "opened_at": _now(),
+        "changed_at": _now(),
+        "version": 1,
+    }
+    await cell.insert("document_marks", [{**mark, "open": 1}])
+    await cell.insert("document_open_marks", [mark])
+    await cell.insert(
+        "knowledge_held_items",
+        [
+            {
+                **ids,
+                "source_uri": "doc://hidden",
+                "match_hmac": "m1",
+                "item_id": "i1",
+                "placeholder_ref": "p1",
+                "kind": "email",
+                "revision": 1,
+                "preview": "ana@example.com",
+            }
+        ],
+    )
+
+
+async def _populate_carried(org: str, f: Fixture) -> Carried:
+    """Beside `_populate`'s documents of `NS`, a row of every per-document table: a parse
+    of the hidden document and one of an address with no head, a turn and a facet of the
+    edited document, two mark events of the renamed one under one key, the catalog
+    (`_populate_datasets`) and the links and marks (`_populate_links_and_marks`); an
+    uploaded document's original and an original no version names, hold 1 on the edited
+    document with a user erasure waiting on it and hold 2 on the renamed one, the
+    namespace's centroids of the documents class and of the memory class, and the content
+    keys of the edited document and of a memory."""
+    cell = ch.get_client()
+    ids = {"org": org, "namespace": NS}
+    await _populate_datasets(org, f)
+    await _populate_links_and_marks(org)
+    parse = {**ids, "doc_version": f.v + 30, "version": 1, "revision": 1, "scope_ref": "parse ref"}
+    await cell.insert(
+        "document_parses",
+        [
+            {**parse, "source_uri": "doc://hidden"},
+            {**parse, "source_uri": "doc://nowhere"},
+        ],
+    )
+    await cell.insert(
+        "discussion_turns",
+        [
+            {
+                **ids,
+                "source_uri": "doc://edited",
+                "revision": 2,
+                "doc_id": uuid.uuid4(),
+                "kind": "meeting",
+                "item_type": "call",
+                "time_precision": "day",
+                "topic": "roadmap",
+                "turn_speaker": ["Ana"],
+                "speaker_keys": ["ana"],
+                "version": 1,
+            }
+        ],
+    )
+    await cell.insert(
+        "document_facets",
+        [
+            {
+                **ids,
+                "source_uri": "doc://edited",
+                "field": "team",
+                "value": "Finance",
+                "value_type": "keyword",
+                "rule_id": "r1",
+                "revision": 2,
+                "actor": "human:ana",
+                "source_class": "",
+                "version": 1,
+            }
+        ],
+    )
+    mark = uuid.uuid4()
+    event = {
+        **ids,
+        "source_uri": "doc://renamed",
+        "day": datetime.now(UTC).date(),
+        "mark_id": mark,
+        "at": _now(),
+        "cause": "code",
+        "opened_at": _now(),
+    }
+    await cell.insert(
+        "document_mark_events", [{**event, "event": "opened"}, {**event, "event": "closed"}]
+    )
+    named = await blobs.put(org, NS, UPLOADED, uploader="ana")
+    held = await blobs.put(org, NS, HELD, uploader="bo")
+    text = "uploaded file\n"
+    await _document(org, NS, "doc://upload", f.v + 70, text, revision=1, blob_path=named)
+    await _main_chunks(org, "doc://upload", f.v + 70, text, revision=1)
+    await _main_head(org, "doc://upload", f.v + 70, text, revision=1, chunks=f.v + 70)
+    await _hold(org, 1, Target("document", "doc://edited"))
+    await _hold(org, 2, Target("document", "doc://renamed"))
+    erasure = uuid.uuid4()
+    await cell.insert(
+        "erasure_hold_waits",
+        [
+            {
+                **ids,
+                "erasure_id": erasure,
+                "source_uri": "doc://edited",
+                "user_id": "bo",
+                "scope_type": "user_id",
+                "hold_ids": [1],
+                "state": "waiting",
+                "version": time.time_ns(),
+            }
+        ],
+    )
+    centroid = {**ids, "embedding_model": "m", "generation": 1, "cid": 0, "rows": 1}
+    await cell.insert(
+        "vector_centroids",
+        [
+            {**centroid, "vector_class": "documents", "centroid": [0.5] * 4},
+            {**centroid, "vector_class": "memory", "centroid": [0.5] * 4},
+        ],
+    )
+    memory_key = uuid.uuid4()
+    async with pg.transaction() as conn:
+        await content_keys.keys_for(
+            conn, [(org, NS, name_key_id("doc://edited")), (org, NS, memory_key)]
+        )
+    return Carried(named, held, erasure, memory_key)
+
+
+async def _hold(org: str, hold_no: int, *targets: Target) -> None:
+    now = naive_utc_now_ms()
+    hold = Hold(
+        org=org,
+        namespace=NS,
+        hold_no=hold_no,
+        state="active",
+        reason="matter",
+        targets=targets,
+        placed_by="human:ann",
+        placed_at=now,
+        updated_by="human:ann",
+        updated_at=now,
+        released_by="",
+        released_at=None,
+        erased_at=None,
+        version=time.time_ns(),
+    )
+    await pg_legal_holds.record([hold_row(hold)])
+
+
+def _backups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Step 8's backups, each complete once started, and step 9's truncations, recorded in
+    the order they run: the cell is every test's, so none is emptied."""
+    events: list[str] = []
+    taken: dict[int, datetime] = {}
+
+    async def back_up(shard: Shard, _dest: Any, _result: Any, _since: datetime) -> None:
+        events.append(f"backup {shard.shard}")
+        taken[shard.shard] = datetime.now(UTC)
+
+    async def backed_up_since(shard: int, since: datetime) -> bool:
+        return shard in taken and taken[shard] > since
+
+    async def truncate(table: str) -> None:
+        events.append(f"truncate {table}")
+
+    monkeypatch.setattr(content_backups, "back_up", back_up)
+    monkeypatch.setattr(content_backups, "backed_up_since", backed_up_since)
+    monkeypatch.setattr(store, "truncate", truncate)
+    monkeypatch.setattr(settings, "content_backup_destination", "http://127.0.0.1:1/bkt/cutover")
+    monkeypatch.setattr(content_cutover_run, "POLL_S", 0.01)
+    return events
+
+
+async def _document_key(entry: Entry, uri: str, version: int) -> content_seal.DocumentKey:
+    c = await content_directory.writer_client(entry.shard_of_bucket(0))
+    found = await store.version_keys(c, entry.org_id, entry.ns_id, [doc_address(uri)])
+    [kept] = [v for v in found[doc_address(uri)] if v.content_version == version]
+    keys = await content_cutover._document_keys(entry, [kept])
+    return keys[(kept.source_id, kept.key_no, kept.wrapped_key)]
+
+
+async def _count(sql: str, **params: Any) -> int:
+    row = await ch.get_client().query_one(sql, params)
+    return int((row or {"n": 0})["n"])
+
+
+async def test_the_runner_carries_every_table_then_drops_only_after_a_verified_backup(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner on a populated cell: a row of every per-document table carried under its
+    copied versions, sealed where the shard seals it, a row of an address with no head left
+    out and rows tying on their key kept, and the catalog as Postgres serves it; the
+    originals sealed under source 0's key, or under each hold's for the one no version
+    names; the holds' kept keys and the user erasure waiting on hold 1 carried; then, once
+    every shard's backup verified, main's wait written done, its originals,
+    documents-class centroids and document content keys deleted, every table of the guard
+    emptied and the Postgres tables dropped."""
+    org = unique_org("cutover-run")
+    f = await _populate(org)
+    carried = await _populate_carried(org, f)
+    events = _backups(monkeypatch)
+    # A page of one row: every table is paged past the key of its last row.
+    monkeypatch.setattr(settings, "content_cutover_page_members", 1)
+    monkeypatch.setattr(
+        ch, "_STATEMENT_GUARDS", [*ch._STATEMENT_GUARDS, shard_replaced_tables.guard]
+    )
+
+    report = await content_cutover_run.run()
+
+    entry = await _entry(org)
+    assert report.finished and set(report.backed_up) == set(entry.shard_ids())
+    assert quoted_scope(org, NS) in report.copied
+    assert await _carried_counts(entry) == {
+        "datasets": 4,
+        "dataset_rows": 1,
+        "discussion_turns": 1,
+        "document_anchors": 1,
+        # The cell's view of the facets fills their items.
+        "document_facet_items": 1,
+        "document_facets": 1,
+        "document_link_targets": 1,
+        "document_links": 1,
+        "document_mark_events": 2,
+        "document_marks": 1,
+        "document_open_marks": 1,
+        "document_parses": 1,
+        "item_derivations": 1,
+        "knowledge_held_items": 1,
+    }
+    await _check_datasets(entry)
+    await _check_sealed(entry, f)
+    [parse] = await _shard_rows(
+        entry,
+        "SELECT doc_key, content_version, scope_ref_enc FROM document_parses "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    assert int(parse["content_version"]) == f.v + 30
+    document = await _document_key(entry, "doc://hidden", f.v + 30)
+    at = content_seal.place(
+        "document_parses",
+        "scope_ref_enc",
+        entry.org_id,
+        entry.ns_id,
+        doc_address("doc://hidden"),
+        f.v + 30,
+    )
+    assert content_seal.unseal(parse["scope_ref_enc"], document, at) == "parse ref"
+    async with pg.connection() as conn:
+        speaker = await source_keys.speaker_key(conn, org)
+    assert speaker is not None
+    [facet] = await _shard_rows(
+        entry,
+        "SELECT value, value_enc FROM document_facets "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    assert facet["value"] == content_seal.speaker_hmacs(speaker, ["Finance"])[0]
+    assert "Finance" not in facet["value_enc"]
+    [turn] = await _shard_rows(
+        entry,
+        "SELECT speaker_keys FROM discussion_turns "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    assert list(turn["speaker_keys"]) == content_seal.speaker_hmacs(speaker, ["ana"])
+
+    await _check_originals(entry, carried)
+    held = await _shard_rows(
+        entry,
+        "SELECT count() AS n FROM held_keys WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64} AND hold_no = 1 AND doc_key = {doc:FixedString(16)}",
+        doc=doc_address("doc://edited"),
+    )
+    assert int(held[0]["n"]) > 0
+    waits = await _shard_rows(
+        entry,
+        "SELECT hold, toString(erasure) AS erasure, hex(doc_key) AS doc FROM hold_waits "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    assert [(int(w["hold"]), w["erasure"], w["doc"].lower()) for w in waits] == [
+        (1, str(carried.erasure), doc_address("doc://edited").hex())
+    ]
+
+    # Step 9 ran only once every shard's backup verified.
+    truncated = [e.removeprefix("truncate ") for e in events if e.startswith("truncate ")]
+    assert truncated == sorted(shard_replaced_tables.GUARDED)
+    assert max(i for i, e in enumerate(events) if e.startswith("backup ")) < events.index(
+        f"truncate {truncated[0]}"
+    )
+    [wait] = await ch.get_client().query_all(
+        "SELECT state FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} "
+        "AND erasure_id = {e:UUID}",
+        {"org": org, "e": str(carried.erasure)},
+    )
+    assert wait["state"] == "done"
+    assert await pg.fetchval("SELECT count(*) FROM loom.document_catalog WHERE org = $1", org) == 0
+    bytes_left = "SELECT count() AS n FROM loom.document_blobs WHERE org = {org:String}"
+    assert await _count(bytes_left, org=org) == 0
+    classes = await ch.get_client().query_all(
+        "SELECT vector_class FROM loom.vector_centroids WHERE org = {org:String}", {"org": org}
+    )
+    assert [r["vector_class"] for r in classes] == ["memory"]
+    keys = await pg.fetch("SELECT key_id FROM loom.content_keys WHERE org = $1", org)
+    assert [r["key_id"] for r in keys] == [carried.memory_key]
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads')") is None
+    assert await store.record(store.FINISHED) == pg_cursors.DONE
+    # A run after the last one does nothing.
+    events.clear()
+    assert (await content_cutover_run.run()).finished and events == []
+
+
+async def _carried_counts(entry: Entry) -> dict[str, int]:
+    c = await content_directory.writer_client(entry.shard_of_bucket(0))
+    found = await store.counts(c, entry.org_id, entry.ns_id, content_cutover.CARRIED_TABLES)
+    return dict(found["carried"])
+
+
+async def _check_datasets(entry: Entry) -> None:
+    """The catalog as `datasets.at_version` serves it: Postgres's approval over the stale
+    projection, the row only ClickHouse holds, the one whose projection failed, and
+    ClickHouse's row where it is newer."""
+    rows = await _shard_rows(
+        entry,
+        "SELECT dataset_id, name, approved_by FROM datasets "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} ORDER BY dataset_id",
+    )
+    assert [(r["dataset_id"], r["name"], r["approved_by"]) for r in rows] == [
+        ("approved", "approved", "ana"),
+        ("newer", "as ClickHouse holds it", ""),
+        ("older build", "older build", ""),
+        ("unprojected", "unprojected", ""),
+    ]
+
+
+async def _check_sealed(entry: Entry, f: Fixture) -> None:
+    """A sealed column of the anchors, the marks, the open marks and the held items opens
+    under the document key of the version the row was carried under, at the place its row
+    key names, and none holds its text plain."""
+    for table, column, uri, version, value in (
+        ("document_anchors", "declared", "doc://edited", f.v + 10, "plan.ship"),
+        ("document_marks", "section_path", "doc://renamed", f.v + 45, ["Kept"]),
+        ("document_open_marks", "parts", "doc://renamed", f.v + 45, '[{"part": 1}]'),
+        ("knowledge_held_items", "preview", "doc://hidden", f.v + 30, "ana@example.com"),
+    ):
+        rest = [c for c in cb.PER_DOCUMENT[table] if c not in ("doc_key", "content_version")]
+        [row] = await _shard_rows(
+            entry,
+            f"SELECT content_version, {column}_enc AS sealed, {', '.join(rest)} FROM {table} "
+            "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        )
+        assert int(row["content_version"]) == version, table
+        document = await _document_key(entry, uri, version)
+        key = [str(row[c]) if isinstance(row[c], uuid.UUID) else row[c] for c in rest]
+        at = content_seal.place(
+            table, f"{column}_enc", entry.org_id, entry.ns_id, doc_address(uri), version, *key
+        )
+        assert content_seal.unseal(row["sealed"], document, at) == value, table
+
+
+async def _check_originals(entry: Entry, carried: Carried) -> None:
+    """The uploaded document's original sealed under the namespace's source-0 key, the one
+    no version names under hold 1's key and again under hold 2's, each naming its
+    uploader."""
+    rows = await _shard_rows(
+        entry,
+        "SELECT toString(sha256) AS sha, hold_no, part, hex(data) AS data, user_id FROM document_blobs "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} ORDER BY hold_no",
+    )
+    assert [(r["sha"], int(r["hold_no"]), r["user_id"]) for r in rows] == [
+        (carried.named, 0, "ana"),
+        (carried.held, 1, "bo"),
+        (carried.held, 2, "bo"),
+    ]
+    async with pg.transaction() as conn:
+        [(_, source)] = (
+            await source_keys.writer_keys(conn, entry.org, [(NS, DIRECT)], registered=True)
+        ).values()
+        holds = await hold_keys.unwrapped(conn, entry.org, NS, [1, 2])
+    _, sealing = content_seal.subkeys(source)
+    named, *held = rows
+    at = content_seal.original_place(entry.org_id, entry.ns_id, carried.named, 0, 0)
+    assert content_seal.open_original(bytes.fromhex(named["data"]), sealing, at) == UPLOADED
+    for row in held:
+        hold_no = int(row["hold_no"])
+        at = content_seal.original_place(entry.org_id, entry.ns_id, carried.held, hold_no, 0)
+        key = content_seal.hold_sealing_key(holds[hold_no])
+        assert content_seal.open_original(bytes.fromhex(row["data"]), key, at) == HELD
+
+
+async def _one_document(
+    org: str, uri: str = "doc://only", text: str = "only text\n", ns: str = NS
+) -> None:
+    v = time.time_ns()
+    await _main_version(org, uri, v, text, revision=1, ns=ns)
+    await _main_head(org, uri, v, text, revision=1, chunks=v, ns=ns)
+
+
+async def test_a_killed_run_resumes_past_what_it_verified(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run stopped in its second org's copy starts again at that org: the first org's
+    namespace, verified, is not copied again, and the run ends."""
+    first, second = sorted([unique_org("cutover-kill"), unique_org("cutover-kill")])
+    for org in (first, second):
+        await _one_document(org)
+    _backups(monkeypatch)
+    copy = content_cutover.cutover_namespace
+
+    async def killed(org: str, namespace: str) -> bool:
+        if org == second:
+            raise RuntimeError("killed")
+        return await copy(org, namespace)
+
+    monkeypatch.setattr(content_cutover, "cutover_namespace", killed)
+    with pytest.raises(RuntimeError, match="killed"):
+        await content_cutover_run.run()
+    assert await store.verified(first) == {NS} and await store.verified(second) == set()
+
+    copied: list[str] = []
+    copy_one = content_cutover.copy_namespace
+
+    async def spied(
+        c: ch.ContentShardClient, entry: Entry, shard: int, waiting: Sequence[Mapping[str, Any]]
+    ) -> None:
+        copied.append(entry.org)
+        await copy_one(c, entry, shard, waiting)
+
+    monkeypatch.setattr(content_cutover, "cutover_namespace", copy)
+    monkeypatch.setattr(content_cutover, "copy_namespace", spied)
+    report = await content_cutover_run.run()
+    assert copied == [second] and report.finished
+
+
+async def test_copies_started_together_copy_once_and_wait_for_the_end(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two copies started at once, as two processes that boot together run them: one takes
+    the `content-cutover` lease and copies, the other waits until the end is recorded and
+    copies nothing, and both return that end."""
+    org = unique_org("cutover-boot")
+    await _one_document(org)
+    monkeypatch.setattr(content_cutover_run, "POLL_S", 0.05)
+    reports = await asyncio.gather(content_cutover_run.copy(), content_cutover_run.copy())
+    assert sorted(r.copied for r in reports) == [[], [quoted_scope(org, NS)]]
+    ended = datetime.fromisoformat(await store.record(store.COPIED))
+    assert [r.copied_at for r in reports] == [ended, ended]
+    assert await store.verified(org) == {NS}
+
+
+async def test_step_9_refuses_before_the_copy_ended_and_every_shard_backed_up(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Step 9 with every org's namespaces copied but no run's record that the copy ended
+    for every org, then with that record and no shard's backup verified: each refuses, and
+    main's tables and originals stay."""
+    first, second = sorted([unique_org("cutover-refuse"), unique_org("cutover-refuse")])
+    for org in (first, second):
+        await _one_document(org)
+    sha = await blobs.put(first, NS, UPLOADED, uploader="ana")
+    _backups(monkeypatch)
+    await content_cutover.cutover_org(first)
+    await content_cutover.cutover_org(second)
+    with pytest.raises(content_cutover_run.CutoverRefused, match="copy has not ended"):
+        await content_cutover_run.finish()
+    await store.set_record(store.COPIED, datetime.now(UTC).isoformat())
+    with pytest.raises(content_cutover_run.CutoverRefused, match="no verified backup"):
+        await content_cutover_run.finish()
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
+    assert await pg_blobs.locate(first, NS, sha) is not None
+
+
+async def test_a_namespace_made_after_the_copy_does_not_hold_step_9(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace registered after the copy ended, which holds nothing of main's and which
+    no run copies: steps 8 and 9 run to their end without it."""
+    org = unique_org("cutover-later")
+    await _one_document(org)
+    _backups(monkeypatch)
+
+    class Stop(Exception):
+        pass
+
+    async def stopped(_copied_at: datetime) -> list[int]:
+        raise Stop
+
+    back_up_all = content_cutover_run.back_up_all
+    monkeypatch.setattr(content_cutover_run, "back_up_all", stopped)
+    with pytest.raises(Stop):
+        await content_cutover_run.run()
+    monkeypatch.setattr(content_cutover_run, "back_up_all", back_up_all)
+    await pg.execute(
+        "INSERT INTO loom.namespaces (org, namespace) VALUES ($1, $2)", org, "made-later"
+    )
+    report = await content_cutover_run.run()
+    assert report.finished and report.copied == []
+    assert await store.verified(org) == {NS}
+
+
+async def test_unverified_names_the_namespaces_main_holds_rows_of_with_no_mark(
+    shards: Shards,
+) -> None:
+    """The namespaces of every org that main holds a document head or a sync member of and
+    that have no verified copy: not a verified one, a registered one with neither, or one
+    with a sync head alone, as a namespace on its shard from the start keeps."""
+    org, other = sorted([unique_org("cutover-owed"), unique_org("cutover-owed")])
+    await _one_document(org, ns="headed")
+    await _one_document(org, ns="verified")
+    await store.set_done(org, "verified")
+    member = pg_cursors.Row(source_id=str(WIKI), value="c", members={"items": {"p": "doc://x"}})
+    await pg_cursors.put(org, SYNC_STATE_CONSUMER, "synced", "wiki", member)
+    head = pg_cursors.Row(source_id=str(WIKI), value="c")
+    await pg_cursors.put_head(org, SYNC_STATE_CONSUMER, "on-its-shard", "wiki", head)
+    await pg.execute(
+        "INSERT INTO loom.namespaces (org, namespace) VALUES ($1, $2)", org, "registered"
+    )
+    for uri, ns in [("doc://one", "a"), ("doc://two", "a"), ("doc://one", "b")]:
+        await _one_document(other, uri, ns=ns)
+    owed = [(o, ns) for o, ns in await store.unverified() if o in (org, other)]
+    assert owed == [(org, "headed"), (org, "synced"), (other, "a"), (other, "b")]
+    assert {org, other} <= set(await store.orgs())
+
+
+def _shard_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Content writers in this process that hand a lease over at once and batch quickly."""
+
+    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> Any:
+        return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+
+
+class _Stop(Exception):
+    pass
+
+
+async def _copied_then_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run through steps 1-8 that stops before step 9."""
+
+    async def stopped() -> None:
+        raise _Stop
+
+    finish = content_cutover_run.finish
+    monkeypatch.setattr(content_cutover_run, "finish", stopped)
+    with pytest.raises(_Stop):
+        await content_cutover_run.run()
+    monkeypatch.setattr(content_cutover_run, "finish", finish)
+
+
+async def test_a_run_after_the_copy_ended_leaves_step_9_to_the_namespaces_main_names_unmarked(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the copy ended, the deployment writes a document on the copied namespace's
+    shard, makes a namespace on its shard with a document and a source's sync head there,
+    then two rules break: main takes a document into a new namespace, and the copied
+    namespace's mark is cleared. The next run copies nothing and changes no mark or record,
+    and its step 9 refuses, naming both and not the one made on its shard; the served
+    documents and main's tables stay."""
+    _shard_writes(monkeypatch)
+    org = unique_org("cutover-owed")
+    await _one_document(org)
+    _backups(monkeypatch)
+    await _copied_then_stopped(monkeypatch)
+    copied = await store.record(store.COPIED)
+
+    entry = await _entry(org)
+    written = await cw.submit(entry, [_write(entry, "doc://served", "written on its shard")])
+    assert written == [None]
+    made, fresh = await content_cutover._place(org, "made-since")
+    assert fresh
+    written = await cw.submit(made, [_write(made, "doc://fresh", "written on its shard")])
+    assert written == [None]
+    head = pg_cursors.Row(source_id=str(WIKI), value="c")
+    await pg_cursors.put_head(org, SYNC_STATE_CONSUMER, "made-since", "wiki", head)
+    await _one_document(org, "doc://later", "written on main since\n", ns="later")
+    await pg.execute(
+        "DELETE FROM loom.cursors WHERE org = $1 AND consumer = $2", org, store.CONSUMER
+    )
+
+    copies: list[str] = []
+    copy = content_cutover.copy_namespace
+
+    async def spied(
+        c: ch.ContentShardClient, e: Entry, shard: int, waiting: Sequence[Mapping[str, Any]]
+    ) -> None:
+        copies.append(e.namespace)
+        await copy(c, e, shard, waiting)
+
+    monkeypatch.setattr(content_cutover, "copy_namespace", spied)
+    with pytest.raises(content_cutover_run.CutoverRefused) as refused:
+        await content_cutover_run.run()
+    named = f"{quoted_scope(org, NS)}, {quoted_scope(org, 'later')}"
+    assert f"after the copy ended, 2 in all: {named};" in str(refused.value)
+    assert "main's tables stay, since main may hold documents of them" in str(refused.value)
+    assert "report it to Loom's maintainers on the bug form" in str(refused.value)
+    assert copies == [] and await store.verified(org) == set()
+    assert await store.record(store.COPIED) == copied
+    assert "later" not in (await content_directory.resolve(org, ["later"])).placed
+    assert await _entry(org) == entry and await _entry(org, "made-since") == made
+    assert (await _current(entry, "doc://served")).state == "live"
+    assert (await _current(made, "doc://fresh")).state == "live"
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
+
+
+async def test_a_namespace_erasure_waiting_on_a_hold_refuses_the_copy(shards: Shards) -> None:
+    """A namespace erasure's wait on a held document, whose step is no user erasure and
+    which no shard's release leg runs: the namespace is neither placed nor copied, no wait
+    is carried, and main's row stays waiting."""
+    org = unique_org("cutover-scoped-wait")
+    await _one_document(org)
+    await _hold(org, 1, Target("document", "doc://only"))
+    erasure = uuid.uuid4()
+    await ch.get_client().insert(
+        "erasure_hold_waits",
+        [
+            {
+                "org": org,
+                "namespace": NS,
+                "erasure_id": erasure,
+                "source_uri": "doc://only",
+                "scope_type": "namespace",
+                "reference": "erase docs",
+                "hold_ids": [1],
+                "state": "waiting",
+                "version": time.time_ns(),
+            }
+        ],
+    )
+    with pytest.raises(content_cutover.CutoverMismatch, match=r"by scope: \{'namespace': 1\}"):
+        await content_cutover.cutover_namespace(org, NS)
+    assert NS not in (await content_directory.resolve(org, [NS])).placed
+    assert not await store.done(org, NS)
+    [wait] = await store.waiting(org, NS)
+    assert str(wait["erasure_id"]) == str(erasure)
+
+
+async def test_a_clickhouse_only_cell_keeps_its_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ClickHouse alone the runner does nothing: main's rows stay."""
+    org = unique_org("cutover-ch-only")
+    await _one_document(org)
+    events = _backups(monkeypatch)
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    assert await content_cutover_run.run() == content_cutover_run.Report()
+    documents = "SELECT count() AS n FROM loom.documents WHERE org = {org:String}"
+    assert await _count(documents, org=org) == 1
+    assert events == []
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert await store.verified(org) == set()
+    assert await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NOT NULL")
+
+
+async def test_a_shard_lost_before_its_backup_verified_is_rebuilt_and_replayed(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shard lost after step 7, with a write and a delete acknowledged since: step 8 stops
+    on it, a restore from its backup taken before the copy ended is refused, the rebuild
+    copies main's tables onto a new shard and replays the batch logs since, so the write
+    reads and the deleted document does not, and the run then backs the new shard up and
+    ends."""
+
+    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> Any:
+        return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    monkeypatch.setattr(content_restore, "POLL_S", 0.2)
+    org = unique_org("cutover-lost")
+    await _one_document(org, "doc://kept", "kept text\n")
+    await _one_document(org, "doc://dropped", "dropped text\n")
+
+    class Stop(Exception):
+        pass
+
+    async def stopped(_copied_at: datetime) -> list[int]:
+        raise Stop
+
+    back_up_all = content_cutover_run.back_up_all
+    monkeypatch.setattr(content_cutover_run, "back_up_all", stopped)
+    with pytest.raises(Stop):
+        await content_cutover_run.run()
+    monkeypatch.setattr(content_cutover_run, "back_up_all", back_up_all)
+
+    entry = await _entry(org)
+    assert await cw.submit(entry, [_write(entry, "doc://after", "written after the copy")]) == [
+        None
+    ]
+    dropped = await _current(entry, "doc://dropped")
+    over = Read(dropped.content_version, dropped.head_version)
+    delete = cb.Entry("doc://dropped", Op.DELETE, over=over, content_version=over.content_version)
+    assert await cw.submit(entry, [delete]) == [None]
+    [lost] = entry.shard_ids()
+    await _drop(lost)
+    _backups(monkeypatch)
+    with pytest.raises(content_cutover_run.ShardLost, match="content_cutover_run.rebuild"):
+        await content_cutover_run.run()
+    # As a process that reaches the shard first, such as a run at the next boot, finds it.
+    await ch.disconnect_content_shard_clients()
+    with pytest.raises(content_cutover_run.ShardLost, match="content_cutover_run.rebuild"):
+        await content_cutover_run.run()
+    # Its backup that started before the copy ended lacks the copied rows: a restore from
+    # it is refused, as its dry run shows.
+    early = datetime.fromisoformat(await store.record(store.COPIED)) - timedelta(minutes=1)
+
+    async def listed(_dest: Any, _path: str) -> list[Backup]:
+        return [Backup(backup_name(early, full=True), early, True, True)]
+
+    monkeypatch.setattr(backup_store, "listed", listed)
+    with pytest.raises(ShardRefused, match="before the content cutover's copy ended"):
+        await content_restore.plan(lost)
+
+    target = 0
+    try:
+        rebuilt = await content_cutover_run.rebuild(lost)
+        target = rebuilt.target
+        back = await _entry(org)
+        assert back.shard_ids() == (target,) and back.state == "active"
+        assert (await _current(back, "doc://after")).state == "live"
+        assert (await _current(back, "doc://kept")).state == "live"
+        assert (await _current(back, "doc://dropped")).state == "deleted"
+        report = await content_cutover_run.run()
+        assert report.backed_up == [target] and report.finished
+    finally:
+        if target:
+            await _drop(target)
+
+
+def _write(entry: Entry, uri: str, text: str) -> cb.Entry:
+    segment = Segment(chunk=0, chunk_count=1, window_start=0, window_end=len(text), text=text)
+    return cb.Entry(
+        source_uri=uri,
+        op=Op.WRITE,
+        segments=(segment,),
+        contexts=("",),
+        group=namespace_group(entry.ns_id, DIRECT),
+        revision=1,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        head={"user_id": "ann"},
+    )
+
+
+async def _current(entry: Entry, uri: str) -> cb.StoredHead:
+    found = await shard_writes.heads_of(
+        await content_directory.writer_client(entry.shard_of_bucket(0)),
+        entry.org_id,
+        entry.ns_id,
+        [doc_address(uri)],
+    )
+    head = cb.current(found)
+    assert head is not None
+    return head
+
+
+async def _drop(shard_id: int) -> None:
+    shard = await content_directory.get_shard(shard_id)
+    admin = await content_directory.warehouse_client(shard.warehouse)
+    await admin.execute(f"DROP DATABASE IF EXISTS {quote_identifier(shard.database)} SYNC")
+
+
+async def test_a_truncation_empties_a_table_past_the_size_limit(shards: Shards) -> None:
+    """Step 9's truncation of one table, on a table of the test's own."""
+    name = f"loom.cutover_truncate_{uuid.uuid4().hex[:8]}"
+    cell = ch.get_client()
+    await cell.execute(f"CREATE TABLE {name} (n UInt64) ENGINE = MergeTree ORDER BY n")
+    try:
+        await cell.execute(f"INSERT INTO {name} SELECT number FROM numbers(10)")
+        await store.truncate(name)
+        assert await _count(f"SELECT count() AS n FROM {name}") == 0
+    finally:
+        await cell.execute(f"DROP TABLE IF EXISTS {name} SYNC")
