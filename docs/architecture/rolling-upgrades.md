@@ -41037,10 +41037,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       only for a caller served them. It counts `truncated` over the principals it
       shows, and a namespace whose reach cannot be read is left out, and `degraded`
       carries `identity: principals_unverified`, which names no namespace. A
-      platform grant's admission in its checks, and in those of `inbox.list` with
-      `mine_everywhere`, leaves a `namespace.platform_access` row only for a
-      namespace the answer names. N-1 lists every live grant and service account of
-      the org and every subject of `subject_last_seen`, with every namespace and
+      platform grant's admission in the checks of `inbox.list` with
+      `mine_everywhere` leaves a `namespace.platform_access` row only for the owner
+      namespace of an inbox it lists. N-1 lists every live grant and service account
+      of the org and every subject of `subject_last_seen`, with every namespace and
       role they hold and the newest call anywhere in the org. N's `inbox.list` with
       `mine_everywhere` binds the owner namespaces the caller may write and its
       poster subject in one statement before its `limit`; N-1 reads `limit` inboxes

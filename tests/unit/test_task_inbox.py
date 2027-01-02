@@ -1589,9 +1589,8 @@ async def test_admitted_reads_the_registry_and_derives_the_code_entries_once(
     )
     gate = authz.CachedGate(auth, ORG, hides_answer=False)
     names = [f"ns-{n:03d}" for n in range(450)]
-    admitted, platform = await inboxes._admitted(gate, [*names, *names[:10]], Role.WRITER)
+    admitted = await inboxes._admitted(gate, [*names, *names[:10]], Role.WRITER)
     assert admitted == {name for name in names if name.endswith("0")}
-    assert platform == set()
     assert asked == names  # each once, in order
     assert len(shared) == 1  # one registry read and one derivation for every check
     assert yields == [0] * (len(names) // inboxes._CHECKS_AT_ONCE)
@@ -1601,47 +1600,27 @@ async def test_admitted_reads_the_registry_and_derives_the_code_entries_once(
 async def test_a_platform_grant_leaves_audit_rows_only_for_the_namespaces_answered(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An operator a platform grant admits leaves a `namespace.platform_access` row for
-    each namespace the answer names, not for each its checks admitted: `inbox.list` with
-    `mine_everywhere` for the owner namespaces of the inboxes it lists, and the picker for
-    the owner namespace and the namespaces of the principals it shows."""
-    from server.auth import authz
+    """An operator a platform grant admits: `inbox.list` with `mine_everywhere` leaves a
+    `namespace.platform_access` row for the owner namespace of each inbox it lists, not
+    for each owner namespace its checks admitted. (The picker is admin-only, and a platform
+    grant admits at writer at most.)"""
     from server.core import request_work
-    from server.operations.base import Role
 
     for n in range(5):
         await _register(fake, inbox=f"t-{n}", owner_ns=f"team-{n}")
-    fake.grants = [
-        {"subject": f"p{n}@example.com", "namespace": f"team-{n}", "role": "writer"}
-        for n in range(3)
-    ]
 
     def _platform(namespace, role):
         # What the gate keeps for a platform grant's admission (`check_authorized`).
         request_work.note_platform_access(ORG, namespace)
         return True
 
-    async def _row_reach(org, namespace, required_role=Role.VIEWER):
-        return True  # the admin side on the inbox's owner namespace
-
     gate_answers(monkeypatch, _platform, subject="ops@example.com")
-    monkeypatch.setattr(authz, "row_reach", _row_reach)
     listing = wire.InboxListInput(**_caller("team-0", "x"), mine_everywhere=True, limit=2)
     with request_work.bind(request_work.RequestWork()):
         out = await inboxes.handle_inbox_list(listing)
         kept = request_work.take_platform_access()
     assert [i.inbox for i in out.inboxes] == ["t-0", "t-1"]
     assert kept == [(ORG, "team-0"), (ORG, "team-1")]
-
-    picker = wire.InboxPrincipalsInput(**_caller("team-0", "x"), inbox="t-0", limit=1)
-    with request_work.bind(request_work.RequestWork()):
-        answer = await inboxes.handle_inbox_principals(picker)
-        kept = request_work.take_platform_access()
-    assert [(p.subject, p.namespaces) for p in answer.principals] == [
-        ("p0@example.com", ["team-0"])
-    ]
-    assert answer.truncated
-    assert kept == [(ORG, "team-0")]
 
 
 # ------------------------------------------------------------ principals (the poster picker)
@@ -1739,7 +1718,7 @@ async def test_principals_name_only_the_namespaces_the_caller_reads(
     and `truncated` counts only the principals shown. A person seen calling in a namespace
     it reads is listed without a grant. A bot whose claim is `*` reads through its
     creator's grants and is listed where its creator is. A namespace whose reach cannot be
-    read is left out and named in `degraded`."""
+    read is left out, and `degraded` carries `identity: principals_unverified`."""
     from server.auth import authz
     from server.observability import degradations
     from server.operations.base import Role
@@ -2511,6 +2490,9 @@ async def test_the_ledger_dates_only_calls_in_the_namespaces_named_on_clickhouse
         " (now() - toIntervalDay(3), 'p', 'public', 'a', 'other-org', 'op', 1, '')",
         f"INSERT INTO loom.agent_events_private ({columns}) VALUES"
         " (now() - toIntervalDay(4), 'o', 'public', 'a', 'grace', 'op', 1, '')",
+        # A call a mirror marked: its outcome is masked, so it reads as failed.
+        f"INSERT INTO loom.agent_events_private ({columns}, mirror_marked) VALUES"
+        " (now() - toIntervalDay(2), 'o', 'public', 'a', 'frank', 'op', 1, '', 1)",
     ]
 
     class _Local:
@@ -2526,7 +2508,8 @@ async def test_the_ledger_dates_only_calls_in_the_namespaces_named_on_clickhouse
     assert set(seen) == {"bob", "carol", "grace"}
     now = datetime.now(UTC).replace(tzinfo=None)
     # bob's newest call in `public`: not the one in `hidden`, a worker's replay, a failed
-    # call or a call whose labels the request is not served; eve's only call failed
+    # call or a call whose labels the request is not served; eve's only call failed, and
+    # frank's was marked by a mirror
     age = now - datetime.fromisoformat(str(seen["bob"]))  # clickhouse-local answers text
     assert timedelta(days=1, hours=23) < age < timedelta(days=2, hours=1)
     # Outside a request no label is served.

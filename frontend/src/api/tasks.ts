@@ -236,7 +236,7 @@ export async function registerInbox(
  *  People come under their login subject (an email) with kind `human`;
  *  bots under `sa:` subjects with the service-account name as `label`.
  *  `namespaces` and `roles` name only those namespaces, and `last_seen` is the
- *  newest call there in the last 30 days, null when there is none. */
+ *  newest call that succeeded there in the last 30 days, null when there is none. */
 export interface Principal {
   subject: string;
   label: string;

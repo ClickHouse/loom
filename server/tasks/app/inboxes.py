@@ -155,13 +155,17 @@ async def _postable_inboxes(input: InboxListInput) -> list[InboxRow]:
     post to, bound in the statement before its limit: an owner namespace the gate admits
     the caller to at writer, each asked once, or a posters list that names the caller's
     subject, or its agent label with no subject to check (`trust._poster_may_post`). Every
-    inbox with auth off. A refusal never marks the answer unverified."""
+    inbox with auth off. A refusal never marks the answer unverified. The admissions a
+    platform grant makes in the checks are held (`request_work.platform_access_held`), and
+    the call keeps the `namespace.platform_access` row of the owner namespace of each
+    inbox it lists alone."""
     auth = current_auth()
     if auth is None:
         return await repo.list_inboxes(input.org, limit=input.limit)
     gate = authz.CachedGate(auth, input.org, hides_answer=False)
     owners = await repo.inbox_owner_namespaces(input.org)
-    writable, platform = await _admitted(gate, owners, Role.WRITER)
+    with request_work.platform_access_held() as platform:
+        writable = await _admitted(gate, owners, Role.WRITER)
     subject = _caller_subject(input.org)
     rows = await repo.list_inboxes(
         input.org,
@@ -169,42 +173,27 @@ async def _postable_inboxes(input: InboxListInput) -> list[InboxRow]:
         poster=subject or ("" if input.agent == "-" else input.agent),
         limit=input.limit,
     )
-    _note_platform_access(platform, (r["owner_namespace"] for r in rows))
+    listed = {r["owner_namespace"] for r in rows}
+    for org, namespace in sorted(platform):
+        if namespace in listed:
+            request_work.note_platform_access(org, namespace)
     return rows
 
 
-async def _admitted(
-    gate: authz.CachedGate, names: Iterable[str], role: Role
-) -> tuple[set[str], set[tuple[str, str]]]:
-    """Those of `names` the gate admits at `role`, each asked once, and the (org,
-    namespace) pairs a platform grant admitted the caller on, held off the call
-    (`request_work.platform_access_held`) for the caller to note those its answer shows
-    (`_note_platform_access`). The gate takes grants from the cached maps, and the
-    repository registry and the configured code entries are read once for them all, so the
-    number of names adds no statement; the loop yields every `_CHECKS_AT_ONCE` checks."""
+async def _admitted(gate: authz.CachedGate, names: Iterable[str], role: Role) -> set[str]:
+    """Those of `names` the gate admits at `role`, each asked once. The gate takes grants
+    from the cached maps, and the repository registry and the configured code entries are
+    read once for them all, so the number of names adds no statement; the loop yields
+    every `_CHECKS_AT_ONCE` checks."""
     ordered = sorted(set(names))
     admitted: set[str] = set()
-    with (
-        repositories_read_once(ordered),
-        derived_once(),
-        request_work.platform_access_held() as platform,
-    ):
+    with repositories_read_once(ordered), derived_once():
         for at, namespace in enumerate(ordered):
             if at and at % _CHECKS_AT_ONCE == 0:
                 await asyncio.sleep(0)
             if await gate.admits(namespace, role):
                 admitted.add(namespace)
-    return admitted, platform
-
-
-def _note_platform_access(platform: set[tuple[str, str]], shown: Iterable[str]) -> None:
-    """Keep for the call the `namespace.platform_access` row of each namespace the answer
-    shows that a platform grant admitted the caller on (`platform`, from `_admitted`): one
-    per namespace shown, not one per namespace the checks admitted."""
-    names = set(shown)
-    for org, namespace in sorted(platform):
-        if namespace in names:
-            request_work.note_platform_access(org, namespace)
+    return admitted
 
 
 def _principal_kind(subject: str) -> str:
@@ -229,19 +218,19 @@ def _claimed(sa: ServiceAccountRow) -> dict[str, set[str]]:
 
 async def _readable_named(
     org: str, owner_ns: str, accounts: list[ServiceAccountRow], grants: list[GrantSubjectRow]
-) -> tuple[set[str], set[tuple[str, str]]]:
+) -> set[str]:
     """The namespaces the org's grants and service accounts' claims name, and `owner_ns`,
-    that the caller may read, with the platform grants' admissions among them held
-    (`_admitted`); every one, and none held, with auth off. One whose reach cannot be read
-    is left out, and `degraded` carries `identity: principals_unverified`, which names no
-    namespace."""
+    that the caller may read (`_admitted`); every one with auth off. One whose reach cannot
+    be read is left out, and `degraded` carries `identity: principals_unverified`, which
+    names no namespace. The picker is admin-only and a platform grant admits at writer at
+    most, so no check here is a platform grant's admission."""
     named = {owner_ns, *(str(g["namespace"]) for g in grants)}
     for sa in accounts:
         named.update(_claimed(sa))
     named.discard("*")
     auth = current_auth()
     if auth is None:
-        return named, set()
+        return named
     gate = authz.CachedGate(auth, org, unverified="principals_unverified")
     return await _admitted(gate, named, Role.VIEWER)
 
@@ -321,8 +310,7 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
     subjects the ledger saw calling there — and the inbox's listed posters, with what they
     hold there and when they last called there. Nobody is typed in by hand. Any person
     administers a namespace of their own, so a namespace the caller cannot read, a
-    principal known only through one and a call made in one are never named. A platform
-    grant's admission is kept for the namespaces the answer names alone."""
+    principal known only through one and a call made in one are never named."""
 
     # An inbox being registered has no row yet: the picker then reads the
     # directory against the caller's own namespace (the transport already
@@ -341,7 +329,7 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
 
     accounts = await repo.list_service_accounts(input.org)
     grants = await repo.list_grant_subjects(input.org)
-    readable, platform = await _readable_named(input.org, owner_ns, accounts, grants)
+    readable = await _readable_named(input.org, owner_ns, accounts, grants)
     seen = await repo.subjects_seen(
         input.org, sorted(readable), lookback_days=LAST_SEEN_LOOKBACK_DAYS
     )
@@ -367,7 +355,6 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
         )
         for e in rows[: input.limit]
     ]
-    _note_platform_access(platform, {owner_ns, *(ns for p in out for ns in p.namespaces)})
     return InboxPrincipalsOutput(principals=out, truncated=truncated)
 
 
