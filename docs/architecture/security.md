@@ -879,23 +879,6 @@ the change's notice reaches the process. And the refusal of an MCP connection th
 nothing of its checkout names namespaces from the list kept for 60 seconds: one whose
 grant was revoked within that time can still be named, and the gate refuses it.
 
-An add, and the read that prepares it, still tell a caller that a closed repository it does
-not read exists. An org indexes a repository's branch once and registers a name once, so
-`code.repo.add` and `code.repo.add_branch` cannot answer a branch such a repository indexes,
-or the namespace it holds, as they answer a missing one, which they would index; they refuse
-it with `REPO_EXISTS`. The refusal reads the same for every caller and every index, closed
-or open: the branch is already indexed here, or the namespace the add would get is taken. It
-names neither namespace nor owner and offers no join, and an extra branch of the add is
-skipped in the same words. `code.repo.add` answers so only after the branch's remote
-answered the caller's token, but for an entry another Loom instance indexes, which reads no
-remote; `code.repo.add_branch` answers only an admin of the entry the branch is added from;
-and every add answers only for a name within the token's reach (`refuse_unreached_name`),
-where a free name and a taken one get one answer.
-`code.repo.remote_branches`, which prepares the add, lists such a branch as indexed with an
-empty namespace, and the `TRUNK_EXISTS` of an add marked `trunk` says only that the
-repository has its trunk here. `namespace.register` tells that a name is in use the same
-way, by refusing it.
-
 A trusted caller holding the role acts for subjects of its own org only, unless its token is
 org-wide (`*`), and there holds only what the subject's live grants give: its claim names no
 org's namespaces ([operators and tenant content](#operators-and-tenant-content)).
@@ -905,6 +888,29 @@ through it the person reads and writes their own namespaces and administers the 
 namespaces their grants let them administer. In a restricted namespace the own-role factor
 counts that member role, so a `writer` session's admin grant there admits no admin op
 through the session, as through any sign-in that carries `writer`.
+
+#### What an add tells of a closed repository
+
+An add, and the read that prepares it, still tell a caller that a closed repository it does
+not read exists. An org indexes a repository's branch once and registers a name once, so
+`code.repo.add` and `code.repo.add_branch` cannot answer a branch such a repository indexes,
+or the namespace it holds, as they answer a missing one, which they would index; they refuse
+it with `REPO_EXISTS`. A branch already indexed is refused in the same words for every
+caller and every index, closed or open: the repository and branch the caller named are
+already indexed here. That refusal names neither the index's namespace nor its owner, and
+offers no join. A namespace in use is refused naming it: it is the caller's own, given by
+the repository, branch and `name` it sent, or sent as `index_namespace`, and the reach check
+before it names it in its own refusal. The refusal says only that it is taken, not whose it is or what holds
+it, and offers no join. An extra branch of the add is skipped with the sentence the add
+would refuse that branch with, whether it was found indexed or taken before its registration
+or under its claims. `code.repo.add` answers so only after the branch's remote answered the
+caller's token, but for an entry another Loom instance indexes, which reads no remote;
+`code.repo.add_branch` answers only an admin of the entry the branch is added from; and
+every add answers only for a name within the token's reach (`refuse_unreached_name`), where
+a free name and a taken one get one answer. `code.repo.remote_branches`, which prepares the
+add, lists such a branch as indexed with an empty namespace, and the `TRUNK_EXISTS` of an add
+marked `trunk` says only that the repository has its trunk here. `namespace.register` tells
+that a name is in use the same way, by refusing it.
 
 #### What an org admin reaches
 

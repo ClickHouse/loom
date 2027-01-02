@@ -13756,11 +13756,8 @@ text was written, or the document deleted, after the job was submitted, which th
 file would overwrite or bring back; ingest the file again then. A write that keeps the
 document's text (a metadata edit, with or without `reindex`, `loom rechunk`, a save of
 the same text with no new original) keeps `ingested_at` and does not refuse the retry.
-A draft's publish stores the time of the publish, whatever its text, and refuses it. The
-document is the one the address answers the caller with, under the namespace and its
-derived shadow: a document the caller's labels hide, one a labelled write moved into the
-shadow included, answers as an address no write reached and refuses no retry, and a later
-labelled write the caller reads refuses it. An id that names no
+A draft's publish stores the time of the publish, whatever its text, and refuses it. An
+id that names no
 job of the namespace answers `found: false`. The dashboard's failed upload, in Add
 document and in a batch upload's rows, shows the job's `ingestion_id` with **Copy**; for
 a namespace admin it adds the `loom call` line to retry it later, and Add document a

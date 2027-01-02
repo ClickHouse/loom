@@ -3456,8 +3456,7 @@ class KnowledgeIngestRetryInput(BaseModel):
     attempts start over. Refused with 409 PRECONDITION_FAILED and a `reason`:
     `cancel_requested` for a cancelled job, `original_gone` once its upload is no longer
     stored, `superseded` when the document's text was written, or the document deleted,
-    after the job was submitted; a document the caller's labels hide counts as none. A
-    namespace administrator's call."""
+    after the job was submitted. A namespace administrator's call."""
 
     org: str
     namespace: str

@@ -91,9 +91,10 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
             )
         return ei.value.to_detail()
 
-    # None names the namespace or offers a join: it may be one the caller does not read,
-    # a closed repository included, which `namespace.join` answers as a missing name.
-    taken = "the namespace 'o/x' @ 'main' would get is taken in this org"
+    # Each names the caller's own name and offers no join: the holder may be one the caller
+    # does not read, a closed repository included, which `namespace.join` answers as a
+    # missing name.
+    taken = "the namespace 'code-x' is taken in this org"
     of_an_add = await refusal()
     assert of_an_add["code"] == "REPO_EXISTS"
     assert of_an_add["message"] == f"{taken}; give the index another name"

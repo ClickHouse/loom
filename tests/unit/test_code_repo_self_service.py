@@ -3406,7 +3406,9 @@ async def test_a_branch_already_indexed_under_another_name_is_refused(
     out = await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="ClickHouse/ClickHouse", branch="26.8", branches=["master"])
     )
-    assert out.skipped == [{"branch": "master", "reason": "already indexed here"}]
+    assert out.skipped == [
+        {"branch": "master", "reason": "'ClickHouse/ClickHouse' @ 'master' is already indexed here"}
+    ]
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert [r["git_branch"] for r in rows] == ["26.8"]
 
@@ -3415,12 +3417,14 @@ async def test_a_branch_already_indexed_under_another_name_is_refused(
 async def test_a_branch_a_closed_repository_indexes_is_refused_as_any_indexed_branch_is(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the refusal of a branch already indexed offers a join, or a refusal of
-    a taken namespace names it: a closed repository the caller does not read answers
-    `namespace.join` as a missing name, and `code.repos` leaves it out. An org indexes a
-    branch once, so the add of one a closed restricted index holds is refused, in the
-    words the branch of an open index gets, naming neither index. An add, or an extra
-    branch, whose namespace alone is taken is refused naming no namespace."""
+    """Fails when the refusal of a branch already indexed names its index or offers a
+    join, or a refusal of a taken namespace tells more than that the caller's own name is
+    taken: a closed repository the caller does not read answers `namespace.join` as a
+    missing name, and `code.repos` leaves it out. An org indexes a branch once, so the
+    add of one a closed restricted index holds is refused, in the words the branch of an
+    open index gets, naming neither index. An add, or an extra branch, whose namespace
+    alone is taken is refused naming the namespace its own repository and name give, in
+    the words a namespace an open index holds gets."""
     from server.settings import settings
 
     entries = [
@@ -3448,20 +3452,42 @@ async def test_a_branch_a_closed_repository_indexes_is_refused_as_any_indexed_br
     closed, opened = await refusal("acme/vault"), await refusal("acme/open")
     assert closed == "'acme/vault' @ 'main' is already indexed here"
     assert closed.replace("vault", "open") == opened
-    # Another repository, named so that its namespace is the closed one's.
+    # Another repository, named so that its namespace is the closed one's, or the open one's.
     taken = await refusal("other/thing", name="vault")
-    assert taken == (
-        "the namespace 'other/thing' @ 'main' would get is taken in this org; give the "
-        "index another name"
-    )
+    assert taken == "the namespace 'code-vault' is taken in this org; give the index another name"
+    assert taken.replace("vault", "open") == await refusal("other/thing", name="open")
     assert not [t for t, _ in plane.ch.inserted if t == "loom.code_repos"]
     plane.ch.taken.add("code-other-dev")
     out = await admin.handle_code_repo_add(
         CodeRepoAddInput(org=ORG, repo="acme/other", branch="main", branches=["dev"])
     )
-    assert out.skipped == [{"branch": "dev", "reason": "the namespace it would get is taken"}]
-    for message in (closed, opened, taken, out.skipped[0]["reason"]):
-        assert "code-" not in message and "join" not in message, message
+    skipped = "the namespace 'code-other-dev' is taken in this org; give the index another name"
+    assert out.skipped == [{"branch": "dev", "reason": skipped}]
+    for message in (closed, opened):
+        assert "code-" not in message, message
+    for message in (closed, opened, taken, skipped):
+        assert "join" not in message and "restricted" not in message, message
+
+
+@pytest.mark.asyncio
+async def test_a_branch_added_from_an_entry_whose_namespace_is_taken_names_that_namespace(
+    plane,
+) -> None:
+    """Fails when `code.repo.add_branch` refuses a branch whose namespace alone is taken
+    in other words than an add's, or offers a join or another name: the branch takes the
+    entry's stem, so its namespace is the one the entry and the branch give, and the
+    holder may be a closed repository the caller does not read. Nothing is registered."""
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    plane.ch.taken.add("code-widgets-dev")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="dev")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    assert detail["message"] == "the namespace 'code-widgets-dev' is taken in this org"
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets"]
 
 
 @pytest.mark.asyncio
@@ -3565,7 +3591,7 @@ async def test_a_caller_who_cannot_read_the_remote_learns_nothing_of_the_index(
             access_token="",
         )
     )
-    held = [b for b in out.skipped if b["reason"] == "already indexed here"]
+    held = [b for b in out.skipped if b["reason"].endswith("is already indexed here")]
     assert [b["branch"] for b in held] == ["master", "26.3"]
 
 
@@ -6291,8 +6317,7 @@ async def test_a_second_checkout_of_one_directory_name_asks_for_the_namespace_of
     detail = ei.value.to_detail()
     assert detail["code"] == "REPO_EXISTS"
     assert detail["message"] == (
-        f"the namespace '{path_repo_name(str(other))}' @ 'main' would get is taken in this "
-        "org; give the index another name"
+        "the namespace 'code-widgets' is taken in this org; give the index another name"
     )
     assert (first.repo, first.namespace) == (path_repo_name(str(source)), "code-widgets")
     assert (second.repo, second.namespace, second.remote_head) == (

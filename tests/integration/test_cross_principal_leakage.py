@@ -30396,12 +30396,15 @@ async def test_shadow_label_ranges_through_clusters(
 async def test_an_add_over_a_closed_repository_names_nothing_of_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A member of the org who holds no grant on a closed restricted repository adds its
-    branch, then another repository under a name that gives the closed namespace. An org
+    """A member of the org who holds no grant on a closed restricted repository is
+    answered its join as a name that does not exist. It then adds the repository's
+    branch, and another repository under a name that gives the closed namespace. An org
     indexes a branch once and registers a name once, so both are refused with
-    `REPO_EXISTS`, in the words the branch of an open repository draws, the repository's
-    name aside: no answer names the closed namespace or offers a join, and nothing is
-    registered. Run in this process on the live registry, as `code.repo.add` runs there."""
+    `REPO_EXISTS`, in the words an open repository's branch and namespace draw, the
+    names aside: the first names no namespace, the second only the one the member's own
+    repository and name give, neither names the owner or offers a join, and nothing is
+    registered. Run in this process on the live registry, as `code.repo.add` runs
+    there."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.code.api.models_repos import CodeRepoAddInput
@@ -30412,7 +30415,9 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
     from server.code.store.index import CodeRepo
     from server.core import pg, pg_code_repos
     from server.core.ch import get_client
-    from server.core.errors import ValidationError
+    from server.core.errors import NotFoundError, ValidationError
+    from server.identity.api.models import NamespaceJoinInput
+    from server.identity.app.namespace_membership import handle_namespace_join
     from server.operations.base import Role
     from server.settings import settings
     from tests.integration._resources import mirror_sender
@@ -30436,6 +30441,11 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
     closed, opened = f"acme/vault-{tag}", f"acme/open-{tag}"
     held = {closed: f"code-vault-{tag}", opened: f"code-open-{tag}"}
     access = {closed: (True, "closed"), opened: (False, "open")}
+
+    async def join(namespace: str) -> str:
+        with pytest.raises(NotFoundError) as ei:
+            await handle_namespace_join(NamespaceJoinInput(org=org, namespace=namespace))
+        return str(ei.value.to_detail()["message"])
 
     async def refusal(repo: str, **fields: Any) -> str:
         with pytest.raises(ValidationError) as ei:
@@ -30478,9 +30488,14 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
         )
         set_current_auth(member)
         try:
+            # The premise: the member is answered the closed repository as a missing name.
+            nowhere = f"code-none-{tag}"
+            joined = await join(held[closed])
+            assert joined.replace(held[closed], nowhere) == await join(nowhere), joined
             of_the_closed, of_the_open = await refusal(closed), await refusal(opened)
-            # Another repository whose name gives the closed repository's namespace.
+            # Another repository whose name gives the closed, or the open, namespace.
             named = await refusal(f"other/thing-{tag}", name=f"vault-{tag}")
+            named_open = await refusal(f"other/thing-{tag}", name=f"open-{tag}")
         finally:
             set_current_auth(None)
             for namespace in held.values():
@@ -30488,89 +30503,10 @@ async def test_an_add_over_a_closed_repository_names_nothing_of_it(
             reg.reset_for_tests()
     assert of_the_closed == f"'{closed}' @ 'main' is already indexed here"
     assert of_the_closed.replace(closed, opened) == of_the_open
+    assert held[closed] not in of_the_closed
     assert named == (
-        f"the namespace 'other/thing-{tag}' @ 'main' would get is taken in this org; give "
-        "the index another name"
+        f"the namespace '{held[closed]}' is taken in this org; give the index another name"
     )
+    assert named.replace(held[closed], held[opened]) == named_open
     for message in (of_the_closed, named):
-        assert held[closed] not in message and "join" not in message, message
-
-
-# ---- a failed job's retry over a document a labelled write hides ----
-
-_RETRY_SQL = b"-- Raw events are kept for 30 days.\nCREATE TABLE marmot_events (id UInt64) ENGINE = MergeTree ORDER BY id;\n"
-
-
-@pytest.mark.usefixtures("reference_extractor")
-async def test_a_retry_answers_a_document_a_labelled_write_hides_as_an_empty_address(
-    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Two failed ingestion jobs of the target. After both were submitted, an admin wrote
-    the first job's address and a bot that read `r1` wrote it again with a label, which
-    stored it in the derived shadow and left a tombstone under the target. An admin of the
-    target and `r1` is refused that job's retry as `superseded` (the positive control). An
-    admin of the target alone, whom `knowledge.get` answers at that address as at one no
-    write reached, gets the answer the second job, whose address no write reached, gets:
-    queued again."""
-    from server.knowledge.app import ingest_run
-    from server.knowledge.store import ingestions
-    from server.settings import settings
-
-    s = shadow_served
-    admin, reader = s.token(s.c, role="admin"), s.token(s.c, s.r1, role="admin")
-    moved, untouched = "notes/moved.sql", "notes/untouched.sql"
-
-    async def failed_job(uri: str) -> str:
-        """A job of `uri`, submitted now, whose run fails for good: no extractor serves it."""
-        data = _RETRY_SQL + f"-- {uri}\n".encode()
-        up = await s.http.post(
-            "/v1/knowledge.upload",
-            params={
-                "org": s.org,
-                "namespace": s.c,
-                "filename": "retention.sql",
-                "sha256": hashlib.sha256(data).hexdigest(),
-            },
-            content=data,
-            headers={"Authorization": f"Bearer {admin}"},
-        )
-        assert up.status_code == 201, up.text[:300]
-        body = {"namespace": s.c, "upload_id": up.json()["upload_id"], "source_uri": uri}
-        job_id = str((await s.ok(admin, "knowledge.ingest", body))["ingestion_id"])
-        job = await ingestions.get_ingestion(s.org, s.c, job_id)
-        assert job is not None, job_id
-        with monkeypatch.context() as m:
-            m.setattr(settings, "document_extractor_url", "")
-            m.setattr(settings, "document_extractors_json", "{}")
-            assert await ingest_run.take_and_run(job) == "failed"
-        return job_id
-
-    jobs = {uri: await failed_job(uri) for uri in (moved, untouched)}
-    page = {"namespace": s.c, "source_uri": moved, "title": "Retention", "content": "Kept 30 days."}
-    await s.ok(admin, "knowledge.upsert", page)
-    await s.ok(s.bot(s.r1, s.c), "knowledge.upsert", {**page, "labels": [s.r1]})
-    gets = [
-        await s.ok(admin, "knowledge.get", {"namespace": s.c, "source_uri": uri})
-        for uri in (moved, untouched)
-    ]
-    assert gets[0]["found"] is gets[1]["found"] is False, gets
-
-    async def retry(token: str, uri: str) -> httpx.Response:
-        return await s.post(
-            token, "knowledge.ingest_retry", {"namespace": s.c, "ingestion_id": jobs[uri]}
-        )
-
-    control = await retry(reader, moved)
-    assert control.status_code == 409, control.text[:300]
-    assert control.json()["detail"]["reason"] == "superseded", control.text[:300]
-    hidden, nothing = await retry(admin, moved), await retry(admin, untouched)
-    assert hidden.status_code == nothing.status_code == 200, hidden.text[:300]
-    answers = [
-        {k: v for k, v in r.json().items() if k != "next_attempt_at"} for r in (hidden, nothing)
-    ]
-    assert answers[0] == answers[1], answers
-    assert (answers[0]["found"], answers[0]["state"], answers[0]["retried"]) == (
-        True,
-        "pending",
-        True,
-    )
+        assert f"owner-{tag}" not in message and "join" not in message, message
