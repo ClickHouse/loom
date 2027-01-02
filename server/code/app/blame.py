@@ -889,7 +889,11 @@ async def handle_code_blame_range(input: Any, *, lines_only: bool = False) -> An
         candidates = candidates[: input.limit]
     else:
         stage_leg.last_touched = _order_view(candidates)
-    await _attach_reviews(repo, org, ns, path, (start, end), candidates, input.reviews_per_pr)
+    # the range counts lines of the file at the window end, named by the caller or not
+    at_end = (cfg, git_dir, w.to_sha)
+    await _attach_reviews(
+        repo, org, ns, path, (start, end), candidates, input.reviews_per_pr, at=at_end
+    )
     return _finish(
         input,
         org,
@@ -935,16 +939,26 @@ async def _attach_reviews(
     rng: tuple[int, int],
     candidates: list[br.Candidate],
     per_pr: int,
+    *,
+    at: tuple[Any, str, str] | None = None,
 ) -> None:
-    """Each returned candidate's human review comments on a line inside the range, plus its
-    count on the file; one read for all."""
+    """Each returned candidate's human review comments on a definition of the range, plus its
+    count on the file; one read for all. `at` names the commit whose file `rng` counts in,
+    when that is not the indexed head."""
     from server.code.app.index.pr_reviews import reviews_for
 
     if not candidates or per_pr <= 0:
         return
     with code_span("blame_range.reviews", seeds=len(candidates)):
         got = await reviews_for(
-            repo, org, ns, [c.pr_number for c in candidates], [path], per_pr=per_pr, lines=rng
+            repo,
+            org,
+            ns,
+            [c.pr_number for c in candidates],
+            [path],
+            per_pr=per_pr,
+            lines=rng,
+            at=at,
         )
     for c in candidates:
         if got and c.pr_number in got:

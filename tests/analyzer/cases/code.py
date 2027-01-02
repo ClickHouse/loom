@@ -171,6 +171,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.max_stateless_test_number(ORG, NS)
     # The reference sibling next to a test
     await repo.live_paths_present(ORG, NS, ["tests/queries/0_stateless/00001_a.reference"])
+    await repo.paths_indexed(ORG, NS, ["src/a.py"])
+    await repo.definitions_held(ORG, NS, ["src/a.py"], ["f"], MODEL)
     # The test modules named after a Python module
     await repo.test_paths_named(ORG, NS, ["app", "blueprints"])
     # The convention rules' index reads
@@ -349,6 +351,7 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         exclude_pr=3 if c["before"] else 0,
         humans_only=tf,
         before=before,
+        newest_per_definition=tf,
     )
     # The review comments on history / blame PR rows, one read
     await repo.review_comments_on_prs(
@@ -356,7 +359,7 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         NS,
         [1, 2],
         ["src/a.py"],
-        lines=(10, 20) if tf else (0, 0),
+        within=[("src/a.py", "src.a::f", "")] if tf else None,
         bots=["mergify"],
         bot_suffixes=["[bot]"],
     )

@@ -370,6 +370,7 @@ def test_the_pack_of_a_commit_counts_the_files_whose_symbols_it_lacks(
     landed, packs = _pack(monkeypatch, index, git_dir, c["B"], c["C"], skip=skip)
     assert landed is None and index.writes == writes
     assert [(p["changed_paths"], p["unlisted_files"]) for p in packs] == [(["f.py", "g.py"], 1)]
+    assert [p["after_ingest"] for p in packs] == [True]  # the pass has just written the index
 
 
 @pytest.mark.parametrize(

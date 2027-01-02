@@ -4,13 +4,14 @@
 `loom.code_pr_reviews` mirrors every merged PR's inline review comments (tens of
 thousands for a large repository); the review brief's reviewer ranking reads it too. A
 PR row carries `reviews` — up to `reviews_per_pr` human comments on the queried file
-(or, for blame, on a line inside the queried range), newest first, each a reviewer, a
+(or, for blame, on a definition of the queried range), newest first, each a reviewer, a
 ~300-char excerpt, path, line and time — and `review_count`, the PR's total on the file,
 so a client knows when there are more. One read per request covers every PR of the
 answer (`CodeRepo.review_comments_on_prs`).
 
-A comment's `line` is the line in the PR's version of the file; later edits
-move code, so the blame overlap is a pointer, not a proof. Humans only, by
+A comment's `line` is the line in the PR's version of the file, so a ranged read
+matches the definition the comment was placed on (`review_placement`), the range's own
+definitions taken from the file its lines count in. Humans only, by
 the same rule as the reviewer ranking (`owners.is_bot` plus the ledger's
 `is_bot` flag).
 """
@@ -83,23 +84,34 @@ async def reviews_for(
     *,
     per_pr: int,
     lines: tuple[int, int] = (0, 0),
+    at: tuple[Any, str, str] | None = None,
 ) -> dict[int, tuple[list[dict[str, Any]], int]] | None:
     """The one batched read plus `fold`; `{}` when nothing was asked
     (`per_pr = 0`, no PR, no path), None when the read failed (the rows are
-    returned without reviews rather than the answer failing)."""
+    returned without reviews rather than the answer failing).
+    `lines` count in the files of `at` (the repository, its mirror, a commit); a ranged
+    read with no `at` shows no comment and only counts."""
+    from server.code.app.index import review_placement
     from server.code.domain.index.owners import _BOT_NAMES, _BOT_SUFFIXES
 
     per = max(0, min(int(per_pr), MAX_PER_PR))
     nums = [int(n) for n in pr_numbers if n]
     if not per or not nums or not paths:
         return {}
+    within: list[tuple[str, str, str]] | None = None
+    if lines != (0, 0):
+        try:
+            within = await review_placement.definitions_in_range_at(*at, paths, lines) if at else []
+        except Exception as e:  # noqa: BLE001 — the counts stand without the definitions
+            degradations.partial("code_index", "pr_reviews_unplaced", e)
+            within = []
     try:
         rows = await repo.review_comments_on_prs(
             org,
             ns,
             nums,
             paths,
-            lines=lines,
+            within=within,
             per_pr=per,
             bots=sorted(_BOT_NAMES),
             bot_suffixes=list(_BOT_SUFFIXES),

@@ -937,6 +937,35 @@ class FilesMixin(CodeRepoBase):
                 out[(str(r["path"]), str(r["sid"]))] = str(r["fp"])
         return out
 
+    async def definitions_held(
+        self, org: str, ns: str, paths: list[str], words: list[str], embedding_model: str
+    ) -> dict[str, tuple[set[str], set[str]]]:
+        """Per path of `paths` with a live chunk under `embedding_model`: the ids its chunks
+        name in any place of their tags, so a body-less declaration its container's skeleton
+        lists is found too, and those of `words` their text holds. The chunks are kept per
+        path, which the symbol rows are not: their key has none. One read per 500 paths."""
+        held: dict[str, tuple[set[str], set[str]]] = {}
+        table = _chunk_table(embedding_model)
+        for batch in _batched(sorted(set(paths)), 500):
+            rows = await self._ch.query_all(
+                f"""
+                SELECT path, groupUniqArrayArray(symbol_ids) AS ids,
+                       groupUniqArrayArray(arrayIntersect(
+                           splitByRegexp('[^\\\\p{{L}}\\\\p{{N}}_]+', content),
+                           {{words:Array(String)}}
+                       )) AS said
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch, "words": words},
+            )
+            for r in rows:
+                held[str(r["path"])] = ({str(i) for i in r["ids"]}, {str(w) for w in r["said"]})
+        return held
+
     async def definition_capture(
         self, org: str, ns: str, paths: list[str], embedding_model: str, tier: str
     ) -> tuple[dict[str, str], dict[str, set[str]]]:
@@ -1533,6 +1562,24 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "paths": wanted},
         )
         return {str(r["path"]) for r in rows}
+
+    async def paths_indexed(self, org: str, ns: str, paths: list[str]) -> dict[str, bool]:
+        """path -> whether it is live, for each of `paths` the file table holds a row of:
+        False for a deleted file, absent for a path the index never held and for a live
+        row with an `index_error`, a file it could not read. At most 500 paths."""
+        wanted = sorted({str(p) for p in paths if p})[:500]
+        if not wanted:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT path, tombstoned_at IS NULL AS live FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND path IN {paths:Array(String)}
+              AND (tombstoned_at IS NOT NULL OR index_error = '')
+            """,
+            {"org": org, "ns": ns, "paths": wanted},
+        )
+        return {str(r["path"]): bool(r["live"]) for r in rows}
 
     async def glob_hits(self, org: str, ns: str, globs: list[tuple[str, str]]) -> set[int]:
         """The indexes of `globs` ((literal prefix, RE2) pairs, at most GLOB_PREFIXES_MAX

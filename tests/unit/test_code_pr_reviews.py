@@ -75,6 +75,7 @@ def test_render_review_lines_one_per_path_newest_first_excerpted() -> None:
             "pr_number": 2,
             "path": "src/a.cpp",
             "line": 10,
+            "symbol": "src.a::apply",
             "author": "bob",
             "body": "Please  add a\nchangelog entry when you touch settings " + "z" * 200,
         },
@@ -95,7 +96,7 @@ def test_render_review_lines_one_per_path_newest_first_excerpted() -> None:
     ]
     lines = render_review_lines(reviews, cap=5, excerpt_chars=60)
     assert len(lines) == 2
-    assert lines[0].startswith('- src/a.cpp:10 — "Please add a changelog entry')
+    assert lines[0].startswith('- src/a.cpp:src.a::apply — "Please add a changelog entry')
     assert lines[0].endswith('…" (#2, @bob)')
     assert lines[1].startswith('- src/b.cpp — "Use the X pattern')
 
@@ -105,7 +106,9 @@ def test_pr_pack_gets_a_reviews_section_that_the_filter_can_keep() -> None:
         async def query_all(self, *_a, **_k):
             return []
 
-    async def review_comments_for(org, ns, paths, *, exclude_pr, limit):
+    async def review_comments_for(
+        org, ns, paths, *, exclude_pr, limit, newest_per_definition, offset
+    ):
         assert exclude_pr == 7 and "src/a.cpp" in paths
         return [
             {
@@ -132,7 +135,8 @@ def test_pr_pack_gets_a_reviews_section_that_the_filter_can_keep() -> None:
         )
     )
     assert SECTION_HEADERS["reviews"] in pack
-    assert '- src/a.cpp:12 — "Settings need an entry' in pack
+    # a comment placed on no definition names its file, never its old line
+    assert '- src/a.cpp — "Settings need an entry' in pack
     kept = filter_sections(pack, ["reviews"])
     assert SECTION_HEADERS["reviews"] in kept and SECTION_HEADERS["files"] not in kept
 

@@ -26,7 +26,7 @@ async def test_reviews_for_a_batch_of_prs_are_one_insert(monkeypatch) -> None:
     async def comments(repo, token, n):
         if n == 2:
             raise gh.GitHubError("404")
-        return [] if n == 3 else [{"id": n}]
+        return [] if n == 3 else [SimpleNamespace(id=n, original_line=0)]
 
     monkeypatch.setattr(gh, "pr_review_comments", comments)
     monkeypatch.setattr(
@@ -51,7 +51,7 @@ async def test_a_rate_limit_writes_what_was_fetched(monkeypatch) -> None:
     async def comments(repo, token, n):
         if n == 2:
             raise gh.RateLimited("slow down")
-        return [{"id": n}]
+        return [SimpleNamespace(id=n, original_line=0)]
 
     monkeypatch.setattr(gh, "pr_review_comments", comments)
     monkeypatch.setattr(prr, "review_rows", lambda org, ns, n, cs: [{"pr": n}])

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.app.index.review_placement import at_head
 from server.code.domain.symbol_body import UNMAPPABLE_SOURCE_ENDINGS
 from server.code.store.index import CodeRepo
 from server.observability import degradations
@@ -131,6 +132,7 @@ async def build_pr_pack(
     changed_symbols: list[dict[str, Any]],  # qualified_name/signature/path rows
     unlisted_files: int = 0,
     token_budget: int = _DEFAULT_BUDGET_TOKENS,
+    after_ingest: bool = False,
 ) -> str:
     """Render the pack for one merged PR. All reads bounded; every section
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
@@ -141,7 +143,8 @@ async def build_pr_pack(
     build joins its elements a character `str.splitlines` ends a line at is written as its
     escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
     stripped at its ends before the join, so whitespace at the end of a title is left
-    out."""
+    out. `after_ingest` says the caller has just written the index: the review section
+    then reads it with sequential consistency."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"
@@ -198,7 +201,9 @@ async def build_pr_pack(
 
     # What human reviewers said on these exact files in earlier PRs — the
     # repeated feedback that never made it into an instructions file.
-    reviews = await _reviews_for(repo, org, ns, changed_paths, exclude_pr=pr_number)
+    reviews = await _reviews_for(
+        repo, org, ns, changed_paths, exclude_pr=pr_number, after_ingest=after_ingest
+    )
     if reviews:
         lines += ["", SECTION_HEADERS["reviews"]]
         lines.extend(render_review_lines(reviews))
@@ -480,35 +485,76 @@ async def _co_change_gaps(
     return render_co_change_gaps(co_changed, changed_paths)
 
 
+# not a setting: the newest comment of each commented definition of a pack's files, a page
+# at a time while definitions since gone fill it or a line it shows names none
+_REVIEW_ROWS = 1000
+_REVIEW_PAGES = 5
+
+
 async def _reviews_for(
-    repo: CodeRepo, org: str, ns: str, changed_paths: list[str], *, exclude_pr: int
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    changed_paths: list[str],
+    *,
+    exclude_pr: int,
+    after_ingest: bool = False,
 ) -> list[dict[str, Any]]:
     if not changed_paths:
         return []
+    paths = changed_paths[:50]
+    kept: list[dict[str, Any]] = []
     try:
-        return await repo.review_comments_for(
-            org, ns, changed_paths[:50], exclude_pr=exclude_pr, limit=30
-        )
-    except Exception:  # noqa: BLE001 — a pack section degrades to absence
-        return []
+        for page in range(_REVIEW_PAGES):
+            rows = await repo.review_comments_for(
+                org,
+                ns,
+                paths,
+                exclude_pr=exclude_pr,
+                limit=_REVIEW_ROWS,
+                offset=page * _REVIEW_ROWS,
+                newest_per_definition=True,
+            )
+            placed, read = await at_head(repo, org, ns, rows, after_ingest=after_ingest)
+            kept += placed
+            # the section shows one comment a path, five at most: the newest that names a
+            # definition, else the newest. With every path it can show seen, a further
+            # page only changes what a line says (definition, excerpt, pull request and
+            # author): one is read while a line names none, and not after a page the
+            # index could not be read for
+            shown = list(dict.fromkeys(str(r["path"]) for r in kept))[:5]
+            named = {str(r["path"]) for r in kept if r.get("symbol")}
+            full = len(shown) >= min(5, len(set(paths)))
+            if len(rows) < _REVIEW_ROWS or (full and (not read or named.issuperset(shown))):
+                break
+    except Exception:  # noqa: BLE001 — a pack section degrades to the pages read, or absence
+        pass
+    return kept
 
 
 def render_review_lines(
     reviews: list[dict[str, Any]], *, cap: int = 5, excerpt_chars: int = 160
 ) -> list[str]:
     """Pure: one line per comment, newest first, one comment per path so a
-    hot file does not crowd the section out, excerpt flattened to a line."""
+    hot file does not crowd the section out, excerpt flattened to a line. A path
+    keeps the place of its newest comment and shows the newest one that names its
+    definition, if any does."""
     out: list[str] = []
     seen_paths: set[str] = set()
+    named: dict[str, dict[str, Any]] = {}
     for r in reviews:
-        path = str(r.get("path") or "")
+        if r.get("symbol"):
+            named.setdefault(str(r.get("path") or ""), r)
+    for newest in reviews:
+        path = str(newest.get("path") or "")
         if path in seen_paths:
             continue
         seen_paths.add(path)
+        r = named.get(path, newest)
         body = " ".join(str(r.get("body") or "").split())
         if len(body) > excerpt_chars:
             body = body[: excerpt_chars - 1].rstrip() + "…"
-        where = f"{path}:{int(r.get('line') or 0)}" if int(r.get("line") or 0) else path
+        where = f"{path}:{r['symbol']}" if r.get("symbol") else path
         out.append(f'- {where} — "{body}" (#{r.get("pr_number")}, @{r.get("author")})')
         if len(out) >= cap:
             break

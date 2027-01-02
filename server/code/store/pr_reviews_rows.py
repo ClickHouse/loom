@@ -20,6 +20,11 @@ class ReviewComment(Protocol):
     body: str
     in_reply_to: int
     created_at: datetime
+    original_commit_id: str
+    original_line: int
+    symbol: str
+    symbol_id: str
+    symbol_overloaded: bool
 
 
 FETCHED_MARKER_ID = 0
@@ -42,6 +47,11 @@ def fetched_marker_row(org: str, ns: str, pr_number: int) -> dict[str, Any]:
         "body": "",
         "in_reply_to": 0,
         "comment_created_at": naive_utc_now(),
+        "original_commit_id": "",
+        "original_line": 0,
+        "symbol": "",
+        "symbol_id": "",
+        "symbol_overloaded": False,
     }
 
 
@@ -65,6 +75,11 @@ def review_rows(
             "body": c.body,
             "in_reply_to": c.in_reply_to,
             "comment_created_at": c.created_at,
+            "original_commit_id": c.original_commit_id,
+            "original_line": c.original_line,
+            "symbol": c.symbol,
+            "symbol_id": c.symbol_id,
+            "symbol_overloaded": c.symbol_overloaded,
         }
         for c in comments
     ]

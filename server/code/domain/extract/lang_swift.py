@@ -29,6 +29,7 @@ from server.code.domain.extract.lane_tree import (
     LaneWalk,
     Skip,
     squash,
+    twin,
 )
 from server.code.domain.extract.lane_units import OwnedSite, SiteRule
 from server.code.domain.extract.treesitter import ParsedFile
@@ -157,7 +158,7 @@ class _SwiftWalk(LaneWalk):
 
     def __init__(self, pf: ParsedFile) -> None:
         super().__init__(pf)
-        self._declared: dict[tuple[str, ...], int] = {}
+        self._declared: dict[tuple[str, ...], list[int]] = {}
 
     def declare(
         self, node: Any, name: str, kind: str, frame: Frame, *, signature: str, **fields: Any
@@ -169,11 +170,15 @@ class _SwiftWalk(LaneWalk):
         that differ only past the cut are a repeat too."""
         signature = signature[:MAX_SIGNATURE]
         key = (*frame.names, name, signature)
-        n = self._declared[key] = self._declared.get(key, 0) + 1
-        if n > 1:
-            suffix = f" #{n}"
-            signature = signature[: MAX_SIGNATURE - len(suffix)] + suffix
-        return super().declare(node, name, kind, frame, signature=signature, **fields)
+        same = self._declared.setdefault(key, [])
+        same.append(len(self.symbols))
+        inside = super().declare(node, name, kind, frame, signature=signature, **fields)
+        if len(same) > 1:
+            suffix = f" #{len(same)}"
+            cut = signature[: MAX_SIGNATURE - len(suffix)]
+            self.symbols[same[0]] = twin(self.symbols[same[0]])
+            self.symbols[-1] = twin(self.symbols[-1], signature=cut + suffix)
+        return inside
 
     def ident(self, node: Any) -> str:
         """An identifier as declared and called: `` `default` `` is `default`."""

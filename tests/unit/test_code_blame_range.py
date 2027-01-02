@@ -15,12 +15,16 @@ import pytest
 import server.code.app.blame as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
+from server.code.app.index import review_placement
 from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import blame_range as br
+from server.code.store.pr_reviews_rows import review_rows
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
+from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.test_review_comment_placement import _TWINS, _comment, _inserted, _reviews_table
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
 PATH = "src/Storages/MergeTree/MergeTreeData.cpp"
@@ -644,6 +648,46 @@ async def test_both_legs_merge_into_ranked_candidates(wired) -> None:
     )
     assert out2.legs["blame"]["warm"] is True
     assert not [c for c in git.calls[before:] if c[0] in ("blame", "rev-list")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", [{}, {"to_sha": TO}], ids=["head", "named-end"])
+async def test_review_comments_are_matched_in_the_file_at_the_window_end(
+    wired, monkeypatch, end: dict[str, str]
+) -> None:
+    """The window end is the file the range counts in, named by the caller or not."""
+    repo, _git, _state = wired
+    repo.rows[NS] = [
+        {
+            "pr_number": 100,
+            "title": "Refactor loading",
+            "author": "a",
+            "merged_at": datetime(2026, 2, 1),
+            "merge_commit_sha": M1.encode(),
+        }
+    ]
+    from server.code.app.index import pr_reviews
+
+    seen: list[str] = []
+
+    async def _reviews_for(*_a: Any, **kw: Any) -> dict[int, Any]:
+        seen.append(kw["at"][2])
+        return {}
+
+    monkeypatch.setattr(pr_reviews, "reviews_for", _reviews_for)
+    await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched",
+            org=ORG,
+            namespace=NS,
+            path=PATH,
+            start_line=10,
+            end_line=12,
+            from_sha=BASE,
+            **end,
+        )
+    )
+    assert seen == [TO]
 
 
 @pytest.mark.asyncio
@@ -1367,3 +1411,135 @@ async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, 
         CodeBlameRangeInput(stage="last_touched", org=ORG, namespace=NS, **window)
     )
     assert out.window["error"] == "" and out.candidates and set(dirs) == {GIT}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("end", "held", "shown"),
+    [
+        ({"to_sha": TO}, True, ["on_f"]),
+        ({"to_version": "26.3"}, True, ["on_f"]),
+        ({"to_sha": TO}, False, []),
+        ({}, True, ["on_f"]),
+        ({}, False, []),
+    ],
+    ids=["commit", "release", "file-unavailable", "indexed-head", "head-file-unavailable"],
+)
+async def test_a_past_windows_reviews_are_those_of_the_definitions_there(
+    wired, monkeypatch: pytest.MonkeyPatch, end: dict[str, str], held: bool, shown: list[str]
+) -> None:
+    """Lines 10-12 lie in `f` in the file at the window's end and in `g` in the index's
+    rows. With the file unavailable no comment is matched and the count stays."""
+    repo, _, _ = wired
+    repo.rows[NS] = [
+        {
+            "pr_number": 100,
+            "title": "Refactor loading",
+            "author": "a",
+            "merged_at": datetime(2026, 2, 1),
+            "merge_commit_sha": M1.encode(),
+        }
+    ]
+    then = "//\n" * 8 + "void f()\n{\n    a();\n    b();\n    c();\n}\n"
+
+    async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
+        assert (sha, path) == (TO, PATH)
+        return then.encode() if held else None
+
+    async def functions_for_paths(org, ns, paths, **_kw):
+        row = {"path": PATH, "qualified_name": "m::g", "symbol_id": "g1"}
+        return [{**row, "start_line": 1, "end_line": 20}]
+
+    async def review_comments_on_prs(org, ns, numbers, paths, *, within=None, **_kw):
+        named = {name.split("::")[-1] for _, name, *_ in within or []}
+        return [
+            {
+                "pr_number": 100,
+                "path": PATH,
+                "line": 10,
+                "author": f"on_{symbol}",
+                "excerpt": "look here",
+                "on_file": 2,
+                "in_range": int(within is None or symbol in named),
+            }
+            for symbol in ("f", "g")
+        ]
+
+    monkeypatch.setattr(h.gitrepo, "show_file", show_file)
+    monkeypatch.setattr(repo, "functions_for_paths", functions_for_paths)
+    monkeypatch.setattr(repo, "review_comments_on_prs", review_comments_on_prs)
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched",
+            org=ORG,
+            namespace=NS,
+            path=PATH,
+            start_line=10,
+            end_line=12,
+            **end,
+        )
+    )
+    [first] = [c for c in out.candidates if c["pr_number"] == 100]
+    assert [r["reviewer"] for r in first["reviews"]] == shown
+    assert first["review_count"] == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "shown"),
+    [
+        (_TWINS, []),
+        ("def f():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return a\n", ["ana"]),
+    ],
+    ids=["two-definitions-of-one-id", "one-definition"],
+)
+async def test_a_review_comment_is_matched_alike_with_and_without_to_sha(
+    wired, monkeypatch: pytest.MonkeyPatch, source: str, shown: list[str]
+) -> None:
+    """A comment made on line 3 is placed at its commit and read on lines 3 and 6. One `def f`
+    shows it on both; a `def f` in each branch of an `if` shows it on neither and keeps the
+    count. `to_sha` naming the window end changes nothing."""
+    repo, _, _ = wired
+    repo.rows[NS] = [
+        {
+            "pr_number": 100,
+            "title": "Refactor loading",
+            "author": "a",
+            "merged_at": datetime(2026, 2, 1),
+            "merge_commit_sha": M1.encode(),
+        }
+    ]
+    path = "svc/a.py"
+
+    async def show_file(git_dir: str, sha: str, asked: str, max_bytes: int = 0) -> bytes:
+        assert (sha, asked) == (TO, path)
+        return source.encode()
+
+    async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
+        return []
+
+    monkeypatch.setattr(h.gitrepo, "show_file", show_file)
+    monkeypatch.setattr(h.gitrepo, "missing_commits", missing_commits)
+    comment = _comment(1, TO, 3)
+    await review_placement.place_comments(_Cfg(NS, "master"), {100: [comment]})
+    stored = _reviews_table(*map(_inserted, review_rows(ORG, NS, 100, [comment])))
+    monkeypatch.setattr(repo, "review_comments_on_prs", stored.review_comments_on_prs)
+
+    for line in (3, 6):
+        for end in ({}, {"to_sha": TO}):
+            h.reset_cache_for_tests()
+            out = await h.handle_code_blame_range(
+                CodeBlameRangeInput(
+                    stage="last_touched",
+                    org=ORG,
+                    namespace=NS,
+                    path=path,
+                    start_line=line,
+                    end_line=line,
+                    **end,
+                )
+            )
+            [first] = [c for c in out.candidates if c["pr_number"] == 100]
+            got = [r["reviewer"] for r in first["reviews"]]
+            assert (got, first["review_count"]) == (shown, 1), (line, end)

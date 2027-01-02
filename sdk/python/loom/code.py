@@ -1259,7 +1259,7 @@ class CodeClient:
         `lower_bound` when only the file-level PR ledger did — read `note`.
         Each candidate carries `commits` / `lines_in_range` and up to
         `reviews_per_pr` (server default 3, 0 = none) human review comments
-        on a line inside the range, plus `review_count`."""
+        on a definition of the range, plus `review_count`."""
         body: dict[str, Any] = {
             "path": path,
             "start_line": start_line,

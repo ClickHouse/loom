@@ -869,10 +869,10 @@ async def _sync_reviews(
     batch (the PR rows are already written, the backfill CLI catches up). Errors never
     fail the pass."""
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
+    from server.code.app.index.review_placement import place_comments
     from server.code.store.pr_reviews_rows import review_rows
 
-    written = 0
-    rows: list[dict[str, Any]] = []
+    fetched: dict[int, list[Any]] = {}
     for n in pr_numbers:
         try:
             comments = await pr_review_comments(cfg.remote_repo, cfg.github_token, n)
@@ -882,10 +882,12 @@ async def _sync_reviews(
         except GitHubError as e:
             logger.debug("code_pr_history: reviews for #%d: %s", n, e)
             continue
-        # An empty fetch still writes its marker row (comment_id 0), so the
-        # backfill never re-fetches a comment-less PR.
-        rows.extend(review_rows(org, ns, n, comments))
-        written += len(comments)
+        fetched[n] = comments
+    await place_comments(cfg, fetched)
+    # An empty fetch still writes its marker row (comment_id 0), so the
+    # backfill never re-fetches a comment-less PR.
+    rows = [row for n, comments in fetched.items() for row in review_rows(org, ns, n, comments)]
+    written = sum(len(comments) for comments in fetched.values())
     # One insert for the batch's PRs (the table is ReplacingMergeTree, so a
     # retried pass rewrites the same rows).
     if rows:
