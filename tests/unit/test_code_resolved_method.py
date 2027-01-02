@@ -577,6 +577,8 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
         _PAIR + " What are the default arguments to the initializer?",
         _PAIR + " What are the defaults at construction?",
         _PAIR[:-1] + " and which arguments does its initializer accept?",
+        _PAIR[:-1] + " and what are the default arguments when instantiating it?",
+        _PAIR[:-1] + ", and what defaults does it use?",
         _PAIR + " What capacity does it start with?",
         _PAIR + " What is its capacity?",
         _PAIR + " What are the defaults for Queue()?",
