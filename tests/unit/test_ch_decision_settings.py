@@ -2872,13 +2872,13 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
-    # The keys of the page's range whose edges an erasure's keep marked, which the pass
-    # deletes once no row of the key is left under either name, and the edges it deletes,
-    # read at sequential consistency.
+    # The keys of the page's range whose edges an erasure's keep marked, whose `deleted`
+    # edges the pass deletes once no row of the key is left under either name, and those
+    # edges, read, deleted at their read versions and read back at sequential consistency.
     await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
     await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
     before = len(client.sent)
-    await decision_purge.erase_edges("acme", [("team", "agent-x", "u1", "s1", "k")], pass_id="p")
+    await decision_purge.erase_edges("acme", [("team", "agent-x", "u1", "s1", "k")])
     erased = client.sent[before:]
     assert erased and all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
     # The rows under the namespace's name of the keys whose head in the shadow is a move's

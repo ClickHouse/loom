@@ -53,10 +53,9 @@ deleted (`_drop_cited`). Where that name holds a row the plan does not purge who
 purges, strips or scrubs (`stating_under_other_name`). `stating_under_own_name` and
 `redact_own_name` find and redact, under the key's own name, the memory versions that state
 a text an extractor actor wrote under either name, for the lineage worker's residue pass
-where it keeps a row living on under the namespace's name. `erase_edges` deletes every edge
-of keys whose rows a purge under their other name took after an erasure's purge of the
-namespace's name had written their edges `deleted` with a mark, as the confirm of an erasure
-that took both names does.
+where it keeps a row living on under the namespace's name. `erase_edges` deletes the
+`deleted` edges of keys of an erasure's keep whose rows are gone from both names, each at
+the version it read, as the confirm of an erasure that took both names deletes them.
 
 `settle_versions` and `purge_versions` apply a removal's plan for one decision that keeps
 some of its versions (`decision_removal.decide_versions`): the first settles the versions
@@ -584,17 +583,23 @@ async def redact_kept_history(
     )
 
 
-async def erase_edges(org: str, keys: Sequence[MemoryKey], *, pass_id: str) -> list[MemoryKey]:
-    """Every edge of the extractor's decisions `keys` deleted, as the confirm of a purge
-    under an erasure cause that took both names deletes them (`_confirm`), for keys whose
-    rows a purge took under their other name after one of the namespace's name had written
-    their edges `deleted` (the lineage worker's residue pass, `decision_residue`). The
-    edges it reads decide what it deletes, so it reads them as decision reads, at
-    sequential consistency: an edge a replica that trails does not show would be left.
-    Answers the keys none of whose edges is left."""
+async def erase_edges(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:
+    """The `deleted` edges of the extractor's decisions `keys`, keys of an erasure's keep
+    whose rows are gone from both names (the lineage worker's residue pass,
+    `decision_residue`), deleted, each at the version read and every older one
+    (`decision_sources.delete_at_read`), as an erasure that took both names leaves no edge
+    of its keys. An edge that is not `deleted`, or one written since the read, is another
+    incarnation's and stays. The edges it reads decide what it deletes, so it reads them,
+    and reads back what is left, as decision reads at sequential consistency: an edge a
+    replica that trails does not show would be left. Answers the keys none of whose
+    `deleted` edges read is left."""
+    if not keys:
+        return []
     with decision_reads(), sequential_reads():
-        done = set(await _confirm(org, list(keys), cause=ERASURE_CAUSE, pass_id=pass_id))
-    return [k for k in keys if k[4] in done]
+        read = await decision_sources.edges_of_decisions(org, list(keys))
+        deleted = [e for edges in read.values() for e in edges if e.state == "deleted"]
+        left = {k[:5] for k in await decision_sources.delete_at_read(org, deleted)}
+    return [k for k in keys if k not in left]
 
 
 async def mutations_running() -> bool:

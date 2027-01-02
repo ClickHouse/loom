@@ -3955,6 +3955,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
+    # The `deleted` edges of an erasure's keep, each at its read version, and what is left.
+    await store.delete_at_read(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).

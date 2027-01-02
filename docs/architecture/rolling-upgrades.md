@@ -39010,18 +39010,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       while such a row quotes the person: it finds a decision through the edges that serve
       it, and a `deleted` edge keeps no address. N's purge under an erasure cause that
       keeps the row there writes the key's edges `deleted`, with the label and the mark a
-      purge under any other cause writes, where it deletes every edge of a key whose rows
-      it took under both names; once the pass takes that row, N deletes the key's edges
-      too, or where that delete fails, at a later turn that reads the keys of its page's
-      range whose edges an erasure's keep marked and finds no row of the key under either
-      name. N-1 keeps no row, so each of its erasure purges deletes every edge of its
-      keys, and N does not find the rows such a purge left there, nor those any erasure
-      purge before the upgrade left: no edge names them. N-1 reads N's `deleted` edge of
-      an erasure as any other: no candidate arm selects it, the counts take it under the
-      label it records, and N-1 reads no shadow. A turn an N-1 worker takes of a namespace
-      reads no page, and N reads the namespace at its own next turn. A rollback needs no
-      step: N-1 leaves the rows its purges leave, reads no `kept_by` of a `deleted` edge,
-      and N purges those rows once it serves again.
+      purge under any other cause writes, where it deletes every edge of a key whose rows it
+      took under both names; once the pass takes that row, N deletes the key's lineage links
+      and then the `deleted` edges it reads, each at the version read, or where either
+      delete fails, at a later turn that reads the keys of its page's range whose edges an
+      erasure's keep marked and finds no row of the key under either name, reading both
+      names' rows, tombstones included, at sequential consistency. N-1 keeps no row, so each
+      of its erasure purges deletes every edge of its keys, and N does not find the rows
+      such a purge left there, nor those any erasure purge before the upgrade left: no edge
+      names them. N-1 reads N's `deleted` edge of an erasure as any other: no candidate arm
+      selects it, the counts take it under the label it records, and N-1 reads no shadow. A
+      turn an N-1 worker takes of a namespace reads no page, and N reads the namespace at
+      its own next turn. A rollback needs no step: N-1 leaves the rows its purges leave,
+      reads no `kept_by` of a `deleted` edge, and N purges those rows once it serves again.
       `tests/unit/test_decision_shadow_residue.py`,
       `tests/unit/test_decision_cascade_backfill.py`
       (`test_the_cascade_sweeps_when_its_documents_or_mark_move`),

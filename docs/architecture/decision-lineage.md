@@ -1883,28 +1883,42 @@ the version of the row the turn judged (`held_at`): a key written since is left 
 group, which runs again without it, and is judged again at the next turn. Nothing is sent
 while `decision_purge.mutations_behind()`, and a stop of the pass is honoured before each
 group. Every other purge of this build that writes `deleted` edges takes both names, so no
-residue key calls for a retire, and nothing is written to the edges but where an erasure
-is among the causes they recorded (`Residue.erased`): once the key's rows are gone from
-both names, the pass deletes every edge of the key, as an erasure that took both names
-leaves none, through the confirm of a purge of both names under an erasure cause, or else
-`decision_purge.erase_edges`, whose reads of the edges are decision reads at sequential
-consistency. Where that delete fails once the rows are gone, the edges stay `deleted` with
-the erasure's mark, and a later turn finds them: each page reads the keys of its range
-every edge of which reads `deleted`, one written by an erasure's purge with a mark, in one
-statement whose inner read takes the marked edges' keys from the state, cause and mark
-columns and whose outer read merges only those keys' rows
-(`decision_sources.erasure_marks`), and each such key with no version in the shadow and no
-row under the namespace's name (one statement for the page) loses its edges
-(`erase_edges`, in groups of at most 500 keys). The row's deletion was audited when the
-row went, and that subject stays true whatever becomes of the edges. After each group,
-whether or not its purge returned, each key whose row the turn judged and no longer finds
-under the name that held it, or for a row living on under either name, is audited
+residue key calls for a retire, and nothing is written to the edges but where an erasure is
+among the causes they recorded (`Residue.erased`): once the key's rows are gone from both
+names, the pass deletes its lineage links under the review lease of the row the turn judged
+(`decision_lineage_links.erase_purged`; a purge under the shadow's name deletes none), then
+the `deleted` edges it reads, each at the version read (`decision_purge.erase_edges`, whose
+read of the edges and read-back are decision reads at sequential consistency), as an
+erasure that took both names leaves neither; for a row living on, the purge of both names
+under an erasure cause deletes the links and every edge itself. An edge that is not
+`deleted`, or a version written since the read, is another incarnation's and stays. Where
+the delete of the links or of the edges fails once the rows are gone, the edges stay
+`deleted` with the erasure's mark, and a later turn finds them: each page reads the keys of
+its range every edge of which reads `deleted`, one written by an erasure's purge with a
+mark, each with the memory id of its newest marked edge, in one statement whose inner read
+takes the marked edges' keys from the state, cause and mark columns and whose outer read
+merges only those keys' rows (`decision_sources.erasure_marks`). Of those with no version
+in the shadow, the pass reads the rows under both names, tombstones included, at sequential
+consistency (two statements a page), since the history does not tell: a row can stand in
+the shadow with no history, where the [memory retention
+window](../features/memory/retention-and-erasure.md#configured-retention) removed its
+versions while its own expiry keeps the head, or on a replica that trails. A key whose row
+stands under either name keeps its edges, and its page's next reading finds it again; every
+other key loses its lineage links, under the lease of the row the mark names, and then its
+`deleted` edges (in groups of at most 500 keys). Under any other cause, the lineage links
+sent since the keep (the decision's own and other decisions' links to it) stay where the
+row goes in the shadow, or where the purge of both names fails to delete them once both
+names are clean: no turn reads such a key again, and the links name the decision's address
+alone, no document and no text, so no read resolves them. The row's deletion was audited
+when the row went, and that subject stays true whatever becomes of the edges. After each
+group, whether or not its purge returned, each key whose row the turn judged and no longer
+finds under the name that held it, or for a row living on under either name, is audited
 `deleted` (`decision.cascade`, `reason: source_removed:<cause>`, a provider's terms first
-among the causes its edges recorded), carrying the label of the row as the turn read it,
-so only a reader of the row is served the subject, and counted in the pass's `deleted`;
-the subject names no document, since a `deleted` edge keeps no address. A head the purge
-left is neither audited nor counted, and a key whose history alone is left takes no
-subject: its head was audited when it went.
+among the causes its edges recorded), carrying the label of the row as the turn read it, so
+only a reader of the row is served the subject, and counted in the pass's `deleted`; the
+subject names no document, since a `deleted` edge keeps no address. A head the purge left
+is neither audited nor counted, and a key whose history alone is left takes no subject: its
+head was audited when it went.
 
 A purge under an erasure cause that takes both names deletes every edge of its keys rather
 than writing them `deleted`, and leaves nothing under either name. One that keeps the row

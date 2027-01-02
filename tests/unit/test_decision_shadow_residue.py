@@ -16,8 +16,10 @@ and the turn keeps a restored row while it is served, takes it once it is tombst
 rejected or gone, and takes one whose pin was removed; a key whose head there is a move's
 tombstone is judged by its row under the namespace's name where the memory lives on there,
 and otherwise as a delete's tombstone; a key one of whose causes is an erasure loses its
-edges once its rows are gone from both names, at a later turn, through the keys an
-erasure's keep marked, where their delete failed."""
+lineage links and its `deleted` edges, no other edge, once its rows are gone from both
+names, at a later turn, through the keys an erasure's keep marked, where their delete
+failed, and none while a row of it stands under either name or the mutation tables are
+behind."""
 
 from __future__ import annotations
 
@@ -42,6 +44,7 @@ from server.memory.app import decision_cascade as dc
 from server.memory.app import (
     decision_cascade_acts,
     decision_lineage,
+    decision_lineage_links,
     decision_moves,
     decision_purge,
     decision_rederive,
@@ -109,6 +112,7 @@ def _edge(
     uri: str = "",
     docs: str = "docs",
     kept_by: str = "",
+    version: int = 4,
 ) -> str:
     """An edge of `key` under NS: by default the address-less row a purge's confirm
     writes."""
@@ -117,7 +121,7 @@ def _edge(
         " memory_key, doc_namespace, source_uri, memory_id, origin, item_type, state, cause,"
         f" kept_by, version) VALUES ('{ORG}', '{NS}', '{EXTRACTOR_AGENT}', '-', '-', '{key}',"
         f" '{docs}', '{uri}', '{memory_id}', 'meeting', 'meeting_notes', '{state}', '{cause}',"
-        f" '{kept_by}', 4)"
+        f" '{kept_by}', {version})"
     )
 
 
@@ -189,7 +193,9 @@ class _Pass:
     both names answers with HeadsMoved; `stuck`: those whose rows the purge leaves (a busy
     fence), under the key's other name, unconfirmed; `raising`: those whose purge raises
     once their rows are gone; `derived_rows`: those with rows derived from them, which the
-    derived purge takes and audits, unless they are of `derived_left`, which it leaves."""
+    derived purge takes and audits, unless they are of `derived_left`, which it leaves;
+    `linked`: the keys and memory ids of each lineage link erase, which leaves out the
+    keys of `links_left` (a busy lease)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *rows: str) -> None:
         self.local = LocalCH(ddl("memory_versions"), ddl("decision_sources"), *rows)
@@ -212,6 +218,8 @@ class _Pass:
         self.derived_left: set[str] = set()
         self.redacted: list[tuple[tuple[str, ...], list[int]]] = []
         self.failures: list[str] = []
+        self.linked: list[tuple[list[str], dict[str, str]]] = []
+        self.links_left: set[str] = set()
         self.stop_at_authors = False
         self.behind = False
         page_read = decision_sources.shadow_keys
@@ -312,6 +320,10 @@ class _Pass:
         async def emit_many(event_type: str, **kw: Any) -> None:
             self.audited += [{"event": event_type, **s} for s in kw["subjects"]]
 
+        async def erase_purged(org: str, ns: str, keys: Any, ids: Any, **kw: Any) -> list[str]:
+            self.linked.append((list(keys), dict(ids)))
+            return [k for k in keys if k not in self.links_left]
+
         async def mutations_behind() -> bool:
             return self.behind
 
@@ -333,6 +345,7 @@ class _Pass:
         monkeypatch.setattr(decision_cascade_acts, "purge_derived_of", purge_derived_of)
         monkeypatch.setattr(decision_lineage, "content_authors_of", content_authors_of)
         monkeypatch.setattr(audit, "emit_many", emit_many)
+        monkeypatch.setattr(decision_lineage_links, "erase_purged", erase_purged)
 
     def head(self, key: str, memory_id: str, **over: Any) -> SimpleNamespace:
         self.heads[key] = _row(key, memory_id, **over)
@@ -360,7 +373,7 @@ class _Pass:
 def _purge_of_both_names(monkeypatch: pytest.MonkeyPatch, world: _Pass, ch: KeptCH) -> None:
     """The turn's world on `ch`, with the real purge of both names over fakes of its
     deletes under the namespace's name and under the shadow's (which takes the keys'
-    history there), its lineage link erase and its pages' focus."""
+    history there) and its pages' focus, its lineage link erase the turn's."""
 
     async def purge_group(org: str, ns: str, identity: Any, group: Any, **kw: Any) -> list[str]:
         for name in group:
@@ -374,9 +387,6 @@ def _purge_of_both_names(monkeypatch: pytest.MonkeyPatch, world: _Pass, ch: Kept
             await _drop_history(ch, done)
         return list(done)
 
-    async def erase_purged(org: str, ns: str, keys: Any, *args: Any, **kw: Any) -> list[str]:
-        return list(keys)
-
     async def nothing(*args: Any, **kw: Any) -> None:
         return None
 
@@ -385,33 +395,34 @@ def _purge_of_both_names(monkeypatch: pytest.MonkeyPatch, world: _Pass, ch: Kept
     monkeypatch.setattr(decision_purge, "purge_keys", PURGE_KEYS)
     monkeypatch.setattr(decision_purge, "_purge_group", purge_group)
     monkeypatch.setattr(decision_purge, "_purge_other_name", purge_there)
-    monkeypatch.setattr(decision_purge.decision_lineage_links, "erase_purged", erase_purged)
     monkeypatch.setattr(decision_purge, "_focus_resting", nothing)
 
 
-def _delete_fails_once(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
-    """The delete of every edge of some keys (`decision_sources._delete_keys`) failing at
-    its first call, as a DELETE a replica does not take fails, and running at each call
-    after; answers the keys of each call."""
-    real = decision_sources._delete_keys
+def _delete_fails_once(monkeypatch: pytest.MonkeyPatch, name: str) -> list[list[str]]:
+    """A delete of edges (`decision_sources.<name>`: `delete_at_read`, the residue pass's,
+    or `_delete_keys`, an erasure's confirm) failing at its first call, as a DELETE a
+    replica does not take fails, and running at each call after; answers the keys of
+    each call."""
+    real = getattr(decision_sources, name)
     calls: list[list[str]] = []
 
-    async def delete_keys(org: str, edges: Any, ch: Any) -> int:
+    async def delete(org: str, edges: Any, *args: Any, **kw: Any) -> Any:
         calls.append(sorted({e.key[4] for e in edges}))
         if len(calls) == 1:
             raise RuntimeError("the edges' delete failed")
-        return await real(org, edges, ch)
+        return await real(org, edges, *args, **kw)
 
-    monkeypatch.setattr(decision_sources, "_delete_keys", delete_keys)
+    monkeypatch.setattr(decision_sources, name, delete)
     return calls
 
 
 def _erase_recorded(monkeypatch: pytest.MonkeyPatch, world: _Pass) -> list[list[str]]:
-    """A fake of the delete of every edge of some keys (`decision_purge.erase_edges`) on
-    the turn's clickhouse-local: answers the keys of each call."""
+    """A fake of the delete of the `deleted` edges of some keys
+    (`decision_purge.erase_edges`) on the turn's clickhouse-local: answers the keys of
+    each call."""
     erased: list[list[str]] = []
 
-    async def erase_edges(org: str, keys: Any, **kw: Any) -> list[Any]:
+    async def erase_edges(org: str, keys: Any) -> list[Any]:
         names = [k[4] for k in keys]
         erased.append(names)
         world.local.setup = [
@@ -881,28 +892,31 @@ async def test_rows_living_on_under_two_causes_are_purged_a_cause_at_a_time(
 
 async def test_the_edges_an_erasure_s_keep_marked_are_read_in_key_order_within_bounds() -> None:
     """The keys every edge of which reads `deleted`, one written by an erasure's purge
-    with a mark (`kept_by`): what the residue pass deletes once no row of the key is left
-    under either name. Fails when a key with an edge standing, one whose erasure edge
-    carries no mark (no keep of this build writes one), one marked under another cause, or
-    a key of another namespace or org is read, or when the key order, the limit or either
-    bound is not kept."""
+    with a mark (`kept_by`), each with the memory id of its newest marked edge: what the
+    residue pass deletes once no row of the key is left under either name, under the
+    lease of the row that keep kept. Fails when a key with an edge standing, one whose
+    erasure edge carries no mark (no keep of this build writes one), one marked under
+    another cause, or a key of another namespace or org is read, when a key names the
+    memory id of an older marked edge or of a newer unmarked one, or when the key order,
+    the limit or either bound is not kept."""
     local = LocalCH(
         ddl("decision_sources"),
         _edge("decision:k1", M1, cause="erasure", kept_by="pinned"),
+        _edge("decision:k1", M9, cause="erasure", kept_by="pinned", docs="chat", version=3),
         _edge("decision:k2", M2, cause="erasure"),
         _edge("decision:k3", M3, cause="erasure", kept_by="pinned"),
         _edge("decision:k3", M3, state="live", cause="", uri="b.md"),
         _edge("decision:k4", M4, kept_by="pinned"),
         _edge("decision:k5", M5, cause="erasure", kept_by=RESTORED),
-        _edge("decision:k5", M5, docs="chat"),
+        _edge("decision:k5", M6, docs="chat", version=5),
         _edge("decision:k6", M6, cause="erasure", kept_by="pinned").replace(f"'{NS}'", "'ops'"),
         _edge("decision:k7", M7, cause="erasure", kept_by="pinned").replace(f"'{ORG}'", "'x'"),
     )
     marks = decision_sources.erasure_marks
-    assert await marks(ORG, NS, 10, ch=local) == ["decision:k1", "decision:k5"]
-    assert await marks(ORG, NS, 1, ch=local) == ["decision:k1"]
-    assert await marks(ORG, NS, 10, after="decision:k1", ch=local) == ["decision:k5"]
-    assert await marks(ORG, NS, 10, upto="decision:k4", ch=local) == ["decision:k1"]
+    assert await marks(ORG, NS, 10, ch=local) == {"decision:k1": M1, "decision:k5": M5}
+    assert await marks(ORG, NS, 1, ch=local) == {"decision:k1": M1}
+    assert await marks(ORG, NS, 10, after="decision:k1", ch=local) == {"decision:k5": M5}
+    assert await marks(ORG, NS, 10, upto="decision:k4", ch=local) == {"decision:k1": M1}
 
 
 async def test_the_marked_keys_share_the_page_s_bound_with_the_shadow_s_keys(
@@ -940,9 +954,10 @@ async def test_an_erasure_s_edges_whose_delete_failed_beside_a_clean_shadow_go_n
     takes the row there, and the delete of the key's edges then fails. Another key's
     edges carry the same mark with no row in the shadow and a row under the namespace's
     name. The edges and the history are on clickhouse-local. Fails when the first key's
-    edges stay once the shadow no longer names it, as they would for good; when its row's
-    deletion goes unaudited or is audited again; or when a key whose row the namespace's
-    name holds loses its edges."""
+    edges stay once the shadow no longer names it, as they would for good; when its
+    lineage links are not erased under its row's memory id before its edges at each try;
+    when its row's deletion goes unaudited or is audited again; or when a key whose row
+    the namespace's name holds loses its edges."""
     k1 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
     k2 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k2")
     ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
@@ -954,7 +969,7 @@ async def test_an_erasure_s_edges_whose_delete_failed_beside_a_clean_shadow_go_n
     monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
     world.head("decision:k1", M1)
     world.here["decision:k2"] = _row("decision:k2", M2, namespace=NS)
-    calls = _delete_fails_once(monkeypatch)
+    calls = _delete_fails_once(monkeypatch, "delete_at_read")
     await world.run()
     assert world.purged == [["decision:k1"]] and world.failures == ["residue"]
     assert [s["memory_id"] for s in world.audited] == [M1]
@@ -962,6 +977,7 @@ async def test_an_erasure_s_edges_whose_delete_failed_beside_a_clean_shadow_go_n
     await world.run()
     assert world.pages == ["", ""] and world.purged == [["decision:k1"]]
     assert calls == [["decision:k1"], ["decision:k1"]]
+    assert world.linked == [(["decision:k1"], {"decision:k1": M1})] * 2
     assert await _edge_states(k1) == [] and await _edge_states(k2) == ["deleted"]
     assert [s["memory_id"] for s in world.audited] == [M1] and world.failures == ["residue"]
 
@@ -981,7 +997,7 @@ async def test_a_living_on_erasure_whose_confirm_failed_once_both_names_were_cle
     world = _Pass(monkeypatch)
     world.moved_here("decision:k1", M1)
     _purge_of_both_names(monkeypatch, world, ch)
-    _delete_fails_once(monkeypatch)
+    _delete_fails_once(monkeypatch, "_delete_keys")
     await world.run()
     assert world.failures == ["residue"] and world.here == {} and world.heads == {}
     assert [s["memory_id"] for s in world.audited] == [M1]
@@ -1024,6 +1040,115 @@ async def test_an_erasure_recorded_beside_another_cause_loses_its_edges(
         assert world.purged == [["decision:k1"]]
     assert await _edge_states(key) == []
     assert [s["reason"] for s in world.audited] == ["source_removed:channel_change"]
+
+
+async def test_a_marked_key_whose_row_stands_in_the_shadow_with_no_history_keeps_its_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure kept a pinned row in the shadow and marked the key's edges; the
+    memory retention window then removed the row's history while the row, kept by its own
+    expiry, stands (as it reads on a replica that holds the row and not its history yet).
+    Another marked key holds no row under either name. Fails when the first key's edges
+    go: once its pin is removed nothing would judge its row again, since a key is residue
+    only by its `deleted` edges."""
+    world = _Pass(
+        monkeypatch,
+        _edge("decision:k1", M1, cause="erasure", kept_by="pinned"),
+        _edge("decision:k2", M2, cause="erasure", kept_by="pinned"),
+    )
+    world.head("decision:k1", M1, pinned=True)
+    erased = _erase_recorded(monkeypatch, world)
+    await world.run()
+    assert erased == [["decision:k2"]] and world.purged == [] and world.audited == []
+    assert world.linked == [(["decision:k2"], {"decision:k2": M2})]
+    assert world.here_reads == [["decision:k1", "decision:k2"]]
+    assert await _edge_states((NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")) == ["deleted"]
+
+
+async def test_a_marked_key_waits_while_the_mutation_tables_are_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page that holds a key whose edges an erasure's keep marked, with no row under
+    either name, and no residue key, while the mutation tables are behind. Fails when the
+    turn deletes the key's links or edges then, or leaves the page without a later turn
+    reading it again."""
+    world = _Pass(monkeypatch, _edge("decision:k1", M1, cause="erasure", kept_by="pinned"))
+    erased = _erase_recorded(monkeypatch, world)
+    world.behind = True
+    await world.run()
+    assert erased == [] and world.linked == [] and world.here_reads == []
+    world.behind = False
+    await world.run()
+    assert world.pages == ["", ""] and erased == [["decision:k1"]]
+    assert world.linked == [(["decision:k1"], {"decision:k1": M1})]
+
+
+async def test_the_erase_of_an_erasure_s_edges_takes_only_the_deleted_edges_it_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two keys an erasure's keep marked, on clickhouse-local: one beside a live edge
+    another incarnation wrote at the key since, and, between the erase's read of the
+    edges and its delete, a live edge written at the first key and a `deleted` edge of
+    the second rewritten by another purge. Fails when an edge that is not `deleted`, or a
+    version written since the read, goes (each is another writer's, and Loom deletes only
+    what its writer asked), when a `deleted` edge read is left, or when a key is answered
+    with an edge it read left."""
+    k1 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    k2 = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k2")
+    ch = KeptCH(tmp_path, ddl("decision_sources"))
+    await ch.execute(_edge("decision:k1", M1, cause="erasure", kept_by="pinned"))
+    await ch.execute(_edge("decision:k1", M2, state="live", cause="", uri="a.md"))
+    await ch.execute(_edge("decision:k2", M3, cause="erasure", kept_by="pinned"))
+    await ch.execute(_edge("decision:k2", M3, cause="erasure", kept_by="pinned", docs="chat"))
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    read = decision_sources.edges_of_decisions
+
+    async def read_then_written(org: str, keys: Any, **kw: Any) -> Any:
+        found = await read(org, keys, **kw)
+        await ch.execute(_edge("decision:k1", M2, state="live", cause="", uri="b.md", version=9))
+        await ch.execute(_edge("decision:k2", M4, cause="retention", docs="chat", version=9))
+        return found
+
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", read_then_written)
+    assert await decision_purge.erase_edges(ORG, [k1, k2]) == [k1, k2]
+    stored = await read(ORG, [k1, k2])
+    assert sorted((e.source_uri, e.state) for e in stored[k1]) == [
+        ("a.md", "live"),
+        ("b.md", "live"),
+    ]
+    assert [(e.doc_namespace, e.cause, e.memory_id) for e in stored[k2]] == [
+        ("chat", "retention", M4)
+    ]
+
+
+async def test_a_living_on_erasure_whose_link_erase_failed_loses_its_links_and_edges_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A speaker erasure kept the row for a pin, since removed, and a move stored it under
+    the namespace's name. The turn takes it with the key's rows under both names through
+    the real purge on clickhouse-local, whose erase of the key's lineage links then fails
+    (a busy lease), so its confirm leaves the key. Fails when the links and the edges stay
+    once neither name holds a row of the key, as they would for good, when the links are
+    not erased under the kept row's memory id, or when the row's deletion goes unaudited
+    or is audited again."""
+    key = (NS, EXTRACTOR_AGENT, "-", "-", "decision:k1")
+    ch = KeptCH(tmp_path, ddl("memory_versions"), ddl("decision_sources"))
+    await ch.execute(_version("decision:k1", M1))
+    await ch.execute(_edge("decision:k1", M1, cause="erasure", kept_by="pinned"))
+    world = _Pass(monkeypatch)
+    world.moved_here("decision:k1", M1)
+    _purge_of_both_names(monkeypatch, world, ch)
+    world.links_left = {"decision:k1"}
+    await world.run()
+    assert world.here == {} and world.heads == {} and world.failures == []
+    assert [keys for keys, _ids in world.linked] == [["decision:k1"]]
+    assert [s["memory_id"] for s in world.audited] == [M1]
+    assert await _edge_states(key) == ["deleted"]
+    world.links_left = set()
+    await world.run()
+    assert world.pages == ["", ""] and await _edge_states(key) == []
+    assert world.linked[1:] == [(["decision:k1"], {"decision:k1": M1})]
+    assert [s["memory_id"] for s in world.audited] == [M1]
 
 
 async def test_of_the_keys_a_move_wrote_deleted_the_pass_judges_only_those_a_mark_names(
