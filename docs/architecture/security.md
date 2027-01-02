@@ -889,6 +889,33 @@ namespaces their grants let them administer. In a restricted namespace the own-r
 counts that member role, so a `writer` session's admin grant there admits no admin op
 through the session, as through any sign-in that carries `writer`.
 
+#### What an add tells of a closed repository
+
+An add, and the read that prepares it, still tell a caller that a closed repository it does
+not read exists. An org indexes a repository's branch once and registers a name once, so
+`code.repo.add` and `code.repo.add_branch` cannot answer a branch such a repository indexes,
+or the namespace it holds, as they answer a missing one, which they would index; they refuse
+it with `REPO_EXISTS`. A branch already indexed is refused in the same words for every
+caller and every index, closed or open: the repository and branch the caller named are
+already indexed here. That refusal names neither the index's namespace nor its owner, and
+offers no join. A namespace in use is refused naming it: it is the caller's own, given by
+the repository, branch and `name` it sent, or sent as `index_namespace`, and the reach check
+before it names it in its own refusal. The refusal says only that it is taken, not whose it
+is or what holds it, and offers no join. An extra branch of the add is skipped with the
+sentence the add would refuse that branch with, whether it was found indexed or taken before
+its registration or under its claims. `code.repo.add` answers so only after the branch's
+remote answered the caller's token, but for an entry another Loom instance indexes, which
+reads no remote; `code.repo.add_branch` answers only an admin of the entry the branch is
+added from; and every add answers only for a name within the token's reach
+(`refuse_unreached_name`), where a free name and a taken one get one answer. A name a
+token's role map names is within its reach only where the gate admits the token there: a
+restricted repository the map names, where the token's subject holds no grant, is refused as
+a name outside the map is, which is the gate's answer to that token on every op that names
+it. `code.repo.remote_branches`, which prepares the add, lists such a branch as indexed with
+an empty namespace, and the `TRUNK_EXISTS` of an add marked `trunk` says only that the
+repository has its trunk here. `namespace.register` tells that a name is in use the same
+way, by refusing it.
+
 #### What an org admin reaches
 
 An org admin administers its own org: every standard namespace of it, at each role up to

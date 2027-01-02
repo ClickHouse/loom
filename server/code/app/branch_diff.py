@@ -772,11 +772,12 @@ async def _overlaps(
     changes against `against`, and whether every sibling read held still, as `_settled`
     judges the pair. A sibling is compared to `against` on the paths `ns` differs on, so
     the cost follows this diff, not the repository."""
-    from server.code.app.search_fanout import readable_subset
+    from server.code.app.search_fanout import listed_skips, readable_subset
 
-    # Readability first: an unreadable sibling takes no slot under the cap and is
-    # named only as not readable.
-    readable, skipped = await readable_subset(org, _siblings(org, ns, against))
+    # Readability first: an unreadable sibling takes no slot under the cap, and is named
+    # as not readable only when `code.repos` lists it to the caller.
+    readable, unread = await readable_subset(org, _siblings(org, ns, against))
+    skipped = await listed_skips(org, unread)
     if len(readable) > settings.code_branch_diff_max_overlap_namespaces:
         skipped.extend(
             {"namespace": n, "reason": "over_cap"}

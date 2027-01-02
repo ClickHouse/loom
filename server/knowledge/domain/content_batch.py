@@ -38,7 +38,9 @@ from server.knowledge.domain.content_postings import CORPUS_TERM, Chunk, Posting
 from server.knowledge.domain.content_seal import (
     DIRECT,
     DocumentKey,
+    SpeakerKey,
     doc_address,
+    lookup_key_hmacs,
     place,
     seal,
     unseal,
@@ -724,30 +726,39 @@ def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Re
     return Refusal.HELD if dropped and holds.covers(dropped, entry.source_uri) else None
 
 
-def chunk_terms(doc_key: bytes, rows: Iterable[Any]) -> list[dict[str, Any]]:
-    """The `chunk_terms` rows of the postings (`content_postings.Posting`) of one version of
-    document `doc_key`, a row a chunk: the low 32 bits of each of its term ids, the term's
-    count in it at the same position, and its length. The corpus posting names no term."""
-    chunks: dict[tuple[int, int, int, int], dict[str, Any]] = {}
+def chunk_terms(
+    ident: Mapping[str, Any],
+    rows: Iterable[Any],
+    segments: Iterable[Segment],
+    speaker: SpeakerKey | None,
+) -> list[dict[str, Any]]:
+    """The `chunk_terms` rows of one version, `ident` its `org_id`, `ns_id`, `doc_key` and
+    `content_version`, a row a chunk in chunk order: of its postings
+    (`content_postings.Posting`) among `rows`, the low 32 bits of each of its term ids, the
+    term's count in it at the same position, and its length; and the HMACs of its keys, as
+    its segment of `segments` holds them, under a subkey of the org's `speaker` key
+    (`content_seal.lookup_key_hmacs`). The corpus posting names no term. A chunk with keys
+    and no term takes a row of no term and length 0, so its keys are kept: no completion
+    reads it, as no posting names it. ValueError for keys and no speaker key."""
+    chunks: dict[int, dict[str, Any]] = {}
     for p in rows:
         if p.term == CORPUS_TERM:
             continue
-        found = chunks.setdefault(
-            (p.org_id, p.ns_id, p.content_version, p.chunk),
-            {"terms": [], "tfs": [], "chunk_length": p.chunk_length},
-        )
+        found = chunks.setdefault(p.chunk, {"terms": [], "tfs": [], "chunk_length": p.chunk_length})
         found["terms"].append(p.term & 0xFFFFFFFF)
         found["tfs"].append(p.term_count)
+    keys: dict[int, list[str]] = {}
+    for s in segments:
+        if not s.keys:
+            continue
+        if speaker is None:
+            org_id = ident["org_id"]
+            raise ValueError(f"org {org_id}: a chunk holds keys, and the org has no speaker key")
+        keys[s.chunk] = lookup_key_hmacs(speaker, s.keys)
+        chunks.setdefault(s.chunk, {"terms": [], "tfs": [], "chunk_length": 0})
     return [
-        {
-            "org_id": org_id,
-            "ns_id": ns_id,
-            "doc_key": doc_key,
-            "content_version": version,
-            "chunk": chunk,
-            **found,
-        }
-        for (org_id, ns_id, version, chunk), found in chunks.items()
+        {**ident, "chunk": chunk, **found, "keys": keys.get(chunk, [])}
+        for chunk, found in sorted(chunks.items())
     ]
 
 
@@ -1068,8 +1079,9 @@ def vector_from_wire(value: Any) -> Embedded:
     )
 
 
-# A forwarded segment carries every field of the build that sent it, and a build that
-# predates a new field reads past it (`entry_from_wire`).
+# A forwarded segment carries every field of the build that sent it: a build that predates
+# a new field reads past it, and a field an older build did not send takes its default
+# (`entry_from_wire`).
 _SEGMENT_FIELDS: Final = frozenset(f.name for f in fields(Segment))
 _SPAN_FIELDS: Final = frozenset(f.name for f in fields(HiddenSpan))
 
@@ -1101,6 +1113,7 @@ def entry_from_wire(value: Any) -> Entry:
                     **_known(s, _SEGMENT_FIELDS),
                     "path": tuple(s["path"]),
                     "speakers": tuple(s["speakers"]),
+                    "keys": tuple(s.get("keys", ())),
                     "blanks": tuple((int(a), int(b)) for a, b in s["blanks"]),
                     "spans": tuple(HiddenSpan(**_known(h, _SPAN_FIELDS)) for h in s["spans"]),
                 }

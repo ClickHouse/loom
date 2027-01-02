@@ -16,10 +16,21 @@ from server.core.errors import BackendUnavailableError
 from server.insights.api.models_cost import CostSummaryInput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
+from server.knowledge.app import source_names
 from server.operations.base import Role
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+@pytest.fixture(autouse=True)
+def _no_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace's registry holds no source and the window no re-derivation, so a
+    viewer's summary keeps, of the rows of work on a source's items, only those booked to
+    the namespace's uploads (`test_cost_summary_item_work_withheld.py`)."""
+
+    async def none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(source_names.store, "registered_in", none)
+    monkeypatch.setattr(cost_store, "sources_rederived", none)
 
 
 THIS_MONTH = date(2026, 9, 1)
@@ -112,29 +123,33 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     # the roll-up's states for the window ...
     # ... and the window months' sentinels, in one scan of the table ...
     assert sql.count("FROM loom.agent_cost_rollup_daily") == 1
-    # A viewer's roll-up and tail leave the decision mining rows out ...
+    # A viewer's roll-up and tail leave the rows of work on a source's items out ...
     assert (
         "FROM loom.agent_cost_rollup_daily WHERE (org = {org:String} AND day BETWEEN "
         "{from_d:Date} AND {to_d:Date} AND namespace = {ns:String} "
-        "AND operation != {mined_op:String}) OR (org = '' AND namespace = '' AND agent = '' "
-        "AND operation = '' AND day BETWEEN {last_month:Date} AND {this_month:Date})"
+        "AND operation NOT IN {cut_ops:Array(String)}) OR (org = '' AND namespace = '' "
+        "AND agent = '' AND operation = '' AND day BETWEEN {last_month:Date} AND "
+        "{this_month:Date})"
     ) in sql
     assert cost_store.ROLLUP_STATES in sql
     # ... UNION ALL the view's aggregation over the events each month's mark
     # has not passed, after T, that carry no labels, and the window's events that
     # carry labels the request is served, which the roll-up folds none of, both less the
-    # decision mining rows, UNION ALL the window's decision mining rows the caller reads
-    # and is served (`_cut_leg`), UNION ALL the window's ops with an unpriced call (each
-    # events leg reads the ordinary/private source union) ...
+    # rows of work on a source's items, UNION ALL the window's rows of work on a source's
+    # items the caller reads and is served (`_cut_leg`), UNION ALL the window's ops with an
+    # unpriced call (each events leg reads the ordinary/private source union) ...
     assert sql.count("UNION ALL") == 6
     served = " ".join(cost_store._LABELLED_SERVED.split())
     assert "AND row_labels = '') OR (" + served in sql
     assert (
-        f"OR ({served})) AND namespace = {{ns:String}} AND operation != {{mined_op:String}}" in sql
-    )
+        f"OR ({served})) AND namespace = {{ns:String}} "
+        "AND operation NOT IN {cut_ops:Array(String)} GROUP BY"
+    ) in sql
     assert (
-        "AND operation = {mined_op:String} AND args['source_id'] NOT IN "
-        "{withheld_src:Array(String)} AND namespace = {ns:String}"
+        "AND operation IN {cut_ops:Array(String)} AND ((operation != {rederive_op:String} "
+        "AND (namespace, args['source_id']) IN {kept_src:Array(Tuple(String, String))}) "
+        "OR (operation = {rederive_op:String} "
+        "AND (args['source_id'] IN {kept_rederived:Array(String)}))) AND namespace = {ns:String}"
         f"{cost_store.EVENTS_SERVED} GROUP BY"
     ) in sql
     assert params["ledger_labels"] == []
@@ -281,7 +296,7 @@ def test_the_rollup_statement_counts_unpriced_ops_by_the_callers_keys(monkeypatc
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
         "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
-        "AND operation != {mined_op:String}"
+        "AND operation NOT IN {cut_ops:Array(String)}"
         f"{cost_store.EVENTS_SERVED} GROUP BY org, day, operation ) )"
     ) in sql
     assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql

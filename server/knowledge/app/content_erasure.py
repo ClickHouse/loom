@@ -218,6 +218,16 @@ async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
         )
 
 
+async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
+    """`ends` through `_submit`, `content_erasure_page_versions` a batch, the setting read
+    before each batch, so a live change applies to the next one."""
+    at = 0
+    while at < len(ends):
+        size = int(settings.content_erasure_page_versions)
+        await _submit(entry, ends[at : at + size])
+        at += size
+
+
 async def _check_still_placed(entry: Entry) -> None:
     """BackendUnavailableError when `entry`'s namespace is being restored, or is no longer
     on the shards and at the generation the step read it: a restore keeps both until it
@@ -498,9 +508,7 @@ async def _end_named(
         return
     # After the reads and before the writes, so what they read was the owner's.
     await _check_still_placed(entry)
-    page = int(settings.content_erasure_page_versions)
-    for at in range(0, len(ends), page):
-        await _submit(entry, ends[at : at + page])
+    await _submit_batches(entry, ends)
 
 
 # -- the label reach step ------------------------------------------------------------------
@@ -556,9 +564,7 @@ async def end_label_reached_on_shards(
         ]
         # The waits go apart: an erasure step's batch holds only its own.
         await _submit(entry, waits)
-        batch = int(settings.content_erasure_page_versions)
-        for at in range(0, len(ends), batch):
-            await _submit(entry, ends[at : at + batch])
+        await _submit_batches(entry, ends)
         ended += len(ends)
         held |= {d.doc_key: d.versions for d in page if d.doc_key in named}
     return ended, held

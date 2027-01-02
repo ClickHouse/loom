@@ -22,6 +22,12 @@ from fastapi import HTTPException
 from server.core import org_registry
 from server.core.errors import DocumentLockedError, OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
+    KnowledgeSource,
+)
 from server.llm import customer
 from server.memory.app import (
     decision_current,
@@ -820,6 +826,162 @@ def _model(complete: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(extract_app, "no_model_error", lambda: None)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: SimpleNamespace(complete=complete))
     monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **_k: None)
+
+
+@pytest.mark.parametrize(
+    ("access", "marked"),
+    [(MIRRORED_ACCESS, True), (OBSERVED_ACCESS, True), (NAMESPACE_ACCESS, False), (None, False)],
+    ids=["mirrored", "observed", "namespace", "no_source"],
+)
+async def test_a_call_booked_to_a_per_item_source_writes_a_marked_row(
+    monkeypatch: pytest.MonkeyPatch, access: str | None, marked: bool
+) -> None:
+    """Fails when the call that states a version again from a per-item source's words,
+    mirrored or observed, books an ordinary row, which every reader of the namespace's
+    spend reads with its cost, tokens and timing, or when a call of a source shown to every
+    reader, or of no source, books a marked one. Each row books to the source and the
+    removal, in the decision's namespace, whether the call ends or fails."""
+    from server.core import source_context
+    from server.llm import client as llm_client
+    from server.memory.app import decision_extract as extract_app
+    from server.observability import cost_accumulator
+    from server.workers import cost_event
+
+    booked: list[tuple[bool, dict[str, Any], dict[str, str]]] = []
+
+    async def complete(*_a: Any, **_k: Any) -> Any:
+        cost_accumulator.report_llm("gpt-4.1-mini", 2000, 300)
+        return SimpleNamespace(text="not JSON")  # unreadable: the try fails as the provider's
+
+    def ordinary(**kw: Any) -> None:
+        booked.append((False, kw, source_context.ledger_args()))
+
+    async def marked_row(**kw: Any) -> None:
+        booked.append((True, kw, source_context.ledger_args()))
+
+    monkeypatch.setattr(extract_app, "no_model_error", lambda: None)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: SimpleNamespace(complete=complete))
+    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", ordinary)
+    monkeypatch.setattr(cost_event, "write_marked_cost_event_for", marked_row)
+    source_id = "5f0c1d2e-0000-4000-8000-0000000000a1"
+    source = (
+        None
+        if access is None
+        else KnowledgeSource(ORG, "team-docs", "tickets", "linear", source_id, access=access)
+    )
+    spend = app._Spend()
+    with pytest.raises(app._Stop) as stopped:
+        await app._call(ORG, _row(), {}, [SAID], source, 1e12, spend)
+    assert stopped.value.reason == rd.PROVIDER
+    ((was_marked, kw, args),) = booked
+    assert was_marked is marked
+    assert {k: v for k, v in kw.items() if k != "started"} == {
+        "org": ORG,
+        "namespace": "team",
+        "operation": rd.OPERATION,
+    }
+    assert args == (
+        {"removal_id": "rm-1"} if source is None else {"source_id": source_id, "removal_id": "rm-1"}
+    )
+    assert spend.calls == 1
+
+
+# The source a call is booked to, found from its edges: the `tried` fixture books every
+# call to none.
+_SOURCE_OF_EDGES = app._source
+
+
+async def test_a_call_that_reads_a_per_item_source_among_others_is_booked_to_it_marked(
+    tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a version that a source shown to every reader and a per-item source both
+    support, the shared one's document sorting first, is stated again from both sources'
+    quotes in an ordinary row booked to the shared source: every reader of the namespace's
+    spend would read the cost, tokens and timing of a call that read the per-item source's
+    words. The call's row is marked and booked to the per-item source, and so is its
+    spend."""
+    from server.core import source_context
+    from server.knowledge.app import mining_budget
+    from server.knowledge.store import sources as sources_store
+    from server.observability import cost_accumulator
+    from server.workers import cost_event
+
+    per_item_id = "5f0c1d2e-0000-4000-8000-0000000000a1"
+    held = {
+        "handbook": KnowledgeSource(
+            ORG, "team-docs", "handbook", "linear", "5f0c1d2e-0000-4000-8000-0000000000a2"
+        ),
+        "tickets": KnowledgeSource(
+            ORG, "team-docs", "tickets", "linear", per_item_id, access=MIRRORED_ACCESS
+        ),
+    }
+    edges = [
+        replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="handbook"),
+        replace(_edge(TICKET, ("v2",), f"ana: {SAID}"), source_name="tickets"),
+    ]
+    booked: list[tuple[bool, dict[str, str]]] = []
+    spent: list[str] = []
+
+    async def complete(*_a: Any, **_k: Any) -> Any:
+        cost_accumulator.report_llm("gpt-4.1-mini", 2000, 300)
+        return SimpleNamespace(text="not JSON")
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return held.get(name)
+
+    async def marked_row(**_k: Any) -> None:
+        booked.append((True, source_context.ledger_args()))
+
+    async def record(org: str, src: KnowledgeSource, *_a: Any) -> None:
+        spent.append(src.source_id)
+
+    _model(complete, monkeypatch)
+    monkeypatch.setattr(app, "_source", _SOURCE_OF_EDGES)
+    monkeypatch.setattr(decision_current, "key_edges", _async(edges))
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    monkeypatch.setattr(
+        cost_event,
+        "emit_worker_cost_event_for",
+        lambda **_k: booked.append((False, source_context.ledger_args())),
+    )
+    monkeypatch.setattr(cost_event, "write_marked_cost_event_for", marked_row)
+    monkeypatch.setattr(mining_budget, "record_rederive", record)
+    row = _row(sources=(MEETING, TICKET))
+    assert await app.run_one(ORG, row, deadline=1e12) == rd.PROVIDER
+    assert booked == [(True, {"source_id": per_item_id, "removal_id": "rm-1"})]
+    assert spent == [per_item_id]
+
+
+async def test_a_call_of_uploads_alone_is_booked_to_their_namespace_s_uploads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version whose remaining documents are uploads alone books its call to
+    no source, which a viewer's summary leaves out as a row of no source, where the mining
+    worker books an upload's work to its namespace's uploads; or when a registered source
+    among the documents is not preferred; or when documents that each name a source no
+    longer registered book the call to uploads."""
+    from server.knowledge.domain import mining
+    from server.knowledge.store import sources as sources_store
+
+    handbook = KnowledgeSource(
+        ORG, "team-docs", "handbook", "linear", "5f0c1d2e-0000-4000-8000-0000000000a2"
+    )
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return handbook if name == "handbook" else None
+
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    upload = replace(_edge(TICKET, ("v2",), f"ana: {SAID}"), source_name="")
+    named = replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="handbook")
+    gone = replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="retired")
+    booked = await _SOURCE_OF_EDGES(ORG, [upload])
+    assert booked is not None
+    assert (booked.namespace, booked.source_id) == (
+        "team-docs",
+        mining.uploads_source_id(ORG, "team-docs"),
+    )
+    assert await _SOURCE_OF_EDGES(ORG, [upload, named]) == handbook
+    assert await _SOURCE_OF_EDGES(ORG, [gone]) is None
 
 
 async def test_no_call_starts_without_the_time_to_finish_and_a_slow_one_is_the_provider_s(

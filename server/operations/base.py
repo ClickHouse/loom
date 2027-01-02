@@ -408,6 +408,12 @@ class Operation:
     # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
     # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
+    # MCP refuses the op inside a multi-entry batch before it runs, as it does one that
+    # retains no payload: its handler may mark the request (`request_work.mark_mirrored`)
+    # once the call proves what it works on, and a marked entry's result never goes out in
+    # a batch, so a call that had run would be answered to be sent alone and, sent again,
+    # would write again.
+    sent_alone: bool = False
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
     # must not outlive what it names in `loom.idempotency`, which is filed under the org the

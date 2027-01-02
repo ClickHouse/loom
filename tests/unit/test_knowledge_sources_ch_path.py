@@ -81,6 +81,8 @@ CALLS: dict[str, Call] = {
     ),
     "source_kinds": lambda ch: sources.source_kinds(ORG, [(NS, "docs")], [SOURCE.source_id], ch=ch),
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
+    "registered_in": lambda ch: sources.registered_in(ORG, [NS], ch=ch),
+    "judged_by_id": lambda ch: sources.judged_by_id(ORG, [SOURCE.source_id], ch=ch),
     "coverage_sources_in": lambda ch: sources.coverage_sources_in(ORG, [NS], limit=5, ch=ch),
     "selectable_sources_in": lambda ch: sources.selectable_sources_in(ORG, [NS], ch=ch),
     "selectable_sources_in_named": lambda ch: sources.selectable_sources_in(
@@ -303,6 +305,25 @@ def test_a_source_filter_binds_every_readable_namespace_in_parameters_that_each_
     asyncio.run(sources.selectable_sources_in(ORG, namespaces, ch=ch))
     (sent,) = ch.calls
     bound = {name: value for name, value in sent.params.items() if name.startswith("names")}
+    assert len(bound) > 1
+    assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
+    assert [ns for value in bound.values() for ns in value] == namespaces
+    held = ("config_json", "items_json", "credential_enc", "secret_enc", "options_json", "approval")
+    assert not any(column in sent.sql for column in held)
+
+
+def test_a_summarys_registry_read_binds_every_listed_namespace_in_parameters_that_each_fit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A viewer's `cost.summary` reads the registry of every namespace its scope lists
+    (`source_names.spend_kept`). Fails when 5,000 of them bind as one parameter, past the
+    server's default field limit, or a namespace is bound other than once and in order."""
+    _clickhouse_alone(monkeypatch)
+    namespaces = [f"team-{i:05d}-{'x' * 24}" for i in range(5000)]
+    ch = RecordingCH(strict=False)
+    asyncio.run(sources.registered_in(ORG, namespaces, ch=ch))
+    (sent,) = ch.calls
+    bound = {name: value for name, value in sent.params.items() if name != "org"}
     assert len(bound) > 1
     assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
     assert [ns for value in bound.values() for ns in value] == namespaces

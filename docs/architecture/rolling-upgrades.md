@@ -41233,7 +41233,160 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_shadow_erasure_residue.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1508. **The reconcile worker deletes a conflict row that names a record no record table
+1508. **A per-item source's re-derivation calls and its source worker's calls of its turn
+      book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
+      migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
+      on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
+      assigned with mirrored access, and on its replay, and MCP refuses `commit`, `renew`
+      and `stored` inside a multi-entry batch; `Operation.sent_alone`,
+      `source_worker_turns._booked_to`, `source_worker_turns._given_back_untold`,
+      `decision_rederive._source`, `decision_rederive._call`, `gates.idempotency_check`,
+      `mining.ITEM_WORK_OPERATIONS`, `source_names.spend_kept`,
+      `source_names.rederive_kept`, `sources.registered_in`, `sources.judged_by_id`,
+      `cost._source_cut`, `cost_store.namespaces_worked`, `cost_store.sources_rederived`,
+      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the source
+      worker that proves a turn of a source whose copies live in its namespace's mirror (a
+      claim that takes its turn lease, whichever source's turn the claim then answers,
+      `stored`, `put`, `put_batch`, `put_identities`, `commit`, `renew`) from the proof on:
+      its row is a marked request's, in `agent_events_private`, naming no source, and the
+      rest of the request keeps its log lines, metrics and spans out of shared sinks. So
+      does a file sent to `POST /v1/knowledge.upload` with the turn's claim, a route that
+      writes no ledger row, from the proof on rather than from its copy's landing in the
+      mirror. N-1 marks only such a source's upload whose copy lands in the mirror and a
+      `put_batch` sent once the mirror exists, and writes its other calls as ordinary rows
+      in `agent_events` booked to the source, with their latency, their reads and the size
+      of their answers. A marked request's row is a required write
+      (`request_tail.defer_required`), so each call N newly marks waits on its row's write
+      and answers an error when the write fails, though what it wrote has landed (a commit's
+      turn state), where N-1 queues an ordinary row and answers. N's claim that started a
+      turn gives its turn lease and budget share back when its response ends undelivered
+      (that write failed, the status is not 2xx, or the server cancelled the response),
+      where N-1's holds them until the lease lapses; a dropped connection and a handler
+      error the MCP tool channel answers with status 200 read as delivered, so under both
+      builds such a claim holds them until they lapse. In an MCP batch of more than one
+      entry N refuses every `commit`, `renew` and `stored` before it runs
+      (`Operation.sent_alone`), as both builds refuse a claim and the uploads, since N may
+      mark any of them once it proves a per-item source's turn and withholds a marked
+      entry's result in a batch; N-1 runs them there and answers. The source worker sends
+      each over HTTP, one call per request. N replays a stored answer that carries
+      `mirrored` as a marked request, where N-1 books the replay as an ordinary row naming
+      no source. N books the re-derivation worker's call as a marked worker row
+      (`cost_event.write_marked_cost_event_for`) booked to a per-item source, mirrored or
+      observed, whenever one of the sources it reads is one, and a call that reads uploads
+      alone to the uploads of the first upload's namespace; N-1 books an ordinary row to the
+      first registered source it reads, or to no source. Both builds read a marked row as
+      any other: the roll-up folds it as marked spend, the SQL surface's views and the event
+      reads mask its work, and the budget and the cap read both streams alike. N's
+      `cost.summary` gives the rows of a decision mining run, a re-derivation's call and a
+      source worker's call of a turn booked to a per-item source, to an id the registry does
+      not hold as that namespace's source, or to no source (a claim that started no turn
+      among them), marked or not, only to an org admin of the org on a token it uses itself
+      and to complete namespace-day totals. Any other summary reads all nine operations from
+      the events beside the roll-up and keeps the rows booked to a source its namespace's
+      registry holds, active or removed, whose counts are shown, or to the namespace's
+      uploads, and the re-derivation rows, booked in the decision's namespace to a source of
+      its documents' namespace, by their source wherever it is registered, after a read of
+      the sources the window's re-derivation rows book to. An org-wide summary whose scope
+      lists no namespaces first reads which namespaces those operations' rows are in. Each
+      sends one statement to that registry whatever the window holds, for no namespace too,
+      so it fails while the registry cannot be read. N-1 leaves out at most the mining rows
+      (rule 1493), so it shows a viewer the other eight operations' ordinary rows of such a
+      source, and a claim that started no turn, which N leaves out. N's catalogue card
+      counts none of the nine operations' rows booked to a per-item source, where N-1 counts
+      at least the other eight's (rule 1493). N's source worker answers carry `mirrored`,
+      which the source worker and the SDK's push session read past. While both builds serve,
+      the same viewer can be shown these rows by N-1 and not by N, and their spend in
+      complete totals by both. Where the ledger's retention is set
+      (`retention_agent_events_days`), N's viewer summary counts the nine operations' rows,
+      a source worker's `put` and a namespace's uploads' mining included, only for the days
+      the ledger keeps, where an org admin's summary reads them from the roll-up, as N-1's
+      does all but the mining rows (rule 1493). The SQL surface's views show the ordinary
+      rows whole until they leave the 31 days, and a viewer's `unpriced_ops` in
+      `cost.budget_status` counts an ordinary re-derivation row with an unpriced call for
+      the 24 hours it stays in the window. A rollback needs no step: N-1 reads N's marked
+      rows as marked spend, and books ordinary rows again. This replaces what rule 1493 says
+      of a summary that leaves marked rows out: N's `cost.summary` reads the registry's
+      sources of its namespaces (`cost._source_cut` and `source_names.spend_kept`, which
+      replace `cost._mining_cut` and `source_names.spend_withheld`) and reads that
+      operation's rows from the events in a leg of its own.
+      `tests/unit/test_cost_summary_item_work_withheld.py`,
+      `tests/unit/test_cost_summary_mining_withheld.py`,
+      `tests/unit/test_decision_rederive.py`, `tests/unit/test_source_worker_mirrored.py`,
+      `tests/unit/test_source_worker_identities.py`,
+      `tests/unit/test_idempotency_transport.py`,
+      `tests/unit/test_http_idempotency_after_auth.py`,
+      `tests/unit/test_sql_views_item_work_marked.py` and `tests/unit/test_catalog_costs.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1509. **A backport read keeps the newest release branches its caller reads, and the code
+      ops name no branch or trunk hidden from the caller** (no migration, no setting, no
+      stored column, no wire field; `backport.branches_in_reach`,
+      `search_fanout.listed_skips`, `CodeBackportGapsRepo.namespace_stats`,
+      `CodeBackportGapsRepo.fix_stamps`, `first_build._readable_holders`,
+      `agent_use._activity`, `workers.backport_gaps.refresh_namespace`). With no
+      `branches` named, N's
+      `code.backport_gap` and `code.backport_gaps` ask reach of the 64 newest configured
+      release branches (`backport.PASS_BRANCHES`) before they keep eight; N-1 keeps the
+      eight newest configured branches before it asks reach, so it covers fewer when one
+      of them is unreadable. N's nightly `code_backport_gaps` pass computes each fix on
+      those 64, eight named a read, where N-1's computes the eight newest configured: a
+      pass N-1 runs leaves an older branch an N report lists without this pass's rows, and
+      N answers `stale` for it, as N does for any branch it lists whose newest row is older
+      than two intervals or that has none. N's pass counts a fix settled only by its rows
+      on the branches it computes, so it computes again a fix N-1 settled on fewer; N-1
+      counts every row of the fix. A release branch older than the 64 newest configured is
+      neither computed nor listed; named, it serves the rows earlier passes left, `stale`
+      once they are older than two intervals. N's `code.backport_gap`,
+      `code.backport_gaps` (`skipped_branches`), `code.blame_range`
+      (`legs.ledger.skipped`) and `code.branch.diff` (`overlaps_skipped`, and `truncated`
+      as it counts them) name an unreadable namespace only where `code.repos` lists it to
+      the caller and, under an `audience`, the audience reads it; N-1 names every
+      unreadable one. N's `code.backport_gaps` reads `computed`
+      and `stale` from the rows of the branches it covers, where N-1 reads them from every
+      row of the trunk. N's `code.first_build` leaves out of `containing_namespaces`,
+      `nearest_namespace` and `containing_branches` a branch that only namespaces you
+      cannot read index, and does not count it toward a merged commit; N-1 counts and
+      names it. N's `code.agent_use` and `code.agent_sessions` read the activity of a scope
+      within its readable namespaces, a statement per 1,000 of them, where N-1 reads every
+      repository's of the org for the readable scope or a scope past 1,000 namespaces, so
+      only N-1 can answer `SCOPE_TOO_LARGE` for activity the caller cannot read. The same
+      call can be answered differently by N-1 and N. A call is answered by the build of
+      the replica it reaches, so each holds for every call once every replica runs N, and
+      a rollback needs no step. `tests/unit/test_code_backport_gap.py`,
+      `tests/unit/test_code_backport_gaps.py`,
+      `tests/unit/test_branch_fanout_skips_unreadable.py`,
+      `tests/unit/test_code_blame_range.py`, `tests/unit/test_code_branch_diff.py`,
+      `tests/unit/test_code_first_build.py` and `tests/unit/test_code_agent_use_scope.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1510. **An add refuses a branch already indexed naming no namespace, and a namespace taken
+      naming it alone, offering no join** (no migration, no setting, no stored form, no
+      wire field; `repo_admin._indexed_refusal`, `repo_admin._taken_refusal`). N's
+      `code.repo.add` and `code.repo.add_branch` refuse a branch the org indexes with
+      `REPO_EXISTS` and the words `'<repo>' @ '<branch>' is already indexed here`, and a
+      namespace in use with `the namespace '<namespace>' is taken in this org`, then the
+      way to another name where the add has one; an extra branch of the add is skipped
+      with the sentence the add would refuse it with, whether found before its
+      registration or under its claims. N-1's `code.repo.add` ends its refusal of an
+      indexed branch with `; join it instead`, refuses a namespace in use, but for an
+      external entry, as
+      `the namespace <namespace> that <repo> @ <branch> would get is taken in this org`,
+      and skips an extra branch found before its registration as `already indexed here`
+      or `the namespace <namespace> is taken`. N-1's `code.repo.add_branch` refuses an
+      indexed branch as `<repo> @ <branch> is already indexed here`, and with
+      `; join it instead` where it finds it under the branch's claim, and a namespace in
+      use in the add's words with no way to another name. Under the account claim N-1
+      refuses a namespace in use, for either op, as
+      `<repo> @ <branch> is <namespace>, already in use here (join it if it is indexed)`.
+      The code and the status are the same in both builds; during the upgrade the words
+      are those of the build of the replica that serves the add. Nothing is stored, so a
+      rollback needs no step. `tests/unit/test_code_repo_self_service.py`,
+      `tests/unit/test_code_repo_add_claim.py`,
+      `tests/unit/test_code_repo_add_external.py` and
+      `tests/unit/test_code_repo_remote_branches.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1511. **The reconcile worker deletes a conflict row that names a record no record table
       holds** (no migration, no setting, no stored column, no wire field;
       `orphan_vector_reconcile._delete_dangling_conflicts`, `record_conflicts.dangling`,
       `record_conflicts.delete_naming`). N's `orphan_vector_reconcile` pass reads the
