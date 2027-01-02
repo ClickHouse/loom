@@ -597,6 +597,10 @@ def _collection_result(query: str) -> str:
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
+        or any(
+            re.fullmatch(r"[^(){}\n]*[/\\][^(){}\n]*", quote[0][1:-1])
+            for quote in _QUOTED_INPUT.finditer(example)
+        )
         or _source_lookup(prefix)
         or _source_lookup(subject)
         or any(
