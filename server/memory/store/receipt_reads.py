@@ -1042,9 +1042,10 @@ async def receipt_namespaces(
 
 
 class Judged(NamedTuple):
-    """The namespaces of a session read where `scope`, the caller's label scope over the
-    session's namespaces, may hide a row: there a receipt counts only where the caller is
-    served every row of its key (`_EVERY_ROW_SERVED`)."""
+    """The namespaces of a read of one session, or of a page of sessions, where `scope`,
+    the caller's label scope over the namespaces it reads (those of the session, or every
+    namespace it reads for a page), may hide a row: there a receipt counts only where the
+    caller is served every row of its key (`_EVERY_ROW_SERVED`)."""
 
     scope: LabelScope
     namespaces: Sequence[str]
@@ -1166,11 +1167,8 @@ async def judged_served_counts(
     since: datetime,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int, int]]:
-    """`served_counts` of the namespaces `judged` names alone: a receipt counts only where
-    the caller is served every row of its key (`_EVERY_ROW_SERVED`). No namespace, no
-    statement."""
-    if not judged.namespaces:
-        return []
+    """`served_counts` of the namespaces `judged` names alone, at least one: a receipt
+    counts only where the caller is served every row of its key (`_EVERY_ROW_SERVED`)."""
     params: dict[str, Any] = {
         "org": org,
         "sids": list(session_ids),

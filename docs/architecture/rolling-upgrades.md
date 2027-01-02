@@ -39910,24 +39910,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `session.receipt` answers `no_such_session` to an administrator the session reached
       only through receipts of memories hidden from it, where N-1 answers an empty receipt,
       and answers a retryable 503 where a failed wait withheld the only servings it would
-      show. For `session.receipt` past 512 namespaces served, the cut and the 513th
-      namespace differ for every caller: N marks the receipt `truncated` only where the
-      caller reads each of the 513 found and sees a receipt it is served in each, sending a
-      private count statement unless it administers all 513 and its scope hides no row
-      there, where N-1 marks it whenever a 513th namespace holds a receipt and sends no
-      statement; and N lists the servings of the 513th namespace where the caller reads it,
-      where N-1 leaves that namespace out. N counts the health summary `context.pack`
-      renders and the live-row count of a `breadth_within` fraction over the rows every
-      reader of the namespace reads, where N-1 counts every row of the namespace's own name,
-      a row under a lapsed removal entry too, so N's summary can count fewer rows and N's
-      fraction can be larger. N stores the summary under `namespace_health/2`, and not at
-      all when a read of the removals failed, and N-1 under `namespace_health/1`, so neither
-      serves the other's, and each replica serves packs from its own. N's `fleet.cost`
-      grouped by org leaves out the restricted namespaces the caller may not read and
-      answers 503 where a restricted set cannot be read; N-1 counts every namespace and asks
-      for no restricted set. A call is answered by the build of the replica it reaches, so
-      each holds for every call once every replica runs N. N-1's stored summaries expire by
-      their TTL, and a rollback needs no step.
+      show. Where the reads half fails for an administrator whose namespace the session
+      reached only through receipts, N answers that half's error, where N-1 answers a
+      degraded receipt, whether or not a label hides a row. For `session.receipt` past 512
+      namespaces served, the cut and the 513th namespace differ for every caller: N marks
+      the receipt `truncated` only where the caller reads each of the 513 found and sees a
+      receipt it is served in each, sending a private count statement beside the halves,
+      under their statement timeout, unless it does not read all 513 or administers all 513
+      and its scope hides no row there, and marking no cut, noted `session: cut_unread`,
+      where that count fails; N-1 marks it whenever a 513th namespace holds a receipt and
+      sends no statement; and N lists the servings of the 513th namespace where the caller
+      reads it, where N-1 leaves that namespace out. N counts the health summary
+      `context.pack` renders and the live-row count of a `breadth_within` fraction over the
+      rows every reader of the namespace reads, where N-1 counts every row of the
+      namespace's own name, a row under a lapsed removal entry too, so N's summary can count
+      fewer rows and N's fraction can be larger. N stores the summary under
+      `namespace_health/2`, and not at all when a read of the removals failed, and N-1 under
+      `namespace_health/1`, so neither serves the other's, and each replica serves packs
+      from its own. N's `fleet.cost` grouped by org leaves out the restricted namespaces the
+      caller may not read and answers 503 where a restricted set cannot be read; N-1 counts
+      every namespace and asks for no restricted set. A call is answered by the build of the
+      replica it reaches, so each holds for every call once every replica runs N. N-1's
+      stored summaries expire by their TTL, and a rollback needs no step.
       `tests/unit/test_session_served_labels_local_ch.py`,
       `tests/unit/test_session_receipt.py`,
       `tests/unit/test_namespace_counts_every_reader_local_ch.py` and

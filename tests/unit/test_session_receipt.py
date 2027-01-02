@@ -20,6 +20,7 @@ from server.auth import fail_closed
 from server.code.app import coding_session_reach
 from server.code.app.call_identity import OwnPrincipals
 from server.core import label_scope, request_work
+from server.core.ch import statement_timeout_var
 from server.core.errors import BackendTimeoutError, ValidationError
 from server.core.label_scope import LabelScope
 from server.insights.api.models_session import (
@@ -651,6 +652,32 @@ def test_the_cut_of_the_namespaces_served_counts_only_receipts_the_caller_sees(
     assert truncated() is False and judged() == [found]
     counted["n"] = 513
     assert truncated() is True
+
+
+def test_a_cut_that_cannot_be_counted_leaves_the_receipt_degraded(session: Session) -> None:
+    """Fails when a failed count of the cut past the namespaces found fails the receipt, or
+    runs outside the halves' latency budget: the count is read beside the halves, under
+    the same statement timeout, and when it fails the receipt answers with no cut marked
+    and notes `cut_unread`."""
+    found = [f"n{i:03d}" for i in range(513)]
+    bounds: list[float] = []
+
+    def names(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "count() AS n" in sql:
+            bounds.append(statement_timeout_var.get())
+            raise BackendTimeoutError("late")
+        return [{"ns": ns} for ns in found]
+
+    session.answers(RECEIPT_NAMES, names)
+    session.ledger = [ledger_row("team", "request", "1")]
+    session.served = [served_row("team", "k", 1)]
+    session.readable, session.admin = {"team", *found}, {"team", *found[:-1]}
+    out, noted = ask()
+    assert out.empty_reason == "" and out.cost is not None and out.reads is not None
+    assert out.coverage is not None and out.coverage.truncated is False
+    assert any(note.startswith("session: cut_unread") for note in noted)
+    [bound] = bounds
+    assert bound > 0  # the halves' statement timeout, where none is 0
 
 
 def test_servings_a_failed_wait_withheld_answer_its_error_where_nothing_else_shows(

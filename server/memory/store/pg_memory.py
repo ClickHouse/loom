@@ -1243,8 +1243,8 @@ async def shadows_with_other_sets_unpublished(
     its memory row, is parked owing it (but with PAYLOAD_CLEARED, which never sends), or
     left a memory row's marker no confirm has seen on every replica; and any unconfirmed
     marker of a direct write to one of `tables` (the ClickHouse tables the read judges,
-    values of `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. None,
-    with no statement, when `tables` leaves out loom.memory: a delivery publishes there
+    values of `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. No
+    shadow, with no statement, when `tables` leaves out loom.memory: a delivery publishes there
     alone, entity summaries leave no marker, and a chunk is judged with its parent's
     memory rows (`key_holders._judged_tables`). For a read that judges the shadows' rows
     in `tables` against every set stored now (`key_holders.trace_hits_read`, which judges
@@ -1258,7 +1258,8 @@ async def shadows_with_other_sets_unpublished(
     memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1 parked
     deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or owing
     no memory row, which that index does not tell apart. Each row read is one probe of
-    the journal's and is tested against its own shadow's sets alone. A shadow holding more
+    the journal's and is tested against its own shadow's sets alone, each shadow's literal
+    cast to an array once, in a materialized CTE, not for each row. A shadow holding more
     than `UNPUBLISHED_MAX` such rows of a kind is among those answered, since the rows past
     the bound are not judged. It reads set ids alone, and its condition passes over rows
     the caller does not read, so that caller runs it as private work."""
@@ -1275,8 +1276,9 @@ async def shadows_with_other_sets_unpublished(
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
     shadows = bind(sorted(held))
-    # Each shadow's own sets beside it, as an array literal cast once a shadow, so a row
-    # is judged against its shadow's sets alone.
+    # Each shadow's own sets beside it, as an array literal. The materialized CTE casts
+    # each literal once a shadow, and a correlated read takes the cast array as a value, so
+    # a row is tested against its own shadow's sets alone and parses no literal.
     sets = bind(["{" + ",".join(map(str, held[shadow])) + "}" for shadow in sorted(held)])
     # A marker names its table without the schema; entity summaries leave none.
     named = {t.removeprefix("loom.") for t in tables}
@@ -1315,9 +1317,9 @@ async def shadows_with_other_sets_unpublished(
         judged(unconfirmed.TABLE, "u", "", f"u.tbl = ANY({marked}::text[])", "id"),
     )
     rows = await pg.fetch(
-        "SELECT s.namespace FROM (SELECT t.namespace, t.sets::numeric[] AS sets "
-        f"FROM unnest({shadows}::text[], {sets}::text[]) AS t(namespace, sets)) s "
-        f"WHERE {' OR '.join(kinds)}",
+        "WITH s AS MATERIALIZED (SELECT t.namespace, t.sets::numeric[] AS sets "
+        f"FROM unnest({shadows}::text[], {sets}::text[]) AS t(namespace, sets)) "
+        f"SELECT s.namespace FROM s WHERE {' OR '.join(kinds)}",
         *args,
     )
     return {str(r["namespace"]) for r in rows}

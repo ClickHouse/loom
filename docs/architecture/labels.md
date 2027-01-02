@@ -7047,10 +7047,11 @@ statement, the count and the list alike.
   judged by the reads that serve from it. More than 512 marks the receipt `truncated` only
   where the caller reads every one of the 513 and each holds a receipt it sees, kept as its
   servings are kept (`session_memory.served_past_cap`, through
-  `receipt_reads.served_past_cap` as private work). A namespace it does not read, one where
-  it sees only another person's receipts, or one where the judgment keeps none, marks no
-  cut, and a cut past the 513 found is not judged; a caller that administers every one and
-  whose scope hides no row there needs no count statement.
+  `receipt_reads.served_past_cap` as private work, read beside the receipt's halves; a count
+  that fails marks no cut and notes `session: cut_unread`). A namespace it does not read,
+  one where it sees only another person's receipts, or one where the judgment keeps none,
+  marks no cut, and a cut past the 513 found is not judged; a caller that administers every
+  one and whose scope hides no row there needs no count statement.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories

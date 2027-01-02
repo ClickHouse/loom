@@ -8,9 +8,10 @@ namespace the caller administers or has a row of its own in. A session the calle
 nothing of answers as one that does not exist, never with a 403 that confirms it.
 
 The cost and the reads are read side by side, each inside what is left of the op's latency
-budget, and one that fails or is late leaves the other. The whole receipt is cached for 30 s
-per caller, reach, label scope, session and window: a later page checks the reach again and
-is cut from it."""
+budget, and one that fails or is late leaves the other; the cut past the namespaces served
+is counted beside them, and one that fails marks no cut. The whole receipt is cached for
+30 s per caller, reach, label scope, session and window: a later page checks the reach again
+and is cut from it."""
 
 from __future__ import annotations
 
@@ -103,6 +104,9 @@ class _Halves:
     reads: _Reads | None
     states: Sequence[Mapping[str, Any]]  # of the session's runs; none when unread
     failed: Exception | None  # the error of the half that is None
+    # Whether the memories the caller is served came from more namespaces than one read
+    # lists (`session_memory.served_past_cap`); False when unread.
+    past_cap: bool
 
 
 async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOutput:
@@ -203,9 +207,8 @@ async def _whole(
         named=named,
         own_actors=own.actors,
         widened=since < asked,
-        cut=runs_cut
-        or len(called) > store.NAMESPACES_MAX
-        or await session_memory.served_past_cap(rows, served),
+        cut=runs_cut or len(called) > store.NAMESPACES_MAX,
+        found=served,
         unverified=reach.unverified,
     )
     if degradations.keepable():
@@ -244,6 +247,7 @@ async def _receipt(
     own_actors: Sequence[str],
     widened: bool,
     cut: bool,
+    found: Sequence[str],
     unverified: bool,
 ) -> SessionReceiptOutput:
     """The receipt of `rows`. A namespace the caller administers shows the session where
@@ -252,8 +256,10 @@ async def _receipt(
     caller is served (the judged servings): a receipt of a memory hidden from the caller
     shows nothing, and a session seen only through such receipts answers as one that does
     not exist. Where nothing shows while a half failed, or while a failed wait for
-    publication withheld servings, that error is raised instead."""
-    halves = await _halves(rows, runs, connections, steps="reads" in input.include)
+    publication withheld servings, that error is raised instead. `found` are the
+    namespaces the session was served from, unchecked (`session_memory.served_namespaces`),
+    for the cut past them; `cut` is the cut of its runs and calls."""
+    halves = await _halves(rows, runs, connections, steps="reads" in input.include, found=found)
     cost, reads = halves.cost, halves.reads
     ledger, turns = (cost.ledger, cost.turns) if cost else ([], [])
     served = reads.served if reads else []
@@ -318,26 +324,33 @@ async def _receipt(
         coverage=ReceiptCoverage(
             receipts_on=settings.read_receipts_enabled,
             kept_since=kept_since if began is not None and began < kept_since else None,
-            truncated=cut or (reads is not None and reads.cut),
+            truncated=cut or halves.past_cap or (reads is not None and reads.cut),
             starts_before=starts_before,
         ),
     )
 
 
 async def _halves(
-    rows: SessionRows, runs: Sequence[SessionRun], connections: Sequence[str], *, steps: bool
+    rows: SessionRows,
+    runs: Sequence[SessionRun],
+    connections: Sequence[str],
+    *,
+    steps: bool,
+    found: Sequence[str],
 ) -> _Halves:
-    """The cost and the reads, and the live state of `runs`. One that fails or runs out of
-    time is noted and left out; the first half's error is raised when neither half came. Both
-    halves are read whichever was asked for, since each tells where the caller has rows of
-    its own."""
+    """The cost and the reads, the live state of `runs`, and whether the memories the
+    caller is served came from more namespaces than `found` lists. One that fails or runs
+    out of time is noted and left out, a cut that is unread marking none; the first half's
+    error is raised when neither half came. Both halves are read whichever was asked for,
+    since each tells where the caller has rows of its own."""
     left_s = request_time_left_s(OP)
     bound = nullcontext() if math.isinf(left_s) else statement_timeout(max(_MIN_HALF_S, left_s))
     with bound, stops_when_cut():
-        cost, reads, states = await gather_or_cancel(
+        cost, reads, states, past_cap = await gather_or_cancel(
             _tried(_cost(rows, connections), "cost_unread"),
             _tried(_reads(rows, steps=steps), "reads_unread"),
             _tried(states_of_runs(rows.org, runs), "runs_unread"),
+            _tried(session_memory.served_past_cap(rows, found), "cut_unread"),
         )
     failed = [half for half in (cost, reads) if isinstance(half, Exception)]
     if len(failed) == 2:
@@ -347,6 +360,7 @@ async def _halves(
         reads=reads if isinstance(reads, _Reads) else None,
         states=states if isinstance(states, list) else [],
         failed=failed[0] if failed else None,
+        past_cap=past_cap is True,
     )
 
 
