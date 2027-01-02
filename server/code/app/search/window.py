@@ -221,8 +221,6 @@ def _spread_files(
             grouped = place_python_operations(st, ranked, query, duplicates)
         if grouped is ranked:
             grouped = place_python_callback(st, ranked, query, duplicates)
-        if grouped is ranked:
-            grouped = place_python_registry(st, ranked, query, duplicates)
         if grouped is not ranked:
             return grouped, "saturation=skipped(related_methods)" if 0.0 < decay < 1.0 else "", []
     if 0.0 < decay < 1.0:
@@ -354,6 +352,10 @@ async def _focus_window(
             calls = await place_ranked_calls(repo, org, ns, st, ranked, query, duplicates)
             if calls is original:
                 calls = place_command_reference(st, calls, query)
+            # Preserve the positions visible after file saturation, including
+            # a competing public name in another module.
+            if calls is original and not st.result.path_prefix:
+                calls = place_python_registry(st, calls, query, duplicates)
             if calls is original and calls and calls[0].path.endswith(".java"):
                 return await place_java_readers(repo, org, ns, st, calls, query, duplicates)
             return calls

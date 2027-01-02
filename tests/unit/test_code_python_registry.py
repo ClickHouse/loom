@@ -317,6 +317,72 @@ def test_a_second_definition_cannot_supply_part_of_a_registered_call(index: int)
     assert place_python_registry(_state(), rows, _QUERY, [second]) is rows
 
 
+def test_the_readers_class_keeps_its_slot_ahead_of_a_second_helper() -> None:
+    rows = _rows()
+    rows[0].body = "def apply(expr, rows): return Reader().run(expr, rows)\n"
+    rows[1].kind = "class_skeleton"
+    rows[1].symbol = "filters.runtime::Reader"
+    rows[1].body = "class Reader: ...\n"
+    rows[7].body = _METHOD.replace("self.choose(rows)", "self.finish(self.choose(rows))")
+    rows.append(
+        rows[8].model_copy(
+            update={
+                "unit_id": "finish",
+                "symbol": "filters.runtime::Filters::finish",
+                "body": "    def finish(self, value): return str(value)\n",
+                "start_line": 30,
+                "end_line": 30,
+            }
+        )
+    )
+    state = _state()
+    placed = place_python_registry(state, rows, _QUERY, [])
+    assert [u.unit_id for u in placed[:5]] == [rows[i].unit_id for i in (0, 1, 7, 8, 5)]
+    assert state.body_group == tuple(rows[i].unit_id for i in (0, 7, 8, 5))
+
+
+@pytest.mark.parametrize("other", [False, True])
+async def test_a_competing_module_keeps_its_place_after_file_decay(other: bool) -> None:
+    rows = _rows()
+    query = "What does filters.apply('bottom(rows)', data) return?"
+    if other:
+        query = "I use filters.apply('bottom(rows)', data). What does top return?"
+    else:
+        rows[0].body = "def apply(expr, rows): return message(expr, rows)\n"
+    rows.insert(
+        5,
+        rows[4].model_copy(
+            update={
+                "unit_id": "protected",
+                "score": 1 / 6,
+                "vector_rank": 6,
+                "path": "filters/other.py",
+                "symbol": "filters.other::Other::run_top" if other else "filters.other::message",
+                "body": "    def run_top(self, rows): return rows[0]\n"
+                if other
+                else "def message(expr, rows): return str((expr, rows))\n",
+            }
+        ),
+    )
+    state = _state()
+    ranked = await _order_window(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        state,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert ranked[2].unit_id == "protected"
+    assert not state.body_group
+
+
 @pytest.mark.parametrize("refill", [True, False])
 async def test_page_size_keeps_the_same_prefix_and_honors_the_budget(refill: bool) -> None:
     repo = cast(Any, Mock(spec_set=[]))

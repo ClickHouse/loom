@@ -232,17 +232,13 @@ def _select(
         and "startswith" in u.body
         and prefix in u.body
     ]
-    if (
-        len(builders) != 1
-        or builders[0] >= _POOL_KEEP
-        or not _builds_table(ranked[builders[0]], prefix, tags)
-    ):
+    if len(builders) != 1 or not _builds_table(ranked[builders[0]], prefix, tags):
         return ()
     # A method can return a closure that performs the operation later.
     calls = _calls(fn)
     helpers = [
         i
-        for i, u in enumerate(ranked[:_POOL_KEEP])
+        for i, u in enumerate(ranked)
         if u.path == hit.path
         and u.symbol.rpartition("::")[0] == scope
         and bare_name(u.symbol) in calls
@@ -341,7 +337,7 @@ def place_python_registry(
     if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
         return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
-    calls = _entry_calls(pool, package, entries)
+    calls = _entry_calls(ranked, package, entries)
     if calls is None:
         return ranked
     # Do not displace an existing explanation of what the entry point does.
@@ -360,7 +356,14 @@ def place_python_registry(
         and bare_name(ranked[i].symbol) in entries
         and _package(ranked[i]) == package
     ]
-    chosen = tuple(dict.fromkeys((0, *roots, *selected)))
-    if not group_subject(query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in chosen)):
-        return ranked
-    return _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))
+    # The implementation and its registration belong together. If a
+    # named result needs a slot, omit the lowest ranked helper first.
+    method_index, *helpers, builder = selected
+    for count in range(len(helpers), -1, -1):
+        chosen = tuple(dict.fromkeys((0, *roots, method_index, *helpers[:count], builder)))
+        if not group_subject(query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in chosen)):
+            continue
+        placed = _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))
+        if placed is not ranked:
+            return placed
+    return ranked
