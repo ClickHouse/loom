@@ -276,6 +276,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `citations` | `Literal['inline', 'none']` | `'inline'` | Where the answer writes citation markers. "inline" (the default) rewrites each marker to [key]. "none" removes markers from the answer; the keys stay in memory_keys. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -1480,6 +1481,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `redacted_at` | `datetime \| None` | When the version's content was removed; set with `verdict: "redacted"`. |
 | `redaction_reason` | `str \| None` | Why the version's content was removed; set with `verdict: "redacted"`. |
 | `withheld` | `Literal['refused'] \| None` | `refused` when the version's text matches a deletion and is not served. |
+| `seq` | `int \| None` | Position of this memory in its run, omitted when none was stored. |
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `next` | `str` | On a miss of a get that named no user, the user_id the key is live under and how to read it; left out of the response when empty. |
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
@@ -2368,6 +2370,7 @@ WHAT: Save a standing fact and protect it.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
@@ -2428,7 +2431,7 @@ WHAT: Save a standing fact and protect it.
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
@@ -2957,6 +2960,11 @@ Search the namespace's memories.
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3114,6 +3122,11 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `auto_touch` | `bool` | `True` | Record append-only recall usage for every returned row (powers recall_count / last_recalled_at via loom.memory_usage_*, no read-path mutation of loom.memory). |
 | `user_id` | `str \| None` | `None` | filter by user_id (for preference recall) |
 | `run_id` | `str \| None` | `None` | only rows written under this run; unset or "-" reads every run |
+| `seq` | `int \| None` | `None` | Keep only rows stored at this position. |
+| `seq_from` | `int \| None` | `None` | Keep rows whose position is at least this. |
+| `seq_to` | `int \| None` | `None` | Keep rows whose position is at most this. |
+| `near_seq` | `int \| None` | `None` | Keep rows within `window` positions of this one that share the user, session, run and source of a row at this position. |
+| `window` | `int \| None` | `None` | Positions either side of `near_seq` to keep; 1 when omitted. |
 | `session_id` | `str \| None` | `None` | Filter by session_id. |
 | `session_ids` | `list[str]` | *(computed)* | Restrict to a set of sessions: a caller may pin its own. |
 | `exclude_keys` | `list[str]` | *(computed)* | Keys the caller already holds and does not want served again: dropped from the ranked pool BEFORE the window is assembled, so the window fills from the next-best candidates instead of returning a shorter list. |
@@ -3235,6 +3248,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
+| `seq` | `int \| None` | `None` | Position of this memory in its run. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
@@ -3302,7 +3316,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |

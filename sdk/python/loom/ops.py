@@ -9889,6 +9889,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "proposed": "",
         "relations": "",
         "sensitivity": "",
+        "seq": "",
         "source_class": "",
         "source_resource_id": "",
         "source_trace": "",
@@ -37127,6 +37128,7 @@ class MemoryAskInput(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37205,6 +37207,7 @@ class MemoryAskBody(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37734,6 +37737,7 @@ class MemoryGetOutput(TypedDict, total=False):
     redacted_at: NotRequired[Optional[str]]
     redaction_reason: NotRequired[Optional[str]]
     withheld: NotRequired[Optional[Literal["refused"]]]
+    seq: NotRequired[Optional[int]]
     found: Required[bool]
     next: NotRequired[str]
     searched: NotRequired[str]
@@ -37954,6 +37958,7 @@ class BulkSetEntry(TypedDict, total=False):
     labels: NotRequired[Optional[list[str]]]
     derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
+    seq: NotRequired[Optional[int]]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     confidence: NotRequired[float]
@@ -41588,6 +41593,7 @@ class MemorySetInput(TypedDict, total=False):
     labels: NotRequired[Optional[list[str]]]
     derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
+    seq: NotRequired[Optional[int]]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
@@ -41644,6 +41650,7 @@ class MemorySetBody(TypedDict, total=False):
     labels: NotRequired[Optional[list[str]]]
     derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
+    seq: NotRequired[Optional[int]]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
     tags: NotRequired[list[str]]
@@ -42706,6 +42713,11 @@ class MemorySearchInput(TypedDict, total=False):
     auto_touch: NotRequired[bool]
     user_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
+    seq: NotRequired[Optional[int]]
+    seq_from: NotRequired[Optional[int]]
+    seq_to: NotRequired[Optional[int]]
+    near_seq: NotRequired[Optional[int]]
+    window: NotRequired[Optional[int]]
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
@@ -42820,6 +42832,11 @@ class MemorySearchBody(TypedDict, total=False):
     auto_touch: NotRequired[bool]
     user_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
+    seq: NotRequired[Optional[int]]
+    seq_from: NotRequired[Optional[int]]
+    seq_to: NotRequired[Optional[int]]
+    near_seq: NotRequired[Optional[int]]
+    window: NotRequired[Optional[int]]
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
@@ -43009,6 +43026,11 @@ class MemorySearchTraceInput(TypedDict, total=False):
     auto_touch: NotRequired[bool]
     user_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
+    seq: NotRequired[Optional[int]]
+    seq_from: NotRequired[Optional[int]]
+    seq_to: NotRequired[Optional[int]]
+    near_seq: NotRequired[Optional[int]]
+    window: NotRequired[Optional[int]]
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
@@ -43124,6 +43146,11 @@ class MemorySearchTraceBody(TypedDict, total=False):
     auto_touch: NotRequired[bool]
     user_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
+    seq: NotRequired[Optional[int]]
+    seq_from: NotRequired[Optional[int]]
+    seq_to: NotRequired[Optional[int]]
+    near_seq: NotRequired[Optional[int]]
+    window: NotRequired[Optional[int]]
     session_id: NotRequired[Optional[str]]
     session_ids: NotRequired[list[str]]
     exclude_keys: NotRequired[list[str]]
@@ -46311,6 +46338,7 @@ class SnapshotMemoryRow(TypedDict, total=False):
     source_class: NotRequired[str]
     evidence_class: NotRequired[str]
     source_resource_id: NotRequired[str]
+    seq: NotRequired[Optional[int]]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verified_sha256: NotRequired[str]
@@ -46387,6 +46415,7 @@ class SnapshotLabelledRow(TypedDict, total=False):
     source_class: NotRequired[str]
     evidence_class: NotRequired[str]
     source_resource_id: NotRequired[str]
+    seq: NotRequired[Optional[int]]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verified_sha256: NotRequired[str]

@@ -1,13 +1,14 @@
-"""Verify native coding connections with separate setup credentials."""
+"""Qualify each Loom attempt's plugin connection with a separate setup credential."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from examples.software_factory.factory.model import digest
 
-from .native_environment import MCP_SCHEMA_PROFILES, mcp_endpoint
+from .native_environment import plugin_endpoint, plugin_mode
 from .scopes import frozen_json
 
 STARTUP_COUNTS = (
@@ -22,11 +23,65 @@ def _json_bytes(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def qualify(client, url, token, binding, *, schema_profile):
-    endpoint = mcp_endpoint(url, schema_profile)
+# A remote on github.com whose path is the owner and the name, which the plugin names to
+# `code.repos` with its host (`GITHUB_REMOTE` in its lib/repo-scope.mjs).
+GITHUB_REMOTE = re.compile(
+    r"^(?:(?:https?|ssh|git|git\+ssh)://(?:[^@/]+@)?(?:ssh\.|www\.)?github\.com(?::\d+)?/"
+    r"|(?:[^@/:]+@)?(?:ssh\.|www\.)?github\.com:)[^/:]+/[^/]+/*$",
+    re.I,
+)
+
+
+def repo_slug(repo):
+    """Lower-case `owner/name` of a remote or a `code.repos` entry, as the plugin
+    compares them (`nameSlug` in its lib/repo-scope.mjs)."""
+    parts = [
+        part for part in re.split("[:/]", repo.strip().rstrip("/").removesuffix(".git")) if part
+    ]
+    return "/".join(parts[-2:]).lower() if len(parts) >= 2 else ""
+
+
+def plugin_scope(client, url, token, origin):
+    """The code scope the plugin finds for a checkout whose origin is `origin`: it asks
+    `code.repos` for that repository (`statedCandidate`) and, when the checkout's branch
+    names no entry (the factory's is detached), takes a readable entry of it."""
+    slug = repo_slug(origin)
+    response = client.post(
+        url.rstrip("/") + "/v1/code.repos",
+        headers={"Authorization": "Bearer " + token, "Connection": "close"},
+        json={"repos": ["github.com/" + slug if GITHUB_REMOTE.match(origin.strip()) else slug]},
+    )
+    response.raise_for_status()
+    wire = response.json()
+    rows = [
+        row
+        for row in wire.get("data", wire)["repos"]
+        if row.get("readable") is not False and repo_slug(row.get("repo") or "") == slug
+    ]
+    if len(rows) != 1:
+        raise PermissionError("The plugin would not find exactly one code scope for the checkout")
+    return {"org": rows[0]["org"], "code_namespace": rows[0]["namespace"]}
+
+
+def qualify(client, url, token, binding, *, remote, mode):
+    """Connect as the plugin does for an attempt on plane `mode` from a checkout of
+    `remote` (its URL and repository tag): its endpoint, the code scope it finds and the
+    headers its helper sends for the connection, less the session's conversation and run
+    ids, which label calls and change nothing listed; check the code tools serve the
+    frozen source. `Connection: close` is the setup client's own."""
+    origin, repo = remote
+    scope = plugin_scope(client, url, token, origin)
+    if scope != {key: binding[key] for key in ("org", "code_namespace")}:
+        raise PermissionError("The plugin would find another code scope than the attempt's")
+    endpoint = plugin_endpoint(url, mode)
     headers = {
         "Authorization": "Bearer " + token,
-        "X-Loom-Code-Scope": binding["org"] + "/" + binding["code_namespace"],
+        "X-Loom-Code-Scope": scope["org"] + "/" + scope["code_namespace"],
+        "X-Loom-Repo": repo,
+        "X-Loom-Client": "claude-code",
+        "X-Loom-Tool-Loading": "on-demand",
+        "X-Loom-Call-Origin": "tool",
+        "X-Loom-Caller-Type": "agent",
         "Accept": "application/json, text/event-stream",
         "Connection": "close",
     }
@@ -88,6 +143,7 @@ def qualify(client, url, token, binding, *, schema_profile):
         }
         return {
             "qualified": True,
+            "plane": mode or "both",
             "instructions_sha256": hashlib.sha256(instruction_bytes).hexdigest(),
             "instructions_chars": len(instructions),
             "loom_mcp_instruction_bytes": len(instruction_bytes),
@@ -112,37 +168,16 @@ def qualify(client, url, token, binding, *, schema_profile):
             client.delete(endpoint, headers=headers).raise_for_status()
 
 
-def qualified_catalog(schema_profile, receipts, standard):
-    """Confirm one catalog across the Loom arms and a real compact projection."""
-    if schema_profile not in MCP_SCHEMA_PROFILES:
-        raise PermissionError("Unrecognized Loom MCP schema profile")
-    catalogs = {row["tools_sha256"] for row in receipts.values()}
-    if len(catalogs) != 1:
-        raise PermissionError("Loom arm catalogs differ")
-    (catalog,) = catalogs
-    if schema_profile == "compact":
-        sample = next(iter(receipts.values()))
-        if (
-            standard is None
-            or standard["tools_sha256"] == catalog
-            or standard["tool_names"] != sample["tool_names"]
-        ):
-            raise PermissionError("Compact catalog must preserve the listed tools")
-        if standard["tool_loading_sha256"] != sample["tool_loading_sha256"]:
-            upfront = set(sample.get("upfront_tool_names", ()))
-            standard_upfront = set(standard.get("upfront_tool_names", ()))
-            deferred = {"loom_code_search"}
-            promoted = set()
-            if "loom_code_edit_context" in sample["tool_names"]:
-                deferred.add("loom_code_symbol")
-                promoted.add("loom_code_edit_context")
-            expected = (standard_upfront - deferred) | promoted
-            if not deferred <= standard_upfront or upfront != expected:
-                raise PermissionError("Compact coding has an unexpected upfront lookup set")
+def qualified_catalog(receipts):
+    """Confirm one catalog per plugin plane across the Loom attempts."""
+    catalogs = {}
+    for row in receipts.values():
+        catalogs.setdefault(row["plane"], set()).add(row["tools_sha256"])
+    if any(len(found) != 1 for found in catalogs.values()):
+        raise PermissionError("Loom attempts on one plane were offered different catalogs")
     return {
-        "schema_profile": schema_profile,
-        "tool_catalog_sha256": catalog,
-        "standard_catalog_sha256": standard["tools_sha256"] if standard else catalog,
+        "schema_profile": "plugin",
+        "tool_catalog_sha256": {plane: found.pop() for plane, found in sorted(catalogs.items())},
     }
 
 
@@ -156,14 +191,14 @@ def verify_catalog(protocol):
     if not path:
         raise PermissionError("Loom MCP catalog qualification is missing")
     receipt = frozen_json(path, protocol["public_inputs"].get(path))
-    expected_orders = {
-        str(slot["order"]) for slot in protocol["schedule"] if slot["mode"] != "baseline"
+    expected = {
+        str(slot["order"]): plugin_mode(slot) or "both"
+        for slot in protocol["schedule"]
+        if slot["mode"] != "baseline"
     }
-    if set(receipt["attempts"]) != expected_orders:
-        raise PermissionError("Loom MCP qualification does not cover every Loom attempt")
-    catalog = qualified_catalog(
-        receipt["schema_profile"], receipt["attempts"], receipt["standard_control"]
-    )
+    if {order: row["plane"] for order, row in receipt["attempts"].items()} != expected:
+        raise PermissionError("Loom MCP qualification does not cover every Loom attempt's plane")
+    catalog = qualified_catalog(receipt["attempts"])
     if catalog != execution or catalog != public:
         raise PermissionError("Loom MCP profile differs from the qualified catalog")
     return receipt["attempts"]

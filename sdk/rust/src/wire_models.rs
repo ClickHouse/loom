@@ -3930,6 +3930,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("proposed", ""),
             ("relations", ""),
             ("sensitivity", ""),
+            ("seq", ""),
             ("source_class", ""),
             ("source_resource_id", ""),
             ("source_trace", ""),
@@ -12858,6 +12859,12 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub found: Option<bool>,
@@ -14555,6 +14562,36 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq_from: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq_to: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub near_seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub window: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub session_id: Option<Option<String>>,
     #[serde(
         default,
@@ -14959,6 +14996,11 @@ impl MemorySearchInput {
             auto_touch: None,
             user_id: None,
             run_id: None,
+            seq: None,
+            seq_from: None,
+            seq_to: None,
+            near_seq: None,
+            window: None,
             session_id: None,
             session_ids: None,
             exclude_keys: None,
@@ -15161,6 +15203,46 @@ impl MemorySearchInput {
     }
     pub fn run_id_null(mut self) -> Self {
         self.run_id = Some(None);
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
+        self
+    }
+    pub fn seq_from(mut self, seq_from: impl Into<Integer>) -> Self {
+        self.seq_from = Some(Some(seq_from.into()));
+        self
+    }
+    pub fn seq_from_null(mut self) -> Self {
+        self.seq_from = Some(None);
+        self
+    }
+    pub fn seq_to(mut self, seq_to: impl Into<Integer>) -> Self {
+        self.seq_to = Some(Some(seq_to.into()));
+        self
+    }
+    pub fn seq_to_null(mut self) -> Self {
+        self.seq_to = Some(None);
+        self
+    }
+    pub fn near_seq(mut self, near_seq: impl Into<Integer>) -> Self {
+        self.near_seq = Some(Some(near_seq.into()));
+        self
+    }
+    pub fn near_seq_null(mut self) -> Self {
+        self.near_seq = Some(None);
+        self
+    }
+    pub fn window(mut self, window: impl Into<Integer>) -> Self {
+        self.window = Some(Some(window.into()));
+        self
+    }
+    pub fn window_null(mut self) -> Self {
+        self.window = Some(None);
         self
     }
     pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
@@ -16042,6 +16124,12 @@ pub struct MemorySetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub memory_type: Option<String>,
@@ -16244,6 +16332,7 @@ impl MemorySetInput {
             labels: None,
             derived_from_complete: None,
             memory_key: memory_key.into(),
+            seq: None,
             memory_type: None,
             value: value.into(),
             tags: None,
@@ -16344,6 +16433,14 @@ impl MemorySetInput {
     }
     pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
         self.derived_from_complete = Some(derived_from_complete);
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
         self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -105775,6 +105872,15 @@ impl RecentMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryAskInputCitations {
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryAskInput {
@@ -106118,6 +106224,12 @@ pub struct MemoryAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citations: Option<MemoryAskInputCitations>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106182,6 +106294,7 @@ impl MemoryAskInput {
             recent_messages: None,
             observation_date: None,
             gh_items_fallback: None,
+            citations: None,
             include_per_item: None,
         }
     }
@@ -106519,6 +106632,10 @@ impl MemoryAskInput {
     }
     pub fn gh_items_fallback_null(mut self) -> Self {
         self.gh_items_fallback = Some(None);
+        self
+    }
+    pub fn citations(mut self, citations: MemoryAskInputCitations) -> Self {
+        self.citations = Some(citations);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -107706,6 +107823,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub found: Option<bool>,
@@ -108554,6 +108677,12 @@ pub struct BulkSetEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub memory_type: Option<String>,
@@ -108722,6 +108851,7 @@ impl BulkSetEntry {
             labels: None,
             derived_from_complete: None,
             memory_key: memory_key.into(),
+            seq: None,
             memory_type: None,
             value: value.into(),
             confidence: None,
@@ -108766,6 +108896,14 @@ impl BulkSetEntry {
     }
     pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
         self.derived_from_complete = Some(derived_from_complete);
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
         self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -121455,6 +121593,12 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub memory_type: Option<String>,
@@ -121657,6 +121801,7 @@ impl MemoryPinInput {
             labels: None,
             derived_from_complete: None,
             memory_key: memory_key.into(),
+            seq: None,
             memory_type: None,
             value: value.into(),
             tags: None,
@@ -121757,6 +121902,14 @@ impl MemoryPinInput {
     }
     pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
         self.derived_from_complete = Some(derived_from_complete);
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
         self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -126076,6 +126229,36 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq_from: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq_to: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub near_seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub window: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub session_id: Option<Option<String>>,
     #[serde(
         default,
@@ -126471,6 +126654,11 @@ impl MemorySearchTraceInput {
             auto_touch: None,
             user_id: None,
             run_id: None,
+            seq: None,
+            seq_from: None,
+            seq_to: None,
+            near_seq: None,
+            window: None,
             session_id: None,
             session_ids: None,
             exclude_keys: None,
@@ -126698,6 +126886,46 @@ impl MemorySearchTraceInput {
     }
     pub fn run_id_null(mut self) -> Self {
         self.run_id = Some(None);
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
+        self
+    }
+    pub fn seq_from(mut self, seq_from: impl Into<Integer>) -> Self {
+        self.seq_from = Some(Some(seq_from.into()));
+        self
+    }
+    pub fn seq_from_null(mut self) -> Self {
+        self.seq_from = Some(None);
+        self
+    }
+    pub fn seq_to(mut self, seq_to: impl Into<Integer>) -> Self {
+        self.seq_to = Some(Some(seq_to.into()));
+        self
+    }
+    pub fn seq_to_null(mut self) -> Self {
+        self.seq_to = Some(None);
+        self
+    }
+    pub fn near_seq(mut self, near_seq: impl Into<Integer>) -> Self {
+        self.near_seq = Some(Some(near_seq.into()));
+        self
+    }
+    pub fn near_seq_null(mut self) -> Self {
+        self.near_seq = Some(None);
+        self
+    }
+    pub fn window(mut self, window: impl Into<Integer>) -> Self {
+        self.window = Some(Some(window.into()));
+        self
+    }
+    pub fn window_null(mut self) -> Self {
+        self.window = Some(None);
         self
     }
     pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
@@ -140535,6 +140763,12 @@ pub struct SnapshotMemoryRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub verified_by: Option<String>,
@@ -140833,6 +141067,7 @@ impl SnapshotMemoryRow {
             source_class: None,
             evidence_class: None,
             source_resource_id: None,
+            seq: None,
             verified_by: None,
             verified_at: None,
             verified_sha256: None,
@@ -140923,6 +141158,14 @@ impl SnapshotMemoryRow {
     }
     pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
         self.source_resource_id = Some(source_resource_id.into());
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
         self
     }
     pub fn verified_by(mut self, verified_by: impl Into<String>) -> Self {
@@ -141317,6 +141560,12 @@ pub struct SnapshotLabelledRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seq: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub verified_by: Option<String>,
@@ -141621,6 +141870,7 @@ impl SnapshotLabelledRow {
             source_class: None,
             evidence_class: None,
             source_resource_id: None,
+            seq: None,
             verified_by: None,
             verified_at: None,
             verified_sha256: None,
@@ -141712,6 +141962,14 @@ impl SnapshotLabelledRow {
     }
     pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
         self.source_resource_id = Some(source_resource_id.into());
+        self
+    }
+    pub fn seq(mut self, seq: impl Into<Integer>) -> Self {
+        self.seq = Some(Some(seq.into()));
+        self
+    }
+    pub fn seq_null(mut self) -> Self {
+        self.seq = Some(None);
         self
     }
     pub fn verified_by(mut self, verified_by: impl Into<String>) -> Self {
@@ -142855,6 +143113,8 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub evidence_class: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_source_resource_id")]
     pub source_resource_id: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_seq")]
+    pub seq: Option<Integer>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_by")]
     pub verified_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_verified_at")]
@@ -143015,6 +143275,8 @@ pub struct NamespaceSnapshotOutputSnapshotLabelledRow {
         default = "default_namespace_snapshot_output_snapshot_labelled_row_source_resource_id"
     )]
     pub source_resource_id: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_seq")]
+    pub seq: Option<Integer>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_by")]
     pub verified_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_labelled_row_verified_at")]

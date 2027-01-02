@@ -92,8 +92,15 @@ async def _plain_chunks(
 ) -> list[dict[str, Any]]:
     """`find` (a chunk lookup), without the chunks whose text reads as high. A chunk
     written as one has no vector and the lookup's `embedding_dim > 0` filter leaves it out;
-    this holds back one an earlier build embedded."""
+    this holds back one an earlier build embedded. A chunk of a long value whose writer
+    holds a live `high` head of the key is left out too, by one read of the heads over
+    the lookup's rows (`without_chunks_under_high`)."""
+    import server.memory.store as memory_repo
+
     rows = await find(limit=limit + HELD_MARGIN, **kwargs)
+    rows = await memory_repo.without_chunks_under_high(
+        rows, org=kwargs["org"], namespace=kwargs["namespace"]
+    )
     return without_high(rows, lambda r: str(r.get("content_excerpt") or ""), limit)
 
 

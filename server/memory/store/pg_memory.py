@@ -6021,6 +6021,30 @@ async def chunk_heads(
     return out, apart
 
 
+async def high_writers(org: str, ids: Sequence[Writer]) -> set[Writer]:
+    """Those of these (namespace, agent, user_id, memory_key) that hold a live `high` head
+    under some session: the writers whose long-value chunks a read of a chunk's text
+    leaves out (`lookups.without_chunks_under_high`) and a chunk writer does not keep
+    (`lookups.holds_high_head`). Every head of a writer counts, one its caller may not
+    read too. A writer whose key Postgres cannot store holds no head."""
+    ids = [i for i in ids if not pg.unstorable(i)]
+    if not ids or pg.unstorable(org):
+        return set()
+    rows = await pg.fetch(
+        "SELECT h.namespace, h.agent, h.user_id, h.memory_key "
+        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+        "AS h(namespace, agent, user_id, memory_key) "
+        # Each writer's heads by index, up to the first `high` one.
+        "WHERE EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
+        "AND c.namespace = h.namespace AND c.memory_key = h.memory_key "
+        "AND c.agent = h.agent AND c.user_id = h.user_id "
+        "AND c.row->>'tombstoned_at' IS NULL AND c.row->>'sensitivity' = 'high')",
+        org,
+        *[[i[k] for i in ids] for k in range(4)],
+    )
+    return {(r["namespace"], r["agent"], r["user_id"], r["memory_key"]) for r in rows}
+
+
 @dataclass(frozen=True)
 class ParentHead:
     """What the chunk leg judges a chunk's parent by (`parent_heads`). `deleted` holds too
