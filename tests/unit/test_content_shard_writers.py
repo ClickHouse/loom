@@ -11,9 +11,8 @@ has none or the family still to add them, or a module that writes none of them (
 A new module the greps find fails here until it is listed, and a module found writing a table
 must list it.
 
-Two families of writers have no shard writes yet (`PENDING`): move, restore and the mirror and
-source-worker syncs with the sources' sync state; and the per-document tables the effects
-write. The change that adds the last of them leaves `PENDING` empty.
+One family of writers has no shard writes yet (`PENDING`): the per-document tables the effects
+write. The change that adds them leaves `PENDING` empty.
 """
 
 from __future__ import annotations
@@ -122,10 +121,10 @@ ERASURE: Final = (
     "an erasure step on main's tables, which erasure reaches until step 9 records its end "
     "(`content_erasure` erases on shards)"
 )
-SWEEP_CURSORS: Final = (
-    "the original sweep's positions, `loom.cursors` heads with no members: its "
-    "`pg_cursors.put` only deletes members it never wrote, and the switch moves or deletes "
-    "the call before step 9 drops that table"
+ACCESS_SETS: Final = (
+    "an access mirror's sets on the cell's copy rows, kept outside the Postgres authority "
+    "alone (`mirror_access_sets.kept`): a shard's head names its access group, and a head "
+    "change moves the document's code rows to its new one"
 )
 
 
@@ -146,7 +145,13 @@ _MANY = "server.knowledge.app.content_documents:insert_many"
 _ONE = "server.knowledge.app.content_documents:insert_one"
 _PUBLISH = "server.knowledge.app.content_ingest:publish"
 _RECHECK = "server.knowledge.app.content_ingest:recheck"
-_SYNC = (*_HEADS, *_CHUNKS, *_RETIRED, "knowledge_deliveries", *_VECTORS)
+_COPY = "server.knowledge.app.content_documents:copy"
+_TAKE_BACK = "server.knowledge.app.content_documents:take_back"
+_RESTORE = "server.knowledge.app.content_documents:restore"
+_DROP_RESTORED = "server.knowledge.app.content_documents:drop_restored"
+_PUT_SYNC = "server.knowledge.app.content_documents:put_sync"
+_PUT_HEAD = "server.knowledge.store.shard_sync:put"
+_COPY_SYNC = "server.knowledge.store.shard_sync:copy_page"
 
 WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     # 1: ingest runs, hidden-text rechecks and bulk writes. Their chunks go with the shard
@@ -174,19 +179,38 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
         ),
     ),
     # 2: move, restore, and the mirror and source-worker syncs.
-    "server/knowledge/app/move.py": (Writer(_SYNC, pending="moves"),),
-    "server/knowledge/app/restore.py": (Writer(_SYNC, pending="moves"),),
-    "server/knowledge/app/source_sync_mirror.py": (Writer(_HEADS, pending="moves"),),
-    "server/knowledge/app/source_worker_turns.py": (Writer(_HEADS, pending="moves"),),
-    "server/knowledge/store/restore.py": (
-        Writer(("chunk_supersessions", "documents"), pending="moves"),
+    # A move's copy, its source's tombstone and the copy's take-back, the copy's Postgres
+    # head and delivery among it (`documents.drop_committed`).
+    "server/knowledge/app/move.py": (
+        Writer((*_HEADS, "knowledge_deliveries"), (_COPY, _ONE, _TAKE_BACK)),
+        Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),
+        Writer(_VECTORS, reason=VECTOR_INDEX),
     ),
-    # A source's sync state: the cursors' store, its turns' writes and the boot copy of a
-    # state ClickHouse kept.
-    "server/core/pg_cursors.py": (Writer(("cursor_entries",), pending="moves"),),
-    "server/knowledge/store/sources.py": (Writer(("cursor_entries",), pending="moves"),),
-    "server/knowledge/app/source_states_boot.py": (Writer(("cursor_entries",), pending="moves"),),
-    "server/knowledge/store/access_sets.py": (Writer(("chunk_ivf",), pending="moves"),),
+    # A restore's write-back and its undo: the restored version deleted again, or erased
+    # at once when an erasure may reach it (`_drop_restored`).
+    "server/knowledge/app/restore.py": (
+        Writer((*_HEADS, "knowledge_deliveries"), (_RESTORE, _ONE, _DROP_RESTORED)),
+        Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),
+        Writer(_VECTORS, reason=VECTOR_INDEX),
+    ),
+    # The syncs rewrite their documents' heads through the documents store; their state
+    # goes through `sources.write_state` (`sources.py`).
+    "server/knowledge/app/source_sync_mirror.py": (Writer(_HEADS, (_MANY,)),),
+    "server/knowledge/app/source_worker_turns.py": (Writer(_HEADS, (_ONE,)),),
+    # `unretire` is a restore's; `delete_row` a restore's undo under an erasure or a move's
+    # take-back.
+    "server/knowledge/store/restore.py": (
+        Writer(("chunk_supersessions", "documents"), (_RESTORE, _DROP_RESTORED, _TAKE_BACK)),
+    ),
+    # `delete_namespaces` is the namespace erasure's (`steps_pg.py`).
+    "server/core/pg_cursors.py": (Writer(("cursor_entries",), (_PUT_SYNC, _PUT_HEAD, _COPY_SYNC)),),
+    # A source's sync state with its members (`write_state`), a mirror's included.
+    "server/knowledge/store/sources.py": (Writer(("cursor_entries",), (_PUT_SYNC,)),),
+    # The boot copy of the sync states ClickHouse kept, with their members.
+    "server/knowledge/app/source_states_boot.py": (Writer(("cursor_entries",), (_COPY_SYNC,)),),
+    # The sweep's positions: heads with no members.
+    "server/knowledge/workers/blob_gc.py": (Writer(("cursor_entries",), (_PUT_HEAD,)),),
+    "server/knowledge/store/access_sets.py": (Writer(("chunk_ivf",), reason=ACCESS_SETS),),
     # 3: the per-document tables the effects write.
     "server/knowledge/store/datasets.py": (
         Writer(("datasets", "dataset_rows"), pending="effects"),
@@ -253,7 +277,6 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     "server/knowledge/store/document_label_heads.py": (
         Writer(("document_label_heads",), reason=LABELS),
     ),
-    "server/knowledge/workers/blob_gc.py": (Writer(("cursor_entries",), reason=SWEEP_CURSORS),),
     "server/erasure/store/steps_held.py": (Writer(("documents", "chunks"), reason=ERASURE),),
     "server/erasure/store/steps_index_vectors.py": (Writer(_VECTORS, reason=ERASURE),),
     "server/erasure/store/steps_labels.py": (Writer(("documents", "chunks"), reason=ERASURE),),
@@ -275,8 +298,8 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
 }
 
 # The families whose shard writes are still to come; the change that adds the last empties
-# it. moves: move, restore and the syncs; effects: the per-document tables.
-PENDING: Final = frozenset({"moves", "effects"})
+# it. effects: the per-document tables.
+PENDING: Final = frozenset({"effects"})
 
 # The modules found that write none of the replaced tables: they read them (the switch's
 # shard reads replace those reads), name them in a list, or import `pg_documents` for a

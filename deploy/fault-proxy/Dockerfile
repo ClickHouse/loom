@@ -29,6 +29,8 @@ FROM ${LOOM_IMAGE} AS gate
 COPY --chown=loom:loom scripts/__init__.py scripts/
 COPY --chown=loom:loom scripts/gates/__init__.py scripts/gates/fault_gate.py scripts/gates/
 COPY --chown=loom:loom scripts/gates/testsupport/fault_gate scripts/gates/testsupport/fault_gate
+# The one bench module the gate imports: how the kept target names a Cloud service.
+COPY --chown=loom:loom bench/content_scale_cloud.py bench/
 COPY --chown=loom:loom tests/__init__.py tests/
 # Every integration helper, since the ones the gate imports import others.
 COPY --chown=loom:loom tests/integration/_*.py tests/integration/
