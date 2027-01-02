@@ -355,9 +355,8 @@ async def test_a_replay_leaves_the_loop_free_while_it_takes_in_a_long_batch(
 ) -> None:
     """A restore's replay, or a move's of the postings, of a logged batch of 100 documents
     of about 2,800 tokens leaves the loop free: a timer task on it is never late by 200 ms.
-    Fails when the parse or the row work on the batch's postings (the presence read's leads,
-    the rows missing, a move's rows of its buckets) runs on the loop, which held it for over
-    a second."""
+    Fails when the batch's parse, or the presence read's leads or missing rows of its
+    postings, run on the loop."""
     text = _long_batch()
     assert len(text) > 50_000_000
     hv = cb.head_version(1, 1)

@@ -390,8 +390,8 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
 def test_a_presence_reads_leads_are_sorted_a_slice_a_call_each_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the leads are sorted in one call, which held the GIL for 0.4 s over a
-    batch's postings, or when the merged slices are out of order or repeat a lead."""
+    """Fails when one `sorted` call takes more than a slice of the leads, or when the merged
+    leads are out of order or repeat one."""
     table = replay.TABLES["postings"]
     terms = [5, 3, 9, 1, 3, 8, 2, 7, 5, 6, 4]
     rows = [{"term": t, "level": 0, "doc_key8": 1} for t in terms]

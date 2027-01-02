@@ -617,10 +617,9 @@ def _read_in_one_call(text: str) -> dict[str, list[dict[str, Any]]]:
 def test_a_payloads_rows_are_read_a_row_a_call_as_one_parse_reads_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when reading a payload's rows parses a table in one call: a restore's read of
-    a logged batch of 100 long documents, mostly postings, held the interpreter lock for
-    over a second. The rows are those one `json.loads` reads: every table a batch logs,
-    sealed and plain values, a `term_df` row's token and text JSON escapes."""
+    """Fails when reading a payload's rows parses a table in one call, or reads other rows
+    than one `json.loads` reads: every table a batch logs, sealed and plain values, a
+    `term_df` row's token and text JSON escapes."""
     parsed: list[Any] = []
 
     class Recording(json.JSONDecoder):
