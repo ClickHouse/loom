@@ -369,7 +369,7 @@ async def _blacklisted(
     )
     if bl_hit is None:
         return False
-    await note_hit(bl_hit.pattern_id)
+    await note_hit(bl_hit.pattern_id, org=input.org, namespace=input.namespace)
     verdict = BLACKLISTED if bl_hit.pattern_id else UNCHECKED
     _refuse_entry(state, memory_key, verdict)
     log.warning(

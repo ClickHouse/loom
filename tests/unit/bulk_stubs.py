@@ -84,7 +84,7 @@ def wire_stubs(
     async def _find_match(**_: Any) -> None:
         return None
 
-    async def _note_hit(*_: Any) -> None:
+    async def _note_hit(*_: Any, **__: Any) -> None:
         return None
 
     monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _find_match)

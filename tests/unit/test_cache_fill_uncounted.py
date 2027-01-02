@@ -675,15 +675,17 @@ def test_a_blacklist_that_cannot_be_read_refuses_the_write_inside_a_request(
 
 
 class _Hits(_Store):
-    """A store whose patterns refuse `forbidden` in team-a, and that counts each statement
-    it is sent for a pattern's hit as a statement."""
+    """A store whose patterns refuse `forbidden` in team-a, and that counts each write of a
+    pattern's hits as a statement, named by its key and count."""
 
     def __init__(self, namespaces: list[str]) -> None:
         super().__init__(namespaces)
         self.hit_writes: list[str] = []
 
-    async def execute(self, sql: str, *_: Any, **__: Any) -> None:
-        self.hit_writes.append(sql)
+    async def add_hits(
+        self, org: str, namespace: str, pattern_id: str, n: int, *_: Any, **__: Any
+    ) -> None:
+        self.hit_writes.append(f"{org}/{namespace}/{pattern_id}:{n}")
         self.noted(0)
 
 
@@ -717,7 +719,8 @@ def test_a_refusal_counts_the_same_whether_another_caller_was_refused_first(
         async def world() -> _Refused:
             await _blacklist_check()  # a current whole load
             if earlier:
-                await blacklist_guard.note_hit("p-team-a")  # another caller's refusal
+                # another caller's refusal
+                await blacklist_guard.note_hit("p-team-a", org=ORG, namespace="team-a")
                 assert await background.drain_task_sets(timeout_s=5)
             store.hit_writes.clear()
             store.comments.clear()
@@ -748,7 +751,7 @@ def test_a_refusal_counts_the_same_whether_another_caller_was_refused_first(
     # The refusal alone in its interval writes the count once it answered; the later one
     # adds to the next write.
     assert len(alone.written) == 1
-    assert alone.written[0].startswith("ALTER TABLE loom.blacklist UPDATE hit_count")
+    assert alone.written == [f"{ORG}/team-a/p-team-a:1"]
     assert after_another.written == []
     assert alone.work == after_another.work == OWN_WORK
     assert alone.timing == after_another.timing
@@ -764,26 +767,27 @@ def test_the_shutdown_flush_waits_for_a_hit_write_still_running(
     of the refusals that came after it."""
     monkeypatch.setattr(background, "_registered_tasks", set())
     _cold(monkeypatch)
-    started: list[str] = []
-    landed: list[tuple[str, int]] = []
+    key = (ORG, "team-a", "p-team-a")
+    started: list[tuple[str, str, str]] = []
+    landed: list[tuple[tuple[str, str, str], int]] = []
 
-    async def write(pattern_id: str, n: int) -> None:
-        started.append(pattern_id)
+    async def write(written: tuple[str, str, str], n: int) -> None:
+        started.append(written)
         if len(started) == 1:  # the write the first refusal started, running at the flush
             await asyncio.sleep(0.01)
-        landed.append((pattern_id, n))
+        landed.append((written, n))
 
     monkeypatch.setattr(blacklist_guard, "_write_hits", write)
 
-    async def shutdown() -> list[tuple[str, int]]:
-        await blacklist_guard.note_hit("p-team-a")  # starts the write
-        await blacklist_guard.note_hit("p-team-a")  # left for the next write
+    async def shutdown() -> list[tuple[tuple[str, str, str], int]]:
+        await blacklist_guard.note_hit("p-team-a", org=ORG, namespace="team-a")  # starts it
+        await blacklist_guard.note_hit("p-team-a", org=ORG, namespace="team-a")  # left for next
         await asyncio.sleep(0)  # the write is sent and has not landed
-        assert started == ["p-team-a"] and landed == []
+        assert started == [key] and landed == []
         assert await blacklist_guard.flush_hits() == 1
         return list(landed)
 
     try:
-        assert asyncio.run(shutdown()) == [("p-team-a", 1), ("p-team-a", 1)]
+        assert asyncio.run(shutdown()) == [(key, 1), (key, 1)]
     finally:
         _cold(monkeypatch)

@@ -296,7 +296,7 @@ def blacklist(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             for text in patterns
         )
 
-    async def note_hit(pattern_id: str) -> None:
+    async def note_hit(pattern_id: str, **_: str) -> None:
         pass
 
     monkeypatch.setattr(blacklist_guard, "_cache", {})

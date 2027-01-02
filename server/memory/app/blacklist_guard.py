@@ -38,7 +38,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import background, governance_journal, naming
+from server.core import background, naming
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, sequential_reads, shared_context, uncounted_in_request
 from server.core.datetimes import naive_utc_now_seconds
@@ -696,57 +696,52 @@ def _over_budget(
     )
 
 
-# Refusals per pattern since its last hit-count write, and when that was.
-# One ALTER UPDATE per refusal would make a retrying client a mutation flood on
-# loom.blacklist; hits are coalesced and written at most once per pattern per
-# interval (bounded by the number of patterns), the rest at shutdown.
+# A pattern's refusals, counted by the org and namespace of each refused write. A row per
+# refusal would make a retrying client an insert flood on loom.blacklist_hits: each key's
+# refusals are coalesced and written at most once per interval, the rest at shutdown.
 _HIT_FLUSH_INTERVAL_S = 30.0
-_pending_hits: dict[str, int] = {}
-# The patterns whose hits were written within the interval.
-_hits_written: TtlCache[str, bool] = TtlCache(
+# The refusals not yet written, by (org, namespace, pattern id) of the refused write.
+_pending_hits: dict[tuple[str, str, str], int] = {}
+# The keys whose hits were written within the interval.
+_hits_written: TtlCache[tuple[str, str, str], bool] = TtlCache(
     _HIT_FLUSH_INTERVAL_S, name="memory.blacklist_hit_flushes", maxsize=10_000
 )
 # The hit-count writes still running after the refusals that started them answered.
 _hit_writes = background.TaskSet()
 
 
-async def note_hit(pattern_id: str) -> None:
-    """Count one refusal against `pattern_id`. The counter lands in loom.blacklist at most
-    once per `_HIT_FLUSH_INTERVAL_S` per pattern, written in a task the refusal does not wait
-    for (`_write_hits`): recording never delays or fails the refusal it accompanies, so
-    neither the refusal's figures nor its time tell whether another caller was refused."""
+async def note_hit(pattern_id: str, *, org: str, namespace: str) -> None:
+    """Count one refusal by `pattern_id` of a write into (`org`, `namespace`), the names the
+    write was sent to (a global pattern's under the writer's org, a derived shadow's under
+    its own name): `blacklist.list` counts a pattern's refusals only in the namespaces its
+    caller reads. The count lands in loom.blacklist_hits at most once per
+    `_HIT_FLUSH_INTERVAL_S` per key, written in a task the refusal does not wait for
+    (`_write_hits`): recording never delays or fails the refusal it accompanies, so neither
+    the refusal's figures nor its time tell whether another caller was refused."""
     if not pattern_id:  # a value over the regex budget: no stored pattern refused it
         return
+    key = (org, namespace, pattern_id)
     with _lock:
-        _pending_hits[pattern_id] = _pending_hits.get(pattern_id, 0) + 1
-        if pattern_id in _hits_written:
+        _pending_hits[key] = _pending_hits.get(key, 0) + 1
+        if key in _hits_written:
             return
-        _hits_written.put(pattern_id, True)
-        n = _pending_hits.pop(pattern_id, 0)
-    _hit_writes.spawn(_write_hits(pattern_id, n), name="blacklist-hit-write")
+        _hits_written.put(key, True)
+        n = _pending_hits.pop(key, 0)
+    _hit_writes.spawn(_write_hits(key, n), name="blacklist-hit-write")
 
 
-async def _write_hits(pattern_id: str, n: int) -> None:
-    """Add `n` refusals to the pattern's count, as the refusing request's private work
-    (`ch.uncounted_in_request`), also when it runs after the refusal answered: whether a
-    refusal writes the count, and how many other refusals the write carries, depends on
-    what the process refused for other callers."""
+async def _write_hits(key: tuple[str, str, str], n: int) -> None:
+    """Add `n` refusals to the count of `key` (org, namespace, pattern id), as the refusing
+    request's private work (`ch.uncounted_in_request`), also when it runs after the refusal
+    answered: whether a refusal writes the count, and how many other refusals the write
+    carries, depends on what the process refused for other callers."""
     if n <= 0:
         return
+    org, namespace, pattern_id = key
     try:
-        ch = get_client()
         with uncounted_in_request():
-            await governance_journal.governed_write(
-                "loom.blacklist",
-                (),
-                lambda: ch.execute(
-                    "ALTER TABLE loom.blacklist "
-                    "UPDATE hit_count = hit_count + {n:UInt64}, last_hit_at = {at:DateTime} "
-                    "WHERE pattern_id = {pid:UUID} SETTINGS mutations_sync=0",
-                    # bound: a replicated table refuses now() in a mutation
-                    params={"pid": pattern_id, "n": int(n), "at": naive_utc_now_seconds()},
-                ),
-                fields=("hit_count", "last_hit_at"),
+            await _repo.add_hits(
+                org, namespace, pattern_id, n, naive_utc_now_seconds(), ch=get_client()
             )
     except Exception:  # noqa: BLE001 — a failed hit write is dropped: it fails neither its task nor the shutdown flush
         pass
@@ -754,7 +749,7 @@ async def _write_hits(pattern_id: str, n: int) -> None:
 
 async def flush_hits() -> int:
     """Write every coalesced hit count now (shutdown), once the hit writes still running
-    landed (at most 5 s). Returns the patterns written."""
+    landed (at most 5 s). Returns the keys written."""
     if running := [t for t in _hit_writes if not t.done()]:
         # not a setting: one shutdown step, inside the drains' budget
         # (instances.SHUTDOWN_DRAIN_BUDGET_S)
@@ -762,8 +757,8 @@ async def flush_hits() -> int:
     with _lock:
         pending = dict(_pending_hits)
         _pending_hits.clear()
-    for pid, n in pending.items():
-        await _write_hits(pid, n)
+    for key, n in pending.items():
+        await _write_hits(key, n)
     return len(pending)
 
 
@@ -895,7 +890,7 @@ async def enforce_on_insert(
     hit = await find_match(org=org, namespace=target, value=value, policy=policy)
     if hit is None:
         return
-    await note_hit(hit.pattern_id)
+    await note_hit(hit.pattern_id, org=org, namespace=namespace)
     from server.identity.app.request_scope import request_narrowed
 
     if not hit.pattern_id:  # no stored pattern matched: the value is too long to check

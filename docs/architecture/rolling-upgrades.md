@@ -41097,6 +41097,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1505. **A blacklist pattern's refusals are counted by the org and namespace of the refused
+      write, and `blacklist.list` serves them over the namespaces its caller reads**
+      (migration `566_blacklist_hits.sql`, no setting, no wire field;
+      `blacklist_guard.note_hit`, `blacklist.hit_totals`). The migration creates
+      `loom.blacklist_hits`. N adds each refusal to that table under the org and namespace
+      the refused write was sent to and no longer writes `hit_count` or `last_hit_at` of
+      `loom.blacklist`. N's `blacklist.list` answers a pattern's `hit_count` and
+      `last_hit_at` as the sum and the latest of its rows in the namespaces of the org its
+      caller reads (`resolve_org_scope`), and the cell administrator's list of global
+      patterns over every org. N-1 adds each refusal to the pattern's own row by a mutation
+      and serves that count, every namespace's and, for a global pattern, every org's, to
+      every viewer. The migration copies no stored count, since a count cannot be split by
+      namespace: N counts from its first refusal, and a pattern refused only before the
+      upgrade answers `hit_count` 0 and no `last_hit_at`. While both builds serve, each
+      counts only its own replicas' refusals, so a listing's figures are those of the build
+      that serves it, and N-1's listing still counts refusals in every namespace and org.
+      A rollback reads the stored count again, which misses every refusal N counted; N's
+      rows stay, unread by N-1. `tests/unit/test_blacklist_hits_scope_local_ch.py` and
+      `tests/unit/test_blacklist_cache_staleness.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

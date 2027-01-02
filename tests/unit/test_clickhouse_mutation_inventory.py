@@ -292,10 +292,6 @@ _EXPECTED_MUTATIONS = Counter(
         # its count found such rows, under the removal's governance journal entry.
         ("server/memory/app/facts.py", "entity_triples", "DELETE"): 1,
         ("server/memory/app/facts.py", "entity_triple_memories", "DELETE"): 1,
-        # A refused write's hit count on the pattern that refused it, journaled
-        # (`governed_write`) and not waited for (`mutations_sync=0`): at most once per
-        # pattern every 30 seconds in each process, the rest coalesced.
-        ("server/memory/app/blacklist_guard.py", "blacklist", "UPDATE"): 1,
         # Leases and claims held as KeeperMap keys of `loom._migration_lock` (`LOCK_TABLE`),
         # not a MergeTree part: the takeover of an expired key and a renewal, each
         # conditioned on the holder; the release of one key and of a wave, each of the

@@ -114,31 +114,39 @@ async def test_a_check_already_reading_does_not_take_back_a_reread(env, step: fl
     assert bl._cached_version == (1, 2)
 
 
-async def test_refusals_are_coalesced_into_one_write_per_pattern_per_interval(env) -> None:
+async def test_refusals_are_coalesced_into_one_write_per_key_per_interval(env) -> None:
+    """A pattern's refusals are written once an interval for each org and namespace of the
+    refused writes, one row carrying the refusals in between."""
     ch, clock = env
-    executed: list[dict] = []
+    inserted: list[dict] = []
 
-    async def _exec(sql, params=None):
-        executed.append(dict(params or {}))
+    async def _insert(table, rows, settings=None):
+        assert table == "loom.blacklist_hits"
+        inserted.extend(dict(r) for r in rows)
 
-    ch.execute = _exec
+    ch.insert = _insert
     bl._pending_hits.clear()
     bl._hits_written.clear()
+    pid = "00000000-0000-0000-0000-000000000001"
     for _ in range(100):  # a client retrying a refused write
         clock["t"] += 0.1
-        await bl.note_hit("00000000-0000-0000-0000-000000000001")
+        await bl.note_hit(pid, org="o", namespace="ns")
     await asyncio.gather(*bl._hit_writes)  # the writes run after the refusals answered
     # 10 s of refusals, a 30 s interval: the first one writes, the rest wait
-    assert [{k: p[k] for k in ("pid", "n")} for p in executed] == [
-        {"pid": "00000000-0000-0000-0000-000000000001", "n": 1}
+    assert [{k: r[k] for k in ("org", "namespace", "pattern_id", "hits")} for r in inserted] == [
+        {"org": "o", "namespace": "ns", "pattern_id": pid, "hits": 1}
     ]
-    assert isinstance(executed[0]["at"], datetime)  # bound: a replicated table refuses now()
-    clock["t"] += 30.0
-    await bl.note_hit("00000000-0000-0000-0000-000000000001")
+    assert isinstance(inserted[0]["last_hit_at"], datetime)
+    # The same pattern refusing a write into another namespace is a key of its own.
+    await bl.note_hit(pid, org="o", namespace="other")
     await asyncio.gather(*bl._hit_writes)
-    assert executed[-1]["n"] == 100  # every refusal counted, in one mutation
-    await bl.note_hit("00000000-0000-0000-0000-000000000001")
-    assert await bl.flush_hits() == 1 and executed[-1]["n"] == 1
+    assert (inserted[-1]["namespace"], inserted[-1]["hits"]) == ("other", 1)
+    clock["t"] += 30.0
+    await bl.note_hit(pid, org="o", namespace="ns")
+    await asyncio.gather(*bl._hit_writes)
+    assert (inserted[-1]["namespace"], inserted[-1]["hits"]) == ("ns", 100)  # in one row
+    await bl.note_hit(pid, org="o", namespace="ns")
+    assert await bl.flush_hits() == 1 and inserted[-1]["hits"] == 1
     assert await bl.flush_hits() == 0
 
 

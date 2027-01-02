@@ -780,7 +780,7 @@ async def test_record_stores_no_content_that_a_blacklist_pattern_matches(install
         seen["value"] = value
         return SimpleNamespace(pattern_id="p-1") if "sk-live-" in value else None
 
-    async def _note(pattern_id: str) -> None:
+    async def _note(pattern_id: str, **_: str) -> None:
         hits.append(pattern_id)
 
     monkeypatch.setattr(blacklist_guard, "find_match", _match)
@@ -954,7 +954,7 @@ def _blacklist_on(monkeypatch, label: str) -> list[str]:
     async def _match(*, org: str, namespace: str, value: str) -> Any:
         return SimpleNamespace(pattern_id="p-1") if label in value else None
 
-    async def _note(pattern_id: str) -> None:
+    async def _note(pattern_id: str, **_: str) -> None:
         hits.append(pattern_id)
 
     monkeypatch.setattr(blacklist_guard, "find_match", _match)

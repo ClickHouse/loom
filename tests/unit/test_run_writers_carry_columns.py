@@ -262,7 +262,7 @@ def blacklisted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             reason="",
         )
 
-    async def note_hit(pattern_id: str) -> None:
+    async def note_hit(pattern_id: str, **_: str) -> None:
         hits.append(pattern_id)
 
     monkeypatch.setattr(blacklist_guard, "find_match", find_match)

@@ -81,7 +81,7 @@ async def test_a_write_into_a_derived_shadow_meets_its_targets_patterns(
     async def _loaded(*_: object) -> None:
         return None
 
-    async def _noted(_pattern_id: str) -> None:
+    async def _noted(_pattern_id: str, **_: str) -> None:
         return None
 
     monkeypatch.setattr(guard, "_ensure_loaded", _loaded)

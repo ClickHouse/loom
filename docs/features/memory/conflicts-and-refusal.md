@@ -1716,12 +1716,27 @@ results, for the caller to send again. The Python SDK sends the coalesced sets r
 this way again, in order, in batches the size of what the last request checked, and one
 still unchecked at the front of a request as a `memory.set` alone.
 
-| Operation          | Role   | Does                                                                              |
-| ------------------ | ------ | --------------------------------------------------------------------------------- |
-| `blacklist.add`    | writer | Register a pattern; optionally sweep existing rows.                               |
-| `blacklist.list`   | viewer | Effective patterns for the namespace, including org and global, with `hit_count`. |
-| `blacklist.sweep`  | writer | Continue a sweep for an existing `pattern_id`.                                    |
-| `blacklist.remove` | admin  | Remove a pattern.                                                                 |
+| Operation          | Role   | Does                                                                             |
+| ------------------ | ------ | -------------------------------------------------------------------------------- |
+| `blacklist.add`    | writer | Register a pattern; optionally sweep existing rows.                              |
+| `blacklist.list`   | viewer | Effective patterns for the namespace, including org and global, with their hits. |
+| `blacklist.sweep`  | writer | Continue a sweep for an existing `pattern_id`.                                   |
+| `blacklist.remove` | admin  | Remove a pattern.                                                                |
+
+**Hit counts.** Each refused write counts one hit of the pattern that refused it, under
+the org and namespace the write was sent to (`loom.blacklist_hits`): a global pattern's
+hit under the writer's org, and a refused write into a namespace's derived shadow under
+the shadow's name. `blacklist.list` answers a pattern's `hit_count` and `last_hit_at`
+over the namespaces of the org that the caller reads. A viewer of one namespace sees an
+org pattern's refusals in that namespace alone, no reader sees another org's refusals of
+a global pattern, and the refusals in a derived shadow, which holds rows drawn from other
+namespaces, count for no namespace's reader. The cell administrator's list of global
+patterns counts every org's. A process writes a key's count at most once every 30
+seconds, adds the refusals in between to the next write, and at shutdown writes what is
+left once the writes still running have landed, waiting at most 5 seconds. The write
+runs after the refusal answered, as the refusing request's private work
+([query attribution](../../architecture/clickhouse.md#query-attribution)), and a write
+that fails is dropped, so counting never delays or fails a refusal.
 
 **Sweeping existing rows.** `sweep=true` tombstones matching live rows, up to 5,000 per
 call; `swept_truncated=true` means call `blacklist.sweep(pattern_id)` again. The rows a

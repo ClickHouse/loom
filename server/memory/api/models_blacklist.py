@@ -108,7 +108,9 @@ class _BlacklistRow(BaseModel):
     scope: Scope
     reason: Annotated[str, CONTENT]
     created_by: str
+    # The writes this pattern refused in the namespaces of the org the caller reads.
     hit_count: int
+    # When the latest of those refusals was counted (UTC); null when there is none.
     last_hit_at: datetime | None = None
     created_at: datetime
 

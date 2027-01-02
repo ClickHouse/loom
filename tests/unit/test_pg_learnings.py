@@ -759,7 +759,7 @@ async def test_a_filing_that_writes_no_supporter_checks_no_quote(
     filing.answers[FIND] = [_PENDING_RULE]
     filing.answers[_SUPPORTER_INSERT] = 1
     assert await _file() == 1
-    note_hit.assert_awaited_once_with("p")
+    note_hit.assert_awaited_once_with("p", org=ORG, namespace=NS)
     ((_, args, _),) = [s for s in filing.sent if s[0].startswith(_SUPPORTER_INSERT)]
     assert args[8] == "" and args[9].startswith(_RULE)
 

@@ -382,7 +382,7 @@ def landing(monkeypatch: pytest.MonkeyPatch):
             reason="a secret",
         )
 
-    async def _note_hit(pattern_id: str) -> None:
+    async def _note_hit(pattern_id: str, **_: str) -> None:
         writes.hits.append(pattern_id)
 
     monkeypatch.setattr(blacklist_guard, "find_match", _find_match)

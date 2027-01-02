@@ -234,7 +234,7 @@ async def _blacklisted(state: WorkflowState, key: str, text: str, outcome: str) 
     hit = await blacklist_guard.find_match(org=state.org, namespace=state.namespace, value=text)
     if hit is None:
         return False
-    await blacklist_guard.note_hit(hit.pattern_id)
+    await blacklist_guard.note_hit(hit.pattern_id, org=state.org, namespace=state.namespace)
     log.warning(
         "learnings queue: %s text, %s key=%r pattern=%s scope=%s",
         "blacklisted" if hit.pattern_id else "unchecked (over the request's budget)",

@@ -80,7 +80,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> tuple[ImportCH, list[str]]:
             return SimpleNamespace(pattern_id="", scope="namespace", reason="too long")
         return None
 
-    async def _note_hit(pattern_id: str) -> None:
+    async def _note_hit(pattern_id: str, **_: str) -> None:
         hits.append(pattern_id)
 
     async def _read_nothing(input: Any, chunks: Any, user: str | None) -> Any:

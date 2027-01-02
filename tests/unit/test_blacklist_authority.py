@@ -345,7 +345,7 @@ def test_a_narrowed_writers_refusal_names_no_pattern_id_or_reason(monkeypatch) -
     async def _match(**_):
         return hit
 
-    async def _hit(_pid):
+    async def _hit(_pid, **_where):
         return None
 
     monkeypatch.setattr(bl, "find_match", _match)
@@ -762,7 +762,8 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
     assert hit is not None and hit.pattern_id == "" and "too long" in hit.reason
     assert hit.scope == "namespace"
-    asyncio.run(bl.note_hit(""))  # no stored pattern to count against
+    # no stored pattern to count against
+    asyncio.run(bl.note_hit("", org=ORG, namespace=NS))
     # the budget is in bytes: RE2 scans UTF-8
     wide = "\u00e9" * (budget // 2 + 1)
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value=wide)) is not None

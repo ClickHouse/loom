@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 377 tables + 8 views + 30 materialized views.
+-- Counts: 378 tables + 8 views + 30 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (377)
+-- Tables (378)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -594,6 +594,19 @@ CREATE TABLE IF NOT EXISTS loom.blacklist
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, pattern_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.blacklist_hits
+CREATE TABLE IF NOT EXISTS loom.blacklist_hits
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `pattern_id` UUID,
+    `hits` SimpleAggregateFunction(sum, UInt64),
+    `last_hit_at` SimpleAggregateFunction(max, DateTime)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org, namespace, pattern_id)
+SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.blacklist_version
 CREATE TABLE IF NOT EXISTS loom.blacklist_version

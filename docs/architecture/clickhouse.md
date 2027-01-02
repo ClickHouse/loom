@@ -4740,19 +4740,6 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   version could restore it after a concurrent erasure; this mutation changes no payload or
   version and cannot create a row. The request returns when the mutation is accepted, and
   a retry asked again while its mutation is unfinished in `system.mutations` submits none.
-- **A pattern's hit count** (`blacklist_guard.note_hit`) is an
-  `ALTER TABLE loom.blacklist UPDATE hit_count = hit_count + …, last_hit_at = …` of the
-  pattern that refused a write, by its `pattern_id`, journaled (`governed_write`) and not
-  waited for (`mutations_sync = 0`). Each process writes a pattern's count at most once
-  every 30 seconds, adds the refusals in between to the next write, and writes what is
-  left at shutdown (`flush_hits`), so a client retrying a refused write does not queue a
-  mutation per refusal. A write that fails is dropped: counting never fails the refusal.
-  Whether a refusal writes the count, and whose refusals the write carries, depends on what
-  the process refused for other callers, so the refusal does not wait for it: the write
-  runs in a deferred task once the refusal answered, as the refusing request's private
-  work ([query attribution](#query-attribution)), and the refused request's figures and
-  time are the same whether another caller was refused first. The shutdown flush waits up
-  to 5 seconds for the writes still running before it writes what is left.
 - **A table moved to Postgres** is emptied once, by the first boot under the Postgres
   authority (`server/core/mode_steps.py`): once the step's copy of the rows still owed
   has committed, its clear submits `ALTER TABLE … DELETE WHERE 1` with

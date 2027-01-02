@@ -550,7 +550,7 @@ async def _refused(
         if hit is not None:
             if not hit.pattern_id:  # too long for this request's regexes, not a match
                 out.unchecked += 1
-            await note_hit(hit.pattern_id)
+            await note_hit(hit.pattern_id, org=input.org, namespace=input.namespace)
             log.warning(
                 "import_evidence dropped %s %s session=%r pattern=%s scope=%s",
                 "blacklisted" if hit.pattern_id else "unchecked",
