@@ -4,15 +4,18 @@
     "columns": [
       {
         "name": "symptom",
-        "type": "String"
+        "type": "String",
+        "counts": false
       },
       {
         "name": "month",
-        "type": "Nullable(Date)"
+        "type": "Nullable(Date)",
+        "counts": false
       },
       {
         "name": "n",
-        "type": "UInt64"
+        "type": "UInt64",
+        "counts": true
       }
     ],
     "rows": [

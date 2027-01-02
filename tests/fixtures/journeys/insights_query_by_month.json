@@ -4,15 +4,18 @@
     "columns": [
       {
         "name": "tag",
-        "type": "String"
+        "type": "String",
+        "counts": false
       },
       {
         "name": "month",
-        "type": "Date"
+        "type": "Date",
+        "counts": false
       },
       {
         "name": "n",
-        "type": "UInt64"
+        "type": "UInt64",
+        "counts": true
       }
     ],
     "rows": [
