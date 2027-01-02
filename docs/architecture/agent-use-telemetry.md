@@ -243,7 +243,9 @@ cached for 60 seconds per caller, scope and minute, unless a read degraded.
   where the caller is admin, its own elsewhere. So a code maintainer reads 0 on a
   colleague's session. Where the caller's labels may hide a row of a namespace, a memory
   counts only where the caller is served every row of its key
-  ([labels](labels.md#what-a-coding-session-was-served)). It counts from the window's start, as the row's other counts do. For
+  ([labels](labels.md#what-a-coding-session-was-served)), and a session that used only
+  memory and was served none the caller is served is not listed. It counts from the
+  window's start, as the row's other counts do. For
   the sessions that used only memory it goes back to an hour before the first of their runs
   began, when that is earlier: a run active in the window can have begun before it, and a
   session's first recall comes before its client begins a run.

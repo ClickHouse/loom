@@ -785,7 +785,10 @@ What a receipt leaves out:
 - Reads past the first 5,000 memories; `coverage.truncated` says so.
 - Memories your labels hide: in a namespace where they may hide a row, a memory is listed
   and counted only when you are served every row of its key, and one no row holds now is
-  left out.
+  left out. A session that reached a namespace you administer only through such memories
+  is not found there. Under the Postgres memory authority, when the wait for ClickHouse to
+  hold what Postgres committed fails, those namespaces' memories are left out and
+  `degraded` names `session: servings_unpublished`.
 
 `session.list` lists a session for 30 days after its last run, and only one whose client
 began a run; `session.receipt` answers any session by its id. Its `memories_served` counts

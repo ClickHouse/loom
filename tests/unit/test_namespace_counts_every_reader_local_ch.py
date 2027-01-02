@@ -44,7 +44,10 @@ _ROWS = (
 # The scope of no principal: the lapsed entry is held by none.
 UNATTENDED = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 # The removals could not be read: a row carrying any entry is hidden.
-UNREAD = LabelScope(targets=(NS,), summary_unread=True)
+UNREAD = LabelScope(targets=(NS,), summary_unread=True, removals_unverified=True)
+# The org holds more removals than one read keeps: a row carrying any entry is hidden on
+# every read, so the count is the same each time.
+PAST_BOUND = LabelScope(targets=(NS,), summary_unread=True)
 
 
 async def _world(tmp_path: Path) -> KeptCH:
@@ -94,11 +97,19 @@ def _double_encoded() -> tuple[int, float]:
     return found["count"], found["share"]
 
 
+def _stored() -> bool:
+    """Whether the body `_compute` answers is whole, so stored for every process."""
+    _, whole = asyncio.run(nh._compute(ORG, NS, 7 * 86400))
+    return whole
+
+
 def _namespace_rows(ch: KeptCH) -> int:
     return asyncio.run(history_policy._count_rows(ORG, NS, ch))
 
 
-@pytest.mark.parametrize("scope", [UNATTENDED, UNREAD], ids=["lapsed", "removals_unread"])
+@pytest.mark.parametrize(
+    "scope", [UNATTENDED, UNREAD, PAST_BOUND], ids=["lapsed", "removals_unread", "past_bound"]
+)
 def test_the_health_summary_counts_only_rows_every_reader_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
 ) -> None:
@@ -113,11 +124,28 @@ def test_the_health_summary_counts_only_rows_every_reader_reads(
 def test_without_sign_in_the_health_summary_counts_every_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With sign-in off every caller reads every row, so every row counts, as it did."""
+    """With sign-in off every caller reads every row, so every row counts."""
     ch = asyncio.run(_world(tmp_path))
     _wired(monkeypatch, ch, False, UNATTENDED)
     count, share = _double_encoded()
     assert (count, round(share, 4)) == (2, 0.6667)
+
+
+@pytest.mark.parametrize(
+    ("scope", "stored"),
+    [(UNATTENDED, True), (UNREAD, False), (PAST_BOUND, True)],
+    ids=["lapsed", "removals_unread", "past_bound"],
+)
+def test_a_summary_counted_while_the_removals_could_not_be_read_is_not_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, stored: bool
+) -> None:
+    """A read of the removals that failed hides every row that carries one for this turn
+    alone: that body serves the process that counted it and is not stored for every
+    process. One counted past the bound on removals, which hides the same rows on every
+    turn, and one counted with the removals read, are stored."""
+    ch = asyncio.run(_world(tmp_path))
+    _wired(monkeypatch, ch, True, scope)
+    assert _stored() is stored
 
 
 @pytest.mark.parametrize("scope", [UNATTENDED, UNREAD], ids=["lapsed", "removals_unread"])

@@ -98,8 +98,16 @@ REMOVAL_CAUSES: Final = (
     "excluded_author",
     "unknown",
 )
-# The frozen reason of a row a person restored while one of its documents is gone (R7).
+# The frozen reason of a row a person restored while one of its documents is gone (R8).
 RESTORED: Final = "restored"
+# The `kept_by` of a `retired` edge a document's restore stamps before it restores the row,
+# under the decision's review lease (`knowledge.restore`, the cascade's revive, R3), and
+# clears when it turns the edge live: a restore cut short between the row and its edges
+# leaves a row whose own edges mark no person's restore (`restore_marked`). A restore that
+# did not bring the row back clears it again, also when another call brought the row back
+# after its read, the cascade clears one it finds on a tombstoned row's edges, and a
+# person's `memory.restore` of the row clears it.
+DOCUMENT_RESTORE: Final = "document"
 # The mark a purge writes to `kept_by` of a key's `deleted` edges where it kept the row
 # under the key's other name because the author of its content was not read: the frozen
 # rule is never guessed (`decision_purge.purge_keys`' `kept_there`).
@@ -652,6 +660,32 @@ def privacy_marked(e: _Stamped) -> bool:
     return e.state in MARKABLE_STATES and e.cause in PRIVACY_CAUSES
 
 
+class _Kept(Protocol):
+    @property
+    def state(self) -> str: ...
+    @property
+    def kept_by(self) -> str: ...
+
+
+def restore_edge[E: _Kept](edges: Iterable[E]) -> E | None:
+    """The first of a row's own `edges` kept for a person's restore, or None: the edge the
+    frozen rule reads (`frozen_reason`, which reads an edge for that restore alone), so a
+    restore one edge records is read whichever edges come before it."""
+    return next((e for e in edges if (e.state, e.kept_by) == ("kept", RESTORED)), None)
+
+
+def restore_marked(own: Sequence[_Kept]) -> bool:
+    """Whether a served row's `own` edges mark a person's restore of the row: one edge
+    kept for it (`restore_edge`), or every one `retired` with no document restore's stamp
+    (`DOCUMENT_RESTORE`), the state R10 leaves, which a `memory.restore` keeps since it
+    writes no edge. A `knowledge.restore` of a document stamps that document's edges before
+    it restores the row and turns them live after, so a row it brought back marks none,
+    cut short between the two or not."""
+    return restore_edge(own) is not None or (
+        bool(own) and all(e.state == "retired" and e.kept_by != DOCUMENT_RESTORE for e in own)
+    )
+
+
 def _earlier_marked(e: EdgeView) -> bool:
     return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
 
@@ -814,17 +848,28 @@ def _served(
     cause: str,
     terms: bool = False,
 ) -> Verdict:
-    """R7-R13: a served head. A person's restore freezes the row only while an own
-    document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it. Under a provider's terms
-    (`terms`) neither keep applies: the terms bound every row the source's text produced,
-    so a row a person restored, confirmed or pinned is purged too."""
-    if not terms and gone and any(e.state == "retired" for e in own):
-        return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
+    """R8-R13: a served head. A person's restore freezes the row only while an own document
+    is gone: once every one is live the row answers to them again, so R11 releases its
+    edges, or under the mark R9 purges it. While one is gone, a restore the own edges mark
+    (`restore_marked`) keeps the row by R8 on every pass, with no mark needed:
+    `memory.restore` writes no edge, so the first pass after it, which finds every own edge
+    `retired` as R10 left them, writes the edges at gone documents `kept` for the restore
+    and turns those at live ones `live`; neither a mining nor a document's restore turns one
+    of them live before that pass, or rewrites a `kept` edge after it
+    (`decision_lineage.left_as_stored`, `restore_for_document`). The restore keeps the row
+    with or without a reason on it, and over a reason the row took since (a pin, an
+    attestation, an edit, an outcome), as a version plan does
+    (`decision_cascade_acts._active_frozen`): the frozen rule reads that reason from the row
+    on every pass, and the restore only from the edges, so the row stays once it is undone.
+    A row a document's restore brought back marks no restore, so it answers to its documents
+    again. Under a provider's terms (`terms`) R8 does not apply: the terms bound every row
+    the source's text produced, so a row a person restored, confirmed or pinned is purged
+    too."""
     if frozen == RESTORED and live:
         frozen = ""
-    if not terms and frozen and (gone or m):
-        return Verdict("keep", cause, frozen)  # R8
+    restored = not live and restore_marked(own)
+    if not terms and (restored or (frozen and (gone or m))):
+        return Verdict("keep", cause, RESTORED if restored else frozen)  # R8
     if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9
     if gone:

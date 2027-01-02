@@ -136,10 +136,11 @@ def _health(body: dict[str, Any], computed_at: datetime) -> NamespaceHealth:
 
 
 async def _compute(org: str, namespace: str, window_seconds: int) -> stored_advice.Computed:
-    """The audit's critical and warning findings, as the stored body: always whole, as a
-    check that could not run raises `_Unanswered`. Counted in the label scope of no
-    principal, the rows every reader of the namespace reads, since each of them is shown
-    the same body."""
+    """The audit's critical and warning findings, as the stored body: a check that could
+    not run raises `_Unanswered`. Counted in the label scope of no principal, the rows every
+    reader of the namespace reads, since each of them is shown the same body. While that
+    scope could not read the removals it leaves out every row that carries one, so the body
+    is not whole: it serves this process and is not stored for the others."""
     from server.identity.api.models_namespace_catalog import NamespaceAuditInput
     from server.identity.app import namespace_audit as na
 
@@ -164,7 +165,7 @@ async def _compute(org: str, namespace: str, window_seconds: int) -> stored_advi
         for f in audit.findings
         if f.severity in HEALTH_SEVERITIES
     ]
-    return {"findings": [asdict(f) for f in findings]}, True
+    return {"findings": [asdict(f) for f in findings]}, not audit.label.removals_unverified
 
 
 async def namespace_health(

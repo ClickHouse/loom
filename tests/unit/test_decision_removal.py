@@ -405,7 +405,7 @@ def test_a_restore_outlives_the_return_of_one_of_its_documents() -> None:
     """Fails when the edge a person's restore left `retired` at a document still gone is
     dropped once another document is back: the decision would lose the restore, and a
     later privacy removal of the document that came back would purge a decision a person
-    restored, where the whole-decision rules keep it (R7)."""
+    restored, where the whole-decision rules keep it (R8)."""
     versions = [_version("v1", 1, status="active", people=SOURCED)]
     edges = [
         _edge(MEETING, "states", ("v1",), state="retired", cause="deleted"),

@@ -39452,34 +39452,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 writes the rows without an entry again. `tests/unit/test_per_item_access_rows.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1461. **What a coding session was served, the per-namespace figures no caller is known for
+1461. **A document's restore stamps a decision's `retired` edge before it restores the
+      row** (no migration, no setting, no wire field; a new value of an existing column:
+      `kept_by = document` on a `retired` edge of `loom.decision_sources`,
+      `lineage.DOCUMENT_RESTORE`). N's `knowledge.restore` and N's revive (R3) write it
+      under the decision's review lease before the row's restore and clear it with the live
+      write after, and N's `memory.restore` clears it before it writes the row, so a
+      `retired` edge with it marks no person's restore in N. N-1 ignores it: its frozen
+      rule reads `kept_by` of a `kept` edge alone, and its R7 and its check of a restore
+      read only the edges' states, so N-1 reads a stamped edge as `retired`. N-1's retire,
+      release, keep and mining rewrite replace the stamp, and N-1's restores write none.
+      While both builds serve, three cases differ from N alone: a row a restore cut short,
+      which N answers by its documents, is kept by N-1's R7 once every document is gone,
+      and N-1's keep writes its edges `kept_by = restored`, which N then reads as a
+      person's restore; an N-1 plan does the same; and N-1's `memory.restore` clears no
+      stamp, so a process that stops between a stamp and the row's restore, followed by a
+      person's restore of that row on N-1, leaves a row N answers by its documents: a
+      privacy mark that reaches the key purges it (R9), and R10 retires it once every
+      document is gone again, where that person's restore on N keeps it (R8). A rollback
+      needs no step: N-1 reads a stamped edge as `retired`.
+      `tests/unit/test_decision_cascade_legs.py`
+      (`test_a_document_restore_cut_short_answers_to_its_documents`,
+      `test_a_stamp_left_on_a_tombstoned_row_is_cleared_by_the_pass`),
+      `tests/unit/test_decision_lineage_app.py`
+      (`test_a_restore_stamps_the_edge_under_the_lease_before_it_restores_the_row`) and
+      `tests/unit/test_decision_person_restore.py`
+      (`test_a_persons_restore_clears_the_stamp_a_document_restore_cut_short_left`) check
+      N's side; the mixed-version gate does not check this rule.
+
+1462. **`ops.health`'s `embedding_stubs` and `procedure_plane` checks count only the rows
+      their caller's label scope admits** (no migration, no setting, no stored form, no
+      wire field; `ops._label_scope`, `ops_store.embedding_stub_count`,
+      `procedure_plane_health.procedure_plane`). N counts a stub and a procedure only
+      where the condition admits its row, and a run only where the caller is served a live
+      `active` or `conflicted` procedural row of its key, so in any org a run of a deleted
+      or superseded procedure counts for no caller; with no namespace it counts no derived
+      shadow's row, and with one it counts the rows of the shadow's label sets the caller
+      reads. N-1 counts every row of the namespace's own name, or of every name of the
+      org, and every run. Where such rows exist the builds answer differently: N's counts
+      can be lower, or higher for a namespace whose shadow the caller reads, and N's
+      `procedures_run` counts each namespace's key once where N-1's counts keys across
+      namespaces once. N answers both checks `warn` with `data.read` `unread` where the
+      caller's label scope cannot be read, where N-1 answers the counts, and N holds the
+      request's store figures back in an org that may hold a labelled row. On 1,300,000
+      memory rows (100,000 of them in derived shadows), 1,200,000 vector rows, 1,000,000
+      runs and 1,000,000 ledger rows, N's org-wide procedure read took 250 ms, 47 MB of
+      memory and 323 MB read where N-1's took 178 ms, 34 MB of memory and 306 MB read, and
+      its stub count took 27 ms, 13 MB of memory and 16 MB read where N-1's took 21 ms,
+      4.3 MB of memory and 4.8 MB read. A dashboard of either build renders either answer,
+      and neither build stores anything, so an upgrade and a rollback need no step.
+      `tests/unit/test_ops_health_label_counts_local_ch.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1463. **What a coding session was served, the per-namespace figures no caller is known for
       and an org's row of `fleet.cost` follow only rows the caller may read** (no
       migration, no setting, no wire field; `session_memory.judged_counts`,
-      `receipt_reads.session_servings`, `namespace_health._compute`,
-      `history_policy._count_rows`, `admin_fleet_cost`). Where the caller's label scope may
-      hide a row of a namespace, N counts a receipt toward `memories_served` (`session.list`,
+      `session_memory.servings`, `session_memory.served_namespaces`,
+      `session_receipt._receipt`, `namespace_health._compute`,
+      `history_policy._count_rows`, `admin_fleet_cost`). Where the caller's label scope
+      may hide a row of a namespace, or the shadow holds a row of a label set the scope
+      was not built with, N counts a receipt toward `memories_served` (`session.list`,
       `code.agent_sessions`) and lists it in `session.receipt` only where the caller is
-      served every row of its key under the namespace's own name and its derived shadow; N-1
-      counts and lists every receipt, those of hidden rows and of keys no row holds
-      included. N's count of a page of sessions sends a second statement, as private work,
-      for the namespaces it judges; a caller whose labels hide no row gets the same answer
-      and statements from both builds. N counts the health summary `context.pack` renders
-      and the live-row count of a `breadth_within` fraction over the rows every reader of
-      the namespace reads, where N-1 counts every row of the namespace's own name, a row
-      under a lapsed removal entry too, so N's summary can count fewer rows and N's
-      fraction can be larger. N stores the summary under `namespace_health/2` and N-1 under
-      `namespace_health/1`, so neither serves the other's, and each replica serves packs
-      from its own. N's `fleet.cost` grouped by org leaves out the restricted namespaces the
-      caller may not read and answers 503 where a restricted set cannot be read; N-1 counts
-      every namespace and asks for no restricted set. A call is answered by the build of the
+      served every row of its key under the namespace's own name and its derived shadow,
+      after a wait for Postgres under its authority that withholds the namespace when it
+      fails; N-1 counts and lists every receipt, those of hidden rows and of keys no row
+      holds included. N's count of a page of sessions sends a second statement, as private
+      work, for the namespaces it judges; a caller whose labels hide no row gets the same
+      answer from both builds, and the same statements where the org holds no labelled
+      row. N's `session.receipt` answers `no_such_session` to an administrator the session
+      reached only through receipts of memories hidden from it, where N-1 answers an empty
+      receipt, and in an org that may hold a labelled row N judges whether the session's
+      receipts lie in more than 512 namespaces. N counts the health summary `context.pack`
+      renders and the live-row count of a `breadth_within` fraction over the rows every
+      reader of the namespace reads, where N-1 counts every row of the namespace's own
+      name, a row under a lapsed removal entry too, so N's summary can count fewer rows
+      and N's fraction can be larger. N stores the summary under `namespace_health/2`, and
+      not at all when a read of the removals failed, and N-1 under `namespace_health/1`,
+      so neither serves the other's, and each replica serves packs from its own. N's
+      `fleet.cost` grouped by org leaves out the restricted namespaces the caller may not
+      read and answers 503 where a restricted set cannot be read; N-1 counts every
+      namespace and asks for no restricted set. A call is answered by the build of the
       replica it reaches, so each holds for every call once every replica runs N. N-1's
       stored summaries expire by their TTL, and a rollback needs no step.
       `tests/unit/test_session_served_labels_local_ch.py`,
+      `tests/unit/test_session_receipt.py`,
       `tests/unit/test_namespace_counts_every_reader_local_ch.py` and
       `tests/unit/test_admin_diagnostics_restricted_namespaces.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1462. **The platform-admin diagnostics leave out the namespaces whose default label the
+1464. **The platform-admin diagnostics leave out the namespaces whose default label the
       caller does not hold** (no migration, no setting, no stored form, no wire field;
       `admin_routes.hidden_namespaces`, `anchor_pass.repository_rows`). N's
       `/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and

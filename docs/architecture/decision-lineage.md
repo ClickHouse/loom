@@ -93,7 +93,11 @@ hundred long addresses never exceed a field.
   retired while the row is served, or is live with other quotes, section, revision or
   source. The decision mining worker's `may_write` is asked before that write only when
   there is an edge to write, so a run with none is not stopped by it. A row's own `kept`
-  edge stays, and so does its `retired` edge while the row is not served; a `refused`
+  edge stays, and so does its `retired` edge while the row is not served, or while the
+  row's own edges mark a person's restore (every one `retired`, or one kept for it:
+  `decision_lineage.restore_marked_by`): the cascade's next pass writes that restore on
+  the edges at gone documents and turns this one live (R8), or turns it live once every
+  document is back (R11), where a rewrite here would take the restore with it; a `refused`
   edge or one an erasure stamped is never rewritten; an edge at another address is never
   touched. Before it deletes its own row it drops the row's `live` edge, unless an
   erasure stamped it (`drop_edges` keeps the stamp): a tombstone under a `live` edge
@@ -167,7 +171,28 @@ as it is, and the lineage worker writes no edge for it that pass. An earlier edg
 freezes a row: a person restored that incarnation, not this one. A restore freezes the
 row only while one of its own documents is gone: once every one is live again the row
 answers to them, so the cascade releases its edges, or purges it when the privacy mark
-reaches it (R9).
+reaches it (R9). While one is gone, a reason the row takes after the restore (a pin, an
+attestation, an edit, an outcome) leaves the restore on its edges: R8 writes every edge
+it keeps, and a version plan every edge it keeps for the active version,
+`kept_by = restored`, and the frozen rule reads the later reason from the row on every
+pass and the restore from any own edge kept for it (`lineage.restore_edge`), whichever
+edges come first, so an unpin leaves the row kept by the restore. A person's
+`memory.restore` of a row R10 retired writes no edge, so every own edge stays `retired`,
+which marks the restore too (`lineage.restore_marked`). While an own document is gone,
+R8 keeps such a row on the first pass after the restore, even with no reason on the row
+and with no mark: it writes the edges at gone documents `kept` with `kept_by = restored`
+and turns those at live documents `live`. Neither a mining nor a document's restore
+rewrites a `kept` edge, so the restore holds when a document that is back is mined
+again, or restored, and then deleted again. Before that pass neither turns the edges of
+a person's restore live: a mining leaves a row's own `retired` edge while its own edges
+mark a restore (`decision_lineage.left_as_stored`), a placement onto such a row waits
+for the pass, the retire step keeps it when the document no longer states it, and a
+`knowledge.restore` leaves it as it is, its edge `retired` (`restore_for_document`). A
+`knowledge.restore` of one document of a retired row turns that document's edges live,
+so a row it brought back marks no restore: with another document still gone the mark
+purges it (R9), and once that document is gone again R10 retires it. It stamps those
+edges before it restores the row, so a restore cut short between the two marks none
+either ([restore](#restore)).
 
 The extractor reports a frozen row the document contradicts: it tags it
 `source-changed`, counts it `flagged_pinned` and prints the body a maintainer may record,
@@ -559,24 +584,23 @@ frozen reason (the frozen rule above), and each edge with whether its document i
 and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`,
 `revive`, `release`, `judge`, `drop` or `none`. Its rules, first match:
 
-| Rule     | When                                                                                                                          | Verdict                                                                     |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| R0o      | An edge, own or earlier, carries cause `orphaned` and is not `deleted`.                                                       | `delete` of the whole key, whatever the head, under a privacy cause if any  |
-| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                            | `delete` under a privacy removal, else `judge`                              |
-| R1, R2   | No row is left.                                                                                                               | `delete` under a privacy removal, else `drop`                               |
-| R2p      | The row is tombstoned and the mark reaches it.                                                                                | `delete`                                                                    |
-| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                          | `revive`; `none` while another writer holds the key (R3r)                   |
-| R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                    | `delete`                                                                    |
-| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                 | `retire` with no memory write                                               |
-| R4       | Another hand tombstoned it.                                                                                                   | `drop` (own `live` edges only; a PR edge stays)                             |
-| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                    | `retire` with no memory write                                               |
-| R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                    | `delete` under privacy; `release` once its documents are back; else `judge` |
-| R7       | Served, every own document gone, an own edge `retired`: a person restored the row. Not under a provider's terms.              | `keep` (`restored`)                                                         |
-| R8       | Served and frozen, every own document gone or the mark reaches it. Not under a provider's terms.                              | `keep` with the frozen reason                                               |
-| R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it. | `delete`                                                                    |
-| R10      | Served, every own document gone.                                                                                              | `retire`                                                                    |
-| R11      | Served, every own document live, an own edge `kept` or `retired`.                                                             | `release`                                                                   |
-| R12, R13 | Otherwise.                                                                                                                    | `none`                                                                      |
+| Rule     | When                                                                                                                                                                                                                                             | Verdict                                                                     |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| R0o      | An edge, own or earlier, carries cause `orphaned` and is not `deleted`.                                                                                                                                                                          | `delete` of the whole key, whatever the head, under a privacy cause if any  |
+| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                                                                                                                                               | `delete` under a privacy removal, else `judge`                              |
+| R1, R2   | No row is left.                                                                                                                                                                                                                                  | `delete` under a privacy removal, else `drop`                               |
+| R2p      | The row is tombstoned and the mark reaches it.                                                                                                                                                                                                   | `delete`                                                                    |
+| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                                                                                                                                             | `revive`; `none` while another writer holds the key (R3r)                   |
+| R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                                                                                                                                       | `delete`                                                                    |
+| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                                                                                                                                    | `retire` with no memory write                                               |
+| R4       | Another hand tombstoned it.                                                                                                                                                                                                                      | `drop` (own `live` edges only; a PR edge stays)                             |
+| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                                                                                                                                       | `retire` with no memory write                                               |
+| R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                                                                                                                                       | `delete` under privacy; `release` once its documents are back; else `judge` |
+| R8       | Served and frozen, every own document gone or the mark reaches it; or an own document gone and the own edges mark a person's restore (one `kept` for it, or every one `retired` with no document restore's stamp). Not under a provider's terms. | `keep` with the frozen reason; a restore the own edges mark comes first     |
+| R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it.                                                                                                                    | `delete`                                                                    |
+| R10      | Served, every own document gone.                                                                                                                                                                                                                 | `retire`                                                                    |
+| R11      | Served, every own document live, an own edge `kept` or `retired`.                                                                                                                                                                                | `release`                                                                   |
+| R12, R13 | Otherwise.                                                                                                                                                                                                                                       | `none`                                                                      |
 
 R0o answers before the frozen read, so no author is read for it, and its delete takes the
 whole key through the decision purge, never the version-by-version plan, which runs for
@@ -817,7 +841,7 @@ the exceptions to the rule that Loom deletes only what its writer asked to delet
 keeping every decision a person stood behind; they hold for these causes alone.
 
 - **A confirmation keeps nothing.** A person's confirmation, pin or restore is not the
-  content owner's permission, so under a terms cause the keeps R7 and R8 do not apply
+  content owner's permission, so under a terms cause the keep R8 does not apply
   (`lineage.decide` passes `terms` to `_served`): a decision a person confirmed, pinned or
   restored is deleted like any other (R9). A terms cause on any of a key's edges decides
   it, whatever other privacy cause an edge before it names (`lineage.privacy_cause`), and
@@ -968,17 +992,109 @@ cascade and that read at the next pass; the backfill goes on.
 
 ### Restore
 
-`knowledge.restore` of a document restores, after the document, every decision the
-cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`)
-whose row the caller is served (below), at most 200 in key order: `decisions_restored`
-counts them, and `decisions_not_restored` says why the others whose row the caller is
-served stay (`expired`: retired more than 14 days ago; `replaced`: a newer row or
-another writer's holds the key, or a person deleted, blacklisted or redacted its text
-since). A restore that fails counts in neither and notes the degradation
-`decisions_deferred`; the worker's next pass revives the row only within the window and
+`knowledge.restore` of a document restores, after the document, every decision the cascade
+retired from it alone within 14 days (`decision_lineage.restore_for_document`) whose row
+the caller is served (below), at most 200 in key order: `decisions_restored` counts them,
+and `decisions_not_restored` says why the others whose row the caller is served stay
+(`expired`: retired more than 14 days ago; `replaced`: a newer row or another writer's
+holds the key, or a person deleted, blacklisted or redacted its text since). A restore
+that fails counts in neither and notes the degradation `decisions_deferred`; the worker's
+next pass revives the row only once every own document is live, within the window and
 while `decision_cascade_enabled` is on (R3). An earlier incarnation's edge restores
 nothing, and a privacy-marked edge is never restored. A decision restored on its own
-(`memory.restore`) while its document is gone is kept with `kept_by = restored`.
+(`memory.restore`) while its document is gone is kept with `kept_by = restored`. A
+decision whose row is served already while its own edges mark a person's restore (every
+one `retired`, as `memory.restore` leaves them, or one kept for it) is left as it is, its
+edge `retired`, and counted in neither, nor in `knowledge.list`'s counts: the cascade's
+next pass keeps the restore on the edges (R8), and releases them once every document is
+back (R11). One read of the edges of the served rows a `retired` edge at the document
+names tells them apart (`_restored_rows`). A row a restore of another of its documents
+brought back before this restore's read marks no restore: its edge at this document is
+turned live, and it counts as restored. One brought back after the read is found served
+and answers as a row another call brought back (below): it counts in neither, and its edge
+here stays `retired` until the document's next mining or, once every own document is live,
+R11 turns it live.
+
+Each decision is restored under its review lease, taken without waiting: a busy lease
+defers the decision before anything is written, noted in `decisions_deferred` as a busy
+decision the cascade's next pass restores once all its documents are back, so a restore
+of 200 decisions adds no wait for leases. Its edge at the document is first stamped
+`kept_by = document` (`lineage.DOCUMENT_RESTORE`, on a `retired` edge, its state, cause
+and `changed_at` unchanged), then its row restored, and the edges of the rows back are
+turned live in one write over the stamped versions, which clears the stamp. A `retired`
+edge with the stamp marks no person's restore (`lineage.restore_marked`), so a restore cut
+short between the row and that write leaves a row that answers to its documents: while one
+is still gone the pass leaves it, under the privacy mark R9 purges it, once every one is
+gone again R10 retires it, and the document's next mining, or R11 once every document is
+back, turns the edge live. A stamp that does not land restores nothing
+(`decisions_deferred`). A restore that does not bring the row back clears the stamp again,
+and so does one that raised while the row, read again, is not served; one that raised
+after the row was written keeps it. The cascade's revive (R3) takes the review lease
+before it restores the row and stamps and clears the row's own `retired` edges the same
+way. A process that stops between the stamp and the row's restore leaves the stamp on a
+tombstoned row: the next pass that leaves the key as it is clears it under the lease,
+while the row, read again, is still that tombstone (`decision_cascade_acts._nothing`). A
+person's `memory.restore` that undeletes the row clears the stamp on the row's own
+`retired` edges first, whether a pass ran or not, under the key's write lock and before it
+writes the row (`decision_lineage.clear_person_restore`: one edge read with sequential
+consistency), so those edges mark that person's restore. No pass clears a stamp on a
+served row while one of its documents is gone, so a failed read or write of the edges
+refuses the restore with nothing written, and an edge rewritten since the read answers 503
+`OVERLOADED`: the retry clears the stamp, and a decision's restore is refused while its
+lineage cannot be read. A restore that fails after the row is written has cleared the
+stamp already, and its retry finds the row live. The restores a document's restore makes
+itself (`restore_row`, marked by a context variable) clear none, and a restore of a row
+already served does nothing, so a restore cut short after the row was written still
+answers to its documents. While build N-1 serves, its `memory.restore` clears no stamp
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 1461).
+
+A person's restore and a document's restore of the same row are ordered by the key's write
+lock: its process lock and, under ClickHouse, its lease across processes; under the
+Postgres authority the lock takes no lease across processes, and the commit check, which
+lands each write only over the head it read, orders them. A person's clear that lands
+after a document restore's stamp moves the edge's version, so that restore's live write
+misses and the row reads as the person's restore. A document restore whose stamp lands
+after the person's edge read, and whose own `memory.restore` then finds the row served,
+which it read tombstoned with its edge unstamped, clears its stamp and counts the decision
+in none, as a row a person restored (`decision_lineage.clear_served_stamps`); the revive
+clears its own the same way when it finds the row served. That clear is strict, since no
+pass clears the stamp while a document is gone: one that fails is noted
+(`decisions_deferred`, or the pass's failures) and leaves the row answering to its
+documents. A clear that writes short, on an edge rewritten since the stamp, answers as
+done: the person's clear moved it, or a privacy mark (`mark_source`, which keeps
+`kept_by`) rewrote it with the stamp on, which then stays on a row a person restored.
+
+Three paths around the stamp answer otherwise:
+
+- A document restore whose stamp lands after the person's edge read can finish over the
+  person's restore without finding the row served. Under Postgres, when the person's
+  commit lands first, the document restore's commit is sent back (`HeadChangedError`, a
+  503 its `restore_row` lets through), and the restore, reading the row served, keeps its
+  stamp (`_clear_unless_back`), as the revive does (`_clear_stamps`). Under ClickHouse,
+  `memory.restore` of a live row repairs an undelete whose search row is still deleted
+  without the key's lock (`restore._restore_live`) and answers it restored: a document
+  restore that reads while the person's restore is between its row and its search row
+  counts the row restored, and its live write lands over its stamp. Either way the row the
+  person restored answers to its documents.
+- The revive reads every row it finds served as a person's restore. When it read an edge
+  carrying the stamp of a document restore whose row then landed, and stamps over it once
+  that restore lets the lease go, its clear leaves the row reading as a person's restore,
+  and that restore's live write misses. Until the next pass releases the edges (R11, every
+  document live as R3 found them), a removal, a privacy one too, keeps the row (R8).
+- A row another document's restore brought back after this restore's read is found served
+  with its edge unstamped, and answers as a row another call brought back: it counts in
+  neither, and its edge here stays `retired` until the document's next mining or, once
+  every own document is live, R11 turns it live.
+
+A person's restore whose clear landed and whose row write was then refused or failed (a
+blacklist refusal, a failed insert, a cancelled request) leaves the row tombstoned with
+the stamp cleared, as `_nothing` leaves it, unless a document restore is between its stamp
+and its row, which the person's restore does not wait for since it takes no review lease.
+After a failed insert or a cancelled request that restore's row lands, or under Postgres
+commits first and sends the person's back, and its live write misses the version the clear
+moved: the row reads as the person's restore although the person's call failed, a restore
+the person did ask for. After a blacklist refusal the document restore's own
+`memory.restore` refuses the same text, and the row stays tombstoned.
 
 `knowledge.inspect` `decisions_of` previews what removing up to 50 addresses would do:
 per address, the decisions mined from it alone whose row the caller is served that a
@@ -2285,18 +2401,23 @@ neither refreshed nor given a change.
    short of a removal it owes or holding another active record than the one the model
    judged since the search defers the candidate, and so does a busy lease. So does a
    stored edge of this document that a fresh edge never replaces (refused, erasure-stamped
-   or kept), before anything is written. A history version or a proposal whose record the
-   blacklist refuses is refused as its current version's memory row would be, and one
-   whose record holds a value a field refuses as that version's record would be, before
-   anything is written. A history version lands only once the version said before it is
-   closed at its said time, over the version read. The edge is written last, with the
-   check flags a mined edge of its origin gets, found in the record it supports, and read
-   back: one that did not land (this document's stored edge moved since its read) defers
-   the candidate. A version or proposal is audited once written either way, the audit row
-   saying whether its edge landed. A deferral that a mining of the same revision may
-   settle (a reply that cannot be read, a busy lease, a target or this document's edge
-   that moved since its read) is reported as a transient refusal too (a `dropped` line),
-   so the mining worker mines the document again rather than waiting for a new revision.
+   or kept), before anything is written, and so does a served target whose own edges mark
+   a person's restore the cascade has yet to keep on them (every one `retired`, or this
+   document's among them: `decision_lineage_write._restore_unkept`): a version would write
+   over the text the person restored, and the edge here would take the restore with it. A
+   history version or a proposal whose record the blacklist refuses is refused as its
+   current version's memory row would be, and one whose record holds a value a field
+   refuses as that version's record would be, before anything is written. A history
+   version lands only once the version said before it is closed at its said time, over the
+   version read. The edge is written last, with the check flags a mined edge of its origin
+   gets, found in the record it supports, and read back: one that did not land (this
+   document's stored edge moved since its read) defers the candidate. A version or
+   proposal is audited once written either way, the audit row saying whether its edge
+   landed. A deferral that a mining of the same revision may settle (a reply that cannot
+   be read, a busy lease, a target or this document's edge that moved since its read, a
+   restore the cascade's next pass keeps) is reported as a transient refusal too (a
+   `dropped` line), so the mining worker mines the document again rather than waiting for
+   a new revision.
 
 | Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                                    | Report action |
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -3574,18 +3695,19 @@ record with the next ordinal, the memory row moves to it, and the intervals tile
 It then drops this document's edge, last, so a run after a failed retire finds the edge
 again, and waits for the delete to apply before it lets the lease go, so the next run on
 the decision does not count the dropped edge among its sources; the decision stays
-(`retired_sources` in the report). A version a person or
-process stands behind, or one with a recorded outcome, stays, and the row is tagged
-`source-changed`; with no version left the row is deleted. With no other source that
-supports a held version, the decision goes as it always did: deleted, replaced by its
-heir, or tagged `source-changed` when it is frozen. A delete first drops every live edge
-of the decision read under the lease, this document's and another's that names a
-proposal or no held version alike, since a tombstone under a live edge reads as a
-person's delete to that edge's document; once the tombstone lands, the key's pending
-proposals turn `superseded`. The step settles the versions even when none is to be
-retired, and a settle moves the memory row whenever it states another version than the
-active record, so a row write that failed after its restamp is made by the next run; a
-row a person or process stands behind keeps its text.
+(`retired_sources` in the report). A version a person or process stands behind, or one
+with a recorded outcome, stays, and the row is tagged `source-changed`; with no version
+left the row is deleted. With no other source that supports a held version, the decision
+goes as it always did: deleted, replaced by its heir, or tagged `source-changed` when it
+is frozen or its own edges mark a person's restore
+(`decision_lineage.restore_marked_by`), which the cascade's next pass keeps on them
+(R8). A delete first drops every live edge of the decision read under the lease, this
+document's and another's that names a proposal or no held version alike, since a
+tombstone under a live edge reads as a person's delete to that edge's document; once the
+tombstone lands, the key's pending proposals turn `superseded`. The step settles the
+versions even when none is to be retired, and a settle moves the memory row whenever it
+states another version than the active record, so a row write that failed after its
+restamp is made by the next run; a row a person or process stands behind keeps its text.
 
 The rolling leg finds the decisions resting on a rolling copy by their edges alone
 ([rolling sources](source-governance.md#rolling-sources)), so the step never drops such
@@ -3735,14 +3857,21 @@ Then:
    document is deleted, and so is an edge at a document that is left that supports only
    versions that go, which would name no record (that document's next mining places it
    again). An edge at a document gone with no privacy cause is deleted rather than
-   written `retired` as the whole decision's retire writes it: a `retired` own edge under
-   a served row reads as a person's restore (R7). So `knowledge.restore` of that
+   written `retired` as the whole decision's retire writes it: a served row whose own
+   edges are all `retired` reads as a person's restore (R8). So `knowledge.restore` of that
    document, which restores the decisions retired from it whole, does not bring back a
    version retired for it; that version comes back only when a mining of the document
-   places it again. An own edge that does mark a restore (`retired`, or `kept` for the
-   restore) at a removed or gone document is written `kept` with `kept_by = restored`
-   while a version it supports stays because a person or process stands behind it,
-   live or not, so the restore holds until every document is back.
+   places it again. While the row's own edges mark a restore (one `kept` for it, or
+   every one `retired`: `lineage.restore_marked`), an own edge that carries it
+   (`retired`, or `kept` for the restore) at a removed or gone document is written `kept`
+   with `kept_by = restored` while a version it supports stays because a person or
+   process stands behind it, live or not, so the restore holds until every document is
+   back. While they mark one and a gone document is left, the active version's reason is
+   that restore, whatever reason the row took since
+   (`decision_cascade_acts._active_frozen`), as R8 keeps it, so an edge newly kept for
+   the active version carries the restore too. A `retired` edge a document's restore left
+   beside a `live` one marks no restore: it is kept with the version's reason, or
+   deleted, as any other edge at that document.
 8. The lineage link set is sent as the plan left it, under the same lease. When a
    privacy removal reached the decision, the set is first sent without the removed
    sources and with `erase`, before step 1, so an erase that is not sent leaves the key

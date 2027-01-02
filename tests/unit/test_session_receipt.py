@@ -7,6 +7,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -28,6 +29,7 @@ from server.insights.api.models_session import (
 )
 from server.insights.app import session_list
 from server.insights.app import session_receipt as app
+from server.memory.app import key_holders
 from server.memory.store import reads, usage
 from server.observability import degradations
 from server.operations.base import Role
@@ -574,3 +576,60 @@ def test_each_statement_binds_its_tables_spelling(session: Session) -> None:
     # A row for each part of each namespace read, however many there are.
     (turns,) = session.ch.statements(TURNS)
     assert (cost.params["lim"], turns.params["lim"]) == (3, 1)
+
+
+def test_an_administered_namespace_reached_only_by_hidden_receipts_shows_no_session(
+    session: Session,
+) -> None:
+    """Fails when the administrator of a namespace the session reached only through receipts
+    of memories its labels hide gets an empty receipt where a session with nothing there
+    answers as one that does not exist: the namespaces of the receipts are read unjudged,
+    and the judged servings hold none of them."""
+    session.admin = {"team"}
+    nothing = ask()[0]
+    session.answers(RECEIPT_NAMES, [{"ns": "team"}])
+    app._RECEIPTS.clear()
+    hidden = ask()[0]
+    assert hidden.model_dump() == nothing.model_dump()
+    assert hidden.empty_reason == "no_such_session"
+    # A memory the caller is served there, or a call there, shows the session.
+    for served, ledger in (
+        ([served_row("team", "k", 1)], []),
+        ([], [ledger_row("team", "x", "1")]),
+    ):
+        session.served, session.ledger = served, ledger
+        app._RECEIPTS.clear()
+        assert ask()[0].empty_reason == ""
+
+
+def test_the_cut_of_the_namespaces_served_follows_the_receipts_the_caller_is_served(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, in an org that may hold a labelled row, a session served memories from
+    more namespaces than one read lists is marked truncated by receipts its caller's
+    labels hide: there the cut is judged over the receipts whose every row the caller's
+    org-wide scope admits. In an org that holds no labelled row the read's own cut
+    stands."""
+    judged = {"n": 512}
+
+    def names(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "count() AS n" in sql:
+            return [dict(judged)]
+        return [{"ns": f"n{i:03d}"} for i in range(513)]
+
+    session.answers(RECEIPT_NAMES, names)
+    session.ledger = [ledger_row("team", "request", "1")]
+
+    def truncated() -> bool:
+        app._RECEIPTS.clear()
+        coverage = ask()[0].coverage
+        assert coverage is not None
+        return coverage.truncated
+
+    assert truncated() is True
+    assert session.ch.statements("count() AS n") == []
+    monkeypatch.setattr(label_scope, "_labels_possible", AsyncMock(return_value=True))
+    monkeypatch.setattr(key_holders, "reads_every_memory_set", AsyncMock(return_value=True))
+    assert truncated() is False
+    judged["n"] = 513
+    assert truncated() is True
