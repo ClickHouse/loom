@@ -21643,6 +21643,7 @@ export interface MemoryChangeRequestsOutput {
   audience?: string | null;
   cards?: ChangeRequestCard[];
   total?: number;
+  truncated?: boolean;
   next_cursor?: string;
 }
 
