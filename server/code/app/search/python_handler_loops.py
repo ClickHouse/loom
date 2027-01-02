@@ -63,6 +63,7 @@ class _LoopInput:
     mapping: str
     aliases: dict[str, ast.Assign]
     generated: ast.ClassDef | None
+    item_readers: frozenset[str]
 
 
 def _input_aliases(
@@ -136,6 +137,16 @@ def _exits_before(nodes: list[ast.AST], loop: ast.For, inputs: _LoopInput) -> bo
     return bool(exits)
 
 
+def _item_mapping(call: ast.Call, readers: frozenset[str]) -> ast.expr | None:
+    """An arbitrary iterator can substitute unrelated keys and values."""
+    match call:
+        case ast.Call(func=ast.Attribute(value=mapping, attr="items"), args=[], keywords=[]):
+            return mapping
+        case ast.Call(func=ast.Name(id=name), args=[mapping], keywords=[]) if name in readers:
+            return mapping
+    return None
+
+
 def _handler_slots(
     value: ast.expr, source: _LoopInput, iterations: set[ast.Call]
 ) -> tuple[int, int] | None:
@@ -173,15 +184,9 @@ def _handler_slots(
             pass
         case _:
             return None
-    match loop.iter:
-        case ast.Call(func=ast.Attribute(value=mapping, attr="items"), args=[], keywords=[]):
-            pass
-        case ast.Call(func=ast.Name(), args=[mapping], keywords=[]) if (
-            source.generated and loop.ifs
-        ):
-            pass
-        case _:
-            return None
+    if not isinstance(loop.iter, ast.Call):
+        return None
+    mapping = _item_mapping(loop.iter, source.item_readers)
     if not (
         isinstance(mapping, ast.Name)
         and mapping.id in source.aliases
@@ -349,7 +354,8 @@ def _iterates_handlers(
     counts = binding_counts(nodes)
     aliases = _input_aliases(fn, action, counts, mapping)
     generated = None if initializers else factory.owner
-    inputs = _LoopInput(receiver, factory.field, mapping, aliases, generated)
+    readers = factory.item_readers if fn in factory.methods else frozenset()
+    inputs = _LoopInput(receiver, factory.field, mapping, aliases, generated, readers)
     for loop in fn.body:
         if not (
             isinstance(loop, ast.For)
@@ -551,16 +557,13 @@ def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> boo
     counts = binding_counts(nodes)
     aliases = _table_aliases(nodes, factory, receiver, inputs, counts)
     for loop in _recursive_sites(fn, inputs):
-        if not isinstance(loop, ast.For):
+        if not isinstance(loop, ast.For) or not isinstance(loop.iter, ast.Call):
             continue
-        match loop.target, loop.iter:
+        match loop.target, _item_mapping(loop.iter, factory.item_readers):
             case (
                 ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=item)]),
-                ast.Call(
-                    func=ast.Attribute(value=ast.Name(id=part), attr="items"), args=[], keywords=[]
-                )
-                | ast.Call(func=ast.Name(), args=[ast.Name(id=part)], keywords=[]),
-            ) if part in inputs and counts[part] == 1:
+                ast.Name(id=part),
+            ) if key != item and part in inputs and counts[part] == 1:
                 pass
             case _:
                 continue

@@ -41,6 +41,7 @@ class _Factory:
     job: str
     constructor: ast.FunctionDef | ast.AsyncFunctionDef | None
     owner: ast.ClassDef | None
+    item_readers: frozenset[str]
 
     @property
     def field(self) -> str:
@@ -457,6 +458,7 @@ def _factory_nodes(
     table: str,
     imports: _Bindings,
     resolve: _ResolveImports,
+    item_readers: frozenset[str],
 ) -> _Factory | None:
     """Require one direct handoff, with no alias or replacement before the job is built."""
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
@@ -534,7 +536,7 @@ def _factory_nodes(
                 return None
             if method is constructor:
                 forwarded = supplied
-        return _Factory(nodes, table, field, forwarded, job, constructor, owner)
+        return _Factory(nodes, table, field, forwarded, job, constructor, owner, item_readers)
     return None
 
 

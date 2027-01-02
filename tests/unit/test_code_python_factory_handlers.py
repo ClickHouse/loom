@@ -2598,6 +2598,72 @@ async def test_only_a_filter_on_the_iterated_argument_can_skip_items(
         assert not state.body_group
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize(
+    ("config", "present"),
+    [
+        ("standard", True),
+        ("unknown", False),
+        ("override", False),
+        ("other_import", False),
+        ("values", False),
+        ("local", False),
+    ],
+)
+async def test_only_a_known_iterator_can_preserve_a_mapping(
+    nested: bool, config: str, present: bool
+) -> None:
+    state, rows = _case(callback=True)
+    default = ", pairs=read('values')" if config == "values" else ", pairs=read('items')"
+    if config == "unknown":
+        default = ""
+    source = "self.data.items()" if nested else "pairs(self.data)"
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers{default}):\n"
+        "    @dataclass\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict\n"
+        "        meter: Meter\n"
+        "        def apply_rules(self, values):\n"
+        f"            steps = [(self.RULES[k], v) for k, v in {source} if k in self.RULES]\n"
+        "            for transform, value in steps:\n"
+        "                yield transform(self, value)\n"
+        "        def process(self, parts):\n"
+        "            table = self.RULES\n"
+        "            for key, child in pairs(parts):\n"
+        "                transform = table[key]\n"
+        "                yield transform(self, child)\n"
+        "    return Runner",
+        5,
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].start_line = rows[6].end_line = 22
+    rows[6].body = rows[6].body.replace("'bundle':", "'base': ops.fixed_round, 'bundle':")
+    if config == "override":
+        rows[6].body = rows[6].body.replace("build(", "build(pairs=ops.defaults, ")
+    origin = "local" if config == "other_import" else "operator"
+    rows[8].body = f"from cart import ops; from {origin} import methodcaller as read\n"
+    if config == "unknown":
+        rows.append(_unit("plans", "pairs", "def pairs(data): return {'base': 0}.items()", 2))
+    if config == "local":
+        rows[3].body = rows[3].body.replace(
+            "    @dataclass", "    pairs = ops.defaults\n    @dataclass"
+        )
+        rows[3].end_line += 1
+    rows[9].body = "def bundle(job, parts): return job.process(parts)\n"
+    query = _CALLBACK if nested else _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    k = 4 if nested else 3
+    order = await _order(state, rows, query, k=k)
+    if present:
+        assert order[k - 1].unit_id == "round_off"
+    else:
+        assert order[:k] == rows[:k]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("copied", [False, True])
 @pytest.mark.parametrize("location", ["handler", "worker", "branch", "nested", "unconditional"])
 async def test_reentry_needs_a_call_before_any_competing_result(
@@ -2767,7 +2833,7 @@ async def test_a_generated_job_can_copy_fields_around_the_nested_input(
     rows[3] = _unit(
         "plans",
         "build",
-        "def build(handlers):\n"
+        "def build(handlers, items=methodcaller('items')):\n"
         "    @define\n"
         "    class Runner(Job):\n"
         "        RULES = dict(handlers)\n"
@@ -2796,6 +2862,7 @@ async def test_a_generated_job_can_copy_fields_around_the_nested_input(
         5,
     )
     rows[3].body = rows[3].body.replace(change, replacement)
+    rows[8].body = "from cart import ops; from operator import methodcaller\n"
     rows[9].body = "def bundle(job, parts): return job.copy(data=parts).execute()\n"
     order = await _order(state, rows, _CALLBACK)
     if change:
@@ -3499,8 +3566,30 @@ async def test_a_helper_can_replace_the_registered_class_table(
     assert not state.body_group
 
 
+@pytest.mark.parametrize("kind", ["staticmethod", "classmethod"])
+async def test_a_decorator_can_derive_a_registry_key_without_passing_the_class(kind: str) -> None:
+    state, rows, publish = _decorated()
+    rows[3].body = rows[3].body.replace(
+        "RULES = dict(handlers)",
+        f"RULES = dict(handlers); tag = {kind}(identifier); options = dict(enabled=True)",
+    )
+    publish.body = publish.body.replace("catalogue[key]", "catalogue[cls.tag(cls.options)]")
+    rows.append(publish)
+    order = await place_factory_handlers(state, rows, _QUERY, [])
+    assert (order is not rows) is (kind == "staticmethod")
+
+
 @pytest.mark.parametrize("ranked", [True, False])
-@pytest.mark.parametrize("change", ["configure(cls)", "target = cls; configure(target)"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "configure(cls)",
+        "target = cls; configure(target)",
+        "prepare = cls.configure; prepare()",
+        "enabled = cls.configure()",
+        "if cls.configure(): pass",
+    ],
+)
 async def test_a_helper_can_replace_the_entry_in_a_decorator(ranked: bool, change: str) -> None:
     state, rows, publish = _decorated()
     publish.body = publish.body.replace("catalogue[key] = cls", change)

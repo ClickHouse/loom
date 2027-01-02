@@ -146,10 +146,23 @@ def _factory_source(
     return None
 
 
-def _publishes_class(fn: ast.FunctionDef, nodes: list[ast.AST]) -> bool:
-    """Allow registry entries and direct field access. A helper may change the class."""
+def _publishes_class(fn: ast.FunctionDef, nodes: list[ast.AST], owner: ast.ClassDef) -> bool:
+    """Registry keys may use stored data and static functions, never a bound helper."""
     receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
-    allowed = {n.value for n in nodes if isinstance(n, ast.Attribute)}
+    counts = binding_counts(_binding_nodes(ast.Module(body=owner.body, type_ignores=[])))
+    fields: set[str] = set()
+    for assignment in owner.body:
+        match assignment:
+            case ast.Assign(
+                targets=[ast.Name(id=field)],
+                value=ast.Call(func=ast.Name(id="dict" | "staticmethod")),
+            ) if counts[field] == 1:
+                fields.add(field)
+    allowed = {
+        n.value
+        for n in nodes
+        if isinstance(n, ast.Attribute) and (isinstance(n.ctx, ast.Store) or n.attr in fields)
+    }
     for stmt in fn.body:
         match stmt:
             case (
@@ -157,14 +170,12 @@ def _publishes_class(fn: ast.FunctionDef, nodes: list[ast.AST]) -> bool:
                 | ast.Assign(targets=[ast.Subscript()], value=ast.Name() as name)
             ):
                 allowed.add(name)
-            case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=obj)))) if (
-                obj == receiver
-            ):
-                return False
     return all(n in allowed for n in nodes if isinstance(n, ast.Name) and n.id == receiver)
 
 
-def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str, methods: set[str]) -> bool:
+def _identity_decorator(
+    fn: ast.FunctionDef, call: ast.Call, field: str, methods: set[str], owner: ast.ClassDef
+) -> bool:
     """A decorator can return the same class after replacing a method on the dispatch path."""
     if fn.decorator_list or _arguments(fn, call, bound=False) is None:
         return False
@@ -176,7 +187,7 @@ def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str, methods
             nodes = list(ast.walk(inner))
             return (
                 _returns_class(inner, field)
-                and _publishes_class(inner, nodes)
+                and _publishes_class(inner, nodes, owner)
                 and not writes_attribute(nodes, methods)
                 and not _mutated(nodes, field)
             )
@@ -212,6 +223,7 @@ def _decorator_proof(
     call: ast.Call,
     handlers: _HandlerImport,
     methods: set[str],
+    owner: ast.ClassDef,
     generator: str = "",
 ) -> bool | public_import.RankedSources:
     path = registration.path
@@ -227,7 +239,7 @@ def _decorator_proof(
             and hits[0].symbol == symbol
             and hits[0].end_line < registration.start_line
             and (fn := plain_function(hits[0], [])) is not None
-            and _identity_decorator(fn, call, field, methods)
+            and _identity_decorator(fn, call, field, methods, owner)
         )
 
     # The head can change after retrieval. Match both the assignment and every factory piece.
@@ -270,7 +282,7 @@ def _decorator_proof(
                 and stmt.name == name
                 and stmt.lineno < registration.start_line
             ):
-                return path if _identity_decorator(stmt, call, field, methods) else None
+                return path if _identity_decorator(stmt, call, field, methods, owner) else None
         return None
 
     return public_import.RankedSources(set(), {path}, set(), match)
@@ -349,7 +361,15 @@ def _result_proof(
                 isinstance(applied, ast.Call) and counts[result] == 1 and not counts[wrapper]
             ):
                 return _decorator_proof(
-                    units, registration, factory, field, wrapper, applied, handlers, methods
+                    units,
+                    registration,
+                    factory,
+                    field,
+                    wrapper,
+                    applied,
+                    handlers,
+                    methods,
+                    classes[0],
                 )
             case _:
                 return False
@@ -370,9 +390,63 @@ def _result_proof(
                 ),
             ) if target == source == result and not counts[wrapper]:
                 return _decorator_proof(
-                    units, registration, factory, field, wrapper, call, handlers, methods, generator
+                    units,
+                    registration,
+                    factory,
+                    field,
+                    wrapper,
+                    call,
+                    handlers,
+                    methods,
+                    classes[0],
+                    generator,
                 )
     return False
+
+
+def _item_readers(
+    units: list[CodeUnit], registration: CodeUnit, factory: ast.FunctionDef, call: ast.Call
+) -> frozenset[str]:
+    """Only an unchanged methodcaller default can stand in for mapping.items()."""
+    params = factory.args
+    positional = params.posonlyargs + params.args
+    supplied = {p.arg for p in positional[: len(call.args)]} | {kw.arg for kw in call.keywords}
+    defaults: list[tuple[ast.arg, ast.expr | None]] = list(
+        zip(reversed(positional), reversed(params.defaults), strict=False)
+    )
+    defaults.extend(zip(params.kwonlyargs, params.kw_defaults, strict=True))
+    candidates = {}
+    for arg, value in defaults:
+        if arg.arg in supplied:
+            continue
+        match value:
+            case ast.Call(func=ast.Name(id=name), args=[ast.Constant(value="items")], keywords=[]):
+                candidates[arg.arg] = name
+    if not candidates:
+        return frozenset()
+    path = registration.path
+    pieces = _statements(units, path, set(candidates.values()), registration)
+    if not pieces:
+        return frozenset()
+    callers = {
+        alias.asname or alias.name
+        for _, tree in pieces
+        for stmt in tree.body
+        if isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module == "operator"
+        for alias in stmt.names
+        if alias.name == "methodcaller"
+    }
+    module = module_scope(path)
+    declared = {unnumbered(u.symbol) for u in units if u.path == path}
+    counts = binding_counts(n for _, tree in pieces for n in _binding_nodes(tree))
+    local = binding_counts(ast.walk(factory))
+    return frozenset(
+        arg
+        for arg, name in candidates.items()
+        if name in callers
+        and counts[name] == local[arg] == 1
+        and f"{module}::{name}" not in declared
+    )
 
 
 def _registration(
@@ -403,7 +477,7 @@ def _registration(
         case [
             ast.Assign(
                 targets=[ast.Name(id=target)],
-                value=ast.Call(func=ast.Name(id=builder), args=args, keywords=options),
+                value=ast.Call(func=ast.Name(id=builder), args=args, keywords=options) as call,
             )
         ] if target == name:
             if (
@@ -413,7 +487,14 @@ def _registration(
                 and (bindings := imports.bindings(module_scope(unit.path), list(ast.walk(factory))))
                 is not None
                 and (
-                    checked := _factory_nodes(units, factory, table[0], bindings, imports.bindings)
+                    checked := _factory_nodes(
+                        units,
+                        factory,
+                        table[0],
+                        bindings,
+                        imports.bindings,
+                        _item_readers(units, unit, factory, call),
+                    )
                 )
             ):
                 return unit, table[1], checked, factory
