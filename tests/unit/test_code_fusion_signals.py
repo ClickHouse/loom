@@ -731,6 +731,25 @@ def test_a_default_import_can_bypass_a_namesake_export(name: str) -> None:
     assert _first_script_hit([table, reader, guard, wrapper], query).body == expected.body
 
 
+@pytest.mark.parametrize("binding", ["read", "get as read", "read, other"])
+@pytest.mark.parametrize("include_reader", [True, False])
+def test_a_named_import_cannot_use_the_default_export(binding: str, include_reader: bool) -> None:
+    table, writer, reader, wrapper = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        "function get(opts) { return { ...options, ...opts }; }\n"
+        "export default function(opts) { write(opts); return get(opts); }\n"
+        "export { get as read };\n",
+        "web/read.js",
+    )
+    table.score, writer.score, reader.score, wrapper.score = 0.030, 0.026, 0.019, 0.014
+    query = (
+        f"I import {{ {binding} }} from './read'. What does read({{limit: 3, fast: true}}) return?"
+    )
+    units = [table, writer, wrapper] + ([reader] if include_reader else [])
+    assert _first_script_hit(units, query).body == table.body
+
+
 def test_separate_exports_leave_the_entry_point_uncertain() -> None:
     table, writer, reader = _script_chunks(
         "export const options = { limit: 1, fast: false };\n"
