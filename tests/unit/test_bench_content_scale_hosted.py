@@ -67,6 +67,7 @@ import numpy as np
 import pytest
 
 from bench import content_scale as cli
+from bench import content_scale_cloud as cloud
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
@@ -102,6 +103,8 @@ from tests.unit.test_bench_content_scale_gates import passing_model
 SPEC = corpus.Spec(seed=4, dims=8, topics=8, words=6)
 SERVICES = ["--cloud-org", "org-1", "--service", "svc-w=5", "--service", "svc-s=4"]
 READY = [*SERVICES, "--hourly-usd", "9", "--spend-cap-usd", "5000"]
+# What a run of READY records it runs on until its spend is logged.
+RUNNING = {"cloud_org": "org-1", "services": {"svc-w": 5.0, "svc-s": 4.0}, "hourly_usd": 9.0}
 
 
 def _args(*extra: str, rung: str = "H1") -> Any:
@@ -1793,6 +1796,61 @@ async def test_a_service_read_with_no_endpoints_or_an_unreadable_body_is_refused
 
 
 @pytest.mark.usefixtures("cloud_key")
+async def test_the_org_and_each_service_id_reach_the_cloud_api_as_one_path_segment(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
+    # Unquoted, `abc/backups` reads a sub-resource of `abc` and `..` the organization.
+    quoted = {"abc/backups": "abc%2Fbackups", "a?b": "a%3Fb", "..": "%2E%2E"}
+    prefix = "/v1/organizations/o%2Fp/services/"
+    seen: list[tuple[str, str]] = []
+    deleted: set[str] = set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode()
+        assert path.startswith(prefix), path
+        seen.append((request.method, path.removeprefix(prefix)))
+        service = path.removeprefix(prefix).partition("/")[0]
+        if request.method == "DELETE":
+            deleted.add(service)
+        elif request.method == "GET" and service in deleted:
+            return httpx.Response(404, json={"error": "not found"})
+        endpoints = [{"protocol": "https", "host": "w.cloud", "port": 8443}]
+        return httpx.Response(200, json={"result": {"state": "stopped", "endpoints": endpoints}})
+
+    transport = httpx.MockTransport(handler)
+    for service in quoted:
+        found = await hosted.service_refusal("o/p", [service], "w.cloud:1", "w.cloud:1", transport)
+        assert found is None
+    assert await hosted.drop_services("o/p", list(quoted), transport) == []
+
+    ids = list(quoted.values())
+    assert seen == [
+        *(("GET", q) for q in ids),
+        *(step for q in ids for step in (("PATCH", f"{q}/state"), ("GET", q))),
+        *(step for q in ids[::-1] for step in (("DELETE", q), ("GET", q))),
+    ]
+
+
+def test_a_service_serves_an_endpoint_at_its_hosts_first_label_on_any_port() -> None:
+    endpoints = [{"protocol": "https", "host": "abc1.us-east-1.aws.cloud", "port": 8443}]
+
+    assert cloud.serves(endpoints, "abc1.us-east-1.aws.cloud:8443")
+    assert cloud.serves(endpoints, "ABC1.us-east-1.aws.cloud")
+    # A private link host shares the service's label and not its port.
+    assert cloud.serves(endpoints, "abc1.vpce.us-east-1.aws.cloud:9440")
+    assert not cloud.serves(endpoints, "abc12.us-east-1.aws.cloud:8443")
+    assert not cloud.serves([], "abc1.us-east-1.aws.cloud:8443")
+
+
+def test_an_id_is_one_cloud_api_path_segment_dots_included() -> None:
+    assert cloud.segment("abc-1") == "abc-1"
+    assert cloud.segment("abc/backups") == "abc%2Fbackups"
+    assert cloud.segment("..") == "%2E%2E"
+    assert cloud.segment("a.b?c#d") == "a%2Eb%3Fc%23d"
+
+
+@pytest.mark.usefixtures("cloud_key")
 async def test_a_service_that_never_stops_is_left_and_not_deleted(monkeypatch) -> None:
     monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     monkeypatch.setattr(hosted, "STOP_WAIT_S", -1.0)
@@ -1860,18 +1918,23 @@ async def test_a_run_that_fails_saves_what_it_measured_and_drops_its_services(
         await hosted.rung(args, lambda r: saved.append(json.loads(json.dumps(r))), list)
 
     assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
-    # Saved while it runs with its start, which its spend replaces.
-    assert saved[0].pop("started_at") == pytest.approx(time.time(), abs=60)
-    capped = {"rung": "H1", "spend_cap": {"usd": 5000.0}, "loaded": {"documents": 10}}
-    # The service the drop left standing is kept from the run's end, at its price, with no
-    # endpoints: `drop` and `guard` find it.
+    # Saved before it spends and while it runs with its start and what it runs on, which its
+    # spend replaces.
+    for running in saved[:2]:
+        assert running.pop("started_at") == pytest.approx(time.time(), abs=60)
+        assert running.pop("running") == RUNNING
+    capped = {"rung": "H1", "spend_cap": {"usd": 5000.0}}
+    loaded = {**capped, "loaded": {"documents": 10}}
+    # Its services are kept over its drop, and the one the drop left standing from the run's
+    # end, at its price, with no endpoints: `drop` and `guard` find it.
     at = saved[-1]["kept"]["at"]
     assert abs(at - time.time()) < 60
-    standing = {"cloud_org": "org-1", "services": {"svc-s": 4.0}, "at": at}
+    every = {"cloud_org": "org-1", "services": {"svc-w": 5.0, "svc-s": 4.0}, "at": at}
     assert saved == [
         capped,
-        {**capped, "spend": [_spent()]},
-        {**capped, "spend": [_spent()], "kept": standing},
+        loaded,
+        {**loaded, "spend": [_spent()], "kept": every},
+        {**loaded, "spend": [_spent()], "kept": {**every, "services": {"svc-s": 4.0}}},
     ]
     err = capsys.readouterr().err
     assert "spend: 0.00 dollars over 0.00 h" in err
@@ -1903,12 +1966,43 @@ async def test_a_run_that_ends_saves_its_results_and_spend_and_keeps_its_points(
         "latency": {"head_check_ms": 4.0},
         "spend": [_spent()],
     }
-    # Saved before the drop with nothing kept, then with the service it left standing.
-    standing = {"cloud_org": "org-1", "services": {"svc-s": 4.0}, "at": saved[-1]["kept"]["at"]}
-    assert saved == [measured, {**measured, "kept": standing}]
+    started = saved.pop(0)
+    assert started.pop("started_at") == pytest.approx(time.time(), abs=60)
+    assert started == {"rung": "H1", "spend_cap": {"usd": 5000.0}, "running": RUNNING}
+    # Saved before the drop with every service kept, then with the one it left standing.
+    every = {"cloud_org": "org-1", "services": RUNNING["services"], "at": saved[-1]["kept"]["at"]}
+    standing = {**every, "services": {"svc-s": 4.0}}
+    assert saved == [{**measured, "kept": every}, {**measured, "kept": standing}]
     assert results == saved[-1]
     assert kept == [[point]]
     assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
+
+
+async def test_a_run_s_services_stay_recorded_until_its_own_drop_took_them(
+    stubbed_stack, monkeypatch
+) -> None:
+    saved: list[dict[str, Any]] = []
+
+    async def killable_drop(org: str, services: list[str]) -> list[str]:
+        # A run killed here, in the drop's waits on Cloud, leaves them to `drop` and `guard`.
+        [before] = [r for r in saved if "kept" in r]
+        assert before["kept"]["services"] == {"svc-w": 5.0, "svc-s": 4.0}
+        assert "started_at" not in before and "running" not in before
+        return []
+
+    async def ended(args, shards, results, save, keep, *, points) -> None:
+        return None
+
+    monkeypatch.setattr(hosted, "_on_stack", ended)
+    monkeypatch.setattr(hosted, "drop_services", killable_drop)
+
+    results = await hosted.rung(
+        _args(*READY, "--writer", "w:1", "--search", "s:1"),
+        lambda r: saved.append(json.loads(json.dumps(r))),
+        list,
+    )
+
+    assert "kept" not in results and saved[-1] == results
 
 
 async def test_kept_services_are_dropped_later_each_with_its_hours_at_its_price(
@@ -2185,8 +2279,15 @@ async def test_a_resumed_run_keeps_what_the_run_it_resumes_measured_and_its_kept
     assert "started_at" not in results
 
 
+# At the rate the killed run recorded, as `drop` and `guard` price its hours, or at this
+# run's 9 dollars an hour when its results name no `running`.
+@pytest.mark.parametrize(
+    ("record", "dollars"),
+    [({"running": {**RUNNING, "hourly_usd": 7.0}}, 21.0), ({}, 27.0)],
+    ids=["recorded", "unrecorded"],
+)
 async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
-    stubbed_stack, monkeypatch
+    stubbed_stack, monkeypatch, record, dollars
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -2194,9 +2295,14 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
         seen.update(json.loads(json.dumps(results)))
 
     monkeypatch.setattr(hosted, "_on_stack", resumed)
-    # What the results of a run killed three hours ago hold: its start, and neither its
-    # spend nor kept services, which it logs on its way out.
-    earlier = {"rung": "H1", "loaded": {"documents": 10}, "started_at": time.time() - 3 * 3600}
+    # What the results of a run killed three hours ago hold: its start, with or without
+    # what it ran on, and neither its spend nor kept services, which it logs on its way out.
+    earlier = {
+        "rung": "H1",
+        "loaded": {"documents": 10},
+        "started_at": time.time() - 3 * 3600,
+        **record,
+    }
 
     results = await hosted.rung(
         _args(*READY, "--writer", "w:1", "--search", "s:1", "--resume"),
@@ -2208,10 +2314,12 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
     [gone] = seen["spend"]
     assert gone["what"] == "services of a run killed before its spend, until the run resumed"
     assert gone["hours"] == pytest.approx(3.0, abs=0.01)
-    assert gone["dollars"] == pytest.approx(27.0, abs=0.1)
+    assert gone["dollars"] == pytest.approx(dollars, abs=0.1)
+    # The resumed run records what it runs on in place of the killed run's record.
     assert seen["started_at"] > earlier["started_at"]
+    assert seen["running"] == RUNNING
     assert results["spend"][0] == gone and len(results["spend"]) == 2
-    assert "started_at" not in results
+    assert "started_at" not in results and "running" not in results
     # Kept only as the stubbed drop left the search service standing.
     assert results["kept"]["services"] == {"svc-s": 4.0}
 

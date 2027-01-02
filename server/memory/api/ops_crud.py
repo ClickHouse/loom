@@ -47,6 +47,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyOutput,
 )
 from server.memory.api.models_labels import disclosure_sent, no_disclosure
+from server.memory.api.models_readers import MemoryReadersInput, MemoryReadersOutput
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
@@ -66,6 +67,11 @@ from server.memory.app.handlers import (
     handle_memory_pin_op,
     handle_memory_touch,
     handle_memory_unpin,
+)
+from server.memory.app.memory_readers import (
+    handle_memory_grant,
+    handle_memory_revoke,
+    readers_audit_subject,
 )
 from server.memory.app.query import (
     handle_memory_keys,
@@ -374,6 +380,29 @@ memory_auto_retirements = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+)
+
+
+memory_grant = Operation(
+    name="memory.grant",
+    input_model=MemoryReadersInput,
+    output_model=MemoryReadersOutput,
+    handler=handle_memory_grant,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=readers_audit_subject,
+)
+
+memory_revoke = Operation(
+    name="memory.revoke",
+    input_model=MemoryReadersInput,
+    output_model=MemoryReadersOutput,
+    handler=handle_memory_revoke,
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=readers_audit_subject,
 )
 
 

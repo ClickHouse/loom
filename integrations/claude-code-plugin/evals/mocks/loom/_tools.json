@@ -256,6 +256,14 @@
             },
             "type": "array"
           },
+          "readers": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "type": "array",
+            "description": "Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach"
+          },
           "stage": {
             "description": "`undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided.",
             "enum": [

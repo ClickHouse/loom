@@ -262,8 +262,10 @@ async def handle_memory_ask_op(input: MemoryAskInput) -> MemoryAskOutput:
 
 
 async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
+    from server.memory.app.memory_readers import hold_ask, reset_withheld
     from server.settings import settings
 
+    reset_withheld()
     input = input.model_copy(deep=True)
     if input.allow_synthesis:
         refuse_synthesis("memory.ask", "allow_synthesis=false")
@@ -282,7 +284,7 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
         out.abstain_reason = "llm_disabled"
         # memory.brief carries no abstain_reason: the note tells its caller too.
         degradations.partial("llm", "answer_not_synthesized", "LOOM_LLM_PROVIDER=none")
-    return out
+    return await hold_ask(input, out)
 
 
 async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
