@@ -401,6 +401,7 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "I assign `rows := load(input)`. What is `rows[0].id`?",
         "I call `queue.extend(batch)`. What are the contents of the queue afterward?",
         "I call `append(q, row)`. What are the contents of `q` afterward?",
+        "I create b, call `b.reset()`, and run `b.store(data)`. What are the contents of b afterward?",
         "I use `result = decode(data)`. What are the exact entries in result afterwards?",
         "After `cache.update(key, item)`, what are the keys in cache?",
         "The source struct has two fields. After `writer.Flush(input, out)`, "
@@ -603,6 +604,10 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "I run `scaffold()`. What are the contents of the Dockerfile afterward?",
         "I run `scaffold()`. What are the contents of the Makefile afterward?",
         "I run `scaffold()`. What are the contents of `Rakefile` afterward?",
+        "Return the function definition. After `queue.extend(batch)`, what are the contents of the queue?",
+        "I need `README`. After `queue.extend(batch)`, what are the contents of the queue?",
+        "I want its declaration. After `append(q, x)`, what are the contents of q?",
+        "With the `LICENSE` visible, after `append(q, x)`, what are the contents of q?",
         "After `read(x)`, what are the entries in `references`?",
         "After `read(x)`, what are the keys in 'config.ini'?",
         'After `read(x)`, what are the keys in "report.json"?',

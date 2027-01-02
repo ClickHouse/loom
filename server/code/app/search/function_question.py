@@ -587,22 +587,31 @@ def _collection_result(query: str) -> str:
 
     if not (request := _CONTENTS.search(query)):
         return ""
-    # Keep quoted targets visible. Some extensionless files are indexed as text.
+    # Keep standalone targets visible, including those in a setup request.
+    # An argument to the example call can itself be a file name.
+    example = query[: request.start()]
+    prefix = _QUOTED_INPUT.sub(
+        lambda m: m[0][1:-1] if m[0][1:-1].isidentifier() else "value", example
+    )
     subject = request[0].replace("`", "")
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
+        or _source_lookup(prefix)
         or _source_lookup(subject)
         or any(
             word in _TEXT_BASENAMES or word in {"pipfile", "repo", "repository"}
-            for word in re.findall(r"\w+", subject.casefold())
+            for word in re.findall(r"\w+", (prefix + subject).casefold())
         )
     ):
         return ""
-    example = query[: request.start()]
     setup = _QUOTED_INPUT.sub("it", example)
-    if _LOCATION.search(setup) or any(
-        _REQUEST.match(s) for s in re.split(r"(?<=[.?!;])\s+|\n+", setup)
+    if _LOCATION.search(prefix) or any(
+        _REQUEST.match(s)
+        or re.match(
+            r"(?i)(?:(?:please|also|then) +)*(?:return|(?:I|we) (?:need|want|would like))\b", s
+        )
+        for s in re.split(r"(?<=[.?!;])\s+|\n+", prefix)
     ):
         return ""
     if "?" in setup or not (
