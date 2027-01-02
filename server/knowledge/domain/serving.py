@@ -48,9 +48,10 @@ def serves_copy(head: Serving, revision: int, doc_version: int) -> bool:
     """Whether a mirrored copy's head serves its chunk written as `revision` at
     `doc_version`: `serves`, of the head's own revision alone, as the ClickHouse
     authority's check of a copy binds each chunk to its document's revision. A head that
-    records no chunks for its revision (one `loom authority migrate` copied, one an older
-    build committed last) serves every live chunk of it; a chunk of another revision holds
-    that revision's text, written with the access list it held."""
+    records none for its revision (one `loom authority migrate` copied, one a reconcile
+    moved onto ClickHouse's row, one whose revision an older build numbered) serves every
+    live chunk of it; a chunk of another revision holds that revision's text, written with
+    the access list it held."""
     return revision == head.revision and serves(head, revision, doc_version)
 
 

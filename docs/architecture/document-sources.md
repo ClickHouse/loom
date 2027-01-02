@@ -4228,8 +4228,13 @@ revision holds that revision's text, written with the list it held, and is never
 Under the Postgres authority the head says which chunks of its revision it serves, as for
 every document ([knowledge search](storage-authority.md#knowledge-search)): those of the
 version it records while it records that revision's chunks, every live one otherwise (a
-head `loom authority migrate` copied, or one whose revision an older build numbered), as
-the ClickHouse authority serves a copy's. Either way the copy's current list admits them.
+head `loom authority migrate` copied, one a reconcile moved onto ClickHouse's row, or one
+whose revision an older build numbered), as the ClickHouse authority serves a copy's.
+Either way the copy's current list admits them. Such a head also serves the chunks a
+refused write of its revision left live under its own list, until the source's next write
+that inserts chunks, as the ClickHouse authority serves them: only writes that take no
+source claim number one revision twice, and the refused one's chunks hold the text and
+list it fetched.
 Duplicate or unexpected rows discard all mirrored legs. Permissions are checked again
 after content is fetched. Listing evidence and any group membership relied on must
 still be fresh before the content leaves the checked leg. Independent email, owner, domain or public grants

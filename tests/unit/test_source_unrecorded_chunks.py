@@ -1,6 +1,6 @@
 """A mirrored copy whose head records no chunks for its revision (one `loom authority
-migrate` copied, or one whose revision an older build numbered) serves every live chunk of
-that revision to search, a parked page and the chunk read of an admitted copy
+migrate` copied, one a reconcile moved onto ClickHouse's row, or one whose revision an older
+build numbered) serves every live chunk of that revision to search, a parked page and the chunk read of an admitted copy
 (`knowledge.outline`, `knowledge.synthesize`), as the ClickHouse authority serves a copy's
 chunks. A chunk of another revision, written with the list that revision held, is never
 served, nor is one of another version while the head records its chunks."""
@@ -14,9 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import parked_reads, source_documents
+from server.knowledge.app import parked_reads, source_documents, source_search
 from server.knowledge.app import source_access as app
-from server.knowledge.app.source_search import hydrate
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
@@ -59,6 +58,21 @@ def keys(items: list[Any]) -> list[tuple[int, int, int]]:
     )
 
 
+def _checked(item: Any) -> source_documents.CheckedDocument:
+    """The copy `item` admitted, with its stored row at the head's version and revision."""
+    row = DocumentRow(
+        org="acme",
+        namespace=MIRROR,
+        source_uri=URI,
+        doc_id="d",
+        content="text",
+        version=11,
+        revision=REVISION,
+        ingested_at=INGESTED,
+    )
+    return source_documents.CheckedDocument(item, row)
+
+
 @pytest.fixture(params=["clickhouse", *(f"postgres-{k}" for k in UNRECORDED)])
 def authority(request, world, monkeypatch) -> str:
     """The copy's stored row at revision 3, version 11, and its live chunks: each of
@@ -70,7 +84,7 @@ def authority(request, world, monkeypatch) -> str:
         world["heads"].side_effect = lambda *_a, **_k: {
             (MIRROR, URI): app.store.ReadHead(dict(world["doc"]), serving)
         }
-    live = [chunk(k) for k in (*SERVED, OLDER_REVISION)]
+    live = world["live"] = [chunk(k) for k in (*SERVED, OLDER_REVISION)]
 
     async def rows(_org, model, wanted, *, embedded_only=True):
         assert model == MODEL
@@ -103,7 +117,7 @@ async def test_search_serves_every_chunk_of_the_revision_and_proves_them(world, 
     plan = await app.prepare("acme", ["docs"])
     admitted = await plan.check([chunk(k) for k in (*SERVED, OLDER_REVISION)], chunks=True)
     assert keys(admitted) == SERVED
-    pools = await hydrate(plan, {"semantic": admitted}, model=MODEL, discovery=True)
+    pools = await source_search.hydrate(plan, {"semantic": admitted}, model=MODEL, discovery=True)
     assert [h.row["content"] for h in pools["semantic"]] == ["text 0@10", "text 1@10"]
     proofs = SearchProofs(plan, MODEL, tuple(admitted))
     await proofs.check()
@@ -115,19 +129,7 @@ async def test_a_copys_chunk_read_serves_every_chunk_of_the_revision(world, auth
     synthesis reads its chunks."""
     plan = await app.prepare("acme", ["docs"])
     [item] = await plan.check([{"namespace": MIRROR, "source_uri": URI}])
-    row = DocumentRow(
-        org="acme",
-        namespace=MIRROR,
-        source_uri=URI,
-        doc_id="d",
-        content="text",
-        version=11,
-        revision=REVISION,
-        ingested_at=INGESTED,
-    )
-    read = await source_documents.chunks(
-        plan, source_documents.CheckedDocument(item, row), model=MODEL
-    )
+    read = await source_documents.chunks(plan, _checked(item), model=MODEL)
     assert read is not None and not plan.failed
     assert [h.row["content"] for h in read] == ["text 0@10", "text 1@10"]
 
@@ -175,3 +177,41 @@ async def test_a_head_that_records_its_chunks_serves_only_their_version(world, m
     refused = (0, 9, REVISION)
     admitted = await plan.check([chunk(k) for k in (*SERVED, refused, OLDER_REVISION)], chunks=True)
     assert keys(admitted) == SERVED
+
+
+async def test_two_live_versions_of_one_chunk_serve_one_hit_and_the_read_takes_the_newer(
+    world, authority, monkeypatch
+):
+    """A write that recuts the head's revision before its commit (a hidden-text recheck, an
+    edit's rechunk) leaves two live versions of a chunk of that revision, with the same
+    text. A search serves the one it ranks first, once; the copy's chunk read serves the
+    higher version."""
+    world["live"].append(chunk((1, 12, REVISION)))
+    ranked = [chunk(k) for k in ((1, 12, REVISION), (1, 10, REVISION), (0, 10, REVISION))]
+
+    @asynccontextmanager
+    async def candidates(_sql, _params) -> AsyncIterator[AsyncIterator[Any]]:
+        async def each() -> AsyncIterator[dict[str, Any]]:
+            for c in ranked:
+                yield c
+
+        yield each()
+
+    async def no_ranges(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def statement(*_a: Any, **_k: Any) -> tuple[str, dict[str, Any]]:
+        return "SELECT", {}
+
+    monkeypatch.setattr(source_search, "_ranged", no_ranges)
+    monkeypatch.setattr(source_search, "_statement", statement)
+    monkeypatch.setattr(source_candidates, "candidates", candidates)
+    plan = await app.prepare("acme", ["docs"])
+    found = await source_search._first_admitted(
+        plan, None, "semantic", plan.sources, plan.check, limit=10, ordinary=None
+    )
+    assert keys(found) == [(0, 10, REVISION), (1, 12, REVISION)] and not plan.failed
+    [item] = await plan.check([{"namespace": MIRROR, "source_uri": URI}])
+    read = await source_documents.chunks(plan, _checked(item), model=MODEL)
+    assert read is not None and not plan.failed
+    assert [h.row["content"] for h in read] == ["text 0@10", "text 1@12"]

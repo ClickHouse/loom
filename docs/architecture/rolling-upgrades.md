@@ -40945,13 +40945,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1500. **A mirrored copy whose head records no chunks for its revision serves every live
       chunk of that revision** (no migration, no setting, no stored form, no wire field;
       `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`).
-      Under the Postgres authority a head `loom authority migrate` copied records no
+      Under the Postgres authority a head `loom authority migrate` copied, or one a
+      reconcile moved onto ClickHouse's row (`pg_documents.follow_clickhouse`), records no
       chunks, and one whose revision an older build numbered records those of an earlier
       revision. For such a head, N's reads of a mirrored copy's chunks (`knowledge.search`
       and the reads through it, a parked search page, `knowledge.outline`,
       `knowledge.synthesize`, `memory.stack`, the `acl_stale` and left-out counts) serve
       every live chunk of the head's revision, as the ClickHouse authority serves a copy's
-      chunks; N-1 serves none of them. Both builds serve a head that records its
+      chunks; N-1 serves none of them. Among them N serves, under the head's list, the
+      chunks a refused write of the head's revision left live, which hold the text and
+      list that write fetched, until the source's next write that inserts chunks, as the
+      ClickHouse authority serves them: only writes that take no source claim number one
+      revision twice. Both builds serve a head that records its
       revision's chunks alike, the recorded version's alone, serve no chunk of another
       revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
       reads no chunk, alike. While both serve, the same search can find a migrated copy's
