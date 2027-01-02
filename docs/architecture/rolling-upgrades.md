@@ -40323,7 +40323,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1473. **Under the Postgres authority a read at a past time and the upstream ladder take
+1486. **Under the Postgres authority a read at a past time and the upstream ladder take
       the head of a row key whose stored head is another person's kept version from its
       history, or from a newer revision the history lacks** (Postgres migration
       `218_memory_journal_by_key.sql`, an index; no setting, no wire field, no stored
