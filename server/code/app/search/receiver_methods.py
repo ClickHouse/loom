@@ -24,7 +24,7 @@ _OVERRIDES = {"__new__", "__getattribute__", "__setattr__"}
 _HOOKS = _OVERRIDES | {"__init__"}
 
 
-def _method(unit: CodeUnit, *, class_helper: bool = False) -> _Function | None:
+def _method(unit: CodeUnit, *, for_writes: bool = False) -> _Function | None:
     if (
         unit.kind != "function"
         or unit.granularity != "unit"
@@ -50,7 +50,7 @@ def _method(unit: CodeUnit, *, class_helper: bool = False) -> _Function | None:
         # A class factory called by an instance can still change the class.
         # Inspect it for writes only. It cannot establish the instance.
         match fn.decorator_list:
-            case [ast.Name(id="classmethod")] if class_helper:
+            case [ast.Name(id="classmethod")] if for_writes:
                 receiver = "cls"
             case _:
                 return None
@@ -63,7 +63,10 @@ def _method(unit: CodeUnit, *, class_helper: bool = False) -> _Function | None:
     if any(
         namespace_access(n)
         or (isinstance(n, ast.Attribute) and n.attr == "__class__")
-        or isinstance(n, (ast.Lambda, ast.ClassDef, ast.GeneratorExp))
+        or isinstance(n, (ast.Lambda, ast.ClassDef))
+        # A generator does not establish a call chain. Its writes still
+        # count when we scan a helper for changes to the receiver.
+        or (not for_writes and isinstance(n, ast.GeneratorExp))
         or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn)
         for n in ast.walk(fn)
     ):

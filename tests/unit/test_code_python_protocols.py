@@ -146,6 +146,8 @@ def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
         _MEMBER.replace("Is 'lime' in bag?", "I wrote the text \x22'lime' in bag\x22."),
         _MEMBER.replace("bag =", "other.bag ="),
         _MEMBER.replace("bag =", "bag = other or"),
+        _MEMBER.replace("bag = Bag(['lime'])", "first, bag = Bag([['pear'], ['lime']])"),
+        _MEMBER.replace("bag =", "*bag ="),
         _MEMBER.replace("What index", "What does bag.index(3) return? What index"),
         _BINARY.replace("bag | [2]", "other | bag"),
         _BINARY.replace("bag | [2]", "bag | other"),
@@ -167,6 +169,35 @@ def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -
     st = _named()
     assert place_python_protocols(st, rows, query, []) is rows
     assert not st.body_group and not st.group_question
+
+
+@pytest.mark.parametrize(
+    ("invocation", "source", "allowed"),
+    [
+        ("self.prepare()", "self.items = []", True),
+        ("self.prepare()", "", False),
+        ("self.prepare()", "self.position = noop", False),
+        ("type(self).prepare(self)", "self.position = noop", False),
+        ("Bag.prepare(self)", "self.position = noop", False),
+        ("self.build()", "self.items = list(x for x in ())", True),
+        ("self.build()", "", False),
+        ("self.build()", "self.position = noop", False),
+    ],
+)
+def test_a_constructor_needs_the_source_of_its_local_helper(
+    invocation: str, source: str, allowed: bool
+) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = f"    def __init__(self, data): {invocation}\n"
+    _, helper = _type("Bag", cls.end_line, ("prepare", f"(self): {source}"))
+    cls.body += "    def prepare(self):\n    build = prepare\n"
+    cls.end_line += 2
+    if source:
+        rows.append(helper)
+    st = _named()
+    place_python_protocols(st, rows, _MEMBER, [])
+    assert bool(st.body_group) == allowed
 
 
 @pytest.mark.parametrize(

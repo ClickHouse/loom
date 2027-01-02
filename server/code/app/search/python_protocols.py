@@ -12,6 +12,7 @@ from server.code.app.search.python_bindings import binding_counts, writes_attrib
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.ranked_python import production_source, source_lines
 from server.code.app.search.receiver_methods import (
+    _calls,
     _Function,
     _method,
     _outline_class,
@@ -155,7 +156,9 @@ def _usage(query: str, owner: str) -> _Usage | None:
     if len(bindings) != 1 or len(re.findall(rf"\b{owner}\b", text)) != 1:
         return None
     name = bindings[0][1]
-    if any(not _example(s, name, owner) for s in pieces[1::2]):
+    if re.search(r"[,*=(\[]\s*$", text[: bindings[0].start()]) or any(
+        not _example(s, name, owner) for s in pieces[1::2]
+    ):
         return None
     try:
         tree = ast.parse(bindings[0][0])
@@ -355,6 +358,61 @@ def _consistent(
     return True
 
 
+def _helpers(
+    ranked: list[CodeUnit],
+    hidden: list[CodeUnit],
+    cls: ast.ClassDef,
+    methods: dict[str, int],
+    indices: tuple[int, ...],
+    names: set[str],
+) -> bool:
+    chain: list[_Function] = []
+    slots = {k: [v] for k, v in methods.items() if k != "__new__"}
+    counts = binding_counts(ast.walk(cls))
+    for i in (*indices, *slots.get("__init__", [])):
+        fn = _method(ranked[i])
+        if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
+            return False
+        # A call through the type may run the same helper as a bound
+        # method. Do not infer which implementation it selects.
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Attribute):
+                continue
+            match node.value:
+                case ast.Call(func=ast.Name(id="type" | "super")):
+                    return False
+                case ast.Name(id=owner) if owner == cls.name:
+                    return False
+        for call in _calls(fn, include_discarded=True) & counts.keys():
+            # If an outline names a helper, an absent body is unknown.
+            # A simple class alias can name that body indirectly.
+            target = call
+            for stmt in cls.body:
+                match stmt:
+                    case ast.Assign(targets=[ast.Name(id=key)], value=ast.Name(id=value)) if (
+                        key == call
+                    ):
+                        target = value
+            if (
+                target not in methods
+                or counts[call] != 1
+                or counts[target] != 1
+                or target in {"__new__", "__init__"}
+            ):
+                return False
+            slots[call] = [methods[target]]
+        if fn.name != "__init__":
+            chain.append(fn)
+    return _unchanged(
+        ranked,
+        slots,
+        chain,
+        hidden,
+        settings=frozenset(names),
+        read_method=lambda unit: _method(unit, for_writes=True),
+    )
+
+
 def _members(
     ranked: list[CodeUnit], hidden: list[CodeUnit], outline: CodeUnit, usage: _Usage
 ) -> tuple[int, ...]:
@@ -399,28 +457,10 @@ def _members(
         if name == "__new__":
             if not _allocates_self(u):
                 return ()
-        elif name == "__init__":
-            fn = _method(u)
-            if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
-                return ()
     indices = (methods[usage.method], methods[target])
     if any(index >= _POOL_KEEP or ranked[index].via != "both" for index in indices):
         return ()
-    chain: list[_Function] = []
-    for i in indices:
-        fn = _method(ranked[i])
-        if not isinstance(fn, ast.FunctionDef):
-            return ()
-        chain.append(fn)
-    slots = {k: [v] for k, v in methods.items() if k != "__new__"}
-    if not _unchanged(
-        ranked,
-        slots,
-        chain,
-        hidden,
-        settings=frozenset(names),
-        read_method=lambda unit: _method(unit, class_helper=True),
-    ):
+    if not _helpers(ranked, hidden, cls, methods, indices, names):
         return ()
     units = [u for u in (*ranked, *hidden) if u.path == outline.path]
     if not _consistent(cls, start, outline, units, checked, names):
