@@ -357,12 +357,13 @@ switch routes the ops here.
 Each writer of a document or per-document table under the Postgres authority is in a ledger
 with, for each table it writes, the shard write its call site switches to, taking the inputs
 the call site has, or a reason it has none: the table goes at step 9 of the
-[cutover](content-shards.md#the-cutover-copy) with nothing in its place. One family names
-the change still to add its shard writes instead (`PENDING`): the per-document tables the
-effects write. `tests/unit/test_content_shard_writers.py` holds the ledger, finds the
-writers by the statements that name those tables and by their calls of the store writes of
-the documents, their chunks and the cursors' members, and fails on one it does not list. No
-op, worker, boot step or CLI command calls a shard write yet.
+[cutover](content-shards.md#the-cutover-copy) with nothing in its place.
+`tests/unit/test_content_shard_writers.py` holds the ledger, finds the writers by the
+statements that name those tables and by their calls of the store writes of the documents,
+their chunks and the cursors' members, and fails on one it does not list. It also finds
+each write function of an effects store module by its statements, and fails on one that has
+neither a shard write nor a reason. No op, worker, boot step or CLI command calls a shard
+write yet.
 
 `content_documents.insert_many` and `insert_one` are `documents.insert_many` and
 `insert_one` on the rows' shard. Before they send anything they refuse the whole call where
@@ -440,6 +441,31 @@ copy of the states ClickHouse kept is `shard_sync.copy_page`. An access mirror's
 (`server/knowledge/store/access_sets.py`) have no shard write: they are kept outside the
 Postgres authority alone (`mirror_access_sets.kept`), and a shard's head names its access
 group.
+
+`content_effects` holds the shard writes of the effects that write per-document tables, each
+taking what its store write takes. A row goes as a carry of the namespace's writer
+(`Op.CARRY`), which seals it under its version's document key, onto the version the cutover
+places main's row under (`content_cutover.carried_version`), in the shape the cutover seals
+a cell row in. A call's rows go in one batch per namespace once each row has a version to go
+onto: a row of a document with no version, or whose version was withdrawn, taken back or
+erased, refuses the whole call before any batch is sent. The ledger lists each call site
+that writes rows before its document's write (`BEFORE_THE_DOCUMENT`): the switch moves those
+rows into the document's own write (`commit`'s `carried`, built by
+`content_effects.carried_rows`). A carry adds no document and no byte and a hold keeps no
+carry, so a hold, a quota or a user's erasure refuses an effect no more than main.
+
+A shard holds none of the cell's views, so a shard write writes a link's reverse row and a
+facet's item-keyed copy itself. A write that rewrites stored rows (a turn map's link, a
+relabel of held rows, a carried decision, a snapshot's copy, a source's retraction) reads
+only those rows off the document's shard, opened, a snapshot a page at a time, and carries
+them again: at their own version, or at the floor for a carried decision. A delete (the held
+values a document's new text dropped, a purged value's older versions, a replaced snapshot)
+is main's statement on the document's shard, run by the shard's writer service and not
+waited for where main's is not, under the same governance journal path. A source's link and
+alias tombstones stay on the cell (`item_links.retract_owned`). A delete of rows no read
+serves any more, which the
+[retired-version purge](content-shards.md#the-retired-version-purge) takes on the shard,
+and the catalog's projection onto the cell have reasons in the ledger instead.
 
 ## Embedding
 

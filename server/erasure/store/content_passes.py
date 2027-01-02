@@ -1136,11 +1136,26 @@ async def stage_retired(
     )
 
 
+# A person's decision on a held value that is still its key's newest row: the purge keeps
+# it until a carry stores it at a newer version (`content_effects.carry_decisions`), so a
+# sync after the version retired reads the decision and does not hold the value again.
+_UNCARRIED_DECISION = f"""(state != 'held' AND removed = 0
+    AND (org_id, ns_id, doc_key, match_hmac, version) IN (
+        SELECT org_id, ns_id, doc_key, match_hmac, max(version) FROM knowledge_held_items
+        WHERE (org_id, ns_id, doc_key) IN (
+            SELECT org_id, ns_id, doc_key FROM pass_sets
+            WHERE {RUN} AND kind IN {{states:Array(String)}})
+        GROUP BY org_id, ns_id, doc_key, match_hmac))"""
+
+
 async def purge(c: ch.ContentShardClient, table: str, run: int) -> None:
     """Run `run`'s one delete on `table` (`RETIRED_TABLES`): the rows of its staged
     versions, returned once applied; on a table of `PATCHED` a patch part, which reads apply
-    and the next merge folds in, so no part is rewritten whole."""
+    and the next merge folds in, so no part is rewritten whole. An uncarried decision on a
+    held value stays (`_UNCARRIED_DECISION`)."""
     sql = mask_sql(_table(table, RETIRED_TABLES), (RETIRED,), False, "retired_purge")
+    if table == "knowledge_held_items":
+        sql = f"{sql} AND NOT {_UNCARRIED_DECISION}"
     with governance_journal.not_journalled("content.retired_purge"):
         await c.execute(sql, {"run": run, "states": [RETIRED]}, settings=mask_settings(table))
 

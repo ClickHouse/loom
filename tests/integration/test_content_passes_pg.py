@@ -1129,6 +1129,70 @@ async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past
     assert (result.staged, result.deletes) == (0, 0)
 
 
+def _held(uri: str, key: str, state: str, version: int) -> dict[str, Any]:
+    """A held row of `uri` as a carry takes it."""
+    return {
+        "source_uri": uri,
+        "match_hmac": key,
+        "item_id": key,
+        "placeholder_ref": key,
+        "kind": "email",
+        "revision": 1,
+        "state": state,
+        "preview_enc": f"around {key}",
+        "sealed_span": f"sealed {key}",
+        "version": version,
+    }
+
+
+async def test_the_retired_purge_keeps_a_decision_on_a_held_value_until_it_is_carried(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person released two held values at a version that then retires: the release
+    carried onto the newer version before the run leaves its retired copy to the purge,
+    the other stays where it is, so the next sync reads it and holds the value no more.
+    Fails where the purge takes every row of the retired version."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    monkeypatch.setattr(settings, "knowledge_retired_version_purge_seconds", 604_800)
+    entry = await _namespace("cp-decided")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(
+        entry, [_write(entry, MINE, "first draft", source_class="imported")]
+    ) == [None]
+    old = await _stored(c, entry, MINE)
+    rows = (
+        _held(MINE, "uncarried", "released", 10),
+        _held(MINE, "carried", "released", 10),
+        _held(MINE, "held", "held", 10),
+    )
+    carry = Entry(
+        MINE, Op.CARRY, content_version=old.content_version, rows={"knowledge_held_items": rows}
+    )
+    assert await cw.submit(entry, [carry]) == [None]
+    again = _write(entry, MINE, "second draft", Read(old.content_version, old.head_version))
+    assert await cw.submit(entry, [again]) == [None]
+    new = await _stored(c, entry, MINE)
+    moved = {**_held(MINE, "carried", "released", 11), "preview_enc": "", "sealed_span": ""}
+    carry = Entry(
+        MINE, Op.CARRY, content_version=new.content_version, rows={"knowledge_held_items": (moved,)}
+    )
+    assert await cw.submit(entry, [carry]) == [None]
+
+    _clock_ahead(monkeypatch, timedelta(days=8))
+    result = content_retired_purge.Result()
+    await content_retired_purge.purge_shard(shard_id, result)
+    assert result.staged == 2
+    left = await c.query_all(
+        "SELECT match_hmac, content_version FROM knowledge_held_items "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} ORDER BY match_hmac",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    assert [(r["match_hmac"], r["content_version"]) for r in left] == [
+        ("carried", new.content_version),
+        ("uncarried", old.content_version),
+    ]
+
+
 async def _masked_segments(
     c: ch.ContentShardClient, entry: content_directory.Entry, uri: str
 ) -> int:

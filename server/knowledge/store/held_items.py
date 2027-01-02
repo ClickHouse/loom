@@ -305,6 +305,17 @@ def _of_document(document: object) -> dict[str, Any]:
     return {"set": label["label_set_id"], "removed": label["reach_removed"]}
 
 
+def describes(row: Mapping[str, Any], document: object) -> bool:
+    """Whether held row `row` describes the document version `document` (its row, as
+    stored), as `_OF_DOCUMENT` tests it in a statement."""
+    of = _of_document(document)
+    return (
+        bool(row["label_carried"])
+        and int(row["label_set_id"]) == int(of["set"])
+        and set(row["reach_removed"]) <= set(of["removed"])
+    )
+
+
 async def rows_of(
     org: str,
     namespace: str,

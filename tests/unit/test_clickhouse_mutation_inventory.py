@@ -1189,6 +1189,11 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # constant `forget_done` sends, on `hold_waits`, a table of the shard's database,
         # which carries no projection.
         ("server/knowledge/store/shard_holds.py", ""): 1,
+        # A shard write's deletes on a content shard, module constants on
+        # `knowledge_held_items` and `dataset_rows`, tables of the shard's database, neither
+        # of which carries a projection: a dropped or purged held value's rows and a
+        # replaced snapshot's (`content_effects`).
+        ("server/knowledge/store/shard_carried.py", ""): 3,
         # A split's drop on its source shard: the moved buckets' rows of each table its
         # caller passes that keeps them apart (`drop_sql`), and the originals only the
         # moved documents name, of `document_blobs` (`drop_blobs_sql`), tables of the

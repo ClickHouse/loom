@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
@@ -382,6 +383,26 @@ def open_carried(
             out[c.removesuffix(SEALED_SUFFIX)] = unseal(str(value), key, at(c))
         else:
             out[c] = value
+    return out
+
+
+def open_carried(
+    table: str, row: Mapping[str, Any], key: DocumentKey, org_id: int, ns_id: int
+) -> dict[str, Any]:
+    """`row` of `table` as its shard stores it, each sealed column opened under its
+    version's document key `key` (`seal_carried`'s inverse): the values an entry carries.
+    An empty sealed column, one a row left at its default, stays empty."""
+    if table not in PER_DOCUMENT:
+        return dict(row)
+    rest = [
+        _key_part(row[c]) for c in PER_DOCUMENT[table] if c not in ("doc_key", "content_version")
+    ]
+    doc_key, version = bytes(row["doc_key"]), int(row["content_version"])
+    out = dict(row)
+    for c, value in row.items():
+        if c.endswith(SEALED_SUFFIX) and value:
+            at = place(table, c, org_id, ns_id, doc_key, version, *rest)
+            out[c] = unseal(str(value), key, at)
     return out
 
 
@@ -828,7 +849,7 @@ def restore_marker(
 # The types JSON holds as they are, which `_plain` returns unchanged.
 _JSON: Final = frozenset({str, int, float, bool, type(None)})
 # The types `_plain` tags, each as a dict of one key.
-_TAGGED: Final = frozenset({bytes, UUID, datetime, date})
+_TAGGED: Final = frozenset({bytes, UUID, datetime, date, Decimal})
 # A row whose values are all of these is encoded as it stands (`_encoded`).
 _FLAT: Final = _JSON | _TAGGED
 # Not a setting: the rows of one encode (`_encoded`), which holds the GIL from its start to
@@ -847,6 +868,8 @@ def _plain(value: Any) -> Any:
         return {"t": value.isoformat()}
     if isinstance(value, date):
         return {"day": value.isoformat()}
+    if isinstance(value, Decimal):  # a dataset's number slot
+        return {"dec": str(value)}
     if isinstance(value, (list, tuple)):
         if _JSON.issuperset(map(type, value)):
             return list(value)
@@ -897,8 +920,19 @@ def _value(value: Any) -> Any:
             return datetime.fromisoformat(value["t"])
         if "day" in value:
             return date.fromisoformat(value["day"])
+        if "dec" in value:
+            return _number(value["dec"])
         return {k: _value(v) for k, v in value["d"].items()}
     return value
+
+
+def _number(text: Any) -> Decimal:
+    """A dataset number slot's value; ValueError for one that is not a number, as the
+    other tags' values raise."""
+    try:
+        return Decimal(text)
+    except InvalidOperation as e:
+        raise ValueError("a number slot holds no number") from e
 
 
 def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:

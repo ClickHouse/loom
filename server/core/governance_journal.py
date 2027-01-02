@@ -346,6 +346,8 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_anchors",
     "loom.document_parses",
     "loom.knowledge_held_items",
+    # A purged held value's older versions on its content shard (`content_effects`).
+    "content.knowledge_held_items",
     "loom.item_links",
     "loom.item_link_ends",
     "loom.link_target_checks",
@@ -521,6 +523,9 @@ _PATHS: dict[str, PathRule] = {
             "loom.discussion_turns",
             "loom.document_blobs",
             "loom.knowledge_held_items",
+            # A dropped held value and a replaced snapshot on their content shard.
+            "content.knowledge_held_items",
+            "content.dataset_rows",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
             "pg:loom.knowledge_published",

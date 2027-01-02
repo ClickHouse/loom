@@ -8,7 +8,9 @@ other rows written: `commit` answers the refusals by row, and the caller answers
 `insert_one`: before their batch they refuse a whole call where main refuses one. `copy`
 and `take_back` are a move's copy and its take-back, `restore` and `drop_restored` a
 restore's write-back and its undo under an erasure, and `put_sync` a source's sync state
-with its members (docs/architecture/content-writers.md#shard-writes).
+with its members (docs/architecture/content-writers.md#shard-writes). `carry_many`,
+`versions`, `readable` and `stored_rows` serve the effects' shard writes
+(`content_effects`).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
-from server.core import content_directory, governance_journal, naming, pg, pg_cursors
+from server.core import ch, content_directory, governance_journal, naming, pg, pg_cursors
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
     BackendUnavailableError,
@@ -50,6 +52,7 @@ from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import (
     erasure_hold,
+    shard_carried,
     shard_originals,
     shard_segments,
     shard_sync,
@@ -199,7 +202,7 @@ async def _placed(
         raise ValueError("one commit holds one row per source")
     if set(carried) - set(texts):
         raise ValueError("a row carries per-document rows with its new text")
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     return entry, await _stored(entry, uris)
 
 
@@ -441,7 +444,7 @@ async def sync_turn(org: str, namespace: str, sync: Sequence[Mapping[str, Any]])
     maps. The turn's `shard_sync.put` follows once this returns."""
     if not sync:
         return
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     # Any bucket may take them, since a read takes each key's newest row over all of the
     # namespace's shards; keying the address by source keeps one source's map-only turns in
     # one bucket.
@@ -482,7 +485,7 @@ async def restore(row: Mapping[str, Any], *, admission: DocumentAdmission, over:
     QuotaExceededError for an org at its documents limit."""
     await _checked([row], admission)
     org, namespace, uri = str(row["org"]), str(row["namespace"]), str(row["source_uri"])
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     own = (await _stored(entry, [uri])).get(doc_address(uri), [])
     if any(h.content_version == over and h.state == "erased" for h in own):
         raise DocumentErased()
@@ -579,10 +582,161 @@ async def carry(
     sealed under that version's document key, so they reach the batch log. HeadMoved for a
     version with no head row, or a withdrawn or taken-back one; DocumentErased for an
     erased one, or once its key is gone."""
-    entry = await _entry(org, namespace)
-    kept = {t: tuple(r) for t, r in rows.items()}
-    carried = Entry(source_uri, Op.CARRY, content_version=content_version, rows=kept)
-    _raise_any(await _submit(entry, [carried]))
+    _raise_any(await carry_many(org, namespace, {(source_uri, content_version): rows}))
+
+
+async def carry_many(
+    org: str, namespace: str, rows: Mapping[tuple[str, int], Carried]
+) -> dict[str, Exception]:
+    """`carry` of the per-document rows of several versions of one namespace's documents,
+    by (source_uri, content_version), in one batch, a carry each. The error of each
+    document refused, by source address, as `carry` raises it; the other documents' rows
+    are written."""
+    if not rows:
+        return {}
+    entry = await entry_of(org, namespace)
+    entries = [
+        Entry(uri, Op.CARRY, content_version=version, rows={t: tuple(r) for t, r in kept.items()})
+        for (uri, version), kept in rows.items()
+    ]
+    return await _submit(entry, entries)
+
+
+# The head states that end a version for a carry (`content_batch.check`): an erased one is
+# refused as erased, a withdrawn or taken-back one as one with no head.
+_ENDED: Final = frozenset({"erased", cb.WITHDRAWN, cb.TAKEN_BACK})
+
+
+@dataclass(frozen=True)
+class Versions:
+    """The stored versions of some of a namespace's documents, for a carry to place rows on
+    (`content_cutover.carried_version`): each document's versions with a head row, each
+    (content_version, revision), and the state of each ended one (`_ENDED`). An ended
+    version stays among them, so a row that names it is refused, never placed on another."""
+
+    placed: Mapping[str, list[tuple[int, int]]]
+    ended: Mapping[tuple[str, int], str]
+
+    def refusal(self, uri: str, version: int | None) -> Exception | None:
+        """The error a carry onto `version` of `uri` answers, as the writer words it; None
+        for a version it writes."""
+        if version is None:
+            return HeadMoved(uri)
+        state = self.ended.get((uri, version))
+        if state is None:
+            return None
+        return DocumentErased() if state == "erased" else HeadMoved(uri)
+
+
+async def versions(org: str, namespace: str, uris: Sequence[str]) -> Versions:
+    """The stored versions of `uris`' documents in the namespace (`Versions`)."""
+    docs = await _stored(await entry_of(org, namespace), uris) if uris else {}
+    heads = {uri: docs.get(doc_address(uri), []) for uri in uris}
+    return Versions(
+        placed={uri: [(h.content_version, h.revision) for h in hs] for uri, hs in heads.items()},
+        ended={
+            (uri, h.content_version): h.state
+            for uri, hs in heads.items()
+            for h in hs
+            if h.state in _ENDED
+        },
+    )
+
+
+@dataclass(frozen=True)
+class Stored:
+    """A per-document row as its document's shard holds it, sealed columns opened: the
+    version it is carried under, and its columns less those the writer fills in."""
+
+    source_uri: str
+    content_version: int
+    row: Mapping[str, Any]
+
+    @classmethod
+    def of(cls, row: Mapping[str, Any]) -> Stored:
+        kept = {c: v for c, v in row.items() if c not in _FILLED}
+        return cls(str(row["source_uri"]), int(row["content_version"]), kept)
+
+
+# The ids, names and version columns the writer fills in, and `ins_time`, the server's.
+_FILLED: Final = frozenset(
+    {"org_id", "ns_id", "org", "namespace", "doc_key", "content_version", "ins_time"}
+)
+
+
+@dataclass(frozen=True)
+class Readable:
+    """A namespace's directory row and the document key of each stored version of some of
+    its documents whose rows a shard write may carry again: one no erasure, withdrawal or
+    take-back ended, whose source keys are kept. A row of any other version is left out: a
+    carry onto it is refused, and the masking pass deletes it."""
+
+    entry: content_directory.Entry
+    keys: Mapping[tuple[bytes, int], content_seal.DocumentKey]
+
+    def opened(self, table: str, rows: Sequence[Mapping[str, Any]]) -> list[Stored]:
+        """`rows` of `table` as their shard stores them, those of a readable version
+        opened under its key."""
+        out = []
+        for r in rows:
+            key = self.keys.get((bytes(r["doc_key"]), int(r["content_version"])))
+            if key is not None:
+                opened = cb.open_carried(table, r, key, self.entry.org_id, self.entry.ns_id)
+                out.append(Stored.of(opened))
+        return out
+
+    async def read(
+        self,
+        table: str,
+        uris: Sequence[str],
+        read: Callable[[ch.ContentShardClient, list[bytes]], Awaitable[list[dict[str, Any]]]],
+    ) -> list[Stored]:
+        """The rows of `table` that `read` reads of `uris`' documents on each of their
+        shards, given its client and the documents' keys there, opened (`opened`)."""
+        by_shard: dict[int, list[bytes]] = defaultdict(list)
+        for uri in uris:
+            by_shard[self.entry.shard_of(doc_address(uri))].append(doc_address(uri))
+        out = []
+        for shard, doc_keys in sorted(by_shard.items()):
+            client = await content_directory.writer_client(shard)
+            out += self.opened(table, await read(client, doc_keys))
+        return out
+
+    async def rows(self, table: str, uris: Sequence[str]) -> list[Stored]:
+        """The rows `table`, a per-document table, holds of `uris`' documents, its newest
+        version of each key, opened (`opened`)."""
+        org_id, ns_id = self.entry.org_id, self.entry.ns_id
+        return await self.read(
+            table, uris, lambda c, keys: shard_carried.document_rows(c, table, org_id, ns_id, keys)
+        )
+
+
+async def readable(org: str, namespace: str, uris: Sequence[str]) -> Readable:
+    """The readable versions of `uris`' documents in the namespace (`Readable`)."""
+    entry = await entry_of(org, namespace)
+    docs = await _stored(entry, uris) if uris else {}
+    heads = [
+        h for hs in docs.values() for h in hs if h.state not in _ENDED and h.row["wrapped_key"]
+    ]
+    refs = {(entry.namespace, h.row["source_id"], int(h.row["key_no"])) for h in heads}
+    async with pg.connection() as conn:
+        keys = await source_keys.read_keys(conn, org, refs) if refs else {}
+    opened = {}
+    for h in heads:
+        source = keys.get((entry.namespace, h.row["source_id"], int(h.row["key_no"])))
+        if source is not None:
+            wrap_key, _ = content_seal.subkeys(source)
+            opened[h.doc_key, h.content_version] = content_seal.unwrap(
+                wrap_key, bytes(h.row["wrapped_key"])
+            )
+    return Readable(entry, opened)
+
+
+async def stored_rows(org: str, namespace: str, table: str, uris: Sequence[str]) -> list[Stored]:
+    """`Readable.rows` of `uris`' documents in the namespace."""
+    if not uris:
+        return []
+    return await (await readable(org, namespace, uris)).rows(table, uris)
 
 
 # -- reads
@@ -606,7 +760,7 @@ async def _originals(org: str, namespace: str, shas: Sequence[str]) -> dict[str,
     to its sha, is left out."""
     if not shas:
         return {}
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     key = await _sealing_key(entry)
     clients = [await content_directory.writer_client(s) for s in entry.shard_ids()]
     read = [shard_originals.parts(c, entry.org_id, entry.ns_id, shas) for c in clients]
@@ -625,7 +779,7 @@ async def _originals(org: str, namespace: str, shas: Sequence[str]) -> dict[str,
     return found
 
 
-async def _entry(org: str, namespace: str) -> content_directory.Entry:
+async def entry_of(org: str, namespace: str) -> content_directory.Entry:
     """The namespace's directory row: from the cache, or read again to refuse a `dropping`
     or `restoring` namespace, or one with no row, as a writer's take refuses it."""
     placed = (await content_directory.resolve(org, [namespace])).placed.get(namespace)
@@ -749,7 +903,7 @@ async def take_back(row: Mapping[str, Any], over: int, *, erased: bool) -> None:
     head, its rows left on the shard unserved. With `erased` (a tombstone refused with one
     of `MOVE_ERASED`) each is erased instead, so the masking pass deletes its rows."""
     org, namespace, uri = str(row["org"]), str(row["namespace"]), str(row["source_uri"])
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     own = (await _stored(entry, [uri])).get(doc_address(uri), [])
     copied = (int(row.get("revision") or 0), str(row.get("content_sha256") or ""))
     written = [
@@ -778,7 +932,7 @@ async def drop_restored(org: str, namespace: str, source_uri: str, content_versi
     """A restore's undo when an erasure may reach the document (`restore._drop_restored`):
     version `content_version`, which `restore` made live again, erased, as the erasure
     erases every version it reaches."""
-    entry = await _entry(org, namespace)
+    entry = await entry_of(org, namespace)
     own = (await _stored(entry, [source_uri])).get(doc_address(source_uri), [])
     await _erase(entry, source_uri, [h for h in own if h.content_version == content_version])
 
@@ -800,18 +954,26 @@ __all__ = [
     "ORIGINAL_PART_BYTES",
     "Carried",
     "Originals",
+    "Readable",
+    "Stored",
     "Text",
+    "Versions",
     "carry",
+    "carry_many",
     "commit",
     "copy",
     "drop_restored",
+    "entry_of",
     "insert_many",
     "insert_one",
     "original_rows",
     "put_sync",
+    "readable",
     "restore",
     "source_originals",
+    "stored_rows",
     "sync_turn",
     "take_back",
     "text_segments",
+    "versions",
 ]

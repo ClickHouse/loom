@@ -2734,7 +2734,11 @@ It then stages in `pass_sets`, in one insert under its run number, each version 
 after the namespace's `retired_superseded` or `retired_deleted` watermark. One lightweight
 delete per table reads the run's versions back: `segments`, `vectors` and the per-document
 tables, then `heads` last, through which a run cut short finds the versions again; the
-deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the
+deletes on `heads` and `vectors` write patch parts. The delete on `knowledge_held_items`
+keeps a person's decision on a held value (a released or purged row) that is still its
+value's newest row, until a carry stores it at a newer version
+(`content_effects.carry_decisions`), so a sync after the version retired reads the decision
+and does not hold the value again. Once every delete has returned, the
 run's partition is dropped and the watermarks advance. The deletes run under the
 housekeeping path `content.retired_purge` of the governance journal, and the compaction pass
 rewrites their masks within the bound, or up to one interval past it [with a writer replica

@@ -9,7 +9,9 @@ removal's governance records written once the checks passed, before the batch; a
 the writer meets after the checks comes back by row, the one of `insert_one` raised.
 
 A move's copy, its take-back, a restore's write-back and its undo, a move's originals and a
-sync state, each against fakes of its reads and of the writer."""
+sync state, each against fakes of its reads and of the writer; a carry of several versions,
+one batch onto any version but a withdrawn or taken-back one; and the stored rows of a
+per-document table, opened under their version's key, less those of a version with none."""
 
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ from server.core.errors import (
 from server.core.pg_cursors import Row
 from server.knowledge.app import content_documents, content_quotas, content_writer
 from server.knowledge.app.content_documents import Text
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_seal, segments
@@ -54,7 +57,14 @@ from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import erasure_hold, shard_originals, shard_segments, shard_sync
+from server.knowledge.store import (
+    erasure_hold,
+    shard_carried,
+    shard_originals,
+    shard_segments,
+    shard_sync,
+    source_keys,
+)
 from server.knowledge.store.documents import NO_ORIGINAL, build_document_row
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
@@ -356,7 +366,7 @@ async def test_a_turn_with_no_document_row_sends_its_sync_entries_alone(
         sent.extend(entries)
         return [None] * len(entries)
 
-    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "entry_of", entry)
     monkeypatch.setattr(content_writer, "submit", submit)
     turn = ({"source_id": "s-1", "map": "files", "entry": "f", "member": "doc://a"},)
     await content_documents.sync_turn("acme", "team", turn)
@@ -470,7 +480,7 @@ def shard(monkeypatch: pytest.MonkeyPatch, _quotas: None) -> Shard:
         found.done.append(("submit", entries))
         return [found.refusals.get(e.source_uri) for e in entries]
 
-    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "entry_of", entry)
     monkeypatch.setattr(content_documents, "_stored", stored)
     monkeypatch.setattr(cutover_store, "sources", sources)
     monkeypatch.setattr(content_documents, "_sealing_key", sealing_key)
@@ -678,7 +688,7 @@ async def test_an_addition_a_deletion_in_another_bucket_makes_room_for_carries_i
     async def entry(_org: str, _namespace: str) -> Directory:
         return replace(DIRECTORY, writer_buckets=2)
 
-    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "entry_of", entry)
     content_quotas.seed("acme", cm.Usage(documents=3))
     addresses = {b: iter(_in_bucket(b, 4)) for b in (0, 1)}
     gone = [next(addresses[b]) for b in deleted]
@@ -933,7 +943,7 @@ def _versions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def hold(org: str, namespace: str, *, what: str) -> None:
         found["holds"].append((org, namespace))
 
-    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "entry_of", entry)
     monkeypatch.setattr(content_documents, "_stored", stored)
     monkeypatch.setattr(shard_segments, "versions_at", versions_at)
     monkeypatch.setattr(content_directory, "writer_client", client)
@@ -1113,7 +1123,7 @@ async def test_an_original_is_read_whole_from_the_namespaces_shards_and_opened(
         assert (org_id, ns_id) == (7, 11)
         return [p for p in on_shard[shard] if p.sha256 in shas]
 
-    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "entry_of", entry)
     monkeypatch.setattr(content_documents, "_sealing_key", sealing_key)
     monkeypatch.setattr(content_directory, "writer_client", client)
     monkeypatch.setattr(shard_originals, "parts", read)
@@ -1154,3 +1164,144 @@ async def test_a_sync_state_sends_what_changed_and_what_is_gone_then_its_head_al
         ("turn", {("files", "b"): "new", ("files", "d"): "added", ("pages", "c"): ""}),
         ("head", Row(source_id=source, value="v", detail="{}")),
     ]
+
+
+async def test_a_carry_of_several_versions_is_one_batch_a_carry_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails on main, which has no `carry_many`: each (source, version) is a carry of its
+    own in one batch, and a refused one answers by its document."""
+    sent: list[list[Entry]] = []
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def submit(_entry: Directory, entries: list[Entry]) -> list[Refusal | None]:
+        sent.append(entries)
+        return [None, Refusal.ERASED]
+
+    monkeypatch.setattr(content_documents, "entry_of", entry)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    rows = {
+        ("doc://a", 5): {"document_parses": [{"version": 1}]},
+        ("doc://b", 6): {"document_anchors": [{"version": 2}], "document_parses": []},
+    }
+    refused = await content_documents.carry_many("acme", "team", rows)
+    [entries] = sent
+    assert [(e.source_uri, e.op, e.content_version) for e in entries] == [
+        ("doc://a", Op.CARRY, 5),
+        ("doc://b", Op.CARRY, 6),
+    ]
+    assert entries[1].rows == {"document_anchors": ({"version": 2},), "document_parses": ()}
+    assert list(refused) == ["doc://b"] and isinstance(refused["doc://b"], DocumentErased)
+    assert await content_documents.carry_many("acme", "team", {}) == {}
+
+
+async def test_every_version_is_placed_and_an_ended_one_is_refused_as_the_writer_refuses_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails where an ended version is left out of the placing, so that a row naming it
+    goes onto another version."""
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def stored(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
+        heads = [
+            _version(version, state)
+            for state, version in (
+                ("superseded", 3),
+                ("live", 5),
+                ("withdrawn", 6),
+                ("taken_back", 7),
+                ("erased", 8),
+            )
+        ]
+        return {content_seal.doc_address("doc://a"): heads}
+
+    monkeypatch.setattr(content_documents, "entry_of", entry)
+    monkeypatch.setattr(content_documents, "_stored", stored)
+    found = await content_documents.versions("acme", "team", ["doc://a", "doc://none"])
+    assert found.placed == {
+        "doc://a": [(3, 1), (5, 1), (6, 1), (7, 1), (8, 1)],
+        "doc://none": [],
+    }
+    assert [found.refusal("doc://a", v) for v in (3, 5)] == [None, None]
+    for version in (6, 7):
+        assert isinstance(found.refusal("doc://a", version), HeadMoved)
+    assert isinstance(found.refusal("doc://a", 8), DocumentErased)
+    assert isinstance(found.refusal("doc://none", None), HeadMoved)
+
+
+async def test_stored_rows_open_under_their_versions_key_and_leave_out_a_keyless_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails on main, which has no `stored_rows`: a row opens under the document key its
+    version's head wraps, less the columns the writer fills in; a row of a version whose
+    head holds no key is left out, and so is one of a withdrawn version, whose head keeps
+    the key of the head it copies."""
+    source = SourceKey(b"\x07" * 32)
+    wrap_key, _ = content_seal.subkeys(source)
+    document = content_seal.new_document_key()
+    doc_key = content_seal.doc_address("doc://a")
+    keyed, keyless = _version(5, "live"), _version(4, "erased")
+    wrapped = content_seal.wrap(wrap_key, document)
+    keyed = replace(
+        keyed, row={**keyed.row, "wrapped_key": wrapped, "key_no": 0, "source_id": DIRECT}
+    )
+    keyless = replace(
+        keyless, row={**keyless.row, "wrapped_key": b"", "key_no": 0, "source_id": DIRECT}
+    )
+    withdrawn = replace(_version(6, cb.WITHDRAWN), row=keyed.row)
+    plain = {
+        "org_id": 7,
+        "ns_id": 11,
+        "org": "acme",
+        "namespace": "team",
+        "doc_key": doc_key,
+        "source_uri": "doc://a",
+        "ins_time": datetime(2026, 1, 1),
+        "version": 3,
+    }
+    live = cb.seal_carried(
+        "document_parses",
+        {**plain, "content_version": 5, "sections_enc": ["Intro"]},
+        document,
+        7,
+        11,
+    )
+    erased = {**plain, "content_version": 4, "sections_enc": "sealed under a gone key"}
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def stored(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
+        return {doc_key: [keyed, keyless, withdrawn]}
+
+    class _Conn:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_: Any) -> None:
+            return None
+
+    async def read_keys(_conn: object, org: str, refs: Any) -> dict[Any, SourceKey]:
+        return {ref: source for ref in refs}
+
+    async def client(_shard: int) -> object:
+        return object()
+
+    async def document_rows(_c: object, table: str, *_args: Any) -> list[dict[str, Any]]:
+        assert table == "document_parses"
+        return [live, erased, {**live, "content_version": 6}]
+
+    monkeypatch.setattr(content_documents, "entry_of", entry)
+    monkeypatch.setattr(content_documents, "_stored", stored)
+    monkeypatch.setattr(content_documents.pg, "connection", _Conn)
+    monkeypatch.setattr(source_keys, "read_keys", read_keys)
+    monkeypatch.setattr(content_directory, "writer_client", client)
+    monkeypatch.setattr(shard_carried, "document_rows", document_rows)
+    [row] = await content_documents.stored_rows("acme", "team", "document_parses", ["doc://a"])
+    assert row == content_documents.Stored(
+        "doc://a", 5, {"source_uri": "doc://a", "version": 3, "sections_enc": ["Intro"]}
+    )

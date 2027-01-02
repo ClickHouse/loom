@@ -9,10 +9,9 @@ the documents, their chunks or the cursors' members (`STORE_WRITES`). Every modu
 the ledger: a writer, with the tables it writes and, for each, its shard writes, the reason it
 has none or the family still to add them, or a module that writes none of them (`NOT_WRITERS`).
 A new module the greps find fails here until it is listed, and a module found writing a table
-must list it.
+must list it. A writer's function that has no shard twin names its reason (`Writer.no_twin`).
 
-One family of writers has no shard writes yet (`PENDING`): the per-document tables the effects
-write. The change that adds them leaves `PENDING` empty.
+Every family of writers has its shard writes (`PENDING` is empty).
 """
 
 from __future__ import annotations
@@ -22,10 +21,11 @@ import importlib
 import inspect
 import re
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 
@@ -97,6 +97,9 @@ _STORE_CALLS: Final = tuple(sorted({f"{t.partition(':')[2]}(" for t in STORE_WRI
 
 # The cutover reads what it copies, under `shard_replaced_tables.migrating()`.
 CUTOVER: Final = frozenset({"server/knowledge/store/content_cutover.py"})
+# The shard modules whose statements name a content shard's own tables bare, as a cell
+# statement may name the cell's: they write no cell table.
+SHARD_STATEMENTS: Final = frozenset({"server/knowledge/store/shard_carried.py"})
 
 # Why a writer's write of a table has no shard twin.
 DROPPED: Final = "a Postgres document table step 9 drops; content shards hold its rows"
@@ -126,6 +129,27 @@ ACCESS_SETS: Final = (
     "alone (`mirror_access_sets.kept`): a shard's head names its access group, and a head "
     "change moves the document's code rows to its new one"
 )
+PROJECTION: Final = (
+    "main's projection of its Postgres catalog (`loom.knowledge_datasets`, which step 9 "
+    "drops) onto the cell: a shard's `datasets` rows are the catalog "
+    "(`content_effects.insert_catalog`)"
+)
+UNSERVED: Final = (
+    "a delete of the rows of a version a newer one replaced, a deletion retired or a writer "
+    "took back: a shard keeps them as it keeps the version's segments, until the "
+    "retired-version purge deletes them; a taken-back version holds no key to open them, "
+    "and the masking pass deletes an erased or withdrawn version's"
+)
+WITH_THE_WRITE: Final = (
+    "a write's held rows taken back when its document did not land: a shard write sends "
+    "them with the document (`content_documents.commit`'s `carried`), so they land with its "
+    "head or not at all"
+)
+UNKEPT_LABEL: Final = (
+    "a derivation record's label columns, which a shard does not keep "
+    "(`content_cutover.UNKEPT_COLUMNS`): it serves the record through its head, which "
+    "carries the label"
+)
 
 
 @dataclass(frozen=True)
@@ -133,12 +157,16 @@ class Writer:
     """A module's writes of some of the replaced tables, `tables`, and one of: the shard
     writes (`module:function`) its Postgres-mode call sites switch to, why the switch
     deletes them with nothing in their place, or the family whose shard writes are still to
-    come (`PENDING`). A module whose tables go different ways lists one for each."""
+    come (`PENDING`). A module whose tables go different ways lists one for each. `twins`:
+    each of its functions whose call sites switch to a shard write, with that write;
+    `no_twin`: each whose call sites switch to none, with the reason."""
 
     tables: tuple[str, ...]
     shard_writes: tuple[str, ...] = ()
     reason: str = ""
     pending: str = ""
+    no_twin: Mapping[str, str] = field(default_factory=dict)
+    twins: Mapping[str, str] = field(default_factory=dict)
 
 
 _MANY = "server.knowledge.app.content_documents:insert_many"
@@ -152,6 +180,18 @@ _DROP_RESTORED = "server.knowledge.app.content_documents:drop_restored"
 _PUT_SYNC = "server.knowledge.app.content_documents:put_sync"
 _PUT_HEAD = "server.knowledge.store.shard_sync:put"
 _COPY_SYNC = "server.knowledge.store.shard_sync:copy_page"
+_EFFECTS = "server.knowledge.app.content_effects:"
+
+
+def _effects(
+    tables: tuple[str, ...], twins: Mapping[str, str], no_twin: Mapping[str, str] | None = None
+) -> Writer:
+    """An effects store module's writes of `tables`: each write function by the
+    `content_effects` function that replaces it, and those with no twin by their reason."""
+    full = {f: _EFFECTS + twin for f, twin in twins.items()}
+    shard_writes = tuple(dict.fromkeys(full.values()))
+    return Writer(tables, shard_writes, twins=full, no_twin=no_twin or {})
+
 
 WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     # 1: ingest runs, hidden-text rechecks and bulk writes. Their chunks go with the shard
@@ -211,29 +251,74 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     # The sweep's positions: heads with no members.
     "server/knowledge/workers/blob_gc.py": (Writer(("cursor_entries",), (_PUT_HEAD,)),),
     "server/knowledge/store/access_sets.py": (Writer(("chunk_ivf",), reason=ACCESS_SETS),),
-    # 3: the per-document tables the effects write.
+    # 3: the per-document tables the effects write, each store write by the shard write that
+    # replaces it (`twins`). A write that rewrites stored rows reads them off the shard and
+    # carries them again; a view's rows are written with its source's.
     "server/knowledge/store/datasets.py": (
-        Writer(("datasets", "dataset_rows"), pending="effects"),
-    ),
-    "server/knowledge/store/discussion_turns.py": (
-        Writer(("discussion_turns",), pending="effects"),
-    ),
-    "server/knowledge/store/document_anchors.py": (
-        Writer(("document_anchors",), pending="effects"),
-    ),
-    "server/knowledge/store/document_facets.py": (Writer(("document_facets",), pending="effects"),),
-    "server/knowledge/store/document_links.py": (
-        Writer(("document_links", "document_link_targets"), pending="effects"),
-    ),
-    "server/knowledge/store/document_marks.py": (
-        Writer(
-            ("document_marks", "document_mark_events", "document_open_marks"), pending="effects"
+        _effects(
+            ("datasets", "dataset_rows"),
+            {
+                "insert_catalog": "insert_catalog",
+                "insert_rows": "insert_dataset_rows",
+                "copy_snapshot": "copy_snapshot",
+                "forget_snapshot": "forget_snapshot",
+            },
+            {"project": PROJECTION, "forget": UNSERVED, "forget_published": UNSERVED},
         ),
     ),
-    "server/knowledge/store/document_parses.py": (Writer(("document_parses",), pending="effects"),),
-    "server/knowledge/store/held_items.py": (Writer(("knowledge_held_items",), pending="effects"),),
+    "server/knowledge/store/discussion_turns.py": (
+        _effects(
+            ("discussion_turns",),
+            {
+                "write_turn_maps": "write_turn_maps",
+                "set_link": "set_link",
+                "blank_links": "blank_links",
+            },
+            # A purge's delete of retired revisions' maps, or a move's take-back of its copy's.
+            {"delete_revisions": UNSERVED},
+        ),
+    ),
+    "server/knowledge/store/document_anchors.py": (
+        _effects(("document_anchors",), {"insert": "insert_anchors"}),
+    ),
+    "server/knowledge/store/document_facets.py": (
+        _effects(("document_facets",), {"insert_facets": "insert_facets"}),
+    ),
+    "server/knowledge/store/document_links.py": (
+        _effects(("document_links", "document_link_targets"), {"insert": "insert_links"}),
+    ),
+    "server/knowledge/store/document_marks.py": (
+        _effects(
+            ("document_marks", "document_mark_events", "document_open_marks"),
+            {"insert": "insert_marks"},
+        ),
+    ),
+    "server/knowledge/store/document_parses.py": (
+        _effects(("document_parses",), {"insert": "insert_parses"}),
+    ),
+    "server/knowledge/store/held_items.py": (
+        _effects(
+            ("knowledge_held_items",),
+            {
+                "insert_held": "insert_held",
+                "relabel": "relabel_held",
+                "retire_absent": "retire_absent",
+                "carry_decisions": "carry_decisions",
+                "drop_superseded": "drop_superseded",
+            },
+            {"restore": WITH_THE_WRITE},
+        ),
+    ),
     "server/knowledge/store/item_links.py": (
-        Writer(("document_facets", "document_facet_items", "item_derivations"), pending="effects"),
+        _effects(
+            ("document_facets", "document_facet_items", "item_derivations"),
+            {
+                "insert_derivations": "insert_derivations",
+                "retract_source_rows": "retract_source_rows",
+                "mark_source_pending": "mark_source_pending",
+            },
+            {"relabel_record": UNKEPT_LABEL},
+        ),
     ),
     # No shard twin.
     "server/knowledge/store/pg_documents.py": (
@@ -297,9 +382,25 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     ),
 }
 
-# The families whose shard writes are still to come; the change that adds the last empties
-# it. effects: the per-document tables.
-PENDING: Final = frozenset({"effects"})
+# The families whose shard writes are still to come; the change that adds the last emptied
+# it.
+PENDING: Final[frozenset[str]] = frozenset()
+
+# The call sites that write per-document rows before their document's version is written,
+# each with the store writes it calls: their shard write would find no version and refuse.
+# The switch moves each into its document's own write, `content_documents.commit`'s
+# `carried`, with the rows `content_effects.carried_rows` builds, so nothing is refused.
+BEFORE_THE_DOCUMENT: Final = {
+    # An ingest's catalog rows and its snapshots' rows.
+    "server.knowledge.app.datasets:publish": ("insert_catalog",),
+    "server.knowledge.app.datasets:_write": ("insert_rows",),
+    # A metadata edit's catalog rows at its new version.
+    "server.knowledge.app.datasets:carry": ("insert_catalog",),
+    # A write's held rows: a bulk write's, an ingest's and a move's copy's.
+    "server.knowledge.app.screening:HeldWrite.insert": ("insert_held",),
+    # A move's copied catalog rows and snapshots.
+    "server.knowledge.app.move:_copy": ("copy_snapshot", "insert_catalog"),
+}
 
 # The modules found that write none of the replaced tables: they read them (the switch's
 # shard reads replace those reads), name them in a list, or import `pg_documents` for a
@@ -327,6 +428,7 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/app/bm25.py",
         "server/knowledge/app/catalog_tags.py",
         "server/knowledge/app/content_documents.py",
+        "server/knowledge/app/content_effects.py",
         "server/knowledge/app/content_ingest.py",
         "server/knowledge/app/copy_rewrite.py",
         "server/knowledge/app/covering.py",
@@ -358,6 +460,7 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/store/org_identity.py",
         "server/knowledge/store/past_time.py",
         "server/knowledge/store/rolling.py",
+        "server/knowledge/store/shard_carried.py",
         "server/knowledge/store/shard_heads.py",
         "server/knowledge/store/shard_segments.py",
         "server/knowledge/store/source_access.py",
@@ -520,6 +623,9 @@ def test_a_module_found_writing_a_table_lists_it() -> None:
     for name, tables in _found().items():
         if name in CUTOVER or not tables:
             continue
+        if name in SHARD_STATEMENTS:
+            assert "loom." not in (ROOT / name).read_text(), name
+            continue
         assert name in WRITERS, name
         assert tables <= set(_tables(name)), (name, sorted(tables - set(_tables(name))))
 
@@ -598,3 +704,144 @@ def test_a_call_of_a_store_write_is_a_write_of_its_tables(src: str) -> None:
         )
         == set()
     )
+
+
+def test_each_function_with_no_twin_is_a_writers_function_with_a_reason() -> None:
+    for name, writers in WRITERS.items():
+        module = importlib.import_module(name.removesuffix(".py").replace("/", "."))
+        for function, reason in (f for w in writers for f in w.no_twin.items()):
+            assert inspect.iscoroutinefunction(getattr(module, function)), (name, function)
+            assert reason, (name, function)
+        for function in (f for w in writers for f in w.twins):
+            assert inspect.iscoroutinefunction(getattr(module, function)), (name, function)
+
+
+def _module_sql(
+    tree: ast.Module, src: str, direct: Callable[[str], set[str]]
+) -> dict[str, set[str]]:
+    """The tables each module-level constant of `tree` writes, through its own text or a
+    constant it names."""
+    own: dict[str, set[str]] = {}
+    names: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    own[t.id] = direct(ast.get_source_segment(src, node) or "")
+                    names[t.id] = {n.id for n in ast.walk(node.value) if isinstance(n, ast.Name)}
+    found = {name: set(tables) for name, tables in own.items()}
+    for _ in own:  # until no constant adds a table
+        for name, named in names.items():
+            found[name] |= {t for n in named for t in found.get(n, set())}
+    return found
+
+
+def write_functions(src: str, tables: Collection[str]) -> set[str]:
+    """The public coroutines of the module `src` that write one of `tables`: by a statement
+    or an insert that names one, a table constant or a module constant whose text writes
+    one, an insert into a table their caller names, or a module function they call that
+    does."""
+    tree = ast.parse(src)
+    constants = _constants(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            other = _module_constants(node.module)
+            constants |= {a.asname or a.name: other[a.name] for a in node.names if a.name in other}
+
+    def direct(text: str) -> set[str]:
+        found = {m.group(1) for m in WRITE_STATEMENT.finditer(text)}
+        found |= {m.group(1) for m in WRITE_CALL.finditer(text)}
+        return found | {
+            table
+            for name, table in constants.items()
+            if re.search(rf"insert\w*\(\s*{name}\b|{_VERB}\{{{name}\}}", text)
+        }
+
+    sql = _module_sql(tree, src, direct)
+    functions = {
+        n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    own: dict[str, set[str]] = {}
+    calls: dict[str, set[str]] = {}
+    for name, node in functions.items():
+        names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        params = {a.arg for a in node.args.args + node.args.kwonlyargs}
+        inserts_param = any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "insert"
+            and n.args
+            and isinstance(n.args[0], ast.Name)
+            and n.args[0].id in params
+            for n in ast.walk(node)
+        )
+        own[name] = direct(ast.get_source_segment(src, node) or "")
+        own[name] |= {t for n in names for t in sql.get(n, set())}
+        own[name] |= set(tables) if inserts_param else set()
+        calls[name] = names & set(functions)
+
+    def writes(name: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        out = set(own[name])
+        for callee in calls[name] - seen - {name}:
+            out |= writes(callee, seen | {name})
+        return out
+
+    return {
+        name
+        for name, node in functions.items()
+        if isinstance(node, ast.AsyncFunctionDef)
+        and not name.startswith("_")
+        and writes(name) & set(tables)
+    }
+
+
+def test_each_write_function_of_an_effects_store_module_has_a_twin_or_a_reason() -> None:
+    """Fails when an effects store module gains a public function that writes its tables
+    with neither a shard write nor a reason, as `blank_links` had."""
+    for name, writers in WRITERS.items():
+        twinned = {f for w in writers for f in w.twins}
+        if not twinned:
+            continue
+        listed = twinned | {f for w in writers for f in w.no_twin}
+        found = write_functions((ROOT / name).read_text(), _tables(name))
+        assert sorted(found - listed) == [], name
+        assert sorted(listed - found) == [], name
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'await client.execute(f"DELETE FROM {TABLE} WHERE x")',
+        "await client.insert(TABLE, rows)",
+        'await client.execute(f"{_REWRITE}x)")',
+        "await _helper()",
+        "await client.insert(table, rows)",
+    ],
+)
+def test_a_new_write_function_of_an_effects_store_module_is_found(body: str) -> None:
+    src = (
+        'TABLE = "loom.discussion_turns"\n'
+        '_REWRITE = f"INSERT INTO {TABLE} SELECT * FROM (SELECT * FROM {TABLE} WHERE "\n'
+        "async def _helper(): await client.insert(TABLE, [])\n"
+        f"async def wipe(table, rows): {body}\n"
+        "async def read(): await client.query_all(f'SELECT * FROM {TABLE}')\n"
+    )
+    assert write_functions(src, ["discussion_turns"]) == {"wipe"}
+
+
+def _call_site(target: str) -> Any:
+    module, _, path = target.partition(":")
+    found: Any = importlib.import_module(module)
+    for part in path.split("."):
+        found = getattr(found, part)
+    return found
+
+
+def test_each_call_site_before_its_document_calls_an_effects_store_write() -> None:
+    twinned = {f for ws in WRITERS.values() for w in ws for f in w.twins}
+    for target, writes in BEFORE_THE_DOCUMENT.items():
+        src = inspect.getsource(_call_site(target))
+        for write in writes:
+            assert write in twinned, (target, write)
+            assert f".{write}(" in src, (target, write)
