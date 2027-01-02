@@ -186,7 +186,8 @@ bench by label.
   totals. The worker writes a per-item source's run as a
   [marked](../../architecture/live-broker.md#marked-requests) row, in
   `agent_events_private`, which the roll-up folds as marked spend and every reader that
-  masks a marked row masks. A run booked before the worker marked them is an ordinary
+  masks a marked row masks. A marked row's latency and errors count in no summary row,
+  for an org admin too. A run booked before the worker marked them is an ordinary
   row, so a summary that may leave such rows out first reads which sources the window's
   mining rows book to, then reads the operation's rows from the ledger in a statement
   leg of their own, while the roll-up answers the rest, so its rows keep the roll-up's
@@ -562,8 +563,9 @@ you can read. Supply both `namespace` and `user_id` for one user's allowance and
 `namespace_over_cap` separately reports whether the namespace ceiling blocks that user.
 A token pinned to one user cannot select another user's status. Caps and routing count
 recorded estimated cost even when the response withholds its amount. `partial` and
-`unpriced_ops` leave marked requests out except for an org admin of the org on a token
-it uses itself, since a marked request's model is shown to nobody else.
+`unpriced_ops` leave marked rows out, a per-item source's mining runs included, except
+for an org admin of the org on a token it uses itself, since a marked row's model is
+shown to nobody else. `spent_24h_usd` counts them.
 
 Set `budget_alert_inbox` with `namespace.register` or the namespace settings dialog (for
 a collection, `collection.budget_set` or the Documents page's **Budget…**) to an existing task
