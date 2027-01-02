@@ -51,9 +51,9 @@ OPEN_READ_MAX: Final = 5_000
 # (`_cuts_sql`), so a change's rows fall in one range and a memory's changes in several,
 # groups each range in a statement of its own (`_waiting_sql`), and reads the changes it
 # keeps whole a batch of their rows at a time (`OPEN_READ_BATCH`). A change holds at most
-# `MAX_ASKS` asks of a read scope, twice that once a decision move carries the asks filed
-# in its two stores into one, and one a principal past them, so what a statement holds
-# follows these bounds, and neither the namespace's rows nor the table's parts: over
+# `MAX_ASKS` asks of a read scope, up to `MAX_ASKS` more with each move of the decision
+# between two stores, and one a principal past them, so what a statement holds follows
+# these bounds, and neither the namespace's rows nor the table's parts: over
 # 50,000 to 1,000,000 rows of changes of 1 to 1,000 asks, with texts and reasons of 16,000
 # and 1,000 characters, in 300 to 900 parts, a range's statement held at most 69 MiB, the
 # cut's 26 MiB and a batch's 55 MiB. One FINAL statement of the whole namespace held

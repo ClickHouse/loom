@@ -4488,8 +4488,8 @@ memory's changes in several, groups each in a statement of its own with no FINAL
 row at its newest version by `argMax` of the version, and reads whole only the changes it
 keeps, 50,000 of their rows a statement, each row's key at its newest version read first
 (`store.change_requests._open_sql`). The answer leaves out the store figures of all of
-them. A change stores at most 1,000 asks of a read scope, twice that once a decision move
-carries the asks filed in its two stores into one, and one a principal past them
+them. A change stores at most 1,000 asks of a read scope, up to 1,000 more with each move
+of the decision between two stores, and one a principal past them
 (`change_requests.MAX_ASKS`), so a statement holds a bounded share of rows: at most 69 MiB
 over 50,000 to 1,000,000 change rows, of changes asked once or 1,000 times, in 300 to 900
 parts, where a FINAL statement of the whole namespace, which holds a block of each part

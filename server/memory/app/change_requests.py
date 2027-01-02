@@ -588,7 +588,7 @@ def _filed_as(actor: str, own: str, change: store.ChangeRows) -> str:
 
 async def suggest(input: SuggestChangeInput) -> SuggestChangeOutput:
     """File an agent's request for a person. The memory is not changed. Its statements
-    read asks the caller may not be served (`_history`, `_shown_total`), so the answer
+    read asks the caller may not be served (`_told`, `_shown_total`), so the answer
     leaves out what they cost (`request_work.withhold_store_parts`). The head is read again
     once the ask's write holds its place (`_head_stands`), so an ask whose memory a
     decision move purged from the namespace meanwhile answers 404 and stores nothing."""

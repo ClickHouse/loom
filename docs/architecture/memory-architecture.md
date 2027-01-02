@@ -4984,17 +4984,20 @@ person's own call, writes the memory from it.
   so the actor's next such ask replaces it). Two agents that ask at once insert two rows,
   so no count is read and written back. Past `MAX_ASKS` (1,000) asks of a change in the
   caller's read scope, a new session's or run's ask is filed under the actor's own key,
-  unless that session or run holds a row of the change already
+  unless that session or run holds a row of the change already in the namespace
   (`change_requests._filed_as`): a change holds at most 1,000 asks of a read scope and one
-  an actor past them, however many calls ask it, or twice that once a decision move
-  carries the asks filed in its two stores into one (`decision_moves._carry_asks`). The
-  row keeps the session each ask came from in `asked_session`, which a session's erasure
-  matches. The count behind that choice is never answered, and the answer counts the
-  change's askers only for a caller served every ask of it, the caller alone otherwise, so
-  neither the answer nor the statements sent turn on an ask hidden from the caller. The
-  key does: the count holds asks the caller is not served, so when those are erased later,
-  the caller's asks folded into its actor's row show as one where they would show as
-  several. The decision is a row of the same change with no requester.
+  an actor past them, however many calls ask it, and up to 1,000 more with each move of
+  the decision between two stores, which carries the asks filed in one into the other
+  (`decision_moves._carry_asks`). A session that asks in both stores while the decision
+  moves can be filed under its own key in one and its actor's in the other, and counts
+  twice once the move joins them. The row keeps the session each ask came from in
+  `asked_session`, which a session's erasure matches. The count behind that choice is
+  never answered, and the answer counts the change's askers only for a caller served every
+  ask of it, the caller alone otherwise, so neither the answer nor the statements sent
+  turn on an ask hidden from the caller. The key does: the count holds asks the caller is
+  not served, so when those are erased later, the caller's asks folded into its actor's
+  row show as one where they would show as several. The decision is a row of the same
+  change with no requester.
 - **Open or settled.** A change is open when its last ask is later than its decision, and a
   rejected one never is. A read compares each open change with the memory's head and leaves
   out one the memory already shows (`is_settled`), then closes it after the response with a

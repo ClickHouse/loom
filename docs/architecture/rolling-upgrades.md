@@ -39727,8 +39727,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       asker and toward the 1,000. While both builds serve, N-1 still adds a row for each
       call that names no session or run and for each session past the 1,000, so a change's
       rows grow with the calls N-1 serves; once every replica runs N they grow past 1,000
-      asks of a read scope only by one a principal, and by up to 1,000 more that a decision
-      move carries from its other store. A change N-1 stored more than about a million
+      asks of a read scope only by one a principal, and by up to 1,000 more with each move
+      of the decision between two stores. A change N-1 stored more than about a million
       rows of holds more than one statement of N's read may group, and N refuses
       the reads that group it with `open_changes_past_ceiling` until those rows are
       deleted, as with their memory. Its list and worklist hold at most

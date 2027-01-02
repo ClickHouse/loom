@@ -5159,7 +5159,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch, memory_id: str) -> tuple[list[str], 
             )
         }
 
-    async def put(rows: list[dict[str, Any]]) -> None:
+    async def put(rows: list[dict[str, Any]], **_: Any) -> None:
         decided.extend(r["state"] for r in rows)
 
     async def emit(event_type: str, **_: Any) -> str:
