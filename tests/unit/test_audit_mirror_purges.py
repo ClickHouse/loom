@@ -572,6 +572,48 @@ async def test_a_document_check_matches_the_keyed_rows_of_the_namespace_and_its_
 
 
 @needs_clickhouse
+async def test_a_document_check_finds_no_exclusion_of_a_mirrored_source_s_document(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace admin's check of a document a mirrored source excluded finds
+    the exclusion, from the row this build writes, which holds no hash, or from the row an
+    earlier build wrote, which keys the address typed, lists it (`add` 1), answers a list
+    of no entry (`excluded` 0) and names no label state: each copy in the mirror is shown
+    only to the readers its access admits. `loom audit document` answers no deletion for
+    it. The exclusion of a document in the namespace is found from either build's row."""
+    _admin_reads(monkeypatch)
+    link, page = DRIVE_FILE.format("1AbC"), "https://wiki.example/runbook"
+    at = {"org": ORG, "namespace": NS, "reason": "other", "remove": 0, "released_hmacs": []}
+    mirrored = {**at, "name": "drive", "add": 1, "excluded": 0, "retired": 1}
+    owned = {**at, "name": "wiki", "add": 1, "excluded": 1, "retired": 1}
+    subjects = [
+        {**mirrored, "address_hmacs": [address_hmac(ORG, NS, link)]},
+        {"org": ORG, "namespace": NS, "name": "drive", "reason": "other", "excluded": 0},
+        {**owned, "address_hmacs": [address_hmac(ORG, NS, page)]},
+        {**owned, "address_hmacs": [address_hmac(ORG, NS, page)], "label_hmacs": []},
+    ]
+    exclude = "knowledge.source.exclude"
+    await audit.emit_many(exclude, org=ORG, namespace=NS, actor="ada", subjects=subjects)
+    with acting_as(ADMIN):
+        checks = [
+            await handler.handle_audit_list(AuditListInput(org=ORG, namespace=NS, document=d))
+            for d in (link, page)
+        ]
+    found = [[r for r in out.rows if r.event_type == exclude] for out in checks]
+    assert [len(rows) for rows in found] == [0, 2]
+    verdicts = [
+        cli_audit._verdict(
+            [r.model_dump(mode="json") for r in out.rows],
+            {"drive": "gdrive", "wiki": "gdrive"},
+            cli_audit._known(out.model_dump(mode="json")),
+        )
+        for out in checks
+    ]
+    assert verdicts[0] is None
+    assert verdicts[1] is not None and verdicts[1][1].startswith("Excluded from wiki")
+
+
+@needs_clickhouse
 async def test_a_drive_link_finds_the_purge_of_each_copy_a_mirrored_source_kept(
     auth_on: None, store: _Store
 ) -> None:
