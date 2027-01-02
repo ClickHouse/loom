@@ -932,13 +932,14 @@ profile whose `origin` is `https://status.example.com`, reads
 
 Called as `ops/status/incident_history`, for a source `status` in the namespace `ops`, it
 answers one row per `<item>` or `<entry>`: its `id`, `title`, `link`, `published` in UTC
-and `summary` as plain text, so a caller asking which incidents happened this week reads
-`published` rather than the feed's XML. The rows keep the operation's bounds: more than
-`max_rows` entries, or rows past what fits `max_result_bytes`, answer `truncated`; a feed
-past `max_result_bytes` answers `cut_off: bytes`; and a malformed feed, or one that
-declares a document type, answers `unavailable: upstream_error`. The rows then pass the
-same checks and [audience](#read-for-an-audience) rules as any live row. Each key and how
-each format fills it: [read a feed](../guides/live-mapped-operations.md#read-a-feed).
+and `summary` as Markdown text, as the page reader writes a page, so a caller asking which
+incidents happened this week reads `published` rather than the feed's XML. The rows keep
+the operation's bounds: more than `max_rows` entries, or rows past what fits
+`max_result_bytes`, answer `truncated`; a feed past `max_result_bytes` answers
+`cut_off: bytes`; and a malformed feed, or one that declares a document type, answers
+`unavailable: upstream_error`. The rows then pass the same checks and
+[audience](#read-for-an-audience) rules as any live row. Each key and how each format
+fills it: [read a feed](../guides/live-mapped-operations.md#read-a-feed).
 
 ## What the source sees
 

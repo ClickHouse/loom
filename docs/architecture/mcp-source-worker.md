@@ -31,7 +31,9 @@ contract between the two. Running the worker is in its
   `source_worker/loom_source_worker/live_profiles.py` (`load_live_profiles`) reads the
   live profiles at startup ([live operations](#live-operations));
   `source_worker/loom_source_worker/feed.py` (`entries`) reads an RSS 2.0 or Atom feed
-  as the entries a `feed` operation answers as rows.
+  as the entries a `feed` operation answers as rows, with the XML parser
+  `source_worker/loom_source_worker/_xml.py` (`safe_parser`) that the sitemap reader
+  also uses.
 - `source_worker/loom_source_worker/watch.py` (`WatchRegistry`) keeps the watching
   session of each connection and what each source was told since its last call, in
   memory only.
@@ -447,16 +449,18 @@ text, as an RSS 2.0 or Atom feed (`feed.entries`), and its result is the list of
 feed's entries, each an object with the keys `id`, `title`, `link`, `published`,
 `updated` and `summary`, null where the entry holds none. Only the format's own elements
 fill a key, as children of the item or entry, and a date, RFC 822 or RFC 3339, is
-written in UTC with `Z`, null when it is neither. HTML text reads as its text through
-the converter pages read through (`readers/html_text.py`). The parser is the standard
-library's expat, with a handler that refuses a document type declaration where it
-starts: no entity beyond XML's predefined ones is expanded, and no external entity or
-DTD is fetched. That refusal, a document that is not well-formed XML, and one whose root
-is neither `<rss>` nor Atom's `<feed>` are `unavailable: upstream_error`. The bytes
-parsed are the answer's, within `max_result_bytes`, and the parser reads at most 1,001
-entries, one more than the most rows an operation answers, so a feed of many small
-entries makes no more objects than that and still reads `truncated`. An operation that
-names another `result` reads a feed's answer as it reads any text.
+written in UTC with `Z`, null when it is neither. HTML text reads as Markdown text,
+through the converter and under the rules the page reader uses
+([HTML conversion](source-mapping.md#html-conversion)). The parser is the worker's one
+XML parser (`_xml.safe_parser`), the standard library's expat with handlers that refuse
+a document type declaration where it starts: no entity beyond XML's predefined ones is
+expanded, and no external entity or DTD is fetched. That refusal, a document that is not
+well-formed XML, and one whose root is neither `<rss>` nor Atom's `<feed>` are
+`unavailable: upstream_error`. The bytes parsed are the answer's, within
+`max_result_bytes`, and the parser reads at most 1,001 entries, one more than the most
+rows an operation answers, so a feed of many small entries makes no more objects than
+that and still reads `truncated`. An operation that names another `result` reads a
+feed's answer as it reads any text.
 
 ## Field profiles
 

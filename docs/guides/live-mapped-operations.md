@@ -272,15 +272,18 @@ operation that names another `result` answers a feed as it answers any other tex
 | `summary`   | `<description>`  | `<summary>`, else `<content>`                                         |
 
 - A key is null where the entry holds no such element. Only the format's own elements
-  count, as children of the item or entry: an extension element such as `media:title`,
-  or a title inside an Atom entry's `<source>`, fills nothing, and the first of two
-  elements wins.
+  count, as children of the item or entry: an extension element such as `media:title`
+  or an `atom:link` in an RSS item, or a title inside an Atom entry's `<source>`, fills
+  nothing, and the first of two elements wins.
 - A date, RFC 822 or RFC 3339, reads as ISO 8601 in UTC with `Z`, for a `datetime`
   column. A time without an offset reads as UTC, and a date in neither format is null,
   not an error.
-- HTML, an RSS `<description>` or an Atom text of type `html` or `xhtml`, reads as its
-  plain text with its line breaks; other text is kept as written. Each value loses the
-  white space around it.
+- HTML, an RSS `<description>` or an Atom text of type `html` or `xhtml`, reads as
+  Markdown text, as the page reader writes a page, under its rules
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)): headings,
+  lists, tables and code blocks stay, a header, footer, navigation, aside or form is
+  dropped, and only the `<main>` or `<article>` is read when there is one. Other text
+  is kept as written. Each value loses the white space around it.
 - The worker refuses a feed that declares a document type, before anything the
   declaration holds is read, so no entity is expanded and none is fetched. That feed, a
   document that is not well-formed XML and one whose root is neither `<rss>` nor Atom's

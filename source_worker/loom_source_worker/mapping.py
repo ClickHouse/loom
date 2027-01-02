@@ -147,7 +147,8 @@ class HttpCall(_Model):
     read_post: bool = False
     graphql: bool = False
     # How the answer is read: as JSON, or as text in the character set it declares. Left
-    # out, a `text` call's request reads text (`_read_as_call`) and another's JSON.
+    # out, a `text` or `feed` call's request reads text (`_read_as_call`) and another's
+    # JSON.
     result: Literal["json", "text"] = "json"
 
     @model_validator(mode="after")
@@ -199,7 +200,8 @@ def _read_as_call[M: BaseModel](owner: M, key: str, result: str) -> M:
         owner = owner.model_copy(update={key: request})
     if _HTTP_RESULTS.get(result, request.result) != request.result:
         raise ValueError(
-            "an HTTP request's result is text for a text call, json for a structured one"
+            "an HTTP request's result is text for a text call or a feed one, "
+            "json for a structured one"
         )
     return owner
 

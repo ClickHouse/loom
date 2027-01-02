@@ -601,9 +601,9 @@ each list's `items_path` read through `[*]`. The record's format is in the
 ## HTML conversion
 
 `to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages, a
-mapping's `text/html` fetch and a table's `html` rows. It reads the page in one pass with
-the standard library's parser, and the bounds below keep the text within a small
-multiple of the page's size.
+mapping's `text/html` fetch, a table's `html` rows and the HTML text of a `feed` live
+operation's entries. It reads the page in one pass with the standard library's parser,
+and the bounds below keep the text within a small multiple of the page's size.
 
 - **Region.** The text is that of the page's `<main>` elements, of its `<article>`
   elements when it has no `<main>`, and of its body otherwise. A region may open inside

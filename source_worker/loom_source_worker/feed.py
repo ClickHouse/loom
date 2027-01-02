@@ -14,16 +14,19 @@ where the entry holds no value:
   `<content>`.
 
 Only the feed's own elements fill a key, and only a child of the item or entry: an
-element of another namespace (`media:title`) or of an Atom entry's `<source>` fills
-none, and the first of two elements wins. A date, RFC 3339 or RFC 822, is ISO 8601 in
-UTC with `Z`, and one that is neither is null. HTML, an RSS description or an Atom text
-of type `html` or `xhtml`, is read as its text (`html_text.to_markdown`); other text is
-kept as it is. Text is stripped of the white space around it.
+element of another namespace (`media:title`, an `atom:link` in an RSS item) or of an
+Atom entry's `<source>` fills none, and the first of two elements wins. A date, RFC 3339
+or RFC 822, is ISO 8601 in UTC with `Z`, and one that is neither is null. HTML, an RSS
+description or an Atom text of type `html` or `xhtml`, is read as Markdown text, as the
+page reader writes a page (`html_text.to_markdown`), with its rules: a header, footer,
+navigation, aside or form it holds is dropped, and only its `<main>` or `<article>` is
+read when it has one. Other text is kept as it is. Text is stripped of the white space
+around it.
 
-The parser is expat's. A document type declaration is refused where it starts, before
-anything it declares is read, so no entity beyond XML's five predefined ones is ever
-expanded and no external entity is fetched. A document that is not well-formed XML,
-or whose root is neither `<rss>` nor Atom's `<feed>`, is refused as `protocol`. No I/O.
+The parser is the worker's one XML parser (`_xml.safe_parser`), which refuses a document
+type declaration where it starts, so no entity beyond XML's predefined ones is ever
+expanded and no external entity is fetched. A document that is not well-formed XML, or
+whose root is neither `<rss>` nor Atom's `<feed>`, is refused as `protocol`. No I/O.
 """
 
 from __future__ import annotations
@@ -31,9 +34,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from html import escape
-from typing import Final, NoReturn
+from typing import Final
 from xml.parsers import expat
 
+from ._xml import safe_parser
 from .readers.html_text import to_markdown
 from .sync_types import ReaderError
 
@@ -59,15 +63,7 @@ _RSS_KEYS: Final = {
     "description": "summary",
 }
 _ATOM_KEYS: Final = {
-    f"{ATOM} {name}": key
-    for name, key in (
-        ("id", "id"),
-        ("title", "title"),
-        ("published", "published"),
-        ("updated", "updated"),
-        ("summary", "summary"),
-        ("content", "content"),
-    )
+    f"{ATOM} {name}": name for name in ("id", "title", "published", "updated", "summary", "content")
 }
 _ATOM_LINK: Final = f"{ATOM} link"
 _DATES: Final = frozenset({"published", "updated"})
@@ -113,20 +109,7 @@ class _Reader:
         self._kind = "text"
         self._depth = 0
         self._text: list[str] = []
-        parser = expat.ParserCreate(namespace_separator=" ")
-        parser.buffer_text = True
-        parser.StartDoctypeDeclHandler = self._refuse
-        parser.EntityDeclHandler = self._refuse
-        parser.UnparsedEntityDeclHandler = self._refuse
-        parser.ExternalEntityRefHandler = self._refuse
-        parser.StartElementHandler = self._start
-        parser.EndElementHandler = self._end
-        parser.CharacterDataHandler = self._data
-        self._parser = parser
-
-    @staticmethod
-    def _refuse(*_: object) -> NoReturn:
-        raise ReaderError("protocol")
+        self._parser = safe_parser(self._start, self._end, self._data)
 
     def read(self, text: str) -> list[Entry]:
         try:
@@ -165,7 +148,7 @@ class _Reader:
         """Start reading a child of the entry: the text of one that fills a key, or
         the address of an Atom link to the entry itself."""
         assert self._entry is not None  # _start
-        if name == _ATOM_LINK:
+        if self._keys is _ATOM_KEYS and name == _ATOM_LINK:
             href = attributes.get("href", "").strip()
             if attributes.get("rel", "alternate") == "alternate" and href:
                 self._entry["link"] = self._entry["link"] or href

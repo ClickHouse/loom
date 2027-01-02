@@ -1,11 +1,13 @@
 """A live operation whose `result` is `feed` reads an RSS 2.0 or Atom feed as one row per
-entry: the same keys for either format, dates in UTC, HTML read as its text, a document
-type declaration refused before anything it declares is read, a malformed feed or one
-that is no feed answered as any unreadable answer is, and the operation's row and byte
-bounds kept. An operation that does not name `feed` answers the feed's text as before."""
+entry, on the route and in its golden run: the same keys for either format, dates in UTC,
+HTML read as Markdown text, a document type declaration refused before anything it
+declares is read, a malformed feed or one that is no feed answered as any unreadable
+answer is, and the operation's row and byte bounds kept. An operation that does not name
+`feed` answers the feed's text as before."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -13,20 +15,25 @@ import httpx
 import pytest
 from live_fakes import Live
 from loom_source_worker import feed
-from loom_source_worker.mapping import LiveOp
+from loom_source_worker.mapping import LiveOp, load
 from loom_source_worker.mapping_read import result_value
+from loom_source_worker.readers.http_mapped import HttpBinder
+from loom_source_worker.readers.mapped import MappedOperation
 from loom_source_worker.sync_types import ReaderError
-from mapped_fakes import Origin, ToolServer, tool, tool_call
+from loom_source_worker.upstream_http import PinnedOrigin, Spacing
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Origin, ToolServer, tool, tool_call
 
 _NO_PARAMETERS = {"type": "object", "properties": {}, "additionalProperties": False}
 _RSS = """<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+<rss version="2.0" xmlns:media="http://example.com/media"
+     xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>Example status history</title>
     <link>https://status.example.com</link>
     <item>
       <title>Elevated error rate</title>
       <media:title>Not the title</media:title>
+      <atom:link href="https://status.example.com/feed/101"/>
       <link>
         https://status.example.com/incidents/101
       </link>
@@ -133,6 +140,8 @@ def _served(body: str, content_type: str = "application/rss+xml") -> Origin:
 
 
 def test_an_rss_feed_reads_one_entry_per_item() -> None:
+    """An item's own `<link>`, not an `atom:link` before it, and its own `<title>`, not
+    `media:title`: an element of another namespace fills no key."""
     assert feed.entries(_RSS) == _RSS_ENTRIES
 
 
@@ -271,6 +280,25 @@ async def test_a_feed_operation_answers_one_row_per_entry(body: str, content_typ
     assert answer["rows"] == [[entry[name] for name in names] for entry in feed.entries(body)]
     (request,) = origin.requests
     assert request.url.path == "/history.rss"
+
+
+async def test_a_golden_run_reads_a_feed_as_its_entries() -> None:
+    """The run a golden check makes reads the feed through the reading the route uses,
+    with the request reading text."""
+    site = _served(_RSS)
+    mapping = load(json.dumps({**HTTP_MAPPING, "live_ops": [_feed_op()]}).encode())
+    origin = PinnedOrigin(ORIGIN, site, site.resolve, site.sleep)
+    operation = MappedOperation(
+        mapping.live_ops[0],
+        mapping,
+        lambda upstream: HttpBinder(mapping, origin, token=None),
+        spacing=Spacing(),
+    )
+    deadline = asyncio.get_running_loop().time() + 30
+    value = await operation.run({}, upstream=None, deadline=deadline)
+    assert value == _RSS_ENTRIES
+    (request,) = site.requests
+    assert (request.url.path, request.headers["accept"]) == ("/history.rss", "text/*")
 
 
 async def test_a_tool_whose_one_text_is_a_feed_answers_one_row_per_entry() -> None:
