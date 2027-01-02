@@ -298,6 +298,39 @@ async def test_check_helpers_outside_the_receiver(source: str) -> None:
     assert bool(st.body_group) == (source == "safe")
 
 
+@pytest.mark.parametrize(
+    "access", ["self.items = data", "del self.items", "hasattr(self, 'items')"]
+)
+@pytest.mark.parametrize("inherited", [False, True])
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "    items = property(fset=replace)\n",
+        "    @property\n    def items(self):\n    @items.setter\n    def items(self, data):\n",
+    ],
+)
+async def test_descriptor_access_can_replace_the_named_method(
+    access: str, inherited: bool, declaration: str
+) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = f"    def __init__(self, data): self.data = data; {access}\n"
+    if inherited:
+        cls.body = cls.body.replace("class Bag:", "class Bag(Parent):")
+        cls.start_line = 10
+        for unit in [cls, rows[0], *rows[-3:]]:
+            if unit is not cls:
+                unit.start_line += 6
+            unit.end_line += 6
+        cls = _type("Parent", 1, ("replace", "(self, data): self.position = data.count"))[0]
+        rows.append(cls)
+    cls.body += declaration
+    cls.end_line += declaration.count("\n")
+    st = _named()
+    await _order(st, rows, _MEMBER)
+    assert not st.body_group
+
+
 async def test_numeric_index_does_not_reserve_an_unrelated_method() -> None:
     st = _named()
     rows = _rows()

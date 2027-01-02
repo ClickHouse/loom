@@ -377,14 +377,15 @@ def _dependencies(fn: _Function, owners: set[str]) -> set[str] | None:
         if node.id != receiver:
             continue
         match parent:
-            case ast.Attribute(value=value, attr=name, ctx=ast.Load()) if value is node:
+            case ast.Attribute(value=value, attr=name) if value is node:
+                # A store or deletion can invoke a descriptor on the class.
                 reads.add(name)
-            case ast.Attribute(value=value) if value is node:
-                pass
             case ast.Return():
                 pass
-            case ast.Call(func=ast.Name(id="hasattr"), args=[obj, ast.Constant()]) if obj is node:
-                pass
+            case ast.Call(
+                func=ast.Name(id="hasattr"), args=[obj, ast.Constant(value=str(name))]
+            ) if obj is node:
+                reads.add(name)
             case ast.Call(
                 func=ast.Attribute(value=ast.Name(id="object"), attr="__new__"), args=[arg]
             ) if arg is node and receiver == "cls":
