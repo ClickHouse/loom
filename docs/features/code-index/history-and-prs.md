@@ -1637,14 +1637,15 @@ testing agent must reproduce the issue and test the ranked candidates.
 `code.backport_gap` names a merged fix (`pr_number`) or the issue it closes
 (`issue_number`, resolved through the tracker's `fixes` edges or a recovered link) and
 answers per release-branch namespace of the same repository, or per branch you name in
-`branches` (namespaces or versions such as `26.4`, each authorized first, failing
-closed). With none named, it answers for the eight newest release branches you can read
-among the 64 newest configured: a configured branch you cannot read takes none of the
-eight places (the 64 counts every configured branch), and `skipped_branches` names it only
-when `code.repos` lists it to you and, for an answer given an `audience`, the audience
-reads it. Three legs meet: the backport record (the tracker's `is_backport_pr`, `upstream_pr_number` and `base_branch`, beside the
-branch ledger's merged backports), the fix's first release (a branch cut at or after it
-carries the fix), and whether the functions the fix's hunks touch exist on each branch.
+`branches` (namespaces or versions such as `26.4`, each authorized first, failing closed).
+With none named, it answers for the eight newest release branches you can read among the
+64 newest configured: a configured branch you cannot read takes none of the eight places
+(the 64 counts every configured branch), and `skipped_branches` names it only when
+`code.repos` lists it to you and, for an answer given an `audience`, the audience reads
+it. Three legs meet: the backport record (the tracker's `is_backport_pr`,
+`upstream_pr_number` and `base_branch`, beside the branch ledger's merged backports), the
+fix's first release (a branch cut at or after it carries the fix), and whether the
+functions the fix's hunks touch exist on each branch.
 
 | Verdict        | Means                                                                                                                                |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1673,14 +1674,14 @@ with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table. `wanted_only: fal
 includes unlabelled fixes. A `branch` you name is authorized before it is read, failing
 closed; with none named, the report covers the branches `code.backport_gap` would, the
 eight newest you can read among those the worker computes. A release branch older than the
-64 newest configured is not computed: the report does not list it, and named, it serves the
-rows earlier passes left, `stale` once they are older than two intervals. A fix counts as
-settled, and is skipped until its window closes, only while it has a settled row on each
-branch the worker computes. `computed` (the pass's counts and stamps) and `stale` come from the rows of the
-branches covered: `stale` is true when one of them has no row or its newest row is older
-than two worker intervals, so a caller who can read no release branch gets zero counts,
-empty stamps and `stale: true`. The worker skips a trunk bound to a
-[tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
+64 newest configured is not computed: the report does not list it, and named, it serves
+the rows earlier passes left, `stale` once they are older than two intervals. A fix counts
+as settled, and is skipped until its window closes, only while it has a settled row on
+each branch the worker computes. `computed` (the pass's counts and stamps) and `stale`
+come from the rows of the branches covered: `stale` is true when one of them has no row or
+its newest row is older than two worker intervals, so a caller who can read no release
+branch gets zero counts, empty stamps and `stale: true`. The worker skips a trunk bound to
+a [tracker on Loom's store](../tracker/loom-store.md), which reads only for a signed-in
 caller, and the op reads no row of such a trunk: it answers none, with `stale: true`.
 
 ## Branch diff
@@ -1743,15 +1744,15 @@ refuses the call, as in every named fan-out. `overlaps: true` adds the other nam
 the same repository that change a definition `namespace` changes against the same
 `against`; a candidate the caller cannot read, or that has no index yet, is skipped and
 named in `overlaps_skipped`, an unreadable one only when `code.repos` lists it to the
-caller and, under an `audience`, the audience reads it. At most 16 readable candidates are compared; an unreadable one takes no slot.
-Each list is cut at `limit`
-(default 100, at most 500). Only the file lists (`files_added_total`, `files_removed_total`,
-`files_changed_total`) and the definition lists (`definitions_total`, and each overlap's own
-`definitions_total`) carry a total; `overlaps` and `overlaps_skipped` carry none, and
+caller and, under an `audience`, the audience reads it. At most 16 readable candidates are
+compared; an unreadable one takes no slot. Each list is cut at `limit` (default 100, at
+most 500). Only the file lists (`files_added_total`, `files_removed_total`,
+`files_changed_total`) and the definition lists (`definitions_total`, and each overlap's
+own `definitions_total`) carry a total; `overlaps` and `overlaps_skipped` carry none, and
 `truncated` is true when any list, those two included, was cut. There is no continuation,
-so narrow a large answer with `path_prefix`. A side that holds more than 200,000 files under the prefix
-refuses and asks for a narrower one, and the definitions of at most the first 2,000
-differing paths are read (`definitions_complete` says when more differ).
+so narrow a large answer with `path_prefix`. A side that holds more than 200,000 files
+under the prefix refuses and asks for a narrower one, and the definitions of at most the
+first 2,000 differing paths are read (`definitions_complete` says when more differ).
 
 ## First build
 
@@ -1770,18 +1771,18 @@ A run naming the sha is exact. Otherwise Loom checks the bases of the runs after
 merge on the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest
 descendant, and the answer is a lower bound.
 
-When no run names the commit and no base descends from it, the builds of the PR's own
-head answer, with the cause `pr_not_merged` unless the commit is known to be merged: the
-ledger holds its merge, or an indexed head contains it. In a namespace with nothing
-indexed, the commit is known to be merged when the branch of a namespace of the
-repository you can read contains it. A base counts as checked when git answers for it against a commit
-the mirror holds. When no run names the commit, no base git answered for descends from
-it, the PR has no builds of its own and a base of the window stays unchecked (the mirror
-lacks the commit or the base, git gives no answer, or the window holds more than ten
-bases), the answer is `unknown` with the cause `candidates_exhausted`. A read of the
-mirror that gives no answer is named in `degraded`: `git_mirror: commit_unread` for a
-read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a check of
-the commit against an indexed head, or of a base against the commit, that did, and
+When no run names the commit and no base descends from it, the builds of the PR's own head
+answer, with the cause `pr_not_merged` unless the commit is known to be merged: the ledger
+holds its merge, or an indexed head contains it. In a namespace with nothing indexed, the
+commit is known to be merged when the branch of a namespace of the repository you can read
+contains it. A base counts as checked when git answers for it against a commit the mirror
+holds. When no run names the commit, no base git answered for descends from it, the PR has
+no builds of its own and a base of the window stays unchecked (the mirror lacks the commit
+or the base, git gives no answer, or the window holds more than ten bases), the answer is
+`unknown` with the cause `candidates_exhausted`. A read of the mirror that gives no answer
+is named in `degraded`: `git_mirror: commit_unread` for a read of the commit that ran past
+its limit, `git_mirror: ancestry_unread` for a check of the commit against an indexed
+head, or of a base against the commit, that did, and
 `git_mirror: containing_branches_unread` for a failed read of the branches that contain
 the commit.
 

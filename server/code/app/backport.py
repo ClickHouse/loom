@@ -76,7 +76,7 @@ logger = logging.getLogger(__name__)
 MAX_BRANCHES = 8
 # The configured release branches, newest first, that a read naming none chooses from and
 # the nightly pass computes, a fix MAX_BRANCHES a read.
-# not a setting: the API replicas that list branches and the worker that computes them agree
+# not a setting: API replicas and the worker must agree on which branches a pass computes
 PASS_BRANCHES = 64
 _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4
