@@ -900,18 +900,24 @@ def test_only_receiver_examples_that_may_need_a_module_start_a_reader(query, exp
     cfg = SimpleNamespace(path_prefixes=("",))
     monkeypatch.setattr(public_import, "repo_for_namespace", lambda *_: cfg)
     req = CodeSearchInput(query=query)
-    assert handler._prepare_reader(req, "auto", 0, "org", "ns") is expected
-    assert not handler._prepare_reader(req, "none", 0, "org", "ns")
-    assert not handler._prepare_reader(req, "paths", 0, "org", "ns")
-    assert not handler._prepare_reader(req, "auto", 2, "org", "ns")
+
+    def enabled(mode, offset=0, restricted=False):
+        return handler._prepare_reader(req, mode, offset, "org", "ns", restricted=restricted)
+
+    assert enabled("auto") is expected
+    assert not enabled("none")
+    assert not enabled("paths")
+    assert not enabled("auto", 2)
+    assert not enabled("auto", restricted=True)
     cfg.indexer = "external"
-    assert not handler._prepare_reader(req, "auto", 0, "org", "ns")
+    assert not enabled("auto")
     cfg.indexer, cfg.path_prefixes = "local", ("pkg/",)
-    assert not handler._prepare_reader(req, "auto", 0, "org", "ns")
+    assert not enabled("auto")
 
 
 async def test_module_reader_starts_only_on_an_unbounded_unfiltered_search(ranked, monkeypatch):
     from server.code.app.search import public_import
+    from server.code.app.search_fanout import FANOUT_MEMBER
 
     monkeypatch.setattr(settings, "code_search_memo_enabled", False)
     monkeypatch.setattr(settings, "code_risk_annotations", False)
@@ -928,8 +934,27 @@ async def test_module_reader_starts_only_on_an_unbounded_unfiltered_search(ranke
         return await rank(*args, **kwargs)
 
     monkeypatch.setattr(search, "search", consume_reader)
-    for options in (dict(deadline_ms=1000), dict(path_prefix="src/"), dict(exclude_unit_ids=["x"])):
+    for options in (
+        dict(deadline_ms=1000),
+        dict(path_prefix="src/"),
+        dict(exclude_unit_ids=["x"]),
+        dict(langs=["python"]),
+        dict(pattern="accepts"),
+        dict(path_globs=["src/**"]),
+        dict(exclude_globs=["test/**"]),
+        dict(focus_paths=["src/queue.py"]),
+        dict(track_path="src/queue.py"),
+        dict(legs="lexical"),
+        dict(legs="vector"),
+        dict(kind_prior="structural"),
+        dict(allow_source_pick=True),
+    ):
         await handler.handle_code_search(CodeSearchInput(query=_CALLS, bodies="auto", **options))
+    token = FANOUT_MEMBER.set(True)
+    try:
+        await handler.handle_code_search(CodeSearchInput(query=_CALLS, bodies="auto"))
+    finally:
+        FANOUT_MEMBER.reset(token)
     start.assert_not_awaited()
     await handler.handle_code_search(CodeSearchInput(query=_CALLS, bodies="auto"))
     start.assert_awaited_once_with("org", "ns")
