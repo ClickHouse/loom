@@ -359,8 +359,9 @@ _READ = "/*label*/"
 # by key serves it before another name's version (4, `reads.SERVED_ROWS`), and the request
 # may read it (8). The label condition is tested on the version's own row
 # (`label_scope.fill`), and written once. A turn holds only versions the request may read,
-# and so does the head at the bound the search ranks each name by with these bits
-# (`past_time_search._by_name`).
+# and so does the head at the bound the search places each name by with these bits
+# (`past_time_search._by_name`) about the record alone, and about a world time where the
+# name has no version that decides then.
 _TURN_FLAGS = (
     "toUInt8((((/*label*/) AS turn_readable) AND tombstoned_at IS NULL)"
     " + 2 * (tombstoned_at IS NOT NULL) + 4 * (turn_readable AND "

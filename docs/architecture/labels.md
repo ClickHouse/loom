@@ -3352,28 +3352,28 @@ The other labelled tables follow the same placement:
   expiry and its deletes, so a shadow with any of those can leave the key out where a read
   by key serves the other name's version. About a world time the picks read, in place of
   the head at the bound, the name's version that decides then (the newest, of a life the
-  window has not passed, that is no delete, starts by the world time and lies above the
-  newest delete), which the condition must admit and which must not have ended by then,
-  and place a name by that version, as a read by key judges each name there. The
-  anonymizing expiry is tested against the highest of the names' heads, which no pick
-  moves. A key a delete ended after the bound is kept where a readable head today answers
-  for it too, as the guards count it before
-  they read the delete. The guards then count it `pending` or `retention_window`, as a
-  read by key answers it and as a namespace without the hidden version ranks and counts
-  it, so the gap counts, the candidates and the statements are that namespace's whenever
-  the guards answer. The set judges every readable head today against the versions it
-  reads, and the window at its horizon, so it can rank a key whose head the head check
-  then passes, which the label check drops in turn; and under a user erasure the fence
-  drops such a key for a hidden version a consolidation wrote, as it does on a list. A key
-  the tests over every version keep through its other name is ranked by that name's head,
-  where a namespace without the hidden version may rank it by the hidden version's name,
-  so its place among the candidates can differ though the guards count it alike. Under a
-  scope that reads label columns the set reads them on every version of the scope, and
-  with `as_of` their start columns too, so the rows and bytes it reads grow with hidden
-  versions, and the request holds its store figures back by its scope
-  (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
-  a read at a past time reports as `before_retained_history` and `retained_from`, is read
-  under the whole condition on each version (`past_time.oldest_version`,
+  window has not passed, that is no delete, starts by the world time or has no start it
+  could hold from, and lies above the newest delete), which the condition must admit and
+  which must not have ended by then, and place a name by that version, one of a served
+  status first, then the newer, as a read by key judges each name there. The anonymizing
+  expiry is tested against the highest of the names' heads, which no pick moves. A key a
+  delete ended after the bound is kept where a readable head today answers for it too, as
+  the guards count it before they read the delete. The guards then count it `pending` or
+  `retention_window`, as a read by key answers it and as a namespace without the hidden
+  version ranks and counts it, so the gap counts, the candidates and the statements are
+  that namespace's whenever the guards answer. The set judges every readable head today
+  against the versions it reads, and the window at its horizon, so it can rank a key whose
+  head the head check then passes, which the label check drops in turn; and under a user
+  erasure the fence drops such a key for a hidden version a consolidation wrote, as it
+  does on a list. A key the tests over every version keep through its other name is ranked
+  by that name's head, where a namespace without the hidden version may rank it by the
+  hidden version's name, so its place among the candidates can differ though the guards
+  count it alike. Under a scope that reads label columns the set reads them on every
+  version of the scope, and with `as_of` their start columns too, so the rows and bytes it
+  reads grow with hidden versions, and the request holds its store figures back by its
+  scope (`request_work.withhold_store_parts_under`). Where the namespace's history starts,
+  which a read at a past time reports as `before_retained_history` and `retained_from`, is
+  read under the whole condition on each version (`past_time.oldest_version`,
   `before_retained_history`), and a read that found only versions the condition leaves out
   at the bound asks it as a read that found none. Those statements pass over the versions
   the condition leaves out, so they run as private work under the op's name and count in

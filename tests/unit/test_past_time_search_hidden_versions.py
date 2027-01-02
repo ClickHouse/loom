@@ -264,6 +264,7 @@ async def _search(
     current: _Version | None = None,
     heads: tuple[_Version, ...] | None = None,
     stated_dates_only: bool = False,
+    include_duplicates: bool = False,
 ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
     """What a search under `reader`'s scope at the time asked, about the record alone or
     about `world` as a world time too, answers over a namespace where the key `m` holds
@@ -271,14 +272,19 @@ async def _search(
     (`_CURRENT` by default) above them, and the statements the request counted. Given
     `heads`, the history holds `history` alone and the heads today are `heads`, which it
     may lack. With `stated_dates_only` the search serves only versions with a stated
-    start."""
+    start, and with `include_duplicates` it serves `duplicate` versions too."""
     if heads is None:
         history = (*history, current or _CURRENT) if history else ()
         heads = _heads(history)
     ch = clickhouse(_setup(history, heads), reader)
     times = {"known_as_of": _ASKED} | ({"as_of": world} if world_time else {})
     input = MemorySearchInput(
-        org=ORG, namespace=NS, query=_QUERY, stated_dates_only=stated_dates_only, **times
+        org=ORG,
+        namespace=NS,
+        query=_QUERY,
+        stated_dates_only=stated_dates_only,
+        include_duplicates=include_duplicates,
+        **times,
     )
     instants = search.asked("memory.search", input)
     assert instants is not None
@@ -2125,17 +2131,27 @@ async def test_a_name_whose_version_states_no_start_leaves_the_key_to_the_other_
 
 # The namespace's head of `m` at the time asked, stated to hold from after the world time.
 _STARTS_LATER = _readable(at=_BETWEEN, valid_at=_LATER, text="harbor crane mike, later")
+# The reader's own version of `m` in the shadow, half a day in, with a stated start.
+_STATED_HALF_A_DAY_IN = replace(_STATED, at=_HALF_A_DAY_IN)
 # The shapes of a key whose namespace head at the time asked starts after the world time,
 # so the namespace's version below it decides there, beside the reader's own version in
 # the shadow that a read by key serves: the namespace's version that decides, with the
-# reader's own, and whether the search asks for stated dates alone. The namespace's
-# version decides and is found, below the reader's own (`older`); it is newer than the
-# reader's own and states no start, which stated dates alone withhold (`unstated`); it is
-# newer and ended by the world time (`ended`).
-_DECIDES_BELOW: dict[str, tuple[_Version, _Version, bool]] = {
-    "older": (_readable(valid_at=_WRITTEN), replace(_STATED, at=_HALF_A_DAY_IN), False),
-    "unstated": (_readable(at=_HALF_A_DAY_IN), _STATED, True),
-    "ended": (_readable(at=_HALF_A_DAY_IN, valid_at=_WRITTEN, valid_to=_BETWEEN), _STATED, False),
+# reader's own, and what the search asks for beside its query. The namespace's version
+# decides and is found, below the reader's own (`older`); it is newer than the reader's
+# own and states no start, which stated dates alone withhold (`unstated`); it is newer and
+# ended by the world time (`ended`); it is newer and found, of a status a read by key
+# serves only after the served ones, which the search asks for (`duplicate`). In the
+# shape `none` the namespace holds no version that starts by the world time.
+_DECIDES_BELOW: dict[str, tuple[_Version | None, _Version, dict[str, Any]]] = {
+    "older": (_readable(valid_at=_WRITTEN), _STATED_HALF_A_DAY_IN, {}),
+    "unstated": (_readable(at=_HALF_A_DAY_IN), _STATED, {"stated_dates_only": True}),
+    "ended": (_readable(at=_HALF_A_DAY_IN, valid_at=_WRITTEN, valid_to=_BETWEEN), _STATED, {}),
+    "duplicate": (
+        _readable(at=_HALF_A_DAY_IN, valid_at=_WRITTEN, status="duplicate"),
+        _STATED,
+        {"include_duplicates": True},
+    ),
+    "none": (None, _STATED, {}),
 }
 
 
@@ -2145,35 +2161,66 @@ async def test_a_name_whose_head_starts_after_the_world_time_is_picked_by_the_ve
     clickhouse: Any, way: str, shape: str
 ) -> None:
     """About a world time, a key whose namespace head at the time asked starts after that
-    time, above a namespace version that decides then, beside the reader's own version in
-    the shadow, is a hit for a reader of the shadow with the reader's own version, as a
-    read of it by key serves it: the read judges the namespace by the version that
-    decides, which is older than the reader's own, is withheld for its unstated start, or
-    ended by the world time. The answer and the statements the request counts, with their
-    parameters, are those of the namespace without a hidden version below both. Fails when
-    the set's pick judges and orders each name by its newest version at the time asked:
-    it then ranks the key by the namespace's head, whose text the guards do not serve,
-    and the key is no hit."""
-    below, mine, stated = _DECIDES_BELOW[shape]
-    history, heads = (below, mine, _STARTS_LATER), (mine, _STARTS_LATER)
+    time, above a namespace version that decides then or none, beside the reader's own
+    version in the shadow, is a hit for a reader of the shadow with the reader's own
+    version, as a read of it by key serves it: the read judges the namespace by the
+    version that decides, which is older than the reader's own, is withheld for its
+    unstated start, ended by the world time or is of a status it serves after the reader's
+    own, or finds no version of the namespace. The answer and the statements the request
+    counts, with their parameters, are those of the namespace without a hidden version
+    below both. Fails when the set's pick judges and orders each name by its newest
+    version at the time asked, or orders the versions that decide by version alone: it
+    then ranks the key by the namespace's head, whose text the guards do not serve, and
+    the key is no hit."""
+    below, mine, asked = _DECIDES_BELOW[shape]
+    history = tuple(v for v in (below, mine, _STARTS_LATER) if v is not None)
+    heads = (mine, _STARTS_LATER)
+    stated = asked.get("stated_dates_only", False)
     key = await _read_by_key(
         clickhouse, history, heads, READER, world_time=True, stated_dates_only=stated
     )
     assert key == ("value", [], mine.text)
     hidden = _hidden_in(way, at=_EARLIER, created=_EARLIER)
     answer, counted = await _search(
-        clickhouse,
-        (hidden, *history),
-        world_time=True,
-        reader=READER,
-        heads=heads,
-        stated_dates_only=stated,
+        clickhouse, (hidden, *history), world_time=True, reader=READER, heads=heads, **asked
     )
     answer_without, counted_without = await _search(
-        clickhouse, history, world_time=True, reader=READER, heads=heads, stated_dates_only=stated
+        clickhouse, history, world_time=True, reader=READER, heads=heads, **asked
     )
     hit = ("m", f"{mine.text} (#m)")
     assert _hits(answer_without) == ([hit] if stated else [_SERVED[0], hit, _SERVED[2]])
+    assert answer == answer_without
+    assert counted == counted_without
+
+
+async def test_a_name_whose_version_that_decides_is_hidden_leaves_the_key_to_the_other_name(
+    clickhouse: Any,
+) -> None:
+    """About a world time, a key whose namespace head at the time asked starts after that
+    time, above a hidden namespace version that decides then and a version the reader
+    reads below that one, beside the reader's own version in the shadow, newer than the
+    readable one and older than the hidden one, is a hit for a reader of the shadow with
+    the reader's own version, as a read of it by key serves it: the read answers the
+    namespace as a name that never existed, as its version that decides is hidden. The
+    answer and the statements the request counts, with their parameters, are those of
+    the namespace without the hidden version, where the reader's own version is the newer
+    of the two that decide. Fails when the pick finds a name by a version the request may
+    read below a hidden one that decides: it then places the namespace by the hidden
+    version, above the reader's own, and ranks the key by the namespace's head, whose text
+    the guards do not serve, and the key is no hit."""
+    below = _readable(valid_at=_WRITTEN)
+    hidden = _hidden(at=_HALF_A_DAY_IN + timedelta(hours=6), valid_at=_WRITTEN)
+    mine = _STATED_HALF_A_DAY_IN
+    history, heads = (below, mine, _STARTS_LATER), (mine, _STARTS_LATER)
+    key = await _read_by_key(clickhouse, (hidden, *history), heads, READER, world_time=True)
+    assert key == ("value", [], mine.text)
+    answer, counted = await _search(
+        clickhouse, (hidden, *history), world_time=True, reader=READER, heads=heads
+    )
+    answer_without, counted_without = await _search(
+        clickhouse, history, world_time=True, reader=READER, heads=heads
+    )
+    assert _hits(answer_without) == [_SERVED[0], ("m", f"{mine.text} (#m)"), _SERVED[2]]
     assert answer == answer_without
     assert counted == counted_without
 

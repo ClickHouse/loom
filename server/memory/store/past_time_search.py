@@ -86,6 +86,9 @@ _HEAD_ORDER = "bitOr(bitShiftLeft(toUInt128(version), 64), toUInt128({state}))"
 # What the highest row in `_HEAD_ORDER` and the highest in it with the state inverted
 # differ in when every row of the head version has one state: the 64 bits of the state.
 _ONE_STATE = "toUInt128(18446744073709551615)"
+# A counted version at the record bound that the request may read: the versions
+# `_by_name` takes each name's head at the bound from.
+_READ_AT_BOUND = f"{_COUNTED} AND {_READ}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,7 +596,6 @@ def _by_name(
     ended = _key_delete(
         ("ns_turns_today", "ns_held_today"), ("shadow_turns_today", "shadow_held_today"), _DELETE
     )
-    read_at_bound = f"{_COUNTED} AND {_READ}"
     # A name counts where its newest version is one the request may read, it holds a
     # version the request may read at the bound, and the condition admits a version of it
     # that may decide then.
@@ -612,9 +614,9 @@ def _by_name(
         else ""
     )
     join, first = _heads_today(today, namespace, params, heads_of, by_name=True)
-    orders = (head, lowest, passes, read_at_bound)
+    terms = _HeadTerms(order=head, opposite=lowest, passes=passes)
     days, found_columns, found, rank = _found(
-        today, namespace, params, world, orders, stated_dates_only=stated_dates_only
+        today, namespace, params, world, terms, stated_dates_only=stated_dates_only
     )
     # The found bit is bit 67, the next above `n_rank`'s flags at bits 64 to 66.
     pick = f"bitOr(bitShiftLeft(toUInt128({found}), 67), n_rank)"
@@ -660,17 +662,17 @@ def _by_name(
                 SELECT namespace, {_KEY_COLS},
                    argMax(toUInt8(/*label*/), version) AS n_today,
                    {_admitted(world, params, "")} AS n_admitted,
-                   maxIf(version, {read_at_bound}) AS n_head_version,
-                   argMaxIf(toStringCutToZero(content_sha256), {head}, {read_at_bound})
+                   maxIf(version, {_READ_AT_BOUND}) AS n_head_version,
+                   argMaxIf(toStringCutToZero(content_sha256), {head}, {_READ_AT_BOUND})
                        AS n_head_sha,
-                   argMaxIf({passes}, {head}, {read_at_bound}) AS n_head_passes,
-                   bitXor(maxIf({head}, {read_at_bound}), maxIf({lowest}, {read_at_bound}))
+                   argMaxIf({passes}, {head}, {_READ_AT_BOUND}) AS n_head_passes,
+                   bitXor(maxIf({head}, {_READ_AT_BOUND}), maxIf({lowest}, {_READ_AT_BOUND}))
                        != {_ONE_STATE} AS n_head_differs,
-                   argMaxIf({_TURN_FLAGS}, {head}, {read_at_bound}) AS n_head_flags{found_columns},
+                   argMaxIf({_TURN_FLAGS}, {head}, {_READ_AT_BOUND}) AS n_head_flags{found_columns},
                    {rank} AS n_rank,
-                   argMaxIf(tombstoned_at IS NULL, version, {read_at_bound}) AS n_held,
+                   argMaxIf(tombstoned_at IS NULL, version, {_READ_AT_BOUND}) AS n_held,
                    {_turns(f"NOT ({_COUNTED}) AND {_READ}", "n_head_version")} AS n_turns,
-                   countIf({read_at_bound}) AS n_counted_rows,
+                   countIf({_READ_AT_BOUND}) AS n_counted_rows,
                    maxIf(sensitivity = 'high', {begun}) AS n_ever_high,
                    maxIf({consolidated}, {begun}) AS n_ever_consolidated,
                    maxIf(version, startsWith(redaction_reason, {{anonymized:String}})
@@ -702,6 +704,19 @@ def _by_name(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _HeadTerms:
+    """The terms `_by_name` reduces each name's versions by, which `_found` reads too."""
+
+    # The head order (`_HEAD_ORDER` over the state of the columns the set's tests read),
+    # and the same order over the opposite state: where the highest rows in the two
+    # differ, the rows of the head version differ in those columns.
+    order: str
+    opposite: str
+    # The set's tests, as one condition.
+    passes: str
+
+
 # A name's place in the pick of `_by_name` after the found bit, from its head at the bound:
 # that head's `_TURN_FLAGS` as `_picked` orders an answer (the request may read it and it
 # is no delete, then it is of a served status, then the request may read it), then its
@@ -727,17 +742,16 @@ def _found(
     namespace: str,
     params: dict[str, Any],
     world: datetime | None,
-    orders: tuple[str, str, str, str],
+    terms: _HeadTerms,
     *,
     stated_dates_only: bool,
 ) -> tuple[str, str, str, str]:
     """The test, on a row of a name in `_by_name`, that a read by key finds a version of
     the name (`app.past_time.judge`), which `_picked` puts before any other answer, and the
-    name's place after it (`n_rank`). `orders` are `_by_name`'s head order, that order
-    over the opposite state, the set's tests and the versions the request may read at the
-    bound. Also the clause that binds the window's days in the statement that reduces each
-    name, and the columns the test and the place read there. Where no window applies (the
-    Postgres authority) no life is tested.
+    name's place after it (`n_rank`), over the versions the request may read at the bound
+    (`_READ_AT_BOUND`) and `_by_name`'s `terms`. Also the clause that binds the window's
+    days in the statement that reduces each name, and the columns the test and the place
+    read there. Where no window applies (the Postgres authority) no life is tested.
 
     The head check serves the name's head today (`_SERVES`), and the version the rule
     decides by passes the set's tests, or goes untested where its rows differ, and, with
@@ -747,21 +761,21 @@ def _found(
     window must not have passed at `today.now_s`, and the name is placed by that head
     (`_HEAD_RANK`).
 
-    About the world time `world` the rule walks the name's versions down from its head
-    and decides by the first that may hold then (`domain.past_time.decide`), so the test
-    reads that version, found as the list's statement finds it (`past_time._decides`):
-    the newest counted version that is no delete and starts by the world time
-    (`past_time._holds_by`), above the newest counted delete, of the versions of a life the
-    window has not passed, hidden ones too, as the guards drop those before the rule
-    walks. The request must be able to read it, as a read by key answers a name whose
-    deciding version is hidden as one that never existed, and it must not have ended by
-    the world time, where the rule answers `ended`. Such a version is placed by it, as
+    About the world time `world` the rule walks the name's versions down from its head and
+    decides by the first that may hold then (`domain.past_time.decide`), so the test reads
+    that version, found as the list's statement finds it (`past_time._decides`): the newest
+    counted version that is no delete and starts by the world time or has no start it could
+    hold from (`past_time._holds_by`), above the newest counted delete, of the versions of
+    a life the window has not passed, hidden ones too, as the guards drop those before the
+    rule walks. The request must be able to read it, as a read by key answers a name whose
+    deciding version is hidden as one that never existed, and it must not have ended by the
+    world time, where the rule answers `ended`. Such a version is placed by it, as
     `_picked` orders a found answer by the version decided: one the request may read that
     is no delete, then of a served status, then its version. A name with none keeps the
     head's place. A head that starts after the world time, or that states its start where
     the version below it that decides does not, then neither finds the name nor places it,
     so the pick takes the other name's version where a read by key serves it."""
-    head, lowest, passes, read_at_bound = orders
+    head = terms.order
     days = ""
     window = today.window_fallback is not None
     if window:
@@ -769,12 +783,12 @@ def _found(
     if world is None:
         columns, found = "", f"{_SERVES} AND (n_head_passes OR n_head_differs)"
         if window:
-            first_write = f"argMaxIf(created_at, {head}, {read_at_bound})"
+            first_write = f"argMaxIf(created_at, {head}, {_READ_AT_BOUND})"
             columns += f",\n                   {_aged(first_write)} AS n_head_aged"
             found += " AND NOT n_head_aged"
         if stated_dates_only:
             columns += (
-                f",\n                   argMaxIf(valid_at IS NOT NULL, {head}, {read_at_bound})"
+                f",\n                   argMaxIf(valid_at IS NOT NULL, {head}, {_READ_AT_BOUND})"
                 " AS n_head_stated"
             )
             found += " AND n_head_stated"
@@ -785,14 +799,16 @@ def _found(
     read = f"{decides} AND {_READ}"
     # The deciding version's tests as bits: it passes the set's tests (0), it ended by the
     # world time (1), it states its start (2), it is of a served status (3).
-    tests = f"toUInt8(({passes}) + 2 * ({ended}) + 4 * isNotNull(valid_at) + 8 * ({SERVED_ROWS}))"
+    tests = (
+        f"toUInt8(({terms.passes}) + 2 * ({ended}) + 4 * isNotNull(valid_at) + 8 * ({SERVED_ROWS}))"
+    )
     deletes = f"{walked} AND tombstoned_at IS NOT NULL"
     columns = (
         f",\n                   maxIf(version, {decides}) AS n_decider,"
         f"\n                   maxIf(version, {read}) = n_decider"
         f" AND n_decider > maxIf(version, {deletes}) AS n_decides,"
         f"\n                   argMaxIf({tests}, {head}, {read}) AS n_decider_tests,"
-        f"\n                   bitXor(maxIf({head}, {read}), maxIf({lowest}, {read}))"
+        f"\n                   bitXor(maxIf({head}, {read}), maxIf({terms.opposite}, {read}))"
         f" != {_ONE_STATE} AS n_decider_differs"
     )
     found = (

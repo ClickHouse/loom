@@ -682,10 +682,11 @@ The search reads the version history of the addressed namespace and nothing else
    the window has passed, or states no start under `stated_dates_only`, so the key is
    searched by the other name's version then, if that name held one. About a world time
    each name is judged, as a read of the key judges it, by its version that holds then:
-   the newest at the record time that starts by the world time, below any that starts
-   later. A name whose version then has ended by the world time, or states no start under
-   `stated_dates_only`, serves none, and of two names that serve one the newer version
-   then is taken; the key is still searched by that name's newest version at the record
+   the newest at the record time that starts by the world time or has no start it could
+   hold from, below any that starts later. A name whose version then has ended by the
+   world time, or states no start under `stated_dates_only`, serves none, and of two names
+   that serve one, a version of a served status (`active`, `conflicted`) is taken first,
+   then the newer; the key is still searched by that name's newest version at the record
    time. Under the Postgres
    memory authority, where the shadow's newest version of the key today is another
    person's kept version, a read of the key leaves the shadow out, but the search still

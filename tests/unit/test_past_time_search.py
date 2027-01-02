@@ -660,11 +660,11 @@ def test_about_a_world_time_a_shadow_readers_pick_reads_each_names_deciding_vers
 ) -> None:
     """About a world time the statement that judges each name apart finds and places each
     name by the version the rule decides by there, as a read by key does: the newest
-    counted version that is no delete and starts by the world time, above the newest
-    counted delete, of a life the window has not passed where one may apply, which the
-    request may read, which has not ended by the world time and, under stated dates alone,
-    states its start. Fails when the pick finds or places a name by its head at the bound,
-    which may start after the world time."""
+    counted version that is no delete and starts by the world time or has no start it
+    could hold from, above the newest counted delete, of a life the window has not passed
+    where one may apply, which the request may read, which has not ended by the world time
+    and, under stated dates alone, states its start. Fails when the pick finds or places a
+    name by its head at the bound, which may start after the world time."""
     sql = _as_of(
         _SHADOWED, served=None, window_fallback=window_fallback, stated_dates_only=stated
     ).sql
