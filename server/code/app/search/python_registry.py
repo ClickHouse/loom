@@ -265,12 +265,16 @@ def place_python_registry(
     # it. The raw identifier in the index still has the registry prefix.
     method = ranked[selected[0]].symbol
     prefix = method.removesuffix(name)
-    if any(
-        (other := unnumbered(u.symbol)) != method
+    competing = tuple(
+        i
+        for i, u in enumerate(ranked[:_POOL_KEEP])
+        if (other := unnumbered(u.symbol)) != method
         and other.startswith(prefix)
         and other.removeprefix(prefix) in mentioned
-        for u in ranked[:_FIRST_PAGE]
-    ):
+    )
+    # A competing operation on the first page could lose its body.
+    # Never lift a call in the setup past a better ranked alternative.
+    if competing and competing[0] < max(_FIRST_PAGE, selected[0]):
         return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
     reserved = tuple(
@@ -286,4 +290,4 @@ def place_python_registry(
     chosen = tuple(dict.fromkeys((0, *roots, *selected)))
     if not group_subject(query, ranked[:_FIRST_PAGE], tuple(ranked[i].unit_id for i in chosen)):
         return ranked
-    return _place(st, ranked, query, hidden, chosen, reserved=reserved)
+    return _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))

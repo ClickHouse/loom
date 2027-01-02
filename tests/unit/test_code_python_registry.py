@@ -124,10 +124,21 @@ def test_only_one_call_in_an_embedded_expression_can_move_a_method(query: str) -
         "bottom compared with top",
     ],
 )
-async def test_the_call_in_setup_must_not_hide_the_requested_operation(other: str) -> None:
+@pytest.mark.parametrize(("slot", "size"), [(4, 5), (5, 7), (7, 10)])
+async def test_the_call_in_setup_must_not_hide_the_requested_operation(
+    other: str, slot: int, size: int
+) -> None:
     rows = _rows()
-    rows[4].symbol = "filters.runtime::Filters::run_top"
-    rows[4].body = "    def run_top(self, rows): return rows[0]\n"
+    other_call = rows[4].model_copy(
+        update={
+            "unit_id": "top",
+            "symbol": "filters.runtime::Filters::run_top",
+            "body": "    def run_top(self, rows): return rows[0]\n",
+            "start_line": 31,
+            "end_line": 31,
+        }
+    )
+    rows.insert(slot, other_call)
     state = _state()
     query = f"I use `filters.apply('bottom(rows)', data)`. What does `{other}` return?"
     ranked = await _order_window(
@@ -137,15 +148,37 @@ async def test_the_call_in_setup_must_not_hide_the_requested_operation(other: st
         state,
         rows,
         query=query,
-        top_k=5,
+        top_k=size,
         path_prefix="",
         sort_by="score",
         min_fan_in=0,
         exclude_unit_ids=None,
         allow_forwarded=True,
     )
-    assert rows[4].unit_id in {u.unit_id for u in ranked[:5]}
+    assert ranked[slot].unit_id == other_call.unit_id
     assert not state.body_group
+
+
+def test_a_lower_ranked_public_name_keeps_its_slot_when_helpers_move_up() -> None:
+    rows = _rows()
+    rows[1], rows[7] = rows[7], rows[1]
+    rows.insert(
+        5,
+        rows[4].model_copy(
+            update={
+                "unit_id": "top",
+                "symbol": "filters.runtime::Filters::run_top",
+                "body": "    def run_top(self, rows): return rows[0]\n",
+                "start_line": 31,
+                "end_line": 31,
+            }
+        ),
+    )
+    state = _state()
+    query = "What does filters.apply('bottom(rows)', data) return for the top row?"
+    ranked = place_python_registry(state, rows, query, [])
+    assert state.body_group
+    assert ranked[5].unit_id == "top"
 
 
 @pytest.mark.parametrize(
