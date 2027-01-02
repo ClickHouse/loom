@@ -16,6 +16,7 @@ from server.code.app.search.java_context import (
     _method,
     _production,
     _receiver,
+    matches_receiver,
 )
 from server.code.app.search.java_members import _INERT, _LITERAL, _outcome, _owners, _request
 from server.code.app.search.java_wrapper import _ACTION, _assignment_types, _complete_outline
@@ -31,6 +32,8 @@ from server.code.domain.units import CodeUnit, budget_units
 _LINK = re.compile(r"\{@link(?:plain)?\s+([A-Z]\w*)?#(\w+)(?=[(}\s])")
 _METHOD_LINK = re.compile(r"\{@link(?:plain)?\s+#(\w+)\((\w+)\)(?=[}\s])")
 _CHAIN = re.compile(r"(?<![\w$.])([a-z]\w*)((?:\.[a-z]\w*\s*\([^()]*\)){2,})")
+OBJECT_CALLS = re.compile(r"(?<![\w$.])([a-z]\w*)(?: *\. *[a-z]\w* *\([^()]*\))+")
+FURTHER_ACCESS = re.compile(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))")
 _TYPE = re.compile(r"\b[A-Z]\w*\b")
 _Methods = dict[str, tuple[str, str] | None]
 _TYPE_ARGS = r"(?: *<[A-Z]\w*(?: *, *[A-Z]\w*)*>)?"
@@ -561,7 +564,7 @@ def complete_chains(text: str) -> list[tuple[str, str]]:
     for match in _CHAIN.finditer(text):
         # A nested argument, type argument or line break can stop the simple
         # matcher before the actual last call. A sentence may follow a period.
-        if re.match(r"\s*(?:\[|::|\.(?:[$<\w]|\s+(?:[$\w]+\s*\(|<)))", text[match.end() :]):
+        if FURTHER_ACCESS.match(text, match.end()):
             return []
         calls.append((match[1], "".join(match[2].split())))
     return calls
@@ -573,6 +576,18 @@ def plain_receiver(text: str, receiver: str) -> bool:
     return not (
         any(token in text for token in ("//", "/*", "*/", "->", "::", "\\u"))
         or re.search(rf"\.\s*{receiver}\s*\.|\b{receiver}\s*=(?!=)", text)
+    )
+
+
+def same_object(text: str, receiver: str, owner: str) -> bool:
+    # A bare invocation can be the real question. A receiver mentioned
+    # outside a call can have a different type in a longer declaration.
+    rest = OBJECT_CALLS.sub(" ", text).replace("`", "")
+    rest = re.sub(rf"\b{re.escape(owner)} +(?:(?:named|called) +)?{receiver}\b", "", rest)
+    return (
+        not re.search(rf"[()]|\. *<|\b{receiver}\b", rest)
+        and plain_receiver(text, receiver)
+        and matches_receiver(text, receiver, owner)
     )
 
 

@@ -7397,6 +7397,13 @@ caller counts every row. Where the caller's label scope cannot be read,
   larger one: a source that grows past its bound keeps it too, its passes running as
   often as the turns and the budget let them. Each request that withholds holds its store
   figures back.
+- A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null,
+  its counts and its list of affected keys withheld, to a caller whose label scope leaves
+  a row of the namespace out (`LabelScope.leaves_out`), decided before the lineage is
+  read: a decision is stored in the namespace itself with the removal entries of the
+  documents it was mined from, so a key or a count could be of one the caller is not
+  served, and which versions of a served one move depends on the copies it is not served.
+  A caller served every row is answered every decision, a sensitive one with no scenario.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose
@@ -7414,21 +7421,25 @@ caller counts every row. Where the caller's label scope cannot be read,
   transcripts it asks the store about, hidden ones included.
 - An audit row of these ops records the counts of the answer before they are cut for its
   caller, whoever sent the op (`served_counts.answered`): a removal's `documents_pending`
-  and `documents_on_hold`, a retention change's `documents` and `by_type`, a rule
-  change's `matches` and `documents`. A count the op never took, such as a withheld dry
-  run's, is null, and so are a mirrored source's removal counts. Each op counts the
-  source's copies in their home alone, never in a derived shadow, where no source copy is
-  stored (`source_worker_turns.upload_label` refuses a label that names a namespace, and
+  and `documents_on_hold`, a retention change's `documents` and `by_type`, a rule change's
+  `matches` and `documents`. A count the op never took, such as a withheld dry run's, is
+  null, and so are a mirrored source's removal counts. Each op counts the source's copies
+  in their home alone, never in a derived shadow, where no source copy is stored
+  (`source_worker_turns.upload_label` refuses a label that names a namespace, and
   `labels._refuse_upload_items` one drawn from per-item reads), so a counted copy carries
   no label set and is hidden from a reader only by a removal entry whose rule lapsed.
   Beside the counts the row names each removal entry of the namespace whose rule had
   lapsed when the op counted, whoever holds it, by a hash keyed by the root secret and
   bound to the org and namespace (`label_hmacs`, `served_counts.label_hmac`): an entry
-  names a namespace, which would let a reader confirm a guess. The list is null for a
-  request with no caller, whose scope reads no removal, for removals that could not be
-  read, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are computed when the
-  op builds its audit row (`served_counts.labels`), so a source read, which asks
-  `counts_whole` too, computes none.
+  names a namespace, which would let a reader confirm a guess. A request with no caller,
+  whose scope reads no removal, names them as a principal that holds none reads them
+  (`namespace_labels.principal_scope`), so its row names what a caller's row names. Only
+  these three ops read that scope (`counts_whole`'s `records_entries`): a source read,
+  which asks `counts_whole` too, reads nothing more for a request with no caller. The list
+  is null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are
+  computed when the op builds its audit row (`served_counts.labels`), so a source read
+  computes none.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served
@@ -7440,17 +7451,66 @@ caller counts every row. Where the caller's label scope cannot be read,
   a caller. A reader that holds more than 1,000 lapsed entries is served no row that names
   one. A request with no caller reads every count. Any other reader, and one whose label
   state cannot be read, reads each count null beside `counts_withheld: true`, without the
-  list, and `audit.list` answers the row with `row_hash` `''`. A row whose list is null,
-  or that has none because an earlier build wrote it, names no entry a reader can be
-  judged on, and is served as a count over the shadow's documents is: to such a reader
-  only in an org that may hold no labelled row (`label_scope.may_hold_labelled_rows`).
-  Replacing the root secret (`LOOM_JWT_SECRET`) changes every hash, so a row written
-  before it that names an entry serves its counts to no reader with a caller.
-  `namespace.snapshot`'s audit tail leaves the counts out for every caller. The ops hold
-  their store figures back in an org that may hold a labelled row.
+  list, and `audit.list` answers the row with `row_hash` `''`. A null list names an
+  unknown set of entries, so its row serves its counts to no reader with a caller, even
+  once the namespace lists no lapsed entry; a row an earlier build wrote for a request
+  with no caller holds a null list too, and stays withheld. A row with no list, which an
+  earlier build wrote, names no entry a reader can be judged on, and is served as a count
+  over the shadow's documents is: to such a reader only in an org that may hold no
+  labelled row (`label_scope.may_hold_labelled_rows`). Replacing the root secret
+  (`LOOM_JWT_SECRET`) changes every hash, so a row written before it that names an entry
+  serves its counts to no reader with a caller. `namespace.snapshot`'s audit tail leaves
+  the counts out for every caller. The ops hold their store figures back in an org that
+  may hold a labelled row.
 - The admins' email of a removal for good leaves the server and cannot be cut for each
   reader, so in an org that may hold a labelled row it names the source and why with no
   count, and is sent whatever the removal found.
+- The `knowledge.delete` row of each page a retirement of a source assigned to a worker
+  subject retires, and the one a released legal hold files, count the documents they
+  delete (`documents`) and name each by its keyed hash (`address_hmacs`, or an earlier
+  build's `address_sha256s`), a copy a reader's labels hide included, whatever the org's
+  label state. Each also names, as a source op's row does, the keyed hash of each removal
+  entry of the namespace whose rule had lapsed when it was written (`label_hmacs`,
+  `served_counts.lapsed_labels`), read as a principal that holds none, whoever writes it,
+  and null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries. Every reader of the namespace lists the
+  row, so `audit.list` and `erasure.export` serve its count and hashes only to a reader
+  served the counts over the namespace's documents (`served_counts.audit_counts_shown`:
+  its label scope keeps every row of the namespace and of its shadow now) that holds every
+  entry the row names (`served_counts.listed_served`, judged as `served_counts.served`
+  judges a source op's row); a null list, which names an unknown set of entries, goes to
+  no reader with a caller. Any other reader reads `documents` null with neither list nor
+  `label_hmacs` (`removals.uncounted_delete`), `audit.list` with `row_hash` `''`. A row
+  with no `label_hmacs`, which an earlier build wrote, is judged by the reader's label
+  state now alone. `namespace.snapshot`'s audit tail leaves the count and hashes out for
+  every caller. A page asks the counts decision only for the namespaces of the delete rows
+  that list their addresses, so a person's delete marks no answer unverified when the
+  label state cannot be read.
+- The document check matches such a row by its hashes and answers the keyed hash of the
+  address it was given, so it judges the listed rows in the same statement as the reads
+  serve them (`audit_repo.list_page`): for a reader not served the counts of the checked
+  namespace, or whose label state could not be read, it leaves every listed row out and
+  answers `documents_withheld: true` where its filters admit a `knowledge.delete` row, and
+  for a reader served them it leaves out each row that names an entry the reader does not
+  hold, or whose list is null (`hasAll` over `label_hmacs`). Both are decided from the
+  label state alone, never from a row. The dashboard's check and `loom audit document`
+  then say that some deletion rows are not shown, not that no deletion was recorded. A
+  check on a held document of a native source shows such a reader the hold's deferral and
+  not the delete that ran at its release. A person's delete and a sync's retirement of one
+  document name one `source_uri` and are matched for every reader.
+- Still open: whether such a row exists. A retirement writes one row a page of up to 500
+  copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source and decision, so
+  a source whose every copy is hidden from a reader still has rows, a source with none has
+  none, and their number steps up every 500 copies. A row an earlier build wrote names no
+  removal entry and is judged by the reader's label state now: an erasure of the namespace
+  takes its removal entries and leaves its audit rows, so after one a reader served every
+  row of the namespace reads the count and hashes of such a row's copies, once hidden from
+  it. A row that names an entry the namespace no longer lists as lapsed, or whose list is
+  null, is left out of the document check of a reader served every row with no
+  `documents_withheld`, since the answer says only what the label state decides, so that
+  check answers as if the row were not stored. Each `knowledge.document.removed`,
+  `.deferred` and `.purged` row a removal for good writes for a copy, one a copy, and each
+  `erasure.hold_wait.finished` row, is read by every reader of the namespace too.
 - `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
   each retiring registration's, and those of the tenant's other registrations kept without
   a reason, which the survivor's readiness counts. It answers the counts, and the outcome

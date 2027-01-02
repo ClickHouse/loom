@@ -16,7 +16,11 @@ from server.core import audit_label, request_work
 from server.core.ch import get_client, op_named, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.erasure.domain.failure_reason import LABEL_COUNTED_EVENTS, caller_audit_subject
+from server.erasure.domain.failure_reason import (
+    LABELS_NAMED_EVENTS,
+    caller_audit_subject,
+    label_counted,
+)
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.restricted_access import administered_namespaces, note_named_namespace
 from server.identity.domain.label_settings_audit import names_an_admin
@@ -30,8 +34,8 @@ from server.insights.app import audit_pages
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, served_counts, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256, sha256_hmac
-from server.knowledge.domain.served_counts import AUDIT_EVENTS as SOURCE_COUNT_EVENTS
-from server.knowledge.domain.served_counts import NO_COUNTS
+from server.knowledge.domain.removals import DELETE_EVENT
+from server.knowledge.domain.served_counts import NO_COUNTS, AuditCounts
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -289,6 +293,29 @@ async def _document_match(input: AuditListInput, ns: str) -> audit_repo.Document
     return audit_repo.DocumentMatch(sorted(kept), sorted(sha256_of.values()), [], sha256_of)
 
 
+async def _listed_shown(org: str, checked: str | None) -> AuditCounts:
+    """Which `knowledge.delete` rows that name their addresses in a list a document check
+    of namespace `checked` matches, as `caller_audit_subject` answers such a row whole
+    (`served_counts.listed_served`): the counts the caller is served over the namespace's
+    documents and the lapsed removal entries of it the caller holds
+    (`served_counts.audit_counts_shown`). The row of a retirement page or of a released
+    hold's delete may count and name a document the caller is not served, a copy stored
+    under a removal entry the caller does not hold. Decided from the label state alone,
+    never from a row; every row, reading none, without a document check."""
+    if checked is None:
+        return AuditCounts(documents=True, erasures=True, labels=None)
+    shown = await served_counts.audit_counts_shown(
+        org, [checked], op="audit.list", labels_for=[checked]
+    )
+    return shown.get(checked, NO_COUNTS)
+
+
+def _admits_deletes(input: AuditListInput) -> bool:
+    """Whether the filters of `input` admit a `knowledge.delete` row: no other event type
+    and no memory ids, which a delete row names none of."""
+    return input.event_type in (None, DELETE_EVENT) and input.resolver_memory_ids is None
+
+
 def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
     """The output fields that say what a document check matched rows on, with each keyed
     hash's sha256, so a client pairs a document's rows of the two forms."""
@@ -341,18 +368,20 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
-    """`page` as `audit.list` answers the caller: a row that names a labelled row only
-    when the caller's label scope admits its label (`audit_label.served`), a copy's
-    source name only to a caller who reads that source, a copy rule run's source name
-    and counts only to one who also holds every removal entry of it, a legal hold op's,
-    a source removal's, a retention change's and an exclusion rule's counts only where the
-    caller's labels hide no row they count (`served_counts.audit_counts_shown`), the
-    namespaces of a changed default label, the namespace at the other end of a document
-    move, the namespaces a declassification dropped, the namespace a restored snapshot
-    was taken from and the namespace of a forked procedure's original only to one who
-    reads them, the namespaces an account's, a token's or a consent's row lists as held
-    only as the caller's read of the whole org shows them, beside the namespace the row
-    is filed under, and a repository group edit's members, or a trunk access change's
+    """`page` as `audit.list` answers the caller: a row that names a labelled row only when
+    the caller's label scope admits its label (`audit_label.served`), a copy's source name
+    only to a caller who reads that source, a copy rule run's source name and counts only to
+    one who also holds every removal entry of it, a legal hold op's, a source removal's, a
+    retention change's and an exclusion rule's counts, and the count and address hashes of a
+    retirement page's or a released hold's `knowledge.delete` row, only where the caller's
+    labels hide no row they count (`served_counts.audit_counts_shown`) and, of a row that
+    names the lapsed removal entries of its namespace when it was written, where the caller
+    holds every one, the namespaces of a changed default label, the namespace at the other
+    end of a document move, the namespaces a declassification dropped, the namespace a
+    restored snapshot was taken from and the namespace of a forked procedure's original only
+    to one who reads them, the namespaces an account's, a token's or a consent's row lists
+    as held only as the caller's read of the whole org shows them, beside the namespace the
+    row is filed under, and a repository group edit's members, or a trunk access change's
     branches, only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
@@ -398,13 +427,14 @@ async def _answered(
     counted = await counted_sources(org, events, readable, op="audit.list")
     # An erasure's or a source purge's counts go only to a request that reads every copy.
     reads_counts = reads_every_copy()
-    # A hold op's and a source op's counts, by the caller's label scope of the namespace
-    # the row is filed under.
+    # A hold op's, a source op's and a listed delete's counts, by the caller's label scope
+    # of the namespace the row is filed under.
+    judged = [r for r in page if label_counted(r.event_type, r.subject)]
     holds = await served_counts.audit_counts_shown(
         org,
-        (r.namespace for r in page if r.event_type in LABEL_COUNTED_EVENTS),
+        (r.namespace for r in judged),
         op="audit.list",
-        labels_for={r.namespace for r in page if r.event_type in SOURCE_COUNT_EVENTS},
+        labels_for={r.namespace for r in judged if r.event_type in LABELS_NAMED_EVENTS},
     )
     rows = [
         AuditListRow(
@@ -589,6 +619,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if document.empty():
             # No document the day names; after the scope gate, which notes the read.
             return AuditListOutput(rows=[], next_cursor=None, **matched)
+    listed = await _listed_shown(input.org, checked)
     read = partial(
         audit_repo.list_page,
         input.org,
@@ -600,9 +631,16 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         since=input.since,
         until=input.until,
         document=document,
+        # The entries held judge the listed rows only where `listed_deletes` keeps them.
+        listed_deletes=listed.documents,
+        listed_held=listed.labels,
         term=ontology_term,
         ch=ch,
     )
+    # Said where the listed deletes were left out and the filters admit one, so no client
+    # reads the rows left as the whole record of the document.
+    if not listed.documents and _admits_deletes(input):
+        matched["documents_withheld"] = True
     listing = list_scope(input, "audit.list")
     before = audit_pages.opened(listing, input.cursor) if input.cursor else None
     # Filled past the rows the caller is not served, so neither the page nor its cursor

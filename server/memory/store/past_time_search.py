@@ -38,7 +38,7 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.patch_parts import fact_codes_first
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.domain.expire_reasons import ANONYMIZED_REASON
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_THROUGH_SQL
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.search_sql import EMBEDDINGS, _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
@@ -251,7 +251,7 @@ def as_of_set(
                maxIf(version, {deleted}) AS newest_delete,
                {_EVER_HIGH},
                max({consolidated}) AS ever_consolidated,
-               maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
+               {ANONYMIZED_THROUGH_SQL}
                    AS anonymized_through{selected}
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/{where}
