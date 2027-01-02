@@ -1199,7 +1199,17 @@ from today's state and says so in the block it returns when the field is sent.
 
 - `facts.list`, `facts.related`, `facts.traverse` and `facts.path` filter today's graph
   to the edges valid at `as_of`. The block names the graph at `today_only`, lists the gap
-  `todays`, and is never complete.
+  `todays`, and is never complete. `facts.list`, `facts.related` and a `facts.traverse`
+  with `labeled` or `relations` count no link of a redacted version, nor of a version at
+  or below its key's newest version an expiry anonymized, as `memory.history` lists both
+  without their text. That version is read in the namespace itself: one an expiry
+  anonymized in its derived shadow leaves the links counted. Where those reads test the
+  rows behind a relation
+  ([what a graph read serves](../entity-graph.md#what-a-graph-read-serves)), they serve
+  at no `as_of` a relation that only such versions stated. A later version that holds
+  the same text again shares the earlier version's link, which counts at no `as_of`
+  either. A `facts.path` with `labeled` or `relations` tests no row
+  ([limits](../entity-graph.md#limits)).
 - `tracker.duplicate_check` takes only items created before `as_of` as candidates, each
   with its open or closed state then. The block names the tracker at `identified` and
   lists `ranking`, `vectors`, `access` and `title` as today's. An empty `as_of` is now
