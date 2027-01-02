@@ -33,9 +33,10 @@ class OpsHealthOutput(BaseModel):
     # One entry per health check (schema contracts, embedding stubs, parts, op mix, workers,
     # ...), each with its status and, when not `ok`, a suggested repair.
     checks: list[OpsHealthCheck]
-    # Per background worker in this process: last run time, duration, outcome, the last
-    # error's kind (`last_error_kind`), consecutive failures and total runs; empty before
-    # any worker has run. The error's text is in `/v1/admin/workers.status`.
+    # Per background worker in this process: last run time, duration, the last error's kind
+    # (`last_error_kind`), consecutive failures, total runs and, for a caller that reads
+    # every org's figures, the outcome; empty before any worker has run. The error's text
+    # is in `/v1/admin/workers.status`.
     worker_status: dict[str, dict[str, Any]] = {}
     # `fail` when any check failed, else `warn` when any warned, else `ok`; a count left out
     # for a caller that does not read the whole org (`data.read` `not_permitted`) is not one.

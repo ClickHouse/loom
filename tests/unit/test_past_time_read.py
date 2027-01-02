@@ -2610,8 +2610,8 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
             for key in ids
         }
 
-    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return {}
+    async def _no_bounds(*_a: Any, **_k: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
+        return {}, {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
     monkeypatch.setattr(store.pg_memory, "key_heads_by_name", _served)
@@ -2649,8 +2649,8 @@ async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
         labels.append(label)
         return {}
 
-    async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
-        return {}
+    async def _no_bounds(*_a: Any, **_k: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
+        return {}, {}
 
     monkeypatch.setattr(label_scope, "_loader", _load)
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
@@ -4289,6 +4289,7 @@ async def _ranked() -> past_time.RankedRead:
         stated_dates_only=False,
         rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
 
 
@@ -4337,6 +4338,7 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
         stated_dates_only=False,
         rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
     assert read.served == {}
 

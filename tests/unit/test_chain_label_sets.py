@@ -314,7 +314,7 @@ def _real_facts(monkeypatch: pytest.MonkeyPatch, evidence: dict[str, list[Edge]]
     async def ladder(
         org: str, namespace: str, keys: Sequence[str], **_: Any
     ) -> upstream_reads.NamedLadder:
-        return upstream_reads.NamedLadder({k: [] for k in keys}, set(), {})
+        return upstream_reads.NamedLadder({k: [] for k in keys}, set(), {}, {})
 
     async def states(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}

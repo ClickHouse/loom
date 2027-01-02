@@ -28,22 +28,17 @@ all this.
 
 ### Install
 
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm,
-so a Loom Lite install from a package index does not run today. Use the
-[Docker installer](../getting-started/quickstart.md) while the machine has a network,
-and take those images with you. Once a release publishes the packages, each entry
-point below downloads:
+`clickhouse-loom-lite` is on PyPI. `@clickhouse/loom-lite` is not on npm, so there is
+no `npx` install. Install the PyPI package while the machine has a network:
 
-| Entry point, once published | Downloads                                                                                                                                                             |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the npm launcher            | the launcher, which on its first run downloads uv; uv then installs Python 3.13 and the `clickhouse-loom-lite` package with its dependencies under `~/.loom/runtimes` |
-| `uvx` with Python 3.13      | the package with its dependencies                                                                                                                                     |
-| `pipx` with Python 3.13     | the package with its dependencies                                                                                                                                     |
+| Entry point             | Downloads                         |
+| ----------------------- | --------------------------------- |
+| `uvx` with Python 3.13  | the package with its dependencies |
+| `pipx` with Python 3.13 | the package with its dependencies |
 
-Run that install while the machine has the network. With no network, start the command it
-installed: `clickhouse-loom-lite` after a `pipx` install, or the launcher's
-`~/.loom/runtimes/<platform>/<version>/bin/clickhouse-loom-lite`. This page gives no
-start with no network for `uvx`.
+Run that install while the machine has the network. With no network, start
+`clickhouse-loom-lite` after a `pipx` install. This page gives no start with no network
+for `uvx`.
 
 ### The model directory
 
@@ -276,7 +271,7 @@ Two more senders are not a server process:
 - Loom Lite's supervisor, whose own requests go to its server on loopback and, for Ask
   AI on a local model server, to the one `LOOM_LOCAL_LLM_BASE_URL` names: loopback by
   default, another host when the setting names one;
-- the installers: the `npx` launcher, `uvx` and `pipx`, and the standalone stack's
+- the installers: `uvx` and `pipx`, and the standalone stack's
   installer with the images it pulls.
 
 Network rules still apply to them: a container network with no route out, a firewall,
