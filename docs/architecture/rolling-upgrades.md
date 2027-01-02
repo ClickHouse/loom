@@ -41000,7 +41000,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1503. **A task event cursor answers no seq of an event its reader is not served**
+1503. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
+      binding serves the caller** (no migration, no setting, no stored form, no wire field;
+      `loom_reads.similar_scope`, `loom_reads._item_prefixes`, `loom_reads._read_on`). N
+      searches nothing for a binding with no container, and searches a restricted read
+      namespace only when the tracker namespace is restricted with an audience that holds
+      one of its containers. It keeps the search to the item addresses of the requested
+      families in the binding's containers (the audience's alone when every namespace
+      searched is restricted) where they fit its `uri_prefix`, and when hits that added no
+      item took places among fewer kept items than requested, sends the search again once,
+      wider by those places: at most twice the first page, within the widest page a vector
+      index's graph serves when the first page was within it, and within
+      `search_top_k_max`. It appends the new items after the first reply's, and answers
+      `tracker_unavailable` when the deadline cuts that second search. N-1 searches every
+      read namespace the caller reads, counts each in `query.namespaces_unsearched` past
+      the search's limit, sends no address prefix and keeps what its one page admits. So
+      the same call can be answered, by the replica it reaches, fewer items or `empty` by
+      N-1 and more items by N; as many items in another order, or other items, each with
+      another `search_score`, since the address prefixes change which documents rank in the
+      page; or `tracker_unavailable` by N where N-1 served its one page, when N's first
+      search served and the deadline cut its second. Each holds for every call once every
+      replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1504. **A task event cursor answers no seq of an event its reader is not served**
       (`schemas/migrations/566_task_webhook_read_seq.sql`, no setting, no wire field;
       `repo.events_since`, `rows.EventPage`, `webhook_deliver`). N's cursor read bounds
       its statement by `seq <= upto`, the ClickHouse server's clock less the lag read just
