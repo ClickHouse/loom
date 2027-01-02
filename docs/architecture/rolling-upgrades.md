@@ -41129,7 +41129,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_inbox_trust_by_subject.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1505. **A person's `memory.proposal_decide` decides only a pending proposal its label scope
+1506. **A person's `memory.proposal_decide` decides only a pending proposal its label scope
       admits, and a key whose pending rows the caller may not read answers as the same key
       without those rows** (no migration, no setting, no stored form, no wire field;
       `reads.pending_heads_by_keys`, `proposals._picked`). N locates the pending rows of a
