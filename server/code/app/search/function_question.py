@@ -830,6 +830,17 @@ _OUTPUT_FORMAT = re.compile(
 _INLINE_CALL = re.compile(r"`(?:new )?(?:\w+(?:\.|::))*\w+\([^;`]*\)`")
 
 
+def _example_word(match: re.Match[str]) -> str:
+    if _INLINE_CALL.fullmatch(match[0]):
+        return "call()"
+    # A quoted result key is data. Keep ordinary names such as a test or
+    # a guide visible to the checks for other requests.
+    if match.string[: match.start()].lower().endswith((" under ", " at ")):
+        return "it"
+    name = match[0][1:-1]
+    return name if re.fullmatch(r"[\w .-]+", name) else "it"
+
+
 def _example_result(query: str) -> bool:
     """A quoted call can supply a value even when the same words can ask for callers."""
     if "```" in query or "~~~" in query or query_names_file(query):
@@ -839,10 +850,13 @@ def _example_result(query: str) -> bool:
         return False
     if not any(_INLINE_CALL.fullmatch(m[0]) for m in _QUOTED_INPUT.finditer(question)):
         return False
-    prose = _QUOTED_INPUT.sub(
-        lambda m: "call()" if _INLINE_CALL.fullmatch(m[0]) else "it", question
-    )
-    if "?" in prose:
+    prose = _QUOTED_INPUT.sub(_example_word, question)
+    setup = re.split(r"\b(?:what|which)\b", prose, maxsplit=1, flags=re.I)[0]
+    if "?" in prose or any(
+        not re.match(r"(?:I|we|the|my|our|in|for|with|using|given|when|after|if)\b", part, re.I)
+        for part in re.split(r"(?<=[.!;])\s+", setup.strip())
+        if part
+    ):
         return False
     # Keep "which calls to X return a value?" as a request for locations.
     result = re.sub(
@@ -869,10 +883,11 @@ def _example_result(query: str) -> bool:
         or _LOCATION.search(result)
         or _LOOKUP.search(result)
         or _EVIDENCE.search(result)
+        or re.search(r"\b(?:refs?|call graph|do not|don['’]t|no source)\b", result, re.I)
         or not _implementation_request(result)
     ):
         return False
-    return asks_for_behavior_source(result + "?")
+    return asks_for_behavior_source(result.replace("call()", "it") + "?")
 
 
 def asks_for_coding_source(query: str) -> bool:

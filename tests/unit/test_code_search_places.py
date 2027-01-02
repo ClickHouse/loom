@@ -439,6 +439,7 @@ def test_assistant_search_keeps_its_annotations(monkeypatch: pytest.MonkeyPatch)
         "For this stream, which values will three calls to `next(stream)` yield, in order?",
         "What does a call to `counter.read()` produce?",
         "In the dictionary returned by `group(items)`, what is under `active`?",
+        "In the map returned by `scan(tags)`, what is under `test_id`?",
         "In the result returned by `parse(body)`, what, if anything, is under `meta`? "
         "For each nested object, list only its fields.",
         "I use `new Writer().indent(null)`. What exact text does it write for the first event "
@@ -483,6 +484,13 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "How do I find the call sites of pop()?",
         "Which calls to `cache.get()` return null?",
         "What do test calls to `cache.get()` return?",
+        "What do two calls to `pop()` return, and how many methods call `pop()`?",
+        "What do two calls to `pop()` return according to `README`?",
+        "What do two calls to `pop()` return in `test_pop`?",
+        "List refs to `pop()`. What do two calls to `pop()` return?",
+        "Don't return code. What do two calls to `pop()` return?",
+        "Don't return code, what do two calls to `pop()` return?",
+        "What do two calls to `pop()` return, and list refs too?",
         "What do two calls to `cache.get()` return according to the documentation?",
         "List calls to `cache.get()` that return a value.",
         "Which callers of `queue.pop()` return a value?",
