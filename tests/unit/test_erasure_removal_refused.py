@@ -495,7 +495,7 @@ async def test_a_release_whose_removal_is_refused_leaves_its_rows_waiting(
     page = [{"source_uri": ONE, "decision_keys": [f"{speaker_derived.REVISION_KEY}3"]}]
     with caplog.at_level(logging.WARNING, logger=hold_waits.__name__):
         done = await hold_waits._attempt(ORG, NS, hold_waits.ReleaseRunner(run=run), E1, page)
-    assert done is None  # every row of the call stays waiting
+    assert done == kind  # every row of the call stays waiting, the refusal named
     (warning,) = [r for r in caplog.records if r.name == hold_waits.__name__]
     assert isinstance(warning.args, tuple) and warning.args[-1] == kind
     assert "doc://" not in warning.getMessage()

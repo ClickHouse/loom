@@ -32,7 +32,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Final
+from typing import Any, Final
 
 from server.clients import clickhouse_cloud
 from server.core import (
@@ -418,10 +418,9 @@ async def finish() -> None:
         async with pg.connection() as conn:
             entries = {e.namespace: e for e in await content_directory.org_rows(conn, org)}
         for ns in namespaces:
-            if not dropped:
-                await content_cutover.release_waits(org, ns)
+            rows = None if dropped else (await content_cutover.release_waits(org, ns)).rows
             if ns in entries:
-                await _settle_waits(entries[ns])
+                await _settle_waits(entries[ns], rows)
             await _drop_originals(org, ns)
         for table in classed:
             await store.delete_documents_class(table, org, namespaces)
@@ -453,11 +452,13 @@ async def _check_finishable() -> None:
         raise CutoverRefused(f"content shards with no verified backup: {', '.join(lacking)}")
 
 
-async def _settle_waits(entry: Entry) -> None:
-    """Write done each of main's waiting rows of `entry`'s namespace that names a hold and
-    whose waits, one per hold, its shards hold; any other is left waiting and logged. A row
-    that names no hold has no shard wait, so only the cell's release writes it done."""
-    rows = await store.waiting(entry.org, entry.namespace)
+async def _settle_waits(entry: Entry, rows: list[dict[str, Any]] | None = None) -> None:
+    """Write done each of main's waiting rows of `entry`'s namespace, `rows` when the cell's
+    release read them, that names a hold and whose waits, one per hold, its shards hold;
+    any other is left waiting and logged. A row that names no hold has no shard wait, so
+    only the cell's release writes it done."""
+    if rows is None:
+        rows = await store.waiting(entry.org, entry.namespace)
     if not rows:
         return
     held: set[tuple[int, str, bytes]] = set()

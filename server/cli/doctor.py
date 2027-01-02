@@ -2259,10 +2259,11 @@ def _content_daily_step_checks() -> list[tuple[str, str, str]]:
 
 def _content_cutover_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_cutover` line: a WARN for each waiting
-    erasure the content cutover's copy would refuse and each thing a content writer lacks,
-    as `loom content cutover check` names them (`content_cutover_check.refusals`); nothing
-    under ClickHouse alone. A WARN, not a FAIL: this build serves without them, and the
-    build that switches documents onto content shards refuses them at its boot."""
+    erasure the content cutover's copy would refuse or the release leg has not finished and
+    each thing a content writer lacks, as `loom content cutover check` names them
+    (`content_cutover_check.refusals`); nothing under ClickHouse alone. A WARN, not a
+    FAIL: this build serves without them, and the build that switches documents onto
+    content shards refuses them at its boot."""
     from server.core import pg
 
     if not pg.enabled():

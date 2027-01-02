@@ -83994,7 +83994,7 @@
             "check": {
              "prog": "loom content cutover check",
              "usage": null,
-             "description": "Print each waiting erasure the content tier's cutover copy would refuse and what a content writer lacks, read from the deployment's stores without serving or writing, until the copy has ended: each erasure waiting on a legal hold whose rows the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+             "description": "Print what the content cutover's copy or a content writer would refuse. Until the copy has ended, it reads the deployment's stores without serving or writing and names, by namespace, each erasure waiting on a legal hold whose rows the copy would refuse, with its scope, the holds that keep it and the step that clears it, and each erasure no active hold keeps that the release leg has not finished; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -84043,7 +84043,7 @@
            "choices_help": [
             {
              "dest": "check",
-             "help": "Print each waiting erasure the content tier's cutover copy would refuse and what a content writer lacks, read from the deployment's stores without serving or writing, until the copy has ended: each erasure waiting on a legal hold whose rows the copy would refuse, by namespace, with its scope, the holds that keep it and the step that clears it; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
+             "help": "Print what the content cutover's copy or a content writer would refuse. Until the copy has ended, it reads the deployment's stores without serving or writing and names, by namespace, each erasure waiting on a legal hold whose rows the copy would refuse, with its scope, the holds that keep it and the step that clears it, and each erasure no active hold keeps that the release leg has not finished; no active pooled shard; a batch log table a content writer does not start on; and an unset content_writer_port or content_writer_secret. Exits 1 while it names anything.",
              "metavar": "check"
             }
            ]

@@ -66,7 +66,7 @@ from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import batched
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 from uuid import UUID
 
 from server.core import (
@@ -152,12 +152,33 @@ _NAMED = 5
 _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 
-class Refusal(enum.Enum):
-    """Why the copy refuses a waiting erasure row of main's (`refusal`): the value says it
-    of the row's erasure."""
+class Refusal(enum.StrEnum):
+    """Why the copy refuses a waiting erasure row of main's (`refusal`), or why `loom content
+    cutover check` names one: the value says it of the row's erasure."""
 
     UNRUN = "no content shard runs the step of its scope at the release"
     UNHELD = "its waiting rows name no legal hold, so no shard would carry them"
+    # No active hold keeps the row, and the cell's release left it waiting.
+    UNFINISHED = "the cell's release has not finished it"
+
+
+# What the copy's refusal says of the erasures each reason refuses.
+_REFUSED: Final = {
+    Refusal.UNRUN: "erasures waiting on a legal hold whose step no content shard runs at the "
+    "release",
+    Refusal.UNHELD: "erasures whose waiting rows name no legal hold, which no shard would carry",
+    Refusal.UNFINISHED: "erasures no active legal hold keeps that the cell's release did not "
+    "finish",
+}
+
+
+class Waits(NamedTuple):
+    """Main's waiting erasure rows of a namespace once the cell's release ran
+    (`release_waits`), and why its last call left the rows it ran, by erasure id
+    (`hold_waits.Released.causes`)."""
+
+    rows: list[dict[str, Any]]
+    causes: Mapping[str, str]
 
 
 class CutoverMismatch(RuntimeError):
@@ -241,8 +262,7 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
     if await store.done(org, namespace):
         return False
     # Before the placement: a namespace its waits refuse is neither placed nor copied.
-    await release_waits(org, namespace)
-    waiting = await carried_waits(org, namespace)
+    waiting = await carried_waits(org, namespace, await release_waits(org, namespace))
     await adopt_headless(org, namespace)
     entry, fresh = await _place(org, namespace)
     [shard] = entry.shard_ids()
@@ -990,35 +1010,57 @@ def refusal(row: Mapping[str, Any]) -> Refusal | None:
     return None
 
 
-async def release_waits(org: str, namespace: str) -> None:
+async def release_waits(org: str, namespace: str) -> Waits:
     """Run main's waiting rows of the namespace that no active hold covers with the release
     leg's call (`hold_waits.run_released`) until a call finishes none, so they end as the
-    release leg would end them. A namespace with no waiting row costs one read."""
-    if not await store.waiting(org, namespace):
-        return
-    while (await hold_waits.run_released(org, namespace)).finished:
-        pass
+    release leg would end them; then main's waiting rows, with why the last call left the
+    rows it ran. A namespace with no waiting row costs one read, and one whose release
+    finished none reads its rows once."""
+    rows = await store.waiting(org, namespace)
+    if not rows:
+        return Waits(rows, {})
+    released = await hold_waits.run_released(org, namespace)
+    ran = bool(released.finished)
+    while released.finished:
+        released = await hold_waits.run_released(org, namespace)
+    if ran:
+        rows = await store.waiting(org, namespace)
+    return Waits(rows, released.causes)
 
 
-async def carried_waits(org: str, namespace: str) -> list[dict[str, Any]]:
-    """Main's `waiting` rows of the namespace's erasures. CutoverMismatch for a row the copy
-    refuses (`refusal`), counted by scope."""
-    waiting = await store.waiting(org, namespace)
-    refused: defaultdict[Refusal, Counter[str]] = defaultdict(Counter)
-    for r in waiting:
+async def carried_waits(
+    org: str, namespace: str, waits: Waits | None = None
+) -> list[dict[str, Any]]:
+    """Main's `waiting` rows of the namespace's erasures, read unless `waits` holds them
+    (`release_waits`). CutoverMismatch for the rows the copy refuses (`refusal`), counted
+    by reason and scope: one no active hold covers, which the cell's release left, is
+    refused as not finished, with why the release left it, not as held."""
+    if waits is None:
+        waits = Waits(await store.waiting(org, namespace), {})
+    found = []
+    for r in waits.rows:
         if why := refusal(r):
-            refused[why][str(r["scope_type"])] += 1
-    if unrun := refused[Refusal.UNRUN]:
-        raise CutoverMismatch(
-            f"{quoted_scope(org, namespace)}: erasures waiting on a legal hold whose step no "
-            f"content shard runs at the release, by scope: {dict(sorted(unrun.items()))}"
-        )
-    if unheld := refused[Refusal.UNHELD]:
-        raise CutoverMismatch(
-            f"{quoted_scope(org, namespace)}: erasures waiting on no legal hold that the "
-            f"cell's release did not finish, by scope: {dict(sorted(unheld.items()))}"
-        )
-    return waiting
+            found.append((r, why))
+    if not found:
+        return waits.rows
+    # The free rows are waiting rows: every one of them fits the limit.
+    free = await hold_waits.free_rows(org, namespace, len(waits.rows))
+    left = {hold_waits.wait_key(r) for r in free}
+    refused: defaultdict[Refusal, Counter[str]] = defaultdict(Counter)
+    causes: set[str] = set()
+    for r, why in found:
+        if hold_waits.wait_key(r) in left:
+            why = Refusal.UNFINISHED
+            causes.add(waits.causes.get(str(r["erasure_id"])) or "not run")
+        refused[why][str(r["scope_type"])] += 1
+    reasons = []
+    for why in Refusal:
+        if why in refused:
+            said = _REFUSED[why]
+            if why == Refusal.UNFINISHED:
+                said += f" ({', '.join(sorted(causes))})"
+            reasons.append(f"{said}, by scope: {dict(sorted(refused[why].items()))}")
+    raise CutoverMismatch(f"{quoted_scope(org, namespace)}: {'; '.join(reasons)}")
 
 
 async def _waits(
@@ -1116,6 +1158,7 @@ __all__ = [
     "CutoverMismatch",
     "Expected",
     "Refusal",
+    "Waits",
     "carried_waits",
     "copy_namespace",
     "cutover_namespace",

@@ -4,17 +4,18 @@ deployment's stores without serving and without a write
 it, and `loom doctor` prints it as its `content_cutover` line. Postgres mode only:
 ClickHouse-only and Loom Lite have no content shards and never import this module.
 
-Until the copy's end is recorded, it names each of main's waiting erasure rows the copy
-would refuse, with the copy's own rule (`content_cutover.refusal`) over the rows its release
-would leave (`hold_waits.free_rows`), and what content writes need: an active pooled shard,
-a batch log table a writer starts on, and the writer listener's port and secret.
+Until the copy's end is recorded, it names each of main's waiting erasure rows an active
+hold keeps that the copy would refuse, with the copy's own rule (`content_cutover.refusal`);
+each row no active hold covers (`hold_waits.free_rows`), which the release leg has not
+finished yet; and what content writes need: an active pooled shard, a batch log table a
+writer starts on, and the writer listener's port and secret.
 """
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from typing import Final
+from typing import Any, Final
 
 from server.core import ch, content_directory, shard_replaced_tables
 from server.core.listed_names import quoted_scope
@@ -27,9 +28,11 @@ from server.settings import settings
 
 # What `loom doctor` says when nothing is named.
 CLEAN: Final = (
-    "no waiting erasure row refuses a namespace of the content cutover's copy and a content "
-    "writer lacks nothing, or the copy has ended"
+    "no waiting erasure row refuses a namespace of the content cutover's copy or waits for "
+    "the release leg, and a content writer lacks nothing, or the copy has ended"
 )
+# A waiting row no active hold covers: the release leg finishes it on the serving build.
+_UNFINISHED: Final = content_cutover.Refusal.UNFINISHED
 NO_POOLED: Final = (
     "no active pooled content shard is registered, which the copy places an org's "
     "namespaces on unless the org has a dedicated shard: register one (`loom content shard "
@@ -46,8 +49,9 @@ NO_SECRET: Final = (
 
 
 async def refusals() -> list[str]:
-    """What the copy, or a content writer, would refuse: a sentence each, with the step that
-    clears it. Empty when neither would refuse anything, or once the copy has ended."""
+    """What the copy, or a content writer, would refuse, and the waits the release leg has
+    not finished yet: a sentence each, with the step that clears it. Empty when none is
+    left, or once the copy has ended."""
     if await store.record(store.COPIED):
         return []
     # The copy's reads name the tables the guard keeps every other reader from.
@@ -57,8 +61,8 @@ async def refusals() -> list[str]:
 
 
 async def _refused_waits() -> list[str]:
-    """The waits the copy would refuse, of every namespace it takes and has not verified
-    that holds a waiting row."""
+    """The waits the copy would refuse or the release leg has not finished, of every
+    namespace it takes and has not verified that holds a waiting row."""
     waiting: defaultdict[str, list[str]] = defaultdict(list)
     for org, namespace in await hold_waits.waiting_versions():
         waiting[org].append(namespace)
@@ -71,8 +75,9 @@ async def _refused_waits() -> list[str]:
 
 
 async def _waits(org: str, namespace: str) -> list[str]:
-    """Main's waiting rows of the namespace the copy would refuse, a sentence per erasure,
-    reason and holds."""
+    """Main's waiting rows of the namespace the copy would refuse, and those no active hold
+    covers, which the release leg has not finished yet: a sentence per erasure, reason and
+    holds."""
     rows = await store.waiting(org, namespace)
     if not rows:
         return []
@@ -82,15 +87,15 @@ async def _waits(org: str, namespace: str) -> list[str]:
         free = {
             hold_waits.wait_key(r) for r in await hold_waits.free_rows(org, namespace, len(rows))
         }
-        left = [
-            (r, why)
-            for r in rows
-            if hold_waits.wait_key(r) not in free and (why := content_cutover.refusal(r))
-        ]
-        if not left:
+        named: list[tuple[dict[str, Any], content_cutover.Refusal]] = []
+        for r in rows:
+            why = _UNFINISHED if hold_waits.wait_key(r) in free else content_cutover.refusal(r)
+            if why:
+                named.append((r, why))
+        if not named:
             return []
         held = await legal_holds.held_set(org, namespace)
-        uris = sorted({str(r["source_uri"]) for r, _ in left})
+        uris = sorted({str(r["source_uri"]) for r, why in named if why != _UNFINISHED})
         covering = await legal_holds.held_documents(org, namespace, uris, held=held)
     except HoldsUnreadable as e:
         return [
@@ -98,12 +103,13 @@ async def _waits(org: str, namespace: str) -> list[str]:
             "the check again once they read"
         ]
     groups: Counter[tuple[str, str, content_cutover.Refusal, tuple[int, ...]]] = Counter()
-    for r, why in left:
+    for r, why in named:
         uri = str(r["source_uri"])
-        holds = covering.get(uri) or held.covers(str(r["source_name"]) or None, uri)
+        holds: Sequence[int] = ()
+        if why != _UNFINISHED:
+            holds = covering.get(uri) or held.covers(str(r["source_name"]) or None, uri)
         groups[(str(r["erasure_id"]), str(r["scope_type"]), why, tuple(holds))] += 1
-    ordered = sorted(groups.items(), key=lambda g: (*g[0][:2], g[0][2].name, g[0][3]))
-    return [_wait_line(where, *group, n) for group, n in ordered]
+    return [_wait_line(where, *group, n) for group, n in sorted(groups.items())]
 
 
 def _wait_line(
@@ -114,11 +120,18 @@ def _wait_line(
     holds: Sequence[int],
     documents: int,
 ) -> str:
-    named = ", ".join(hold_label(h) for h in holds) or "an active hold"
     plural = "" if documents == 1 else "s"
+    if why == _UNFINISHED:
+        return (
+            f"{where}: erasure {erasure} of scope {scope_type} waits for {documents} "
+            f"document{plural} no active legal hold keeps, and {why}: the release leg runs "
+            "it on its next pass, and while it waits, the leg's log names why (`hold waits: "
+            "erasure ... not finished`)"
+        )
+    named = ", ".join(hold_label(h) for h in holds) or "an active hold"
     return (
         f"{where}: erasure {erasure} of scope {scope_type} waits on {named} for {documents} "
-        f"document{plural}, and {why.value}: release {named} "
+        f"document{plural}, and {why}: release {named} "
         "(`knowledge.legal_hold.release`), and the release leg finishes the erasure"
     )
 

@@ -13,8 +13,9 @@ a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets wher
 placement draws from is under its target, the shards placement leaves out as stale and the
 shards that did not answer (`server.knowledge.app.content_capacity`,
 docs/architecture/content-directory.md); `cutover check` names each waiting erasure the
-content cutover's copy would refuse and what a content writer lacks, and exits 1 while it
-names anything (`server.knowledge.app.content_cutover_check`,
+content cutover's copy would refuse or the release leg has not finished and what a content
+writer lacks, and exits 1 while it names anything
+(`server.knowledge.app.content_cutover_check`,
 docs/operations/upgrades.md#the-content-cutover-check). Postgres mode with content shards
 only: a ClickHouse-only or Loom Lite deployment has none, and each command refuses there
 before it connects."""
@@ -281,14 +282,15 @@ def _add_cutover_parser(csub: Any) -> None:
     text = "Check the content tier's cutover copy before it runs."
     cutover = csub.add_parser("cutover", help=text, description=text)
     cusub = cutover.add_subparsers(dest="content_cutover_cmd", required=True, metavar="COMMAND")
+    # The CLI reference prints the first sentence alone, cut at 200.
     text = (
-        "Print each waiting erasure the content tier's cutover copy would refuse and what a "
-        "content writer lacks, read from the deployment's stores without serving or writing, "
-        "until the copy has ended: each erasure waiting on a legal hold whose rows the copy "
-        "would refuse, by namespace, with its scope, the holds that keep it and the step that "
-        "clears it; no active pooled shard; a batch log table a content writer does not start "
-        "on; and an unset content_writer_port or content_writer_secret. Exits 1 while it "
-        "names anything."
+        "Print what the content cutover's copy or a content writer would refuse. Until the "
+        "copy has ended, it reads the deployment's stores without serving or writing and "
+        "names, by namespace, each erasure waiting on a legal hold whose rows the copy would "
+        "refuse, with its scope, the holds that keep it and the step that clears it, and each "
+        "erasure no active hold keeps that the release leg has not finished; no active pooled "
+        "shard; a batch log table a content writer does not start on; and an unset "
+        "content_writer_port or content_writer_secret. Exits 1 while it names anything."
     )
     check = cusub.add_parser("check", help=text, description=text)
     check.set_defaults(func=_cmd_cutover_check)

@@ -1,12 +1,13 @@
 """What the content cutover's copy would refuse, read without serving or writing
-(server/knowledge/app/content_cutover_check.py): of main's waiting erasure rows the cell's
-release would leave, each the copy's rule refuses, by erasure with the holds that keep its
-documents and the step that clears it, read past the guard on main's document tables in one
-discovery of the namespaces that hold a waiting row; a missing active pooled shard, a batch
-log table a content writer does not start on, and an unset writer port or secret; nothing
-once the copy ended. The check and the copy agree on each of the copy's refusal cases. Then
-`loom content cutover check`'s answer and exit code, and `loom doctor`'s `content_cutover`
-line, which prints the same sentences as warnings."""
+(server/knowledge/app/content_cutover_check.py): of main's waiting erasure rows an active
+hold keeps, each the copy's rule refuses, by erasure with the holds that keep its documents
+and the step that clears it, and each row no active hold covers as one the release leg has
+not finished, read past the guard on main's document tables in one discovery of the
+namespaces that hold a waiting row; a missing active pooled shard, a batch log table a
+content writer does not start on, and an unset writer port or secret; nothing once the copy
+ended. The check and the copy agree on each of the copy's refusal cases. Then `loom content
+cutover check`'s answer and exit code, and `loom doctor`'s `content_cutover` line, which
+prints the same sentences as warnings."""
 
 from __future__ import annotations
 
@@ -35,6 +36,11 @@ ORG, NS = "acme", "docs"
 POOLED = Shard(1, "pooled", "", "pool", "pool_a", "active", 1 << 40)
 DEDICATED = Shard(2, "dedicated", ORG, "own", "own_a", "active", 1 << 40)
 STEP = "(`knowledge.legal_hold.release`), and the release leg finishes the erasure"
+PENDING = (
+    "no active legal hold keeps, and the cell's release has not finished it: the release leg "
+    "runs it on its next pass, and while it waits, the leg's log names why (`hold waits: "
+    "erasure ... not finished`)"
+)
 
 
 def _erasure(n: int) -> uuid.UUID:
@@ -58,6 +64,7 @@ def _deployment(
     rows: Sequence[dict[str, Any]] = (),
     *,
     free: Sequence[int] = (),
+    left: Sequence[int] = (),
     holds: Mapping[str, tuple[int, ...]] | None = None,
     copied: bool = False,
     shards: Sequence[Shard] = (POOLED,),
@@ -65,12 +72,14 @@ def _deployment(
 ) -> list[dict[str, Any]]:
     """A deployment whose org acme's namespace docs, not verified yet, has main's waiting
     rows `rows`, of which no active hold covers those at the indexes `free`, which the
-    cell's release ends; `holds` the active holds of each address; the copy ended when
+    cell's release ends, and those at `left`, whose release runner fails; `holds` the
+    active holds of each address; the copy ended when
     `copied`; `shards` registered; the batch log table on `engine`; the writer port and
     secret set. A read of main's waits fails outside the guard's `migrating()`. Main's
     waiting rows, as the release leaves them."""
     waiting = list(rows)
     ended = [rows[i] for i in free]
+    unheld = [rows[i] for i in (*free, *left)]
 
     async def record(name: str, key: str = "") -> str:
         assert (name, key) == (cutover_store.COPIED, "")
@@ -100,12 +109,13 @@ def _deployment(
         assert (org, namespace, limit) == (ORG, NS, len(waiting))
         await guarded()
         # The release's read answers each erasure id as its text.
-        return [{**r, "erasure_id": str(r["erasure_id"])} for r in waiting if r in ended]
+        return [{**r, "erasure_id": str(r["erasure_id"])} for r in waiting if r in unheld]
 
     async def run_released(_org: str, _namespace: str, **_: Any) -> hold_waits.Released:
         finished = [r for r in waiting if r in ended]
         waiting[:] = [r for r in waiting if r not in ended]
-        return hold_waits.Released(finished=len(finished), left=False)
+        failed = {str(rows[i]["erasure_id"]): "RuntimeError" for i in left}
+        return hold_waits.Released(finished=len(finished), left=bool(failed), causes=failed)
 
     held = HeldSet({}, dict(holds or {}))
 
@@ -144,9 +154,10 @@ async def test_the_check_names_each_wait_the_copy_would_refuse_with_its_holds_an
 ) -> None:
     """Fails when the check misses a wait the copy refuses: a speaker erasure's or a label
     reach's with held drafts on an active hold, or a row that names no hold on a document an
-    active hold covers; when it names a row the cell's release ends before the copy judges
-    it, or one the copy carries; or when a line lacks the namespace, the scope, the holds
-    that keep the documents or the step that clears them."""
+    active hold covers; when it names one the copy carries; when it passes a row no active
+    hold covers, which the release leg has not finished, or names it as held; or when a line
+    lacks the namespace, the scope, the holds that keep the documents or the step that
+    clears them."""
     _deployment(
         monkeypatch,
         [
@@ -155,7 +166,7 @@ async def test_the_check_names_each_wait_the_copy_would_refuse_with_its_holds_an
             _wait(2, "label_reached_drafts", "doc://c", (2,)),
             # Named by no hold, its document covered by a hold placed since.
             _wait(3, "namespace", "doc://d", ()),
-            # Its hold released: the cell's release ends it before the copy judges it.
+            # Its hold released: the release leg has not run it yet.
             _wait(4, "speaker", "doc://e"),
             # Carried to the shard.
             _wait(5, "user_id", "doc://f"),
@@ -172,6 +183,7 @@ async def test_the_check_names_each_wait_the_copy_would_refuse_with_its_holds_an
         f"'acme/docs': erasure {_erasure(3)} of scope namespace waits on H-3 for 1 document, "
         "and its waiting rows name no legal hold, so no shard would carry them: release H-3 "
         f"{STEP}",
+        f"'acme/docs': erasure {_erasure(4)} of scope speaker waits for 1 document {PENDING}",
     ]
 
 
@@ -307,31 +319,43 @@ _CASES = [
 ]
 
 
-@pytest.mark.parametrize("free", [False, True], ids=["held", "released"])
+@pytest.mark.parametrize("state", ["held", "released", "failed"])
 @pytest.mark.parametrize(("scope_type", "holds"), _CASES)
 async def test_the_check_and_the_copy_agree_on_each_refusal_case(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, holds: tuple[int, ...], free: bool
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, holds: tuple[int, ...], state: str
 ) -> None:
-    """Fails when the check names a wait the copy carries or ends, or misses one it refuses,
-    for each case of the copy's refusal tests, with its document held or released."""
+    """Fails when the check names a wait the copy carries, or misses one it refuses, for
+    each case of the copy's refusal tests, with its document held, released, or released
+    with its release runner failing. A row no active hold covers is named as one the release
+    leg has not finished; the copy runs it, and refuses it, as not finished, only where the
+    release leaves a row it would refuse."""
     rows = [_wait(1, "user_id", "doc://kept"), _wait(2, scope_type, "doc://a", holds)]
     _deployment(
         monkeypatch,
         rows,
-        free=(1,) if free else (),
-        holds={"doc://kept": (1,), **({} if free else {"doc://a": (1,)})},
+        free=(1,) if state == "released" else (),
+        left=(1,) if state == "failed" else (),
+        holds={"doc://kept": (1,), **({"doc://a": (1,)} if state == "held" else {})},
     )
     named = await content_cutover_check.refusals()
     try:
         with shard_replaced_tables.migrating():
-            await content_cutover.release_waits(ORG, NS)
-            await content_cutover.carried_waits(ORG, NS)
-    except content_cutover.CutoverMismatch:
-        refused = True
+            waits = await content_cutover.release_waits(ORG, NS)
+            await content_cutover.carried_waits(ORG, NS, waits)
+    except content_cutover.CutoverMismatch as e:
+        refused = str(e)
     else:
-        refused = False
-    assert bool(named) == refused
-    assert refused == (not free and bool(content_cutover.refusal(rows[1])))
+        refused = ""
+    rule = content_cutover.refusal(rows[1])
+    if state == "held":
+        assert bool(named) == bool(refused) == bool(rule)
+        return
+    pending = f"'acme/docs': erasure {_erasure(2)} of scope {scope_type} waits for 1 document"
+    assert named == [f"{pending} {PENDING}"]
+    if state == "failed" and rule:
+        assert "the cell's release did not finish (RuntimeError), by scope" in refused
+    else:
+        assert not refused
 
 
 def _check_args() -> argparse.Namespace:

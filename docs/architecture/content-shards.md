@@ -1928,10 +1928,14 @@ path calls either yet. For a namespace it:
    that names no hold, which would carry no shard row; a speaker erasure's, as no content
    shard runs a speaker step yet; and a label reach's at an address with held drafts
    (`label_reached_drafts`), whose drafts stay in main but whose row also names the held
-   versions, which move to the shard. The namespace is copied once the release of the holds
-   that keep such a row has run it; until then the copy's end is not recorded and the
-   deployment does not serve ([the run](#the-cutover-run)). `loom content cutover check`
-   names these rows, by the same rule, before the copy runs ([the content cutover
+   versions, which move to the shard. Such a row that no active hold covers, which the
+   release call left, is refused as not finished, with why the call left it
+   (`hold_waits.Released.causes`: a runner's error class, a filter overflow, residue). The
+   namespace is copied once the release of the holds that keep such a row has run it;
+   until then the copy's end is not recorded and the deployment does not serve ([the
+   run](#the-cutover-run)). `loom content cutover check` names these rows, by the same
+   rule, before the copy runs, and each waiting row no active hold covers as one the
+   release leg has not finished ([the content cutover
    check](../operations/upgrades.md#the-content-cutover-check));
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
