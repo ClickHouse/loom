@@ -3779,16 +3779,20 @@ read of the mirror fails, the batch waits for one that works before it retires a
 of the round.
 
 A batch ID belongs to one upload: `code.scip_ingest` refuses a part whose commit, base,
-part count or producer's tier is not its batch's, which takes an ID of its own. A batch's
-first part writes its record, naming its upload, before the part lands, under a claim on
-the batch's ID, so of two first uploads of one ID the later reads the earlier's record and
-is refused. So is a first upload under an ID that holds parts and no record: a part sent
-late is kept past the record of its upload, and would count as one of the new upload's.
-A part sent again with other bytes makes another batch to the apply: before it
-applies them, it marks stale the files an earlier attempt of the batch wrote. The batch
-stays pending, and no watermark moves, where the record, read again after its parts, names
-another upload, as an ingest pod of the release before can leave it, or where an upload
-replaced a part the apply read. The apply reads the stored parts again once its watermark
+part count or producer's tier is not its batch's, which takes an ID of its own. Under
+the ClickHouse authority each part is stored under a claim on the batch's ID, held from
+the read of the batch's record to the last write, and the first part writes that record,
+naming its upload, before it lands. So of two first uploads of one ID the later reads
+the earlier's record and is refused, and a part held up after its read of the record
+lands before another upload can take the ID, or not at all. Parts of one batch sent at
+once are stored one after another, and one that waits five seconds for the others is
+answered with an error to send it again. A first upload under an ID that holds parts and
+no record is refused too: a part sent late is kept past the record of its upload, and
+would count as one of the new upload's. A part sent again with other bytes makes another
+batch to the apply: before it applies them, it marks stale the files an earlier attempt
+of the batch wrote. The batch stays pending, and no watermark moves, where the record,
+read again after its parts, names another upload, as an ingest pod of the release before
+can leave it, or where an upload replaced a part the apply read. The apply reads the stored parts again once its watermark
 has moved: where one was replaced as the move landed, or the store does not answer the
 read, it puts the watermark back and the batch stays pending, its files stale until the
 parts stored then apply. A reader can see the moved watermark for the length of that read,

@@ -71,7 +71,7 @@ def _symbol(name: str) -> ScipSymbol:
 @pytest.fixture
 def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     monkeypatch.setattr(settings, "code_intel_enabled", True)
-    memory_claims(monkeypatch)  # the claim on a new batch's ID
+    memory_claims(monkeypatch)  # the claim on the batch's ID
     fake = _Repo()
     monkeypatch.setattr(h, "CodeRepo", lambda: fake)
     return fake
@@ -134,24 +134,25 @@ def test_a_part_of_another_upload_is_refused_before_any_write(
     assert (repo.parts, repo.batch, repo.upserts) == (stored, record, [])
 
 
+def _two_files(commit: str, tag: str) -> list[str]:
+    """A delta of two files in two parts, cut before the second path: each part reads as a
+    whole delta beside the other one of any such delta."""
+    files = [ScipFile(path=p, symbols=[_symbol(f"{p}.{tag}")]) for p in ("a.ts", "b.ts")]
+    whole = ScipDelta(commit=commit, files=files).model_dump_json()
+    at = whole.index('"b.ts"')
+    return [whole[:at], whole[at:]]
+
+
 def test_a_fresh_commit_inherits_no_part_of_an_applied_batch(repo: _Repo) -> None:
-    """A delta of two files in two parts, cut before the second path, was applied. The first
-    part of another commit's, under the same ID, would read as a whole delta beside the
-    second part of the one applied."""
-
-    def parts(commit: str, tag: str) -> list[str]:
-        files = [ScipFile(path=p, symbols=[_symbol(f"{p}.{tag}")]) for p in ("a.ts", "b.ts")]
-        whole = ScipDelta(commit=commit, files=files).model_dump_json()
-        at = whole.index('"b.ts"')
-        return [whole[:at], whole[at:]]
-
-    for seq, payload in enumerate(old := parts(SHA, "old")):
+    """A delta in two parts was applied. The first part of another commit's, under the same
+    ID, would read as a whole delta beside the second part of the one applied."""
+    for seq, payload in enumerate(old := _two_files(SHA, "old")):
         _ingest(seq=seq, payload=payload)
     assert repo.batch is not None
     repo.batch["status"] = "applied"
     newer = "b" * 40
     with pytest.raises(ValidationError, match="takes a batch_id of its own"):
-        _ingest(seq=0, payload=parts(newer, "new")[0], commit_sha=newer)
+        _ingest(seq=0, payload=_two_files(newer, "new")[0], commit_sha=newer)
     assert [repo.parts[seq][0] for seq in (0, 1)] == old
     assert repo.batch["status"] == "applied" and repo.batch["commit_sha"] == SHA
 
@@ -172,6 +173,50 @@ def test_an_id_whose_record_expired_before_a_part_of_it_takes_no_new_upload(
         with pytest.raises(ValidationError, match="takes a batch_id of its own"):
             _ingest(seq=seq, payload='{"new": 0}', commit_sha=commit)
     assert (repo.batch, repo.upserts, set(repo.parts)) == (None, [], {1})
+
+
+def test_a_late_retry_supplies_no_part_of_another_upload(repo: _Repo) -> None:
+    """A batch's parts expired, and its uploader sends the second again. Held up between the
+    read of the batch's record and the part's insert, it lands after the record expired, as
+    another commit's upload sends its first part under the ID. That upload waits for the
+    part, and is refused for it: the two would read as its whole delta."""
+    old, newer = _two_files(SHA, "old"), "b" * 40
+    for seq, payload in enumerate(old):
+        _ingest(seq=seq, payload=payload, producer="scip-typescript")
+    repo.parts.clear()
+    repo.copies.clear()
+    checked, resume = asyncio.Event(), asyncio.Event()
+    insert = repo.insert_scip_part
+
+    async def held_up(*args: Any, **kw: Any) -> None:
+        if args[4] == old[1]:
+            checked.set()
+            await resume.wait()
+        await insert(*args, **kw)
+
+    repo.insert_scip_part = held_up  # type: ignore[method-assign]
+
+    def part(seq: int, payload: str, commit: str) -> CodeScipIngestInput:
+        ids = {"org": "o", "namespace": "n", "batch_id": BATCH, "producer": "scip-typescript"}
+        return CodeScipIngestInput(
+            **ids, seq=seq, total_parts=2, commit_sha=commit, payload=payload
+        )
+
+    async def race() -> None:
+        retry = asyncio.create_task(h.handle_code_scip_ingest(part(1, old[1], SHA)))
+        await checked.wait()
+        repo.batch = None
+        first = part(0, _two_files(newer, "new")[0], newer)
+        other = asyncio.create_task(h.handle_code_scip_ingest(first))
+        await asyncio.sleep(0.05)
+        resume.set()
+        with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+            await other
+        assert (await retry).parts_received == 1
+
+    asyncio.run(race())
+    assert {seq: payload for seq, (payload, _) in repo.parts.items()} == {1: old[1]}
+    assert repo.batch is not None and repo.batch["commit_sha"] == SHA
 
 
 def test_a_part_whose_batch_another_upload_took_as_it_landed_is_refused(repo: _Repo) -> None:
@@ -304,16 +349,12 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
 def test_a_part_that_lands_after_another_s_was_applied_makes_the_batch_pending(
     repo: _Repo,
 ) -> None:
-    """Two first uploads of one batch of one part, of different bytes. Neither finds a part
-    stored before its own, and the first's is applied before the second's lands."""
+    """An ingest pod of the release before takes no claim on the batch's ID: its part of other
+    bytes lands beside this one's, and is applied before this one lands."""
     insert = repo.insert_scip_part
 
     async def lands(*args: Any, **kw: Any) -> None:
-        repo.insert_scip_part = insert  # type: ignore[method-assign]
-        first = {"batch_id": BATCH, "total_parts": 1, "commit_sha": SHA}
-        await h.handle_code_scip_ingest(
-            CodeScipIngestInput(org="o", namespace="n", seq=0, payload='{"first": 1}', **first)
-        )
+        await insert("o", "n", BATCH, 0, '{"first": 1}', "1" * 64)
         assert repo.batch is not None
         repo.batch["status"] = "applied"
         await insert(*args, **kw)
@@ -323,78 +364,25 @@ def test_a_part_that_lands_after_another_s_was_applied_makes_the_batch_pending(
     assert repo.batch is not None and repo.batch["status"] == "pending"
 
 
-def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(repo: _Repo) -> None:
-    """Two first uploads of one batch ID, of two tiers. The first reserves the batch's tier
-    with its record before it stores its part, so the second, sent while the first is
-    paused after its part, reads that record and is refused before any write. Unreserved,
-    its part would replace the first's under the record the first writes after it, and the
-    apply would read it as the first's tier. The claim the two meet at is the next test's."""
-    stored, resume = asyncio.Event(), asyncio.Event()
-    insert = repo.insert_scip_part
+@pytest.mark.parametrize("held_at", ["its-record", "its-part"])
+def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(
+    repo: _Repo, held_at: str
+) -> None:
+    """Two first uploads of one batch ID, of two tiers. The first is paused under the claim on
+    the ID, as it writes the batch's record or as it stores its part. The second waits for that
+    claim, reads the first's record under it, and is refused before any write. Unclaimed, its
+    part would replace the first's under that record, and the apply would read it as the
+    first's tier."""
+    writing, resume = asyncio.Event(), asyncio.Event()
+    name = "upsert_scip_batch" if held_at == "its-record" else "insert_scip_part"
+    write = getattr(repo, name)
 
     async def paused(*args: Any, **kw: Any) -> None:
-        await insert(*args, **kw)
-        payload = args[4]
-        if payload == '{"ts": 0}':
-            stored.set()
-            await resume.wait()
+        writing.set()
+        await resume.wait()
+        await write(*args, **kw)
 
-    repo.insert_scip_part = paused  # type: ignore[method-assign]
-
-    def part(producer: str, payload: str) -> CodeScipIngestInput:
-        return CodeScipIngestInput(
-            org="o",
-            namespace="n",
-            batch_id=BATCH,
-            seq=0,
-            total_parts=1,
-            commit_sha=SHA,
-            payload=payload,
-            producer=producer,
-        )
-
-    async def race() -> None:
-        first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
-        await stored.wait()
-        try:
-            with pytest.raises(ValidationError, match="takes a batch_id of its own"):
-                await h.handle_code_scip_ingest(part("scip-python", '{"py": 0}'))
-        finally:
-            resume.set()
-        assert (await first).complete is True
-
-    asyncio.run(race())
-    assert repo.parts == {0: ('{"ts": 0}', hashlib.sha256(b'{"ts": 0}').hexdigest())}
-    assert repo.batch is not None and repo.batch["producer"] == "scip-typescript"
-    assert {u["producer"] for u in repo.upserts} == {"scip-typescript"}
-
-
-def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_record_there(
-    repo: _Repo,
-) -> None:
-    """Two first uploads of one batch ID, of two tiers, both read no record before the
-    claim: the first is paused as it writes its record under the claim on the ID. The
-    second waits for that claim, reads the first's record under it, and is refused before
-    any write."""
-    writing, resume, unclaimed = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    upsert, get = repo.upsert_scip_batch, repo.get_scip_batch
-    reads: list[dict[str, Any] | None] = []
-
-    async def paused(org: str, ns: str, batch_id: str, **kw: Any) -> None:
-        if kw["producer"] == "scip-typescript" and not writing.is_set():
-            writing.set()
-            await resume.wait()
-        await upsert(org, ns, batch_id, **kw)
-
-    async def read(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
-        found = await get(org, ns, batch_id)
-        reads.append(found)
-        if len(reads) == 3:  # the first's two reads, then the second's before the claim
-            unclaimed.set()
-        return found
-
-    repo.upsert_scip_batch = paused  # type: ignore[method-assign]
-    repo.get_scip_batch = read  # type: ignore[method-assign]
+    setattr(repo, name, paused)
 
     def part(producer: str, payload: str) -> CodeScipIngestInput:
         return CodeScipIngestInput(
@@ -412,9 +400,8 @@ def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_r
         first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
         await writing.wait()
         second = asyncio.create_task(h.handle_code_scip_ingest(part("scip-python", '{"py": 0}')))
-        await unclaimed.wait()
         await asyncio.sleep(0.05)
-        assert not second.done() and reads[2] is None
+        assert not second.done()
         resume.set()
         with pytest.raises(ValidationError, match="takes a batch_id of its own"):
             await second
@@ -423,6 +410,7 @@ def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_r
     asyncio.run(race())
     assert repo.parts == {0: ('{"ts": 0}', hashlib.sha256(b'{"ts": 0}').hexdigest())}
     assert repo.batch is not None and repo.batch["producer"] == "scip-typescript"
+    assert {u["producer"] for u in repo.upserts} == {"scip-typescript"}
 
 
 @pytest.mark.parametrize(

@@ -78,6 +78,9 @@ class _Store:
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: Any) -> None:
         self.batch = {**kw, "created_at": "t0"}
 
+    async def scip_part_hashes(self, batches: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        return []
+
     async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len(self.parts)
 
@@ -93,7 +96,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         "code_repos_json",
         '[{"org": "acme", "namespace": "code-widgets", "repo": "acme/widgets"}]',
     )
-    memory_claims(monkeypatch)  # the claim on a new batch's ID
+    memory_claims(monkeypatch)  # the claim on the batch's ID
     fake = _Store()
     monkeypatch.setattr(ingest, "CodeRepo", lambda: fake)
     monkeypatch.setattr(paths_ingest, "CodeRepo", lambda: fake)

@@ -41144,9 +41144,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1 ingest pods serve, two uploads under one ID can still mix, and a part of another
       tier whose record has not landed when the N apply reads it again is applied as the
       polled tier.
-      An N first part writes its batch's record before the part, under a claim on the ID,
-      which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store
-      its part under the record of another tier's first upload to an N pod.
+      N stores each part, and before a first part its batch's record, under a claim on the
+      ID, which N-1 neither takes nor reads, so a part sent to an N-1 pod can still land
+      under the record of another upload to an N pod.
       N refuses a first upload under an ID that holds parts and no record, whose record
       expired, where N-1 counts those parts as the new upload's. N-1 stores a first part
       before its record, so a part N receives between the two, or after an N-1 pod stopped
