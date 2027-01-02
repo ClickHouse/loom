@@ -15,7 +15,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
 from server.core import hosts
-from server.core.errors import LoomServerError
+from server.core.errors import AuthInsufficientError, LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceUpdateInput,
@@ -44,10 +44,6 @@ def deployment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "knowledge_unfurl_links_per_item_max", 3)
     monkeypatch.setattr(settings, "knowledge_unfurl_timeout_s", 10)
     monkeypatch.setattr(settings, "knowledge_unfurl_max_chars", 10_000)
-
-
-class _NotAdmin(LoomServerError):
-    status_code = 403
 
 
 def _refused(call: Any) -> LoomServerError:
@@ -148,7 +144,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def admin(_org: str, _ns: str) -> None:
         if not state["admin"]:
-            raise _NotAdmin("a namespace administrator is required")
+            raise AuthInsufficientError("a namespace administrator is required")
 
     @contextlib.asynccontextmanager
     async def lease(_org: str, _ns: str) -> AsyncIterator[None]:
