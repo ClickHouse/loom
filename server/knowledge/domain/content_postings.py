@@ -13,11 +13,12 @@ Pure: no I/O."""
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import hashlib
 import itertools
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -44,14 +45,6 @@ LEVELS = 1024
 REFERENCE_LENGTH = 200
 # The values of a posting's document key, the first 8 bytes of the 16-byte key.
 _KEY_SPACE = 1 << 64
-# A shard's candidate statement at its widest, both legs over 240 namespaces at 128 cut
-# ranges, holds the server's default parse limits while its words read whole, each a
-# condition, and `PAIR_READ_WORDS` times its pair reads come to at most `STATEMENT_WORDS`,
-# two words short of the most ClickHouse 26.9 holds
-# (docs/architecture/content-shards.md#the-lexical-leg).
-# not a setting: the statement's syntax sets them, and the widest tests pin them
-STATEMENT_WORDS = 64
-PAIR_READ_WORDS = 4
 # The largest values the posting columns hold.
 _TERM_COUNT_MAX = (1 << 16) - 1  # not a setting: the column is UInt16
 
@@ -475,22 +468,204 @@ class PairRead(NamedTuple):
 @dataclass(frozen=True)
 class LexicalPlan:
     """What the planner sends the shards of a scope: the scope's BM25 statistics of the
-    query's words, the read of each word and each pair the leg draws candidates from in
-    each namespace, the IDF of each pair's rarer word, and on each shard each pair's counted
+    query's words, the read of each word and each pair the leg draws candidates from in each
+    namespace, the IDF of each pair's rarer word, and on each shard each pair's counted
     chunks of the namespaces there that read it, against which the pair read whole on the
-    shard is weighed (`content_search.lexical_sql`)."""
+    shard is weighed (`content_search.lexical_sql`). Beside them: the words it reads, rarest
+    first, and their reads at their own targets, before the pair reads take a share of them;
+    how many words a statement's limits dropped and the limit that bound first, `ast` or one
+    the search measures on the statement it builds, '' for none, and for words left out by
+    its caller (`plan(only=...)`, `unpaired`) until the caller names it; and the shards sent
+    none: those whose vector leg alone passes `STATEMENT_NODES`, and, once the plan reads a
+    word, those that cannot hold the lexical leg beside it."""
 
     summed: Summed
     reads: tuple[TermRead, ...]
     pair_reads: tuple[PairRead, ...]
     rarer_idfs: Mapping[int, float]
     pair_chunks: Mapping[int, Mapping[int, int]]
+    kept: tuple[int, ...] = ()
+    word_reads: tuple[TermRead, ...] = ()
+    dropped: int = 0
+    bound: str = ""
+    lost: frozenset[int] = frozenset()
 
     @property
     def cut(self) -> frozenset[int]:
         """The namespaces whose read of a term stops at a boundary: their list of it runs
         past the target."""
         return frozenset(r.ns_id for r in self.reads if r.level is not None)
+
+
+def unpaired(plan: LexicalPlan, words: Collection[int]) -> LexicalPlan:
+    """`plan` reading those of its words in `words` alone, each at its own target, and no
+    pair: the others count as dropped, the limit that did it the caller's to name."""
+    kept = tuple(t for t in plan.kept if t in words)
+    chosen = set(kept)
+    return dataclasses.replace(
+        plan,
+        reads=tuple(r for r in plan.word_reads if r.term in chosen),
+        pair_reads=(),
+        rarer_idfs={},
+        pair_chunks={},
+        kept=kept,
+        dropped=plan.dropped + len(plan.kept) - len(kept),
+    )
+
+
+# -- the candidate statement's syntax tree ------------------------------------------------
+
+# The nodes a shard's candidate statement's syntax tree may hold: 90% of ClickHouse's
+# default `max_ast_elements`, 50,000. The search measures the statement's other limits on
+# the statement it builds (`content_search.statement_sizes`).
+# not a setting: the server's default sets it
+STATEMENT_NODES = 45_000
+# What each part of a shard's candidate statement adds to its syntax tree, its nodes as
+# ClickHouse 26.9's EXPLAIN AST counts them once its values are bound, each measured at its
+# widest and rounded up: the statement of one model's vector leg with the keys a shard owns
+# of a namespace spread over shards, and each namespace's bitmap and its arms there, more
+# for one whose bitmap subtracts a withheld source; the lexical leg with the glossary's
+# scoring, which a plan that reads no word leaves out, and each namespace's arm in it; a
+# range of cut reads, and more for one that several namespaces share; a condition of the
+# words read whole in one set of namespaces; the branch of reads to a limit and its arm for
+# each of their namespaces; the pair reads' branch and each scan.
+# not a setting: the statement's syntax sets them, and the grid tests pin them
+_VECTOR = 1_040
+_VECTOR_NAMESPACE = 89
+_WITHHOLDING = 40
+_LEXICAL = 520
+_LEXICAL_NAMESPACE = 11
+_RUN = 50
+_SHARED_RUN = 36
+_GROUP = 16
+_LIMITED = 125  # not a setting: the statement's syntax sets it
+_LIMITED_NAMESPACE = 11  # not a setting: the statement's syntax sets it
+_PAIRS = 290
+_PAIR = 63
+
+
+@dataclass(frozen=True)
+class _Statement:
+    """A shard's candidate statement as the plan counts its syntax tree (`nodes`): its
+    namespaces, how many of them subtract a withheld source, and what its words' reads add:
+    the words cut there and their cut reads, the sets of namespaces a word is read whole in,
+    and the namespaces a word is read to a limit in."""
+
+    namespaces: frozenset[int]
+    withholding: int
+    cut_terms: int = 0
+    cut_reads: int = 0
+    groups: frozenset[frozenset[int]] = frozenset()
+    limited: frozenset[int] = frozenset()
+
+    def grown(self, reads: Iterable[TermRead]) -> _Statement:
+        """The statement with one word's `reads` too, those of other namespaces left out."""
+        whole: set[int] = set()
+        limited: set[int] = set()
+        cut = 0
+        for r in reads:
+            if r.ns_id not in self.namespaces:
+                continue
+            if r.limit is not None:
+                limited.add(r.ns_id)
+            elif r.level is None:
+                whole.add(r.ns_id)
+            else:
+                cut += 1
+        return dataclasses.replace(
+            self,
+            cut_terms=self.cut_terms + (cut > 0),
+            cut_reads=self.cut_reads + cut,
+            groups=(self.groups | {frozenset(whole)}) if whole else self.groups,
+            limited=self.limited | limited,
+        )
+
+    def vector(self) -> int:
+        """The nodes of the statement's syntax tree when the plan reads no word: its vector
+        leg alone (`content_search.candidate_sql`)."""
+        return _VECTOR + _VECTOR_NAMESPACE * len(self.namespaces) + _WITHHOLDING * self.withholding
+
+    def nodes(self, ranges: int, pairs: int = 0) -> int:
+        """The nodes of the statement's syntax tree with its lexical leg, which each shard's
+        statement holds once the plan reads a word, its cut reads in at most `ranges` ranges
+        (`content_search._runs`) and `pairs` pair reads."""
+        runs = max(self.cut_terms, min(ranges, self.cut_reads))
+        # As many ranges as can hold two reads or more count as shared.
+        n = (
+            self.vector()
+            + _LEXICAL
+            + _LEXICAL_NAMESPACE * len(self.namespaces)
+            + _RUN * runs
+            + _SHARED_RUN * min(runs, self.cut_reads - runs)
+            + _GROUP * len(self.groups)
+        )
+        if self.limited:
+            n += _LIMITED + _LIMITED_NAMESPACE * len(self.limited)
+        if pairs:
+            n += _PAIRS + _PAIR * pairs
+        return n
+
+    def pairs(self, reads: Iterable[PairRead]) -> int:
+        """How many of the pair `reads` the statement holds."""
+        return sum(1 for p in reads if p.ns_id in self.namespaces)
+
+
+def _statements(
+    scope: ScopeStats, withholding: Collection[int], reads: Iterable[TermRead] = ()
+) -> dict[int, _Statement]:
+    """Each shard's candidate statement of `scope` with `reads`, by shard: its namespaces,
+    of which those of `withholding` subtract a withheld source."""
+    held: dict[int, set[int]] = {}
+    for ns, shard in scope.slices:
+        held.setdefault(shard, set()).add(ns)
+    out = {
+        shard: _Statement(frozenset(found), sum(1 for ns in found if ns in withholding))
+        for shard, found in sorted(held.items())
+    }
+    for shard, mine in _by_shard(_shards_of(scope), reads).items():
+        by_term: dict[int, list[TermRead]] = {}
+        for r in mine:
+            by_term.setdefault(r.term, []).append(r)
+        for found in by_term.values():
+            out[shard] = out[shard].grown(found)
+    return out
+
+
+def _shards_of(scope: ScopeStats) -> dict[int, list[int]]:
+    """The shards that hold each namespace of `scope`, by namespace."""
+    out: dict[int, list[int]] = {}
+    for ns, shard in scope.slices:
+        out.setdefault(ns, []).append(shard)
+    return out
+
+
+def _by_shard(
+    shards: Mapping[int, Sequence[int]], reads: Iterable[TermRead]
+) -> dict[int, list[TermRead]]:
+    """`reads` by each shard that holds their namespace (`shards`, by namespace)."""
+    out: dict[int, list[TermRead]] = {}
+    for r in reads:
+        for shard in shards.get(r.ns_id, ()):
+            out.setdefault(shard, []).append(r)
+    return out
+
+
+def statement_nodes(
+    scope: ScopeStats,
+    reads: Sequence[TermRead],
+    pair_reads: Sequence[PairRead],
+    *,
+    ranges: int,
+    withholding: Collection[int],
+) -> dict[int, int]:
+    """The nodes the plan counts in each shard's candidate statement of `scope` with `reads`
+    and `pair_reads`, its cut reads in at most `ranges` ranges and the namespaces of
+    `withholding` subtracting a withheld source, by shard: its vector leg alone with no read
+    (`_Statement.nodes`)."""
+    found = _statements(scope, withholding, reads)
+    if not reads:
+        return {s: st.vector() for s, st in found.items()}
+    return {s: st.nodes(ranges, st.pairs(pair_reads)) for s, st in found.items()}
 
 
 def plan(
@@ -503,8 +678,11 @@ def plan(
     cap: float,
     widen_below: float,
     widen_max: float,
+    cut_ranges: int,
+    withholding: Collection[int],
     query_pairs: Sequence[QueryPair] = (),
     max_pair_reads: int = 0,
+    only: Collection[int] | None = None,
 ) -> LexicalPlan:
     """The leg's plan over `scope` for the query's `terms`, for a reader of `shares[ns]` of
     each namespace `ns` (missing: not estimated). A term in more than `cap` of the scope's
@@ -513,18 +691,57 @@ def plan(
     a narrow reader of the namespace (`widening`), at that namespace's own boundary
     (`term_read`): a namespace's read depends on its own counts and share alone. In a
     namespace whose statistics hold no postings of the term, written since its slices' last
-    refresh or in none of them, the term is read to that many postings on each shard. A
-    namespace where a term's read is cut shares that budget with the `query_pairs` it reads,
-    at most `max_pair_reads` reads in a shard's statement and fewer when its words leave
-    less room (`_paired`, docs/architecture/content-shards.md#the-lexical-leg)."""
+    refresh or in none of them, the term is read to that many postings on each shard.
+
+    The terms are read rarest first, the query's order between equals, while each shard's
+    statement stays within `STATEMENT_NODES`
+    (docs/architecture/content-shards.md#the-statements-size), its cut reads in at most
+    `cut_ranges` ranges and the namespaces of `withholding` subtracting a withheld source: a
+    term that would pass it is dropped as a term past `cap` is, and the commoner ones are
+    still tried. So is each term not in `only`, when given: those the statement's other
+    limits left out (`content_search._fitted`), whose limit the caller names (`bound`). A
+    shard whose vector leg alone passes the budget is lost, and so is one whose statement
+    cannot hold the lexical leg with no term read, once the plan reads a term; with no other
+    shard, it reads none. A namespace where a term's read is cut shares its target with the
+    `query_pairs` it reads, at most `max_pair_reads` reads in a shard's statement and fewer
+    when its terms leave less room (`_paired`,
+    docs/architecture/content-shards.md#the-lexical-leg)."""
     terms = list(dict.fromkeys(terms))
     drawn = [t for t in terms if scope.chunks <= 0 or chunks_of(scope, t) <= cap * scope.chunks]
     targets = {
         ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max)
         for ns in scope.namespaces
     }
-    word_reads = [_word_read(scope, ns, t, targets[ns]) for t in drawn for ns in targets]
     words = summed(scope, terms)
+    statements = _statements(scope, withholding)
+    # A shard whose vector leg alone passes the budget stays past it whatever the plan drops.
+    lost = frozenset(s for s, st in statements.items() if st.vector() > STATEMENT_NODES)
+    # One whose vector leg fits but not beside the lexical leg bounds no word: it is lost
+    # once the plan reads one, and with no other shard the plan reads none.
+    crowded = {
+        s
+        for s, st in statements.items()
+        if s not in lost and st.nodes(cut_ranges) > STATEMENT_NODES
+    }
+    statements = {s: st for s, st in statements.items() if s not in lost | crowded}
+    any_holds = bool(statements) or not crowded
+    shards = _shards_of(scope)
+    admitted: dict[int, list[TermRead]] = {}
+    bound = ""
+    for t in sorted(drawn, key=lambda t: chunks_of(scope, t)):
+        if only is not None and t not in only:
+            continue
+        reads = [_word_read(scope, ns, t, targets[ns]) for ns in targets]
+        held = _by_shard(shards, reads)
+        grown = {s: st.grown(held.get(s, ())) for s, st in statements.items()}
+        if any_holds and all(st.nodes(cut_ranges) <= STATEMENT_NODES for st in grown.values()):
+            statements, admitted[t] = grown, reads
+        else:
+            bound = "ast"
+    if admitted:
+        lost |= crowded
+    # The reads in the query's order; `admitted` holds the words rarest first.
+    word_reads = [r for t in drawn if t in admitted for r in admitted[t]]
     # Each pair's words' document frequencies, the rarer first.
     dfs = {
         p.term: sorted((chunks_of(scope, p.first), chunks_of(scope, p.second))) for p in query_pairs
@@ -532,33 +749,76 @@ def plan(
     # The pairs whose rarer word is rarest first, then whose commoner word is, in query
     # order between equals.
     ranked = sorted({p.term: p for p in query_pairs}.values(), key=lambda p: dfs[p.term])
-    # Any word the plan reads can be a condition of its own in a shard's statement, so the
-    # pair reads take the room the words leave.
-    room = max(STATEMENT_WORDS - len(drawn), 0) // PAIR_READ_WORDS
-    taken = _paired(scope, word_reads, len(ranked), min(max_pair_reads, room))
-    for ns, k in taken.items():
-        targets[ns] *= len(drawn) / (len(drawn) + k)
-    reads = [
-        r if r.ns_id not in taken else _word_read(scope, r.ns_id, r.term, targets[r.ns_id])
-        for r in word_reads
-    ]
-    # A pair read's limit holds on each shard, so each takes its share of the target.
-    spread = Counter(ns for ns, _ in scope.slices)
-    pair_reads = tuple(
-        PairRead(ns, p.term, math.ceil(targets[ns] / spread[ns]))
-        for ns, k in taken.items()
-        for p in ranked[:k]
-    )
+    taken: dict[int, int] = {}
+    final: list[TermRead] = word_reads
+    pair_reads: tuple[PairRead, ...] = ()
+    # The pair reads take the room the words leave, as many as the fullest statement has
+    # room for, and fewer when the words' smaller targets there cut more of their reads.
+    room = _pair_room(statements.values(), cut_ranges)
+    for most in range(min(max_pair_reads, room), 0, -1):
+        paired = _paired(scope, word_reads, len(ranked), most)
+        if not paired:
+            break
+        reads, pairs = _with_pairs(scope, word_reads, paired, targets, len(admitted), ranked)
+        found = _statements(scope, withholding, reads)
+        nodes = [found[s].nodes(cut_ranges, found[s].pairs(pairs)) for s in statements]
+        if all(n <= STATEMENT_NODES for n in nodes):
+            taken, final, pair_reads = paired, reads, pairs
+            break
     # Each namespace reads a prefix of the ranked pairs: the longest holds every pair read.
     read_pairs = ranked[: max(taken.values(), default=0)]
     rarer = {p.term: bm25.idf(dfs[p.term][0], words.n) for p in read_pairs}
-    # A pair's rows on a shard come from the namespaces there that read it, so a pair read
-    # whole weighs against their chunks alone.
+    # On each shard, each pair's counted chunks of the namespaces there that read it: a pair
+    # read whole weighs its count against them.
     chunks: dict[int, Counter[int]] = {}
     for (ns, shard), counted in scope.slices.items():
         for p in ranked[: taken.get(ns, 0)]:
             chunks.setdefault(shard, Counter())[p.term] += counted
-    return LexicalPlan(words, tuple(reads), pair_reads, rarer, chunks)
+    return LexicalPlan(
+        words,
+        tuple(final),
+        pair_reads,
+        rarer,
+        chunks,
+        kept=tuple(admitted),
+        word_reads=tuple(word_reads),
+        dropped=len(drawn) - len(admitted),
+        bound=bound,
+        lost=lost,
+    )
+
+
+def _pair_room(statements: Iterable[_Statement], ranges: int) -> int:
+    """The pair reads every one of `statements` has room for beside its words' reads, their
+    cut reads in at most `ranges` ranges."""
+    room = [(STATEMENT_NODES - st.nodes(ranges) - _PAIRS) // _PAIR for st in statements]
+    return max(min(room, default=0), 0)
+
+
+def _with_pairs(
+    scope: ScopeStats,
+    reads: Sequence[TermRead],
+    taken: Mapping[int, int],
+    targets: Mapping[int, float],
+    words: int,
+    ranked: Sequence[QueryPair],
+) -> tuple[list[TermRead], tuple[PairRead, ...]]:
+    """The words' `reads` and the pair reads when each namespace of `taken` reads its first
+    `taken[ns]` of the `ranked` pairs: there every target, a word's or a pair's, is `words`
+    / (`words` + the pairs) of the words' own, so the targets sum to the words' alone."""
+    shared = {ns: targets[ns] * words / (words + k) for ns, k in taken.items()}
+    out = [
+        r if r.ns_id not in taken else _word_read(scope, r.ns_id, r.term, shared[r.ns_id])
+        for r in reads
+    ]
+    # A pair read's limit holds on each shard, so each takes its share of the target.
+    spread = Counter(ns for ns, _ in scope.slices)
+    pair_reads = tuple(
+        PairRead(ns, p.term, math.ceil(shared[ns] / spread[ns]))
+        for ns, k in taken.items()
+        for p in ranked[:k]
+    )
+    return out, pair_reads
 
 
 def _word_read(scope: ScopeStats, ns_id: int, term: int, target: float) -> TermRead:
@@ -658,10 +918,9 @@ __all__ = [
     "CORPUS_TERM",
     "LAST_TERM",
     "LEVELS",
-    "PAIR_READ_WORDS",
     "POSTING_TABLES",
     "REFERENCE_LENGTH",
-    "STATEMENT_WORDS",
+    "STATEMENT_NODES",
     "Chunk",
     "Crossings",
     "Hit",
@@ -689,12 +948,14 @@ __all__ = [
     "plan",
     "posting_rows",
     "recount_steps",
+    "statement_nodes",
     "summed",
     "term_counts",
     "term_id",
     "term_read",
     "term_stats",
     "through",
+    "unpaired",
     "widening",
     "words",
 ]

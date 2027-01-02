@@ -216,10 +216,12 @@ audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history
 
 ### Writer-set expiry
 
-A row is hidden from reads the moment its `expires_at` passes. The read that compares a
-stored `memory.ask` answer with the rows of its window leaves the row out from that
-moment as well ([stored answers](search-and-ask.md#memoryask)). The
-`memory_expiry_sweep` worker then applies the writer's `on_expire` as a new version:
+A row is hidden from reads the moment its `expires_at` passes. `memory.get_by_id` without
+a time field answers it as missing (`found=false`), whatever its sensitivity, as
+`memory.get` answers its key. The read that compares a stored `memory.ask` answer with the
+rows of its window leaves the row out from that moment as well
+([stored answers](search-and-ask.md#memoryask)). The `memory_expiry_sweep` worker then
+applies the writer's `on_expire` as a new version:
 
 | `on_expire`           | Effect                                                                                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -258,10 +260,14 @@ rows with an `expires_at`. The sweep still processes observation timers there.
 Under the Postgres authority no table TTL deletes memory. The sweep handles both
 expiries and observation timers.
 
-`memory.promote` refuses a row that carries an expiry whose `on_expire` is `anonymize`
-(422 `ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A shared
-copy is a row of its own, and an expiry set on its source later leaves the copy's row as
-it is.
+`memory.promote` answers a row past its expiry as a missing key (404
+`RESOURCE_NOT_FOUND`), whatever its `on_expire`. `memory.touch` with a new `ttl_seconds`
+brings the row back before a promote, unless a `read_only` lock holds it. A row that
+carries an expiry ahead whose `on_expire` is `anonymize` is refused (422
+`ANONYMIZE_EXPIRY_PROMOTION_REFUSED`): the shared layer carries no expiry. A redacted row
+is refused too (422 `VALIDATION_FAILED`, `reason` `redacted`), whether `memory.redact` or
+an `anonymize` expiry left its marker: it holds no text to share. A shared copy is a row
+of its own, and an expiry set on its source later leaves the copy's row as it is.
 
 `memory.touch` changes only a row's expiry, for one key or up to 1,000 (`memory_keys`): a
 new `ttl_seconds`, `clear_expiry=true`, or a new `on_expire`. A cleared expiry takes the
@@ -2852,18 +2858,25 @@ each workspace the namespace's Slack sources read) against the rows' address has
 which it computes from the forms it was given, and against the clear addresses of person
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
-lets run and an erasure that waited for a hold are found the same way. The answer's
-`document_hmacs` names the keyed hashes the rows were matched on, `document_sha256s` the
-sha256s the rows an earlier build wrote hold, and `document_sha256_of` the sha256 of the
-address each keyed hash names (each null on a read without `document`), so a client
-tells which list of an exclusion row names the document, since one call may exclude one
-document and let another back in, and which removal row a purge row follows when a Slack
-permalink names a thread and its channel day. **Check a document**
-in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
-as one sentence, then each row, newest first. A move's sentence names the place the
-document went to a reader of that place, and reads "Moved to another namespace" to any
-other. A sentence about a restorable delete ends with the day its 89-day restore window
-closes ("restorable until 2027-03-02"), or "no longer restorable" once it has:
+lets run and an erasure that waited for a hold are found the same way. A retirement page's
+row and a released hold's delete list every document they delete, those a reader's labels
+hide included, so for a caller whose labels may hide a document of the namespace, or could
+not be read, the check leaves them out and answers `documents_withheld: true`, and for any
+other it leaves out a row that names a removal entry the caller does not hold or whose
+list of entries is null. The answer's `document_hmacs` names the keyed hashes the rows
+were matched on, `document_sha256s` the sha256s the rows an earlier build wrote hold, and
+`document_sha256_of` the sha256 of the address each keyed hash names (each null on a read
+without `document`), so a client tells which list of an exclusion row names the document,
+since one call may exclude one document and let another back in, and which removal row a
+purge row follows when a Slack permalink names a thread and its channel day. **Check a
+document** in the dashboard's audit log and the SDK's `loom audit document` print the
+newest of them as one sentence, then each row, newest first. A move's sentence names the
+place the document went to a reader of that place, and reads "Moved to another namespace"
+to any other. A sentence about a restorable delete ends with the day its 89-day restore
+window closes ("restorable until 2027-03-02"), or "no longer restorable" once it has.
+Where the answer left rows out (`documents_withheld`), both say "Some deletion rows for
+this namespace's documents are not shown to you, as they may name a document hidden from
+you." in place of "No deletion recorded", or after the sentence another row answers:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
@@ -2873,10 +2886,12 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 on an empty value or when the server refused the call. A server a
-release behind ignores the field, names it in `ignored_args` and answers every row: the
-Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
-"This server can't check documents yet." and print no sentence.
+this document."), and 2 on an empty value, when the server refused the call, or when it
+found none and the server left rows out, except for a Zoom link, which no row names: it
+exits 1 then, and both clients print the meeting-day hint below and the note after it. A
+server a release behind ignores the field, names it in `ignored_args` and answers every
+row: the Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients
+say "This server can't check documents yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting
 instance's API address, which no share or join link holds, and the log keeps no meeting

@@ -346,8 +346,9 @@ type Alternate struct {
 
 // AnalysisColumn is a model used by Loom operations.
 type AnalysisColumn struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Counts *bool  `json:"counts,omitempty"`
 }
 
 // AnchorOut is a model used by Loom operations.
@@ -904,15 +905,16 @@ type AuditListInput struct {
 
 // AuditListOutput is the response from audit.list.
 type AuditListOutput struct {
-	IgnoredArgs      *[]string                   `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string          `json:"did_you_mean,omitempty"`
-	Mirrored         *bool                       `json:"mirrored,omitempty"`
-	Degraded         *[]string                   `json:"degraded,omitempty"`
-	Rows             []AuditListRow              `json:"rows"`
-	NextCursor       Optional[string]            `json:"next_cursor,omitempty"`
-	DocumentHmacs    Optional[[]string]          `json:"document_hmacs,omitempty"`
-	DocumentSha256S  Optional[[]string]          `json:"document_sha256s,omitempty"`
-	DocumentSHA256Of Optional[map[string]string] `json:"document_sha256_of,omitempty"`
+	IgnoredArgs       *[]string                   `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string          `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                       `json:"mirrored,omitempty"`
+	Degraded          *[]string                   `json:"degraded,omitempty"`
+	Rows              []AuditListRow              `json:"rows"`
+	NextCursor        Optional[string]            `json:"next_cursor,omitempty"`
+	DocumentHmacs     Optional[[]string]          `json:"document_hmacs,omitempty"`
+	DocumentSha256S   Optional[[]string]          `json:"document_sha256s,omitempty"`
+	DocumentSHA256Of  Optional[map[string]string] `json:"document_sha256_of,omitempty"`
+	DocumentsWithheld Optional[bool]              `json:"documents_withheld,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.
@@ -1567,40 +1569,41 @@ type CascadeCounts struct {
 
 // CatalogCard is a model used by Loom operations.
 type CatalogCard struct {
-	Type          *string                           `json:"type,omitempty"`
-	Name          string                            `json:"name"`
-	Namespace     string                            `json:"namespace"`
-	Kind          string                            `json:"kind"`
-	Engine        string                            `json:"engine"`
-	Authority     *string                           `json:"authority,omitempty"`
-	Owner         string                            `json:"owner"`
-	State         string                            `json:"state"`
-	Description   Optional[string]                  `json:"description,omitempty"`
-	Tags          *[]string                         `json:"tags,omitempty"`
-	DateKind      *string                           `json:"date_kind,omitempty"`
-	Documents     Optional[int64]                   `json:"documents,omitempty"`
-	FacetPrefixes *[]string                         `json:"facet_prefixes,omitempty"`
-	Mode          Optional[ModeView]                `json:"mode,omitempty"`
-	QualityTier   Optional[string]                  `json:"quality_tier,omitempty"`
-	Capabilities  *map[string]WordView              `json:"capabilities,omitempty"`
-	Clocks        Optional[ClocksView]              `json:"clocks,omitempty"`
-	DataSets      *[]DataSetView                    `json:"data_sets,omitempty"`
-	Contract      Optional[ContractView]            `json:"contract,omitempty"`
-	Items         *[]CatalogItem                    `json:"items,omitempty"`
-	PendingNotice *[]PendingItem                    `json:"pending_notice,omitempty"`
-	TagsPending   Optional[bool]                    `json:"tags_pending,omitempty"`
-	Lifecycle     Optional[CardLifecycle]           `json:"lifecycle,omitempty"`
-	CardLint      Optional[[]CardLintFinding]       `json:"card_lint,omitempty"`
-	Examples      *[]CardExample                    `json:"examples,omitempty"`
-	Probe         Optional[ProbeView]               `json:"probe,omitempty"`
-	MissingFields *[]string                         `json:"missing_fields,omitempty"`
-	Rate          Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
-	Cost30D       Optional[CostView]                `json:"cost_30d,omitempty"`
-	Live          Optional[LiveCardView]            `json:"live,omitempty"`
-	Composite     Optional[CompositeCardView]       `json:"composite,omitempty"`
-	ModeAdvice    Optional[ModeAdvice]              `json:"mode_advice,omitempty"`
-	Progress      Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
-	Continued     *bool                             `json:"continued,omitempty"`
+	Type           *string                           `json:"type,omitempty"`
+	Name           string                            `json:"name"`
+	Namespace      string                            `json:"namespace"`
+	Kind           string                            `json:"kind"`
+	Engine         string                            `json:"engine"`
+	Authority      *string                           `json:"authority,omitempty"`
+	Owner          string                            `json:"owner"`
+	State          string                            `json:"state"`
+	Description    Optional[string]                  `json:"description,omitempty"`
+	Tags           *[]string                         `json:"tags,omitempty"`
+	DateKind       *string                           `json:"date_kind,omitempty"`
+	Documents      Optional[int64]                   `json:"documents,omitempty"`
+	CountsWithheld *bool                             `json:"counts_withheld,omitempty"`
+	FacetPrefixes  *[]string                         `json:"facet_prefixes,omitempty"`
+	Mode           Optional[ModeView]                `json:"mode,omitempty"`
+	QualityTier    Optional[string]                  `json:"quality_tier,omitempty"`
+	Capabilities   *map[string]WordView              `json:"capabilities,omitempty"`
+	Clocks         Optional[ClocksView]              `json:"clocks,omitempty"`
+	DataSets       *[]DataSetView                    `json:"data_sets,omitempty"`
+	Contract       Optional[ContractView]            `json:"contract,omitempty"`
+	Items          *[]CatalogItem                    `json:"items,omitempty"`
+	PendingNotice  *[]PendingItem                    `json:"pending_notice,omitempty"`
+	TagsPending    Optional[bool]                    `json:"tags_pending,omitempty"`
+	Lifecycle      Optional[CardLifecycle]           `json:"lifecycle,omitempty"`
+	CardLint       Optional[[]CardLintFinding]       `json:"card_lint,omitempty"`
+	Examples       *[]CardExample                    `json:"examples,omitempty"`
+	Probe          Optional[ProbeView]               `json:"probe,omitempty"`
+	MissingFields  *[]string                         `json:"missing_fields,omitempty"`
+	Rate           Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
+	Cost30D        Optional[CostView]                `json:"cost_30d,omitempty"`
+	Live           Optional[LiveCardView]            `json:"live,omitempty"`
+	Composite      Optional[CompositeCardView]       `json:"composite,omitempty"`
+	ModeAdvice     Optional[ModeAdvice]              `json:"mode_advice,omitempty"`
+	Progress       Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	Continued      *bool                             `json:"continued,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -9548,6 +9551,7 @@ type DocSetReport struct {
 	Form        *string             `json:"form,omitempty"`
 	Truncated   *bool               `json:"truncated,omitempty"`
 	Cut         Optional[DocSetCut] `json:"cut,omitempty"`
+	Tested      *bool               `json:"tested,omitempty"`
 	ResolveMs   *int64              `json:"resolve_ms,omitempty"`
 }
 
@@ -14941,9 +14945,10 @@ type KnowledgeSourceBlockIssue struct {
 
 // KnowledgeSourceBotThreads is a model used by Loom operations.
 type KnowledgeSourceBotThreads struct {
-	Exclude      *bool     `json:"exclude,omitempty"`
-	KeepChannels *[]string `json:"keep_channels,omitempty"`
-	KeepAuthors  *[]string `json:"keep_authors,omitempty"`
+	Exclude             *bool     `json:"exclude,omitempty"`
+	KeepChannels        *[]string `json:"keep_channels,omitempty"`
+	KeepAuthors         *[]string `json:"keep_authors,omitempty"`
+	KeepChannelPrefixes *[]string `json:"keep_channel_prefixes,omitempty"`
 }
 
 // KnowledgeSourceChannel is a model used by Loom operations.

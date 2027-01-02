@@ -15,8 +15,9 @@ from server.core.label_scope import LabelScope
 from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
 from server.memory.domain.expire_reasons import ANONYMIZED_HISTORY_REASON
+from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.history import HistoryVersion
-from server.memory.store.past_time import Head, KeyBounds, Registration
+from server.memory.store.past_time import Head, HiddenKey, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow, version_time
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
@@ -704,6 +705,326 @@ def test_a_key_whose_served_head_its_name_drops_is_held_under_no_name() -> None:
     assert past_time.head_verdict(heads["ns"], bounds["ns"], None, NOW) == "serve"
     assert not past_time.held_by_name(heads, bounds, None, NOW)
     assert past_time.held_by_name({"ns": heads["ns"]}, bounds, None, NOW)
+
+
+# A key a list reads for a hidden deciding version (`store.HiddenKey`), at a record bound
+# two hours ago: versions three to six hours ago, before it, and the heads today after it.
+_PICK_BOUND = _ns(NOW - timedelta(hours=2))
+_H6, _H5, _H4, _H3 = (_ns(NOW - timedelta(hours=h)) for h in (6, 5, 4, 3))
+_TODAY_NS, _TODAY_SHADOW = _ns(NOW - timedelta(hours=1)), _ns(NOW - timedelta(minutes=50))
+# A reader of the shadow's set `_SET` who lacks `_ENTRY`: a namespace version that carries
+# the entry, or a shadow version of another set, is hidden.
+_PICKING = LabelScope(targets=("ns",), shadows={_SHADOW: (_SET,)}, unheld={"ns": (_ENTRY,)})
+_MONTH = past_time.Window(days=30, may_have_removed=False)
+# A world time at the bound, an expiry at or before the bound, one after it that has
+# passed, and a life's first write the window has removed.
+_PICK_WORLD = NOW - timedelta(hours=2)
+_EXPIRED = (NOW - timedelta(hours=3)).replace(tzinfo=None)
+_GONE = (NOW - timedelta(minutes=30)).replace(tzinfo=None)
+_AGED = (NOW - timedelta(days=60)).replace(tzinfo=None)
+
+
+def _hidden_row(version: int, **cols: Any) -> MemoryRow:
+    return _row(version, reach_removed=[_ENTRY], **cols)
+
+
+def _deleted(version: int) -> dict[str, Any]:
+    return {"tombstoned_at": bound_time(version).replace(tzinfo=None)}
+
+
+# A head today of each kind the check answers, with the bounds of its name: one it serves,
+# one past its own expiry, which the window removes, one the history lacks, of a status a
+# read by key serves another name's head before, and one an erasure stamped, which it drops.
+def _serves(version: int, **bounds: Any) -> tuple[Head, KeyBounds]:
+    return _head(version), _bounds(version, **bounds)
+
+
+def _expired(version: int) -> tuple[Head, KeyBounds]:
+    return _head(version, expires_at=_GONE), _bounds(version)
+
+
+def _lacked(version: int, held: int) -> tuple[Head, KeyBounds]:
+    return _head(version, status="superseded"), _bounds(held)
+
+
+def _stamped(version: int) -> tuple[Head, KeyBounds]:
+    return _head(version, tombstoned_at=_GONE), _bounds(version)
+
+
+# Under each name: its versions at or below the bound, its head today with its bounds, and
+# the figures the heads statement returns of it (`store.past_time._decides`): its newest
+# version at or below the bound the reader reads, 2, 1 or 0 for a deciding version the
+# reader reads and the list's rule finds, one the reader may not read, or neither, and the
+# deciding version where the reader reads it, 0 otherwise.
+type _Name = tuple[tuple[MemoryRow, ...], tuple[Head, KeyBounds], int, int, int]
+
+# The rule `memory.list` judges the keys it names by, with its default statuses
+# (`past_time_list.list_at`), and an end before the world time `_PICK_WORLD`.
+_LIST_SERVED = list_served_statuses()
+_LIST_RULE = past_time.ReadRule(_LIST_SERVED, _LIST_SERVED, expiry_applies=False)
+_ENDED = (NOW - timedelta(minutes=150)).replace(tzinfo=None)
+_STATED = (NOW - timedelta(days=2)).replace(tzinfo=None)
+# A stated start after the world time `_PICK_WORLD`.
+_HOLDS_LATER = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+
+# Each layout: its names, the window, the world time asked, whether the list asks for
+# `stated_dates_only`, and the name the list's rule picks.
+_PICKS: dict[str, tuple[dict[str, _Name], past_time.Window | None, datetime | None, bool, str]] = {
+    "a found version before a newer name the window removes": (
+        {
+            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        False,
+        "ns",
+    ),
+    "an expired version the list serves before a newer name": (
+        {
+            "ns": ((_row(_H6, expires_at=_EXPIRED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        False,
+        "ns",
+    ),
+    "a status the list does not serve after a newer name": (
+        {
+            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        False,
+        _SHADOW,
+    ),
+    "a status the list does not serve about a world time after a newer name": (
+        {
+            "ns": ((_row(_H6, status="superseded"),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        _SHADOW,
+    ),
+    "a status the list does not serve before an older name": (
+        {
+            "ns": ((_row(_H4, status="superseded"),), _serves(_TODAY_NS), _H4, 0, _H4),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
+        },
+        _MONTH,
+        None,
+        False,
+        "ns",
+    ),
+    "a version ended by the world time after a newer name": (
+        {
+            "ns": ((_row(_H6, valid_to=_ENDED),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        _SHADOW,
+    ),
+    "a version with no stated start withheld after a newer name": (
+        {
+            "ns": ((_row(_H6),), _serves(_TODAY_NS), _H6, 0, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        True,
+        _SHADOW,
+    ),
+    "a version with a stated start before a newer name": (
+        {
+            "ns": ((_row(_H6, valid_at=_STATED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        True,
+        "ns",
+    ),
+    "a redacted version with no stated start before a newer name": (
+        {
+            "ns": ((_row(_H6, redacted_at=_STATED),), _serves(_TODAY_NS), _H6, 2, _H6),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        True,
+        "ns",
+    ),
+    "a version the window removed after a newer name": (
+        {
+            "ns": ((_row(_H6, created_at=_AGED),), _serves(_TODAY_NS), _H6, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _expired(_TODAY_SHADOW), _H4, 2, _H4),
+        },
+        _MONTH,
+        None,
+        False,
+        _SHADOW,
+    ),
+    "a version the window removed before an older name": (
+        {
+            "ns": ((_row(_H4, created_at=_AGED),), _serves(_TODAY_NS), _H4, 0, 0),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
+        },
+        _MONTH,
+        None,
+        False,
+        "ns",
+    ),
+    "a hidden deciding version before an older name": (
+        {
+            "ns": ((_row(_H4), _hidden_row(_H3)), _serves(_TODAY_NS), _H4, 1, 0),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
+        },
+        _MONTH,
+        None,
+        False,
+        _SHADOW,
+    ),
+    "a head the check drops before an older name": (
+        {
+            "ns": ((_row(_H4),), _stamped(_TODAY_NS), _H4, 2, _H4),
+            _SHADOW: (
+                (_shadowed(_H6), _shadowed(_H5, **_deleted(_H5))),
+                _serves(_TODAY_SHADOW, last_delete=_H5),
+                _H5,
+                0,
+                0,
+            ),
+        },
+        None,
+        None,
+        False,
+        _SHADOW,
+    ),
+    "a deleted version after a newer name the history lacks": (
+        {
+            "ns": ((_row(_H6), _row(_H5, **_deleted(_H5))), _serves(_TODAY_NS), _H5, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2, _H4),
+        },
+        None,
+        None,
+        False,
+        _SHADOW,
+    ),
+    "a deleted version before an older name the history lacks": (
+        {
+            "ns": ((_row(_H6), _row(_H3, **_deleted(_H3))), _serves(_TODAY_NS), _H3, 0, 0),
+            _SHADOW: ((_shadowed(_H4),), _lacked(_TODAY_SHADOW, _H4), _H4, 2, _H4),
+        },
+        None,
+        None,
+        False,
+        "ns",
+    ),
+    "about a world time a status the list does not serve below a version that holds later": (
+        {
+            "ns": (
+                (_row(_H6, status="superseded"), _row(_H4, valid_at=_HOLDS_LATER)),
+                _serves(_TODAY_NS),
+                _H4,
+                0,
+                _H6,
+            ),
+            _SHADOW: ((_shadowed(_H5),), _expired(_TODAY_SHADOW), _H5, 2, _H5),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        _SHADOW,
+    ),
+    "about a world time hidden versions that hold later above a delete": (
+        {
+            "ns": (
+                (_row(_H5, **_deleted(_H5)), _hidden_row(_H4, valid_at=_HOLDS_LATER)),
+                _serves(_TODAY_NS, last_delete=_H5),
+                _H5,
+                0,
+                0,
+            ),
+            _SHADOW: ((_shadowed(_H6),), _expired(_TODAY_SHADOW), _H6, 2, _H6),
+        },
+        _MONTH,
+        _PICK_WORLD,
+        False,
+        "ns",
+    ),
+    "no version under either name": (
+        {
+            "ns": ((), _serves(_TODAY_NS, first_write=NOW - timedelta(minutes=90)), 0, 0, 0),
+            _SHADOW: ((), _expired(_TODAY_SHADOW), 0, 0, 0),
+        },
+        _MONTH,
+        None,
+        False,
+        "ns",
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", list(_PICKS))
+def test_a_lists_hidden_key_ranks_its_names_as_the_list_judges_a_named_key(layout: str) -> None:
+    """A list ranks the names of a key it reads for a hidden deciding version from the
+    heads statement's figures (`_picked_name`), and judges a key it names by ranking each
+    name's answer under its own rule (`_picked`, as `judge_names` does): both pick the
+    same name, under a head today the check serves, across a found version before a newer
+    name, a version the rule does not find (of a status the list does not serve on either
+    clock, ended by the world time, with no stated start under `stated_dates_only`, whose
+    life the window removed) in either version order, a version past its expiry and one
+    redacted or with a stated start under `stated_dates_only`, which it finds, a hidden
+    deciding version or a head the check drops behind a name that answers, a deleted
+    version beside a head the history lacks in either order, about a world time a version
+    the rule does not serve below one that holds later, which the rule ranks the name by,
+    and hidden versions that hold later above a delete, which decide nothing, and no
+    version under either name, where the first name in order wins. Fails when the two
+    rankings drift apart."""
+    names, window, world, stated_dates_only, expected = _PICKS[layout]
+    rows = [row for held, *_ in names.values() for row in held]
+    heads = {name: judged[0] for name, (_, judged, *_) in names.items()}
+    bounds = {name: judged[1] for name, (_, judged, *_) in names.items()}
+    instants = Instants(
+        clock="record" if world is None else "both", record_ns=_PICK_BOUND, world=world
+    )
+    # `_picked_name` ranks only where the head served today is one the check serves.
+    today = past_time.served_head(heads, NOW)
+    assert today is not None
+    assert past_time.head_verdict(today[1], bounds[today[0]], window, NOW) == "serve"
+    asked: dict[str, Any] = {
+        "window": window,
+        "fence": past_time.Fence(),
+        "label": _PICKING,
+        "stated_dates_only": stated_dates_only,
+        "now": NOW,
+        "rule": _LIST_RULE,
+    }
+
+    def judged(name: str) -> past_time.KeyAnswer:
+        held = [row for row in rows if row.namespace == name]
+        return past_time.judge(KEY, held, bounds[name], heads[name], instants, **asked)
+
+    answers = {name: judged(name) for name in sorted(names)}
+    picked = past_time._picked(answers, instants)
+    read = next(name for name, answer in answers.items() if answer is picked)
+    held = HiddenKey(
+        heads=heads,
+        bounds=bounds,
+        at_bound={name: at_bound for name, (_, _, at_bound, _, _) in names.items()},
+        readable_decides=frozenset(n for n, (*_, decides, _) in names.items() if decides == 2),
+        hidden_decides=frozenset(n for n, (*_, decides, _) in names.items() if decides == 1),
+        decided={name: decided for name, (*_, decided) in names.items()},
+    )
+    assert (read, past_time._picked_name(held, window, NOW)) == (expected, expected)
+    answer = past_time.judge_names(KEY, rows, bounds, heads, instants, **asked)
+    assert answer.verdict == picked.verdict
 
 
 # ------------------------------------------------------------------ what memory.history lists
@@ -2062,7 +2383,7 @@ async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_state
         after=None,
         limit=users,
         stated_dates_only=False,
-        rule=_LIST_RULE,
+        served=_LISTED,
         lists=_found,
     )
     sent = [" ".join(s.sql.split()) for s in ch.calls]
@@ -2366,7 +2687,8 @@ def test_list_served_statuses_from_flags() -> None:
     assert "rejected" not in every and len(every) == 6
 
 
-_LIST_RULE = past_time.ReadRule(("active",), ("active",), expiry_applies=False)
+# The statuses the list pages of these cases serve.
+_LISTED = ("active",)
 
 
 def _found(answer: past_time.KeyAnswer) -> bool:
@@ -2385,7 +2707,7 @@ async def _page(
         after=after,
         limit=limit,
         stated_dates_only=False,
-        rule=_LIST_RULE,
+        served=_LISTED,
         lists=lists,
     )
 
@@ -4020,15 +4342,13 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
 
 
 async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
-    """A read of named versions sends one statement, which reads each version asked at
-    itself: the rows of each version's page by the sort key, each name's `LIMIT` taken
-    for each version apart, then those rows whole, joined to the versions asked by a hash
-    of their key. A version asked whole keeps its text in its own list and every other
-    row has none. Fails when the text is read by a second statement, when a version that
-    is not asked whole keeps its text, when the versions are read at one bound, when each
-    row is matched to the versions asked by a pass over all of them, or when a slice of a
-    long list parts a key from the versions asked of it: the key's lists would then come
-    back twice."""
+    """A read of named versions sends one statement for the versions under each version
+    asked of each key under each name, each version once: the named ones keep their text
+    and the others have none. Fails when the text is read by a second statement, when a
+    version that is not named keeps its text, when a key's versions are not grouped under
+    the versions asked of it, or when a slice of a long list parts a key from the versions
+    asked or named of it: the key's list would then come back twice, or a named version
+    without its text."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
     from server.memory.store.sql import SERVED_VALUE
@@ -4048,27 +4368,15 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
+    assert "version <= {k:UInt64}" in sql
+    assert "arrayFirst(above -> above >= version, {asked:Array(Array(UInt64))}" in sql
+    assert "indexOf" not in sql
     assert (
-        "SELECT * REPLACE (if(bound = version, value, '') AS value, if(bound = version,"
-        " value_text, '') AS value_text, if(bound = version, value_json, '') AS value_json)"
+        "LIMIT {per_key:UInt32} BY namespace, agent, user_id, session_id, memory_key, asked_above"
     ) in sql
-    keys = "agent, user_id, session_id, memory_key"
-    joined = (
-        "INNER JOIN (SELECT t.1 AS agent, t.2 AS user_id, t.3 AS session_id, t.4 AS"
-        " memory_key, t.5 AS bound FROM (SELECT arrayJoin({asked:Array(Tuple(String, String,"
-        f" String, String, UInt64))}}) AS t)) AS asked USING ({keys})"
-    )
-    assert sql.count(joined) == 2 and "arrayFilter" not in sql
-    assert (
-        f"AND (namespace, {keys}, version) IN ( SELECT namespace, {keys}, version FROM"
-        f" (SELECT namespace, {keys}, version FROM loom.memory_versions FINAL PREWHERE"
-    ) in sql
-    assert sql.count("version <= {k:UInt64}") == 2
-    assert sql.count("WHERE version <= bound ORDER BY version DESC") == 2
-    assert sql.count("ORDER BY version DESC") == 2
-    assert sql.count(f"LIMIT {{per_key:UInt32}} BY bound, namespace, {keys}") == 2
+    assert "WHERE asked_above > 0" in sql
     assert call.params["ids"] == [KEY, other]
-    assert call.params["asked"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert call.params["asked"] == [[5, 7], [3]]
     assert call.params["named"] == [(*KEY, 7), (*other, 3)]
     assert (call.params["k"], call.params["per_key"]) == (7, store.VERSIONS_PER_KEY)
 
@@ -4078,8 +4386,8 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     await store.versions_naming("o", "ns", long, whole=set(long), scope=WHOLE_NAMESPACE, ch=ch)
     assert len(ch.calls) > 1
     for call in ch.calls:
-        assert [n[:4] for n in call.params["asked"][::2]] == call.params["ids"]
-        assert call.params["named"] == call.params["asked"]
+        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+        assert call.params["asked"] == [[1, 2]] * len(call.params["ids"])
     assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
 
 

@@ -2100,7 +2100,9 @@ describe("RetireSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
     await waitFor(() => expect(onRetired).toHaveBeenCalled());
-    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its copies are being removed");
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
+      "Retired design-docs; its copies are being removed. Documents a namespace admin preserves stay; their count is not shown.",
+    );
   });
 
   // Fails when a mirrored assignment's removal, whose copies are only queued for the
@@ -2356,6 +2358,67 @@ describe("RetireSourceDialog and legal holds", () => {
     expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
       /\. 3 documents preserved by a namespace admin stay\.$/,
     );
+  });
+
+  // Fails when a removal for good that withholds its counts, held ones included, is said to
+  // remove every copy, or names the hold because the list showed a held count: its answer
+  // counts none on hold whatever a hold keeps, and its words are the same for every caller.
+  it("says held documents stay uncounted when the answer withholds its counts", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: null,
+      documents_on_hold: null,
+      documents_withheld: true,
+      change_id: "c-1",
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood }));
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
+      "Retired design-docs; its copies are being removed for good. Documents a namespace admin preserves stay; their count is not shown.",
+    );
+  });
+
+  // Fails when a removal that keeps every document, whose answer withholds its counts as
+  // it does for any caller not served them, speaks of documents a hold preserves.
+  it("says nothing of held documents when the retirement keeps its documents", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: null,
+      documents_on_hold: null,
+      documents_withheld: true,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe("Retired design-docs; its documents stay");
   });
 
   it("says one held document in the singular", async () => {

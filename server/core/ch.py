@@ -32,6 +32,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
+from operator import itemgetter
 from types import FrameType
 from typing import Any, BinaryIO, Final, Protocol, cast
 
@@ -51,7 +52,7 @@ from server.core import (
     scan_slots,
     write_deadline,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import eager_gather, gather_or_cancel
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -1084,6 +1085,72 @@ def _cache_sql_scans() -> None:
 
 _cache_sql_scans()
 
+# clickhouse-connect 1.14 packs each BFloat16 value of an insert in Python, two struct calls
+# a value (`BFloat16._write_column_binary`): about 1 s of CPU per 1,000 vectors of 3,072.
+# `_numpy_bfloat16` writes the same bytes with numpy. Once the driver encodes the column
+# without a Python loop, delete through the `_encode_bfloat16_with_numpy()` call, with
+# test_ch_bfloat16_writes.py and the two round trips that import its rows and assert the
+# wrapper: test_ch_bfloat16_insert_live_ch.py and the BFloat16 case in test_chdb.py.
+_BFLOAT16_DRIVERS = ("1.14.0",)
+
+
+def _bfloat16_bytes(column: Sequence[Any]) -> bytes | None:
+    """The BFloat16 bytes of a column of finite floats: each value's Float32 cut to its
+    upper 16 bits. None for any other column (not all numbers, long doubles, or not finite
+    as Float32), which the driver's writer stores or refuses."""
+    import numpy as np  # the first insert of a BFloat16 column loads it
+
+    try:
+        values = np.array(column)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if values.dtype.kind != "f" or values.ndim != 1:
+        return None
+    # A long double would be cut to Float32 in one rounding here, and through a double in
+    # two by the driver.
+    if values.itemsize > 8:
+        return None
+    # A value past Float32's range casts to an infinity and a signalling NaN to a quiet
+    # NaN. Both fail `isfinite` and go to the driver, so neither cast may warn.
+    with np.errstate(over="ignore", invalid="ignore"):
+        single = values.astype("<f4")
+    if not np.isfinite(single).all():
+        return None
+    return (single.view("<u4") >> 16).astype("<u2").tobytes()
+
+
+def _numpy_bfloat16(write: Callable[..., None]) -> Callable[..., None]:
+    """The driver's BFloat16 column writer `write`, with `_bfloat16_bytes` writing a column
+    of finite floats in its place: the bytes `write` would send. Any other column (nullable,
+    empty, or one `_bfloat16_bytes` refuses) goes to `write`, which stores or refuses it as
+    the driver does."""
+
+    @functools.wraps(write)
+    def write_column_binary(self: Any, column: Sequence[Any], dest: bytearray, ctx: Any) -> None:
+        encoded = _bfloat16_bytes(column) if len(column) and not self.nullable else None
+        if encoded is None:
+            write(self, column, dest, ctx)
+        else:
+            dest += encoded
+
+    return write_column_binary
+
+
+def _encode_bfloat16_with_numpy() -> None:
+    """Put `_numpy_bfloat16` in place of the driver's BFloat16 column writer on the driver
+    release it was checked against (`_BFLOAT16_DRIVERS`); another release is left alone. A
+    second call wraps the driver's own writer again, never the wrapper."""
+    if _DRIVER_RELEASE not in _BFLOAT16_DRIVERS:
+        return
+    from clickhouse_connect.datatypes.numeric import BFloat16
+
+    own = BFloat16._write_column_binary
+    own = getattr(own, "__wrapped__", own)
+    BFloat16._write_column_binary = _numpy_bfloat16(own)  # type: ignore[method-assign]
+
+
+_encode_bfloat16_with_numpy()
+
 
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
@@ -1900,19 +1967,53 @@ def _fenced_statement(table: str, columns: list[str], type_names: list[str], con
 
 def _insert_data(
     rows: list[dict[str, Any]], columns: list[str], type_names: list[str] | None
-) -> list[list[Any]]:
-    """The rows as value lists, with naive datetimes (UTC by Loom's convention)
+) -> list[tuple[Any, ...]]:
+    """The rows as value tuples, with naive datetimes (UTC by Loom's convention)
     marked UTC: the driver inserts a naive one as the host's local time. Only
     columns whose type names a DateTime (also inside an Array, Tuple or Map) are
-    walked, or every cell when the types are unknown."""
-    data = [[r[c] for c in columns] for r in rows]
+    walked, or every cell when the types are unknown. Tuples, not lists: the garbage
+    collector stops tracking a tuple of plain values at its first pass, so the rows of a
+    large insert in flight add nothing to every full collection's walk."""
     if type_names is None:
         timed = list(range(len(columns)))
     else:
         timed = [i for i, t in enumerate(type_names) if "DateTime" in t]
+    if not timed and len(columns) > 1:
+        get = itemgetter(*columns)
+        return [get(r) for r in rows]
+    # One column, or any timed one: column by column (itemgetter of one key returns the
+    # value, not a tuple). Each timed column converts in one pass, and zip builds the tuples.
+    values = [[r[c] for r in rows] for c in columns]
     for i in timed:
-        for values in data:
-            values[i] = as_utc_instant(values[i])
+        values[i] = [as_utc_instant(v) for v in values[i]]
+    return list(zip(*values, strict=True))
+
+
+# Not a setting: the rows `_value_lists` checks and converts between two turns of the event
+# loop, a few milliseconds of work.
+_ROWS_A_TURN: Final = 1024
+
+
+async def _value_lists(
+    table: str, rows: list[dict[str, Any]], columns: list[str], type_names: list[str] | None
+) -> list[tuple[Any, ...]]:
+    """`_insert_data` of `rows`, each checked to hold row 0's keys, `_ROWS_A_TURN` rows at a
+    time with the loop free between them, so a batch of many rows does not hold it. Row 0's
+    keys name the columns: a row missing one would raise a bare KeyError deep in the driver
+    and a row with an extra one would lose it, so the row and the keys are named instead."""
+    want = rows[0].keys()
+    data: list[tuple[Any, ...]] = []
+    for start in range(0, len(rows), _ROWS_A_TURN):
+        if start:
+            await asyncio.sleep(0)
+        some = rows[start : start + _ROWS_A_TURN]
+        for i, r in enumerate(some, start):
+            if r.keys() != want:
+                raise ValueError(
+                    f"insert {table}: row {i} keys differ from row 0 — "
+                    f"missing {sorted(want - r.keys())}, extra {sorted(r.keys() - want)}"
+                )
+        data += _insert_data(some, columns, type_names)
     return data
 
 
@@ -2270,22 +2371,23 @@ class CHClient:
             await asyncio.gather(*proofs, return_exceptions=True)
             retired = list(self._retired.values())
             self._retired.clear()
-            for old in retired:
-                try:
-                    await old.close()
-                except Exception:  # noqa: BLE001 — closing is best effort
-                    pass
-                except BaseException:
-                    # A retired close waits for its statement, so a cut can land here: it
-                    # leaves no driver open. Forcing a driver that closed does nothing.
-                    for driver in retired:
+            try:
+                for old in retired:
+                    try:
+                        await old.close()
+                    except Exception:  # noqa: BLE001 — closing is best effort
+                        pass
+                if self._client is not None:
+                    await self._client.close()
+            except BaseException:
+                # A close waits for its statement, so a cut can land in any of them, and
+                # the current close can fail: no driver is left open. Forcing a closed
+                # driver does nothing.
+                for driver in [*retired, self._client]:
+                    if driver is not None:
                         driver._force_close()
-                    if self._client is not None:
-                        self._client._force_close()
-                        self._client = None
-                    raise
-            if self._client is not None:
-                await self._client.close()
+                raise
+            finally:
                 self._client = None
         finally:
             for kept, transport in enumerate(idle):
@@ -2794,7 +2896,7 @@ class CHClient:
         wrote as the server's summary counts them, its materialized views' rows included
         (0 for an answer without a summary). The class deadline follows the leading
         keyword. A raw INSERT
-        gets a deduplication token from its text and parameters, so the
+        gets a deduplication token of its own (`insert_dedup_token`), so the
         driver's retry after a peer close cannot land it twice. With `dedup=False` it
         gets none, for an `INSERT … SELECT` whose retry selects again what a cut attempt
         left, where a token, which names each block by its index, would drop the
@@ -2827,9 +2929,7 @@ class CHClient:
             # Refused before the schema guard and the pool slot; each attempt checks again.
             write_deadline.check("a ClickHouse insert")
         if inserts and dedup:
-            token = insert_dedup_token(
-                "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
-            )
+            token = insert_dedup_token()
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
@@ -2940,8 +3040,10 @@ class CHClient:
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
-                    for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        refused |= await self._insert_by_org(table, batch, settings, required)
+                    batches = await rmt_carry.carry_unknown_columns(self, table, rows)
+                    for i, batch in enumerate(batches):
+                        part = settings if len(batches) == 1 else _part_token(settings, str(i))
+                        refused |= await self._insert_by_org(table, batch, part, required)
         finally:
             retention_stamps.reset_send_by(token)
         # Once per call, after the last batch, for the rows that landed; a marker that fails
@@ -3006,7 +3108,7 @@ class CHClient:
         refused = {}
         for org, some in by_org.items():
             try:
-                await self._insert_batch(table, some, _org_token(settings, org), required_columns)
+                await self._insert_batch(table, some, _part_token(settings, org), required_columns)
             except Exception as e:
                 if not (state := _move_refusal(e)):
                     raise
@@ -3052,7 +3154,7 @@ class CHClient:
     async def _fenced_insert(
         self,
         table: str,
-        data: list[list[Any]],
+        data: list[tuple[Any, ...]],
         columns: list[str],
         type_names: list[str] | None,
         stored: frozenset[str] | None,
@@ -3121,20 +3223,6 @@ class CHClient:
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
             columns = await self._project_columns(table, columns, required_columns)
-        # Rows must agree on their key set: the column list comes from row 0,
-        # so a row missing a key would raise a bare KeyError deep in the
-        # driver (and a row with an extra key would silently drop it). Name
-        # the offending row and columns instead.
-        want = set(rows[0].keys())
-        for i, r in enumerate(rows):
-            have = set(r.keys())
-            if have != want:
-                missing = sorted(want - have)
-                extra = sorted(have - want)
-                raise ValueError(
-                    f"insert {table}: row {i} keys differ from row 0 — "
-                    f"missing {missing}, extra {extra}"
-                )
         # The driver asks the server for the column types of
         # every insert it is not told them for — one `DESCRIBE TABLE` round
         # trip per insert (thousands an hour for the ledgers, each a pooled
@@ -3144,16 +3232,14 @@ class CHClient:
         # the entry is dropped, and the insert runs again with the driver
         # reading the column types itself.
         type_names = await self._column_type_names(table, columns)
-        data = _insert_data(rows, columns, type_names)
+        data = await _value_lists(table, rows, columns, type_names)
 
         # One token per batch, drawn once here, so every
         # attempt below — loom's retry, the re-describe retries and the
         # driver's own retry after a peer close — names the same batch
         # and ClickHouse keeps one copy. A caller's token names the row's
         # identity instead, so two writers of one row land it once.
-        token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token(
-            table, list(rows[0].keys()), rows, uuid.uuid4().hex
-        )
+        token = (settings or {}).get("insert_deduplication_token") or insert_dedup_token()
         from server.core import rmt_carry
 
         send_clock = None
@@ -3276,7 +3362,7 @@ class CHClient:
                 if reprojected != columns:
                     columns = reprojected
                     type_names = await self._column_type_names(table, columns)
-                    data = _insert_data(rows, columns, type_names)
+                    data = await _value_lists(table, rows, columns, type_names)
                 elif not had_cache:
                     raise
                 else:
@@ -3648,16 +3734,11 @@ async def content_shard_client(host: str, port: int, database: str) -> ContentSh
 
 
 async def disconnect_content_shard_clients() -> None:
-    """Close every content shard client this process reached, all at once: a close that
-    fails or hangs leaves none of the others open, and a cut cancels each close still
-    running, which closes its drivers' connections without waiting for them. The first
-    failure is raised once every close ended."""
+    """Close every content shard client this process reached, all at once (`eager_gather`).
+    A close that is cut closes its drivers' connections without waiting for them."""
     clients = [client for client in _content_shards.values() if client.connected]
     _content_shards.clear()
-    ended = await asyncio.gather(*(c.disconnect() for c in clients), return_exceptions=True)
-    for result in ended:
-        if isinstance(result, BaseException):
-            raise result
+    await eager_gather([c.disconnect() for c in clients])
 
 
 def describe_cache_clear() -> None:
@@ -3711,13 +3792,17 @@ def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | None:
-    """`settings` for one org's part of a refused batch: a caller's deduplication token
-    names that part, so the parts do not drop each other."""
+def _part_token(settings: dict[str, Any] | None, part: str) -> dict[str, Any] | None:
+    """`settings` for one part of a batch the client sends as several inserts, a refused
+    batch's org or a carried batch's rows with stored versions or without: a caller's
+    deduplication token names that part, so the parts do not drop each other. Without
+    one, each part's insert draws its own (`insert_dedup_token`). A carried batch sent
+    again after one part landed finds that part's keys stored and can split otherwise: it
+    may land a second copy of a version row, which the table's replacing merge collapses."""
     token = (settings or {}).get("insert_deduplication_token")
     if not token:
         return settings
-    return {**(settings or {}), "insert_deduplication_token": f"{token}:{org}"}
+    return {**(settings or {}), "insert_deduplication_token": f"{token}:{part}"}
 
 
 class _Executes(Protocol):

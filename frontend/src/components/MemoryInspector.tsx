@@ -166,7 +166,7 @@ import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
 import { useRoleRead } from "../lib/useGrantRows";
-import { historyChange, previousVersion } from "../lib/historyChange";
+import { earlierVersions, historyChange } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
 import {
@@ -3049,7 +3049,7 @@ export function MemoryInspector({
                         const isOpen = diffVersion === rowId;
                         const label = versionLabel(h, isCurrent);
                         const writtenAt = relativeTime(h.written_at || h.created_at);
-                        const changed = historyChange(h, previousVersion(history, idx));
+                        const changed = historyChange(h, earlierVersions(history, idx));
                         // A delete holds no text, so it has no period.
                         const period = h.tombstoned_at ? null : holdsLine(h);
                         const amended = !h.tombstoned_at && h.amend === true;

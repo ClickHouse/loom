@@ -132,6 +132,11 @@ jobs:
         run: uv run --no-sync python tests/contracts/test_probe_publisher.py
       - name: Check value-free contract diagnostics
         run: python3 -m unittest tests.contracts.test_ci_diagnostics
+      # The run loads the unit conftest, whose session does not start without the cl100k
+      # file in tiktoken's cache. This is `make cl100k`'s fetch: the sparse checkout has
+      # no Makefile.
+      - name: Fetch the cl100k encoding
+        run: uv run --no-sync python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
       - name: Generate bounded requests through the actual HTTP transport
         run: |
           timeout --signal=TERM --kill-after=10s 120s uv run --no-sync python -m pytest \

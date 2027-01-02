@@ -32,15 +32,16 @@ from typing import Any
 import pytest
 
 from server.auth.context import current_auth
-from server.core import label_scope
+from server.core import instances, label_scope
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import served_counts
+from server.knowledge.app import decision_mining, mining_view, served_counts
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     assigned_prefix,
@@ -49,6 +50,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.source_unread import REASONS
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import revocation_queue
 from server.observability import degradations
 from tests.unit.principals import acting_as, principal
@@ -392,6 +394,64 @@ def test_a_passes_counts_and_rate_go_only_to_a_reader_whose_labels_hide_no_docum
         assert shown == (((0, 0, 0, 0, 0), 0, None) if hidden else ((9, 4, 5, 3, 1), 2, 7))
 
 
+@pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])
+def test_an_assigned_source_s_mining_goes_only_to_a_reader_every_copy_is_served(
+    registry: _Registry, worlds: _Worlds, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """The mining worker counts every copy of an assigned source once, for every reader,
+    and spends on them. Fails when a reader whose scope may hide a copy is answered the
+    source's mining counts, the day's spend or its backfill, or they are read for it; or
+    a reader every copy is served is not answered them."""
+    source_id = _with_turn(registry)
+    worlds.removed[assigned_uri(source_id, "page-3")] = (ENTRY,)
+    worlds.enter(hidden)
+    asked: list[list[str]] = []
+    fleet = instances.fleet_at_cached
+
+    async def at(migration: int) -> bool:
+        return migration == mining.DECISION_MINING_MIGRATION or await fleet(migration)
+
+    async def kept(org: str, srcs: Any) -> dict[str, mining_store.Counts]:
+        asked.append([s.source_id for s in srcs])
+        return {s.source_id: mining_store.Counts(pending=3, mined=2, queued=1) for s in srcs}
+
+    async def spend(org: str, srcs: Any, day: Any, **_: Any) -> dict[str, float]:
+        asked.append([sid for _, sid in srcs])
+        return {sid: 1.5 for _, sid in srcs}
+
+    async def backfilling(org: str, ids: Any) -> set[str]:
+        asked.append(list(ids))
+        return set(ids)
+
+    def mines(src: KnowledgeSource, mining_json: str, *, windowed: bool = False) -> bool:
+        return True
+
+    monkeypatch.setattr(instances, "fleet_at_cached", at)
+    monkeypatch.setattr(mining, "mines", mines)
+    monkeypatch.setattr(decision_mining, "kept_counts", kept)
+    monkeypatch.setattr(mining_view.mining_spend, "for_day", spend)
+    monkeypatch.setattr(decision_mining, "backfilling", backfilling)
+
+    async def listed() -> Any:
+        with acting_as(VIEWER):
+            out = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=HOME)
+            )
+        return out.sources[0]
+
+    entry = asyncio.run(listed())
+    view = entry.mining
+    assert view is not None
+    shown = (entry.sync.pending_extract, entry.sync.extracted, entry.sync.mining_queued)
+    figures = (view.pending, view.queued, view.spent_today_usd, view.discovering)
+    if hidden:
+        assert (asked, shown, figures) == ([], (0, 0, 0), (0, 0, 0.0, False))
+    else:
+        assert asked == [[source_id]] * 3
+        # The view's `pending` leaves out the queued rows the kept count includes.
+        assert (shown, figures) == ((3, 2, 1), (2, 1, 1.5, True))
+
+
 def _unread(registry: _Registry, too_large: int = 2) -> dict[str, Any]:
     """The record of the source's last complete full listing, as a worker turn stores it."""
     from server.knowledge.app import source_unread
@@ -659,11 +719,13 @@ def test_a_switch_preview_counts_the_copies_its_caller_is_served(
     assert _preview(access="mirrored").copies == (1 if hidden else 2)
 
 
-def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
+def test_no_scope_is_read_where_every_source_s_copies_live_in_a_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A native source's copies and a mirrored assignment's carry no upload label: their
-    counts are every reader's, and no scope is read to decide it."""
+    """A mirrored assignment's copies are counted for each reader from the copies that admit
+    it: no scope is read to decide its counts. A shared source's documents can carry a
+    removal entry and an assigned one's copies their upload's label, each counted once for
+    every reader, so the scope decides theirs."""
     from server.knowledge.app import source_passes
 
     loads: list[tuple[str, ...] | None] = []
@@ -673,15 +735,17 @@ def test_no_scope_is_read_where_no_source_stores_a_labelled_copy(
         return dataclasses.replace(UNHELD, targets=targets)
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    native = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="notion", source_id="")
+    shared = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="notion", source_id="")
     mirrored = dataclasses.replace(
-        native, credential_mode="worker", worker_subject="sa:w", access=domain.MIRRORED_ACCESS
+        shared, credential_mode="worker", worker_subject="sa:w", access=domain.MIRRORED_ACCESS
     )
-    served = source_passes.counts_decided(ORG, HOME, [native, mirrored], op=OP)
+    served = source_passes.counts_decided(ORG, HOME, [mirrored], op=OP)
     assert asyncio.run(served) is True and loads == []
     assigned = dataclasses.replace(mirrored, access=domain.NAMESPACE_ACCESS)
-    assert asyncio.run(source_passes.counts_decided(ORG, HOME, [assigned], op=OP)) is False
-    assert loads == [(HOME,)]
+    for src in (shared, assigned):
+        loads.clear()
+        assert asyncio.run(source_passes.counts_decided(ORG, HOME, [src, mirrored], op=OP)) is False
+        assert loads == [(HOME,)]
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["no_removal", "removal_unheld"])

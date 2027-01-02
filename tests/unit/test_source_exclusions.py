@@ -201,6 +201,7 @@ def test_excluding_retires_the_copy_at_once(
         "mechanism": "privacy_exclusion",
         "profile_digest": ops.DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, gone)],
+        "label_hmacs": [],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])

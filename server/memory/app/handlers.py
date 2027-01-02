@@ -147,7 +147,6 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead, split_chunk_key
-from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
@@ -766,14 +765,14 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
 async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:
     """The live row `memory.get_by_id` would serve the caller for `memory_id` in
     `namespace`, or None: a tombstoned or absent row, one outside the request's read
-    scope, or a `high` row past its retention. Nothing of the row is served, so no read
-    receipt and no sensitive-read audit is recorded."""
+    scope, or a row past its expiry. Nothing of the row is served, so no read receipt
+    and no sensitive-read audit is recorded."""
     import server.memory.store as memory_repo
 
     row = await memory_repo.get_by_id(
         memory_id, org=org, namespace=namespace, fresh=True, scope=request_scope()
     )
-    if row is None or lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
+    if row is None or protection.expired(row):
         return None
     return row
 
@@ -3571,6 +3570,8 @@ async def _memory_get_by_id_at(
     )
     if collection and not item:
         return missing()
+    if collection:
+        decision_mirror.note_admitted_item(input.org, collection, namespace, key[3], item)
     read = await past_time.read_keys(
         input.org,
         namespace,
@@ -3659,10 +3660,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention), and for an id
-    whose lookup found no namespace the caller reads it in. It is the answer for an id no
-    namespace holds, so the call's ledger row names no namespace either and the answer
-    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or past its expiry), and for an id whose lookup
+    found no namespace the caller reads it in. It is the answer for an id no namespace
+    holds, so the call's ledger row names no namespace either and the answer carries no
+    `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3734,11 +3735,10 @@ async def handle_memory_get_by_id(
     item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
     if collection and not item:
         return _not_served()
-    # Only a row within retention can be served. The id lookup may have checked
-    # the reviewer without marking the answer for the documents the row used.
-    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()) or not await per_item_marks.served(
-        input.org, namespace, [row]
-    ):
+    # A row past its expiry is served to nobody, as memory.get serves its key to nobody.
+    # The id lookup may have checked the reviewer without marking the answer for the
+    # documents the row used.
+    if protection.expired(row) or not await per_item_marks.served(input.org, namespace, [row]):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"
@@ -3836,10 +3836,16 @@ async def handle_memory_get_by_id(
 
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
     """The item `row`, read by id in `collection`'s mirror, governs from when it is a
-    per-item decision the list of that item admits the caller to now; '' otherwise."""
+    per-item decision the list of that item admits the caller to now; '' otherwise. An
+    admitted decision's key and item then ride the call's access rows under the collection
+    (`decision_mirror.note_admitted_item`)."""
     if row.memory_type != "decision":
         return ""
-    return await decision_mirror.admitted_item(org, collection, mirror, str(row.memory_key))
+    key = str(row.memory_key)
+    item = await decision_mirror.admitted_item(org, collection, mirror, key)
+    if item:
+        decision_mirror.note_admitted_item(org, collection, mirror, key, item, row)
+    return item
 
 
 def _as_per_item(out: MemoryGetByIdOutput, collection: str) -> None:

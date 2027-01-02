@@ -77,7 +77,7 @@ async def test_ch_insert_pads_memory_embeddings_rows(monkeypatch: pytest.MonkeyP
         "loom.memory_embeddings",
         [{"memory_key": "k", "embedding": [], "memory_key_embedding": [1.0, 1.0, 1.0]}],
     )
-    assert captured[-1][0] == ["k", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]
+    assert captured[-1][0] == ("k", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
 
 
 def test_key_axis_guard_trusts_the_dim_column() -> None:

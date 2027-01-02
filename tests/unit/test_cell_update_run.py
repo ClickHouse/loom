@@ -190,10 +190,27 @@ async def test_singleton_noop_proves_local_durability_without_turnover(coordinat
         run.args.config, run.target = Path("target"), run.row["current_fp"]
     else:
         setattr(run.args, action, True)
-    await run.configuration()
+    answer = await run.configuration()
     assert events.count("durable") == 1
     assert "turnover" not in events
     assert "directory-" + action in events
+    # With nothing pending, every action answers a null `next` and no changed field.
+    assert answer["next"] is None and answer["changed_fields"] == []
+    assert answer["rollout"] == "complete"
+
+
+# The upgrade guide's tracker step: the new release's configured orgs drop the tracker org.
+@pytest.mark.asyncio
+async def test_config_without_the_former_tracker_org_reserves_a_next_digest(coordinator):
+    run, _ = coordinator
+    former = value(orgs=("tracker-org",))
+    run.row["current_fp"], run.row["next_fp"] = former, None
+    run.state = replace(run.state, current=former, pending=None)
+    run.args.config, run.target = Path("target"), value()
+    answer = await run.configuration()
+    assert answer["next"] == cell.digest(value()["fields"])
+    assert answer["changed_fields"] == ["configured_orgs"]
+    assert run.state.pending == run.target
 
 
 @pytest.mark.asyncio

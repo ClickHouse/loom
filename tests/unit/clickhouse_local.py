@@ -174,6 +174,15 @@ def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
     return out.stdout
 
 
+def ast_elements(sql: str, params: dict[str, Any] | None = None) -> int:
+    """The nodes of `sql`'s syntax tree once its values are bound, its format's name among
+    them, as ClickHouse counts them against `max_ast_elements`: the lines of its EXPLAIN
+    AST, which reads no table."""
+    with TemporaryDirectory(prefix="loom-clickhouse-local-") as path:
+        out = _raw(f"EXPLAIN AST {sql} FORMAT TSVRaw", params, path=Path(path))
+    return len(out.splitlines())
+
+
 def _output(
     setup: list[str],
     sql: str,

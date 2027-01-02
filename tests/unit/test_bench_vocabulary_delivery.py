@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from bench import code_shunt_tokens
 from bench.design_rationale.llm import Reply
 from bench.judge_configs import fingerprint_of
 from bench.vocabulary_delivery import __main__ as cli
@@ -35,6 +36,13 @@ from server.observability.judge_trust import parse_snapshot, snapshot_json
 
 FIXTURE = load_fixture()
 TRUST_FIXTURE = Path(__file__).resolve().parents[2] / "bench/fixtures/judge_trust/snapshot.json"
+
+
+@pytest.fixture(autouse=True)
+def _rates_per_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The o200k encoding is a file tiktoken fetches at first use, and a unit test reaches
+    no network, so these count by the per-kind rates."""
+    monkeypatch.setattr(code_shunt_tokens, "_encoding", lambda: None)
 
 
 def test_fixture_holds_every_stratum_and_lane() -> None:

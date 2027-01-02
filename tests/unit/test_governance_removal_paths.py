@@ -69,7 +69,6 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:sweep_enqueued": "pg.retention_sweep",
     "server.core.jobs:sweep_expired": "pg.retention_sweep",
     "server.core.jobs:withdraw": "store.settled",
-    "server.erasure.app.content_masking:mask_postings": "content.masking",
     "server.erasure.store.content_passes:delete_heads": "content.compaction",
     "server.erasure.store.content_passes:forget_cell_rows": "content.namespace_drop",
     "server.erasure.store.content_passes:forget_org_lists": "content.namespace_drop",
