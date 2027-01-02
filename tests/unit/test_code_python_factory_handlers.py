@@ -1497,3 +1497,94 @@ async def test_a_string_test_on_a_callback_input_does_not_change_the_table(predi
     query = f"The callback checks each `label` with `{predicate}`. " + _CALLBACK
     order = await place_factory_handlers(state, rows, query, [])
     assert "round_off" in [u.unit_id for u in order[:5]]
+
+
+@pytest.mark.parametrize(
+    "mode", ["only test", "duplicate", "production", "overload", "later stub", "broken", "replace"]
+)
+async def test_a_copied_table_uses_the_production_implementation(mode: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans", "build", "def build(handlers): table = dict(handlers); return Job(mode, table)", 5
+    )
+    header = "    def __init__(self, mode, handlers):"
+    body = "        self.handlers = handlers"
+    hidden = [_unit("test_api", "Job::__init__", f"{header}\n{body}", 8)]
+    if mode != "only test":
+        name = "Job::__init__#2" if mode == "overload" else "Job::__init__"
+        value = "        self.handlers = {}" if mode == "replace" else body
+        part = _unit("api", name, value, 9 if mode == "broken" else 8)
+        part.body = f"# … continued from {header.strip()}\n" + part.body
+        hidden.extend([part, _unit("api", name, header, 7)])
+    if mode == "duplicate":
+        hidden.append(_unit("api", "Job::__init__", f"{header}\n{body}", 1))
+    if mode in {"overload", "later stub"}:
+        stub = "    @typing.overload\n    def __init__(self, data: str): ..."
+        hidden.append(_unit("api", "Job::__init__", stub, 1 if mode == "overload" else 10))
+    order = await place_factory_handlers(state, rows, _QUERY, hidden)
+    if mode in {"production", "overload"}:
+        assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
+    else:
+        assert order is rows
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "dict(handlers, round=fixed_round)",
+        "{**handlers, 'round': fixed_round}",
+        "{'round': fixed_round}",
+    ],
+)
+async def test_a_constructor_can_dispatch_through_a_replacement_private_table(table: str) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = "    def apply_rules(self, data): return self._handlers['round'](self, data)\n"
+    rows[2] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    rows[4] = _unit(
+        "api",
+        "Job::__init__",
+        f"    def __init__(self, data, meter, handlers): self.meter = meter; self._handlers = {table}",
+        6,
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    "option",
+    ["handlers=custom", "handlers={'round': custom}", "custom", "*args", "**opts", "trace=True"],
+)
+async def test_the_entry_call_can_supply_its_own_handler_table(wrapped: bool, option: str) -> None:
+    state, rows = _case(callback=not wrapped)
+    rows[2 if wrapped else 0].body = (
+        "    def apply_rules(self, data, handlers=None, trace=False): "
+        "return (handlers or self.handlers)['round'](self, data)\n"
+    )
+    query = (_QUERY if wrapped else _CALLBACK).replace(
+        "apply_rules([])", f"apply_rules([], {option})"
+    )
+    order = await place_factory_handlers(state, rows, query, [])
+    if option == "trace=True":
+        assert "round_off" in state.body_group
+    else:
+        assert order is rows
+
+
+@pytest.mark.parametrize("argument", ["Fixed()", "meter", "meter=Fixed()", "meter=meter"])
+async def test_a_receiving_constructor_must_forward_the_callback_to_its_base(argument: str) -> None:
+    state, rows = _case(callback=True)
+    rows[2] = _unit("fees", "Fixed::add_fee", "    def add_fee(self, n): return 0", 24)
+    rows[4] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers):\n"
+        f"        super().__init__(data, {argument})\n"
+        "        self.handlers = handlers",
+        6,
+    )
+    order = await _order(state, rows, _CALLBACK)
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (argument in {"meter", "meter=meter"})

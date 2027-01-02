@@ -30,7 +30,7 @@ from server.code.app.search.ranked_python import (
     production_source,
     source_lines,
 )
-from server.code.app.search.receiver_methods import _method
+from server.code.app.search.receiver_methods import _method, _overload
 from server.code.app.search.related_methods import _eligible, _order, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -74,7 +74,18 @@ def _before_setup(stmts: list[ast.stmt], setup: ast.Assign) -> bool:
     return True
 
 
-def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | None:
+def _overrides_table(call: ast.Call, positional: list[ast.arg]) -> bool:
+    """Both the constructor and the entry method can replace the registered map."""
+    named = {k.arg for k in call.keywords if k.arg}
+    if len(named) != len(call.keywords) or any(isinstance(a, ast.Starred) for a in call.args):
+        return True
+    named.update(p.arg for p in positional[: len(call.args)])
+    return any(name.rsplit("_", 1)[-1] in _TABLE_ROLES for name in named)
+
+
+def _example(
+    query: str, page: list[CodeUnit], hidden: list[CodeUnit]
+) -> tuple[ast.Call, CodeUnit] | None:
     parts = query.split("`")
     if len(parts) % 2 == 0 or any(not p.strip() or "#" in p for p in parts[1::2]):
         return None
@@ -100,14 +111,8 @@ def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | No
         len(uses) != 2
         or bindings[var] != 1
         or bindings[name]
-        # A partial can replace the registered map at construction time.
-        or any(
-            not k.arg
-            or k.arg.rsplit("_", 1)[-1] in _TABLE_ROLES
-            or not isinstance(k.value, (ast.Name, ast.Constant))
-            for k in call.keywords
-        )
-        or len({k.arg for k in call.keywords}) != len(call.keywords)
+        or _overrides_table(call, [])
+        or any(not isinstance(k.value, (ast.Name, ast.Constant)) for k in call.keywords)
         or any(
             isinstance(n, (ast.NamedExpr, ast.comprehension, ast.Lambda)) for n in ast.walk(tree)
         )
@@ -126,10 +131,10 @@ def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | No
     root = bare_name(page[0].symbol)
     module = module_scope(page[0].path).removeprefix("src.")
     match calls:
-        case [ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method))] if (
+        case [ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method)) as action] if (
             obj == var and method == root and page[0].symbol.count("::") == 2
         ):
-            return call, page[0]
+            entry = page[0]
         case [
             ast.Call(func=outer, args=[ast.Call() as inner], keywords=[]),
             ast.Call(func=ast.Attribute(value=ast.Name(id=obj), attr=method)) as action,
@@ -146,9 +151,14 @@ def _example(query: str, page: list[CodeUnit]) -> tuple[ast.Call, CodeUnit] | No
                 and bare_name(u.symbol) == method
                 and production_source(u, methods=True)
             ]
-            if len(entries) == 1:
-                return call, entries[0]
-    return None
+            if len(entries) != 1:
+                return None
+            entry = entries[0]
+        case _:
+            return None
+    fn = plain_function(entry, hidden)
+    params = (fn.args.posonlyargs + fn.args.args)[1:] if fn else []
+    return None if _overrides_table(action, params) else (call, entry)
 
 
 def _items(mapping: ast.Dict) -> dict[str, ast.expr]:
@@ -353,6 +363,33 @@ def _copy(call: ast.Call) -> bool:
     )
 
 
+def _initializer(parts: list[CodeUnit]) -> ast.FunctionDef | None:
+    """Only one concrete initializer can follow any overloads in the same module."""
+    if len({u.path for u in parts}) != 1 or sum(len(u.body) for u in parts) > 4 * MAX_BODY_CHARS:
+        return None
+    groups: list[list[CodeUnit]] = []
+    for u in sorted(parts, key=lambda unit: unit.start_line):
+        if u.body.startswith(continuation_prefixes()):
+            if not groups or groups[-1][0].symbol != u.symbol:
+                return None
+            groups[-1].append(u)
+        else:
+            if groups and groups[-1][-1].end_line >= u.start_line:
+                return None
+            groups.append([u])
+    for i, (part, *rest) in enumerate(groups):
+        if not (source := adjacent_source(part, rest)):
+            return None
+        fn = python_function(source)
+        if not isinstance(fn, ast.FunctionDef) or not fn.col_offset or fn.name != "__init__":
+            return None
+        if i == len(groups) - 1:
+            return None if fn.decorator_list else fn
+        if len(fn.decorator_list) != 1 or not _overload(fn, {"__init__"}):
+            return None
+    return None
+
+
 def _constructor_bindings(
     units: list[CodeUnit], call: ast.Call, table: str
 ) -> dict[str, str] | None:
@@ -369,14 +406,19 @@ def _constructor_bindings(
                 pass
             case _:
                 return {}
-    constructors = [u for u in units if unnumbered(u.symbol).endswith(f"::{name}::__init__")]
+    constructors = [
+        u
+        for u in units
+        if unnumbered(u.symbol).endswith(f"::{name}::__init__")
+        and production_source(u, methods=True)
+        and not is_generated_file(u.path)
+    ]
     if not constructors:
         return None
-    if (
-        len(constructors) != 1
-        or not (fn := plain_function(constructors[0], []))
-        or _mutated(_method_sources(fn)[0], table)
-    ):
+    if not (fn := _initializer(constructors)):
+        return {}
+    source, forwarded = _method_sources(fn)
+    if table not in forwarded or _mutated(source, table):
         return {}
     params = (fn.args.posonlyargs + fn.args.args)[1:]
     if len(args) > len(params) or any(isinstance(a, ast.Starred) for a in args):
@@ -388,7 +430,11 @@ def _constructor_bindings(
             return {}
         if k.arg in named:
             bound[k.arg] = k.value
-    return {key: value.id for key, value in bound.items() if isinstance(value, ast.Name)}
+    return {
+        key: value.id
+        for key, value in bound.items()
+        if key in forwarded and isinstance(value, ast.Name)
+    }
 
 
 def _copy_slot(
@@ -1283,7 +1329,7 @@ async def place_factory_handlers(
         or not _eligible(st, ranked, query, fixed=_FIRST_PAGE)
         or not asks_for_implementation(query)
         or not asks_for_behavior_source(query)
-        or not (example := _example(query, page))
+        or not (example := _example(query, page, hidden))
         or (budget is not None and not budget.left_ms())
     ):
         return ranked
