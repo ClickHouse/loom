@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
-from server.core import ch, content_keys, pg, pg_cursors
+from server.core import ch, ch_params, content_keys, pg, pg_cursors
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.content_cutover import (
     CHECKED_STATES,
@@ -28,6 +28,7 @@ from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
 from server.knowledge.store import pg_datasets
+from server.knowledge.store.documents import DOCUMENT_COLUMNS
 from server.knowledge.store.pg_documents import decode_row
 
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
@@ -278,6 +279,64 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
         )
         for r in rows
     ]
+
+
+# The addresses step 0 reads a page, about 10^4 reads of a 10^8-document namespace: the
+# Postgres lookup takes them as one array. The rows of those with no head are read apart,
+# a page of the copy's at a time (`headless_rows`).
+HEADLESS_PAGE: Final = 10_000  # not a setting: bounded by the lookup, not by the copy
+# A page of the live documents main keeps of a namespace in ClickHouse past an address, in
+# address order; `_HEADED` names those of them with a head in Postgres.
+_LIVE_ADDRESSES = (
+    "/* cutover:main_live_addresses */ SELECT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String} "
+    "AND superseded_at IS NULL ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+_HEADED = (
+    "SELECT source_uri FROM loom.knowledge_heads "
+    "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
+)
+# The newest rows of the sources asked for, as a writer builds them, the enums as text.
+_ENUMS = ("blob_content_type", "source_class", "format")
+_DOCUMENT_ROWS = (
+    "/* cutover:main_headless */ SELECT "
+    + ", ".join(f"toString({c}) AS {c}" if c in _ENUMS else c for c in DOCUMENT_COLUMNS)
+    + " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+)
+
+
+async def headless_page(
+    org: str, namespace: str, after: str, limit: int = HEADLESS_PAGE
+) -> tuple[list[str], str]:
+    """The addresses of the live documents main keeps in ClickHouse among the namespace's
+    first `limit` past address `after` that have no head in Postgres, and the last address
+    the page read ('' once none is left). An address Postgres cannot store has no head, so
+    it is not looked up."""
+    found = await ch.get_client().query_all(
+        _LIVE_ADDRESSES, {"org": org, "ns": namespace, "after": after, "limit": limit}
+    )
+    uris = [str(r["source_uri"]) for r in found]
+    storable = pg.storable(uris)
+    headed: set[str] = set()
+    if storable:
+        headed = {str(r["source_uri"]) for r in await pg.fetch(_HEADED, org, namespace, storable)}
+    return [u for u in uris if u not in headed], (uris[-1] if len(uris) == limit else "")
+
+
+async def headless_rows(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
+    """The newest live row main keeps in ClickHouse of each document at `uris`, as a writer
+    builds it, read in lists that fit a field (`ch_params.chunks`)."""
+    rows = []
+    for part in ch_params.chunks(uris):
+        read = await ch.get_client().query_all(
+            _DOCUMENT_ROWS, {"org": org, "ns": namespace, "uris": part}
+        )
+        for r in read:
+            row = dict(r)
+            row["doc_id"] = str(row["doc_id"])
+            rows.append(row)
+    return rows
 
 
 async def head_count(org: str, namespace: str) -> int:
@@ -893,6 +952,7 @@ __all__ = [
     "COPIED",
     "DROPPED_PG",
     "FINISHED",
+    "HEADLESS_PAGE",
     "HEAD_SUMS",
     "CellTable",
     "PageHead",
@@ -910,6 +970,8 @@ __all__ = [
     "drop_pg_tables",
     "head_count",
     "head_page",
+    "headless_page",
+    "headless_rows",
     "heads_dropped",
     "migrated_orgs",
     "named_originals",
