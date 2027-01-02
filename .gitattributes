@@ -7,6 +7,8 @@ integrations/grep-shim/bin/* -text
 integrations/cline/hooks/* -text
 integrations/*/skills/** -text
 skills/** -text
+# Section offsets count the original line endings, including the CRLF fixture.
+tests/fixtures/doc_sections/*.md -text
 # A sealed text is compared by its SHA-256, so its bytes never convert.
 bench/issue_fix_long/preregistration.txt -text
 bench/issue_fix_long/preregistration-full.txt -text
