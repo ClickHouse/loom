@@ -1256,6 +1256,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
 
     seen = results["visibility"]
     assert (seen["documents"], seen["unseen"], seen["refused"]) == (12, 0, 0)
+    assert seen["drain_failed_passes"] == 0
     assert seen["writes_timed"] >= 1 and seen["write_p99_ms"] > 0
     assert seen["holder_killed"]["code"] == "writer_starting"
     assert seen["holder_killed"]["refused_s"] < gates.WRITER_STARTING_S
@@ -1263,7 +1264,7 @@ async def test_h1s_own_legs_write_the_sections_their_gates_read(
     assert set(results["statements"]) == set(run.STATEMENT_OPS)
     assert all(n >= 1 for n in results["statements"].values())
     erased = results["erasure_passes"]
-    assert erased["ended"] == {"deleted": 4, "superseded": 4}
+    assert erased["ended"] == {"deleted": 4, "superseded": 4, "refused": 0}
     assert {h["table"] for h in erased["hours"]} >= {"vectors", "chunk_terms", "vector_codes"}
     assert all(h["table"] not in ("postings", "pair_postings") for h in erased["hours"])
     assert erased["masking_cpu_s"] > 0 and erased["daily_mask_cpu_s"] > 0
