@@ -701,11 +701,12 @@ def test_the_named_export_can_bypass_the_default_export(
 
 @pytest.mark.parametrize("prefix", ["", "I import read from './read'. "])
 @pytest.mark.parametrize("call", ["", "write(opts); "])
-def test_an_anonymous_export_must_call_the_option_check(prefix: str, call: str) -> None:
+@pytest.mark.parametrize("name", ["", " get"])
+def test_the_default_export_must_call_the_option_check(prefix: str, call: str, name: str) -> None:
     table, writer, wrapper = _script_chunks(
         "export const options = { limit: 1, fast: false };\n"
         "export function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
-        "export default function(opts) { " + call + "return { ...options, ...opts }; }\n",
+        f"export default function{name}(opts) {{ " + call + "return { ...options, ...opts }; }\n",
         "web/read.js",
     )
     table.score, writer.score, wrapper.score = 0.030, 0.026, 0.019
@@ -713,6 +714,19 @@ def test_an_anonymous_export_must_call_the_option_check(prefix: str, call: str) 
     assert (
         _first_script_hit([table, writer, wrapper], query).body == (writer if call else table).body
     )
+
+
+def test_separate_exports_leave_the_entry_point_uncertain() -> None:
+    table, writer, reader = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        "function get(opts) { return { ...options, ...opts }; }\n"
+        "export { get as read };\n",
+        "web/read.js",
+    )
+    table.score, writer.score, reader.score = 0.030, 0.026, 0.019
+    query = "What does read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, writer], query).body == table.body
 
 
 def test_an_export_can_call_a_worker_in_a_loop_beside_a_callback() -> None:

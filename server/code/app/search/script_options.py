@@ -173,6 +173,7 @@ def _checks_named_call(
     """A sibling can use the same options for a different operation."""
     scope, _, check = unnumbered(unit.symbol).rpartition("::")
     named, exports = [], []
+    sibling = False
     for other, _ in scored:
         if other.kind != "function" or other is unit:
             continue
@@ -192,10 +193,18 @@ def _checks_named_call(
             return False
         if name in requested:
             named.append(other)
-        elif name == "default":
+        elif name == "default" or re.match(
+            r"(?:export\s+default\b|module\.exports\s*=)", other.body.lstrip()
+        ):
             exports.append(other)
+        elif name != check:
+            sibling = True
     if not named and not exports:
-        return True
+        # A separate export can rename a local function without leaving
+        # an indexed declaration. Do not infer the route from a sibling.
+        return check in requested or (
+            not sibling and not re.match(r"(?:export\b|(?:module\.)?exports\b)", _code(unit))
+        )
     # Bind a literal in the only or final argument to the same parameter.
     # Nested calls, multiple invocations and defaults can change that binding.
     stem = unit.path.rpartition("/")[2].rsplit(".", 1)[0]
