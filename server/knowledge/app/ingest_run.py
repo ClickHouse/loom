@@ -1490,7 +1490,7 @@ def _chunk_rows(
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
-    marks, spans = parsed.rendered.marks, parsed.rendered.spans
+    spans = parsed.rendered.spans
     excluded = sum(hidden_text.excluded(sp, visible) for sp in spans)
     return chunks_repo.build_chunk_rows(
         org=job["org"],
@@ -1498,12 +1498,7 @@ def _chunk_rows(
         source_uri=job["source_uri"],
         title=parsed.title,
         chunks=parsed.chunks,
-        hidden=[
-            hidden_text.mark_for(*marks.get(c.block_ids[0], ("", "")), visible)
-            if isinstance(c, StructuralChunk)
-            else _text_mark(c, spans, visible)  # a transcript hides only what the screen does
-            for c in parsed.chunks
-        ],
+        hidden=chunk_marks(parsed, visible),
         hidden_spans=excluded + (parsed.screened.tag_runs if parsed.screened else 0),
         contexts=[c.context for c in parsed.chunks],
         embeddings=vectors,
@@ -1519,6 +1514,19 @@ def _chunk_rows(
         author_kinds=[author_kind] * len(parsed.chunks),
         head=prior,
     )
+
+
+def chunk_marks(parsed: Parsed, visible: Sequence[str]) -> list[hidden_text.ChunkMark]:
+    """Each of the version's chunks' hidden-text mark: a structural chunk's by the block it
+    is cut from, a converted transcript's by the screen's spans its text overlaps; a passage
+    a person shows to agents (`visible`) is not hidden."""
+    marks, spans = parsed.rendered.marks, parsed.rendered.spans
+    return [
+        hidden_text.mark_for(*marks.get(c.block_ids[0], ("", "")), visible)
+        if isinstance(c, StructuralChunk)
+        else _text_mark(c, spans, visible)
+        for c in parsed.chunks
+    ]
 
 
 async def _publish(

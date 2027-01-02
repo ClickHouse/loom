@@ -1587,6 +1587,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _CUTOVER,
     ),
+    "server.knowledge.store.content_cutover:headless_page": (
+        "the content tier's cutover copy, which serves no caller: it reads the addresses of "
+        "the live documents main keeps of a namespace in ClickHouse, whatever label they "
+        "carry, to find those with no Postgres head"
+    ),
+    "server.knowledge.store.content_cutover:headless_rows": (
+        "the content tier's cutover copy, which serves no caller: it reads the rows of the "
+        "live documents with no Postgres head, whatever label they carry, to give each a head "
+        "before the copy takes them"
+    ),
     "server.knowledge.store.content_cutover:named_originals": (
         "the content tier's cutover copy, which serves no caller: it reads the originals "
         "main's versions of a namespace name, whatever label they carry, to copy each onto "
