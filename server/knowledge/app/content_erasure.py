@@ -223,9 +223,9 @@ async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
     before each batch, so a live change applies to the next one."""
     at = 0
     while at < len(ends):
-        batch = int(settings.content_erasure_page_versions)
-        await _submit(entry, ends[at : at + batch])
-        at += batch
+        size = int(settings.content_erasure_page_versions)
+        await _submit(entry, ends[at : at + size])
+        at += size
 
 
 async def _check_still_placed(entry: Entry) -> None:

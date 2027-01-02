@@ -2346,20 +2346,21 @@ documents with a version whose newest head row holds a reached label set or remo
 that the erasure's plan admits. A version whose newest head is `erased` is not read again,
 nor is a `withdrawn` one whose newest row an erasure stripped. A document whose latest
 version the plan takes has every version ended, and one whose latest version stays has the
-taken versions alone ended. The latest version here is neither `withdrawn` nor `taken_back`,
-as in the cell: a `withdrawn` version never heads its document, and a move's take-back
-deletes its copy's row of `loom.documents`, while the copy's rows stay on the shard, so a
-reached copy ends either way. Each ended version gets an `erased` head, which the
-namespace's writers write as for a user's version, `content_erasure_page_versions` a batch;
-a `withdrawn` one stays `withdrawn` with the same columns stripped. A document an active
-hold names is skipped, with a `hold_waits` row per hold of the scope `label_reached` naming
-those versions. A page fails the step as it fails the user step. After the step it counts
-the reached versions its plan leaves into the erasure's outside count, less those a held
-document's waits name, and the residue census counts as `label_reached:content.heads` the
-versions the step would end now, one stored after its read among them, which fails the
-saga's try and runs the step again. Document drafts stay in the cell. The originals the
-ended versions name stay in `document_blobs`, as those of a user's versions do: the masking
-pass leaves originals to the namespace's drop ([the masking pass](#the-masking-pass)).
+taken versions alone ended. The latest version is the newest that is neither `withdrawn` nor
+`taken_back`, as in the cell: a `withdrawn` version never heads its document, and a move's
+take-back deletes its copy's row of `loom.documents`. A reached copy ends whether or not its
+document has every version ended, since its rows stay on the shard. Each ended version gets
+an `erased` head, which the namespace's writers write as for a user's version,
+`content_erasure_page_versions` a batch; a `withdrawn` one stays `withdrawn` with the same
+columns stripped. A document an active hold names is skipped, with a `hold_waits` row per
+hold of the scope `label_reached` naming those versions. A page fails the step as it fails
+the user step. After the step it counts the reached versions its plan leaves into the
+erasure's outside count, less those a held document's waits name, and the residue census
+counts as `label_reached:content.heads` the versions the step would end now, one stored
+after its read among them, which fails the saga's try and runs the step again. Document
+drafts stay in the cell. The originals the ended versions name stay in `document_blobs`, as
+those of a user's versions do: the masking pass leaves originals to the namespace's drop
+([the masking pass](#the-masking-pass)).
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:

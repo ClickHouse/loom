@@ -190,7 +190,8 @@ WHERE newest != 'erased' AND (newest != 'withdrawn' OR wrapped != '')"""
 @dataclass(frozen=True)
 class ReachedDocument:
     """A document with a version a label reach takes, and the versions the erasure ends of
-    it: every one when its latest version is taken, else the taken ones alone."""
+    it: every one when its latest version is taken, else the taken ones alone. The latest
+    version is the newest that is neither withdrawn nor taken back (`label_reached`)."""
 
     doc_key: bytes
     source_uri: str
@@ -220,8 +221,8 @@ async def label_reached(
     takes, in key order past the document `after`, of those the shard owns where `owned`
     keeps them, each with the versions the erasure ends. The latest version that is neither
     withdrawn nor taken back decides between all and the taken ones, as in the cell: a
-    withdrawn version never heads its document, and a move's take-back deletes its copy's
-    row there (`move._remove_copy`)."""
+    withdrawn version never heads its document, and a move's take-back deletes the copy's
+    row of the cell's `loom.documents` (`move._remove_copy`)."""
     params, where = _reach_params(org_id, ns_id, reach, owned)
     params["limit"] = limit
     if after is not None:

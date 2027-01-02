@@ -488,10 +488,13 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
     assert await _text(org, THEIRS) == "v2 " + THEIRS
 
 
-async def _cell_ends(org: str, labels: dict[str, tuple[int, int]]) -> dict[str, list[int]]:
-    """The versions the cell's label reach ends of each document stored in `loom.documents`
-    as versions 1 and 2, labelled as `labels` says, once a move took back version 2, the
-    copy: every stored version of a document that goes whole, else its hits."""
+async def _cell_ends_after_take_back(
+    org: str, labels: dict[str, tuple[int, int]]
+) -> dict[str, list[int]]:
+    """Stores each document of `labels` in `loom.documents` as versions 1 and 2, labelled
+    as `labels` says, and takes back version 2, the copy, as a move does, then answers the
+    versions the cell's label reach ends of each: every stored version of a document that
+    goes whole, else its hits."""
     rows = [
         {
             "org": org,
@@ -538,7 +541,7 @@ async def test_a_label_reach_ends_what_the_cell_ends_of_a_document_whose_copy_wa
         order[uri] = [v for v, _ in versions]
         assert all([await _content_rows(entry, uri, v) for v in order[uri]])
 
-    assert await _cell_ends(entry.org, labels) == {THEIRS: [1]}
+    assert await _cell_ends_after_take_back(entry.org, labels) == {THEIRS: [1]}
     assert await content_erasure.end_label_reached_on_shards(
         entry, [REACHED], [], None, saga=SAGA
     ) == (3, {})

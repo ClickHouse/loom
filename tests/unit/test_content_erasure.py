@@ -1406,7 +1406,7 @@ async def test_the_release_reads_the_batch_setting_before_each_batch(
     waits.heads = {b"B": [*((v, "superseded") for v in range(1, 5)), (5, "live")]}
     sent = content_writer.submit
 
-    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[Any]:
+    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[cb.Refusal | None]:
         monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
         return await sent(entry, entries)
 

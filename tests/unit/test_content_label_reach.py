@@ -17,7 +17,7 @@ counts a held document."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -350,7 +350,7 @@ async def test_a_label_reach_reads_the_batch_setting_before_each_batch(
     shards.pages["shard1"] = [[_doc("a", 1, 2, 3, 4, 5)]]
     sent = content_writer.submit
 
-    async def submit(entry: Directory, entries: Any) -> list[None]:
+    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[cb.Refusal | None]:
         monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
         return await sent(entry, entries)
 
