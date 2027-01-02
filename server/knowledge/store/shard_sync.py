@@ -105,15 +105,24 @@ async def put(org: str, consumer: str, namespace: str, scope: str, row: Row) -> 
 
 async def members(consumer: str, org: str, namespace: str, scope: str) -> list[tuple[str, str]]:
     """Every member of a head, `(map, member text)`, in key order: one read of the head's
-    source id from Postgres, then one statement a shard of the namespace by the key's
-    prefix. A head that does not exist has none."""
+    source id from Postgres, then `held_members`. A head that does not exist has none."""
     sources = await _sources(consumer, [(org, namespace, scope)])
     source = sources.get((org, namespace, scope))
     if source is None:
         return []
-    params = {"source_id": str(source), "scope": scope}
+    found = await held_members(consumer, org, namespace, scope, source)
+    return [(m, text) for (m, _), text in sorted(found.items())]
+
+
+async def held_members(
+    consumer: str, org: str, namespace: str, scope: str, source_id: str | UUID
+) -> dict[tuple[str, str], str]:
+    """The members the namespace's shards hold of the head of `scope` and `source_id`,
+    (map, entry) -> member text: one statement a shard of the namespace by the key's prefix.
+    What a write of the head reads to send only what changed (`content_documents.put_sync`)."""
+    params = {"source_id": str(source_uuid(source_id)), "scope": scope}
     found = await _read(org, namespace, consumer, _OF_HEAD, params)
-    return [(m, text) for (_, m, _), text in sorted(found.items())]
+    return {(name, entry): text for (_, name, entry), text in found.items()}
 
 
 async def entries(consumer: str, wanted: Sequence[tuple[str, str, str, str, str]]) -> list[Member]:
@@ -226,6 +235,7 @@ __all__ = [
     "entries",
     "entry_rows",
     "get_many",
+    "held_members",
     "members",
     "put",
     "require_done",
