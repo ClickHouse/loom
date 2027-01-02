@@ -44,6 +44,7 @@ from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from tests.unit._memory_search_pkg import patch_handler_name
 from tests.unit._search_pages_fakes import BlobClient
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH
 from tests.unit.test_search_replaced_follow import _TABLES, HOME, _ctx, _hit, _stored
 
@@ -138,6 +139,21 @@ class _Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     s = _Store()
+
+    def reader_rows(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "namespace": params["ns"],
+                "memory_key": key,
+                "agent": "a",
+                "user_id": s.rows[key]["user"],
+                "readers": [],
+            }
+            for key in params["keys"]
+        ]
+
+    # The page checks the current readers through the core client after ranking.
+    RecordingCH().on("FROM loom.memory FINAL", reader_rows).install(monkeypatch)
     monkeypatch.setattr(promoted, "get_client", lambda: s)
     monkeypatch.setattr(memory_repo, "superseded_successors", s.superseded_successors)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", s.canonical_rows_by_ids)
