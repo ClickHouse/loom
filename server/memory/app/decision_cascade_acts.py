@@ -39,6 +39,7 @@ from server.core.naming import key_names
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
+from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.api.models_lifecycle import MemoryDemoteInput
 from server.memory.app import (
     decision_current,
@@ -620,7 +621,10 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     edges leaves a row that answers to its documents (`lineage.restore_marked`), and a
     restore that did not bring the row back clears the stamp again: strictly on a row found
     served, which a person's restore between the batch's read and the stamp brought back
-    (`decision_lineage.clear_served_stamps`)."""
+    (`decision_lineage.clear_served_stamps`). A row found served whose own edge the batch
+    read stamped was brought back by that document's restore, whose live write misses the
+    version this stamp moved: the revive finishes it, as `decision_lineage._restore_one`
+    does."""
     retired = [e for e in batch.own(memory_key) if e.state == "retired"]
     try:
         async with _leased(batch, memory_key):
@@ -635,7 +639,7 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
             if out is None or out.expired or out.redacted:
                 await decision_lineage.clear_restore_stamps(stamped)  # this revive wrote no row
                 return True
-            if not out.restored:
+            if not out.restored and not _documents_row(batch, memory_key, retired, out):
                 await decision_lineage.clear_served_stamps(stamped)
                 return False
             turned = await _turn_live(batch, memory_key, stamped, int(out.version or 0))
@@ -646,6 +650,16 @@ async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
         memory_key, "restored", "source_restored", verdict.cause, batch.own(memory_key)[0].address
     )
     return turned
+
+
+def _documents_row(
+    batch: Batch, memory_key: str, retired: Sequence[LineageEdge], out: MemoryRestoreOutput
+) -> bool:
+    """Whether the row the revive's restore found live is the head it read, with an own
+    edge read carrying a document restore's stamp: that restore's row."""
+    return out.memory_id == str(batch.heads[memory_key].memory_id) and any(
+        e.kept_by == DOCUMENT_RESTORE for e in retired
+    )
 
 
 @contextlib.asynccontextmanager
