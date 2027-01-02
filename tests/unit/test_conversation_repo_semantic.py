@@ -227,9 +227,12 @@ async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
             self, sql: str, params: dict[str, Any] | None = None, **kw: Any
         ) -> list[dict[str, Any]]:
             queried.append((sql, dict(params or {})))
+            if "SELECT DISTINCT e.org, e.namespace" in sql:
+                return [
+                    {"org": "ok-org", "namespace": "ns-held"},
+                    {"org": "ok-org", "namespace": "ns-mix"},
+                ]
             return [
-                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t1"},
-                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t2"},
                 {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-held"},
                 {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-ok"},
             ]
@@ -260,14 +263,20 @@ async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
         ch=_ExecCH(),  # type: ignore[arg-type]
     )
     assert written == 1
-    assert len(queried) == 1
-    q_sql, q_params = queried[0]
-    assert "e.label_set_id = c.label_set_id" in q_sql
-    assert "e.org NOT IN {excluded:Array(String)}" in q_sql
-    assert q_params == {"since": since, "limit": 500, "excluded": ["suspended-org"]}
-    # Whole-namespace hold skips t2 without a second ledger check; session hold keeps t-ok.
+    assert len(queried) == 2
+    ns_sql, ns_params = queried[0]
+    assert "e.label_set_id = c.label_set_id" in ns_sql
+    assert "e.org NOT IN {excluded:Array(String)}" in ns_sql
+    assert ns_params == {"since": since, "limit": 500, "excluded": ["suspended-org"]}
+    cand_sql, cand_params = queried[1]
+    assert "LIMIT 50 BY e.org, e.namespace" in cand_sql
+    assert "cityHash64(e.org, e.namespace, e.thread_id, {seed:UInt64})" in cand_sql
+    assert cand_params["open_ns"] == [("ok-org", "ns-mix")]
+    assert isinstance(cand_params["seed"], int)
+    # Namespace-level hold excludes ns-held before thread selection; session hold keeps t-ok.
     assert held_checks == [
-        ("ok-org", "ns-held", ("t1",)),
+        ("ok-org", "ns-held", ()),
+        ("ok-org", "ns-mix", ()),
         ("ok-org", "ns-mix", ("t-held",)),
         ("ok-org", "ns-mix", ("t-ok",)),
     ]

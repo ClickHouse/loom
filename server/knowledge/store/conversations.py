@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import json
 import math
+import time
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -2372,22 +2373,23 @@ async def backfill_embedding_repos(
     """Copy `metadata.repo` from live turns onto recent live embedding rows whose `repo` is
     still empty (turns written by a build without the `repo` column during a rolling
     upgrade, which `turns_to_embed` skips because they already hold a vector). Matches
-    `label_set_id` so derived-shadow copies never cross-copy `repo`. Checks `erasure_hold`
-    for each `(org, namespace, thread_id)` before rewriting eligible rows, and sends the
-    `INSERT ... SELECT` with `dedup=False` because retries select only rows still empty.
-    Returns rows written."""
+    `label_set_id` so derived-shadow copies never cross-copy `repo`. Filters held
+    namespaces before selecting threads (capped per namespace with a rotating hash order)
+    so a held namespace cannot starve eligible ones, checks per-thread `erasure_hold`
+    before rewriting, and sends `INSERT ... SELECT` with `dedup=False` because retries
+    select only rows still empty. Returns rows written."""
     ch = ch or _default_client()
     exec_s = max(1, min(120, int(max_execution_time)))
-    params: dict[str, Any] = {"since": since, "limit": max(1, int(limit))}
-    org_filter = ""
-    if exclude_orgs:
-        org_filter = " AND org NOT IN {excluded:Array(String)}"
-        params["excluded"] = sorted(exclude_orgs)
+    cap = max(1, int(limit))
+    params: dict[str, Any] = {"since": since, "limit": cap}
+    org_filter = " AND org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
     e_org_filter = " AND e.org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
+    if exclude_orgs:
+        params["excluded"] = sorted(exclude_orgs)
     with sequential_reads():
-        candidates = await ch.query_all(
+        ns_rows = await ch.query_all(
             f"""
-            SELECT DISTINCT e.org, e.namespace, e.thread_id
+            SELECT DISTINCT e.org, e.namespace
             FROM loom.conversation_embeddings AS e FINAL
             INNER JOIN (
                 SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
@@ -2428,14 +2430,64 @@ async def backfill_embedding_repos(
             """,
             params=params,
         )
+    if not ns_rows:
+        return 0
+    open_ns: list[tuple[str, str]] = []
+    for row in ns_rows:
+        org, namespace = str(row["org"]), str(row["namespace"])
+        try:
+            await erasure_hold.hold(org, namespace, what="A conversation turn's vector", ch=ch)
+        except ErasureUnfinished:
+            continue
+        open_ns.append((org, namespace))
+    if not open_ns:
+        return 0
+    cand_params: dict[str, Any] = {
+        "since": since,
+        "limit": cap,
+        "open_ns": open_ns,
+        "seed": time.monotonic_ns() & ((1 << 63) - 1),
+    }
+    with sequential_reads():
+        candidates = await ch.query_all(
+            f"""
+            SELECT e.org, e.namespace, e.thread_id
+            FROM loom.conversation_embeddings AS e FINAL
+            INNER JOIN (
+                SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
+                       argMax(JSONExtractString(metadata, 'repo'), ts) AS repo
+                FROM loom.conversations
+                WHERE ts > {{since:DateTime64(3)}}
+                  AND (org, namespace) IN {{open_ns:Array(Tuple(String, String))}}
+                GROUP BY org, namespace, agent, thread_id, msg_id, label_set_id
+                HAVING argMax(tombstoned_at, ts) IS NULL AND repo != ''
+            ) AS c
+                ON e.org = c.org
+               AND e.namespace = c.namespace
+               AND e.agent = c.agent
+               AND e.thread_id = c.thread_id
+               AND e.msg_id = c.msg_id
+               AND e.label_set_id = c.label_set_id
+            WHERE e.ts > {{since:DateTime64(3)}}
+              AND (e.org, e.namespace) IN {{open_ns:Array(Tuple(String, String))}}
+              AND e.repo = ''
+              AND e.embedding_dim > 0
+              AND e.tombstoned_at IS NULL
+            GROUP BY e.org, e.namespace, e.thread_id
+            ORDER BY cityHash64(e.org, e.namespace, e.thread_id, {{seed:UInt64}})
+            LIMIT 50 BY e.org, e.namespace
+            LIMIT {{limit:UInt32}}
+            SETTINGS max_execution_time = {exec_s}, max_threads = 4,
+                     max_bytes_before_external_group_by = 268435456, max_block_size = 8192
+            """,
+            params=cand_params,
+        )
     if not candidates:
         return 0
     held_namespaces: set[tuple[str, str]] = set()
     eligible: list[tuple[str, str, str]] = []
     for row in candidates:
-        org = str(row["org"])
-        namespace = str(row["namespace"])
-        thread_id = str(row["thread_id"])
+        org, namespace, thread_id = str(row["org"]), str(row["namespace"]), str(row["thread_id"])
         if (org, namespace) in held_namespaces:
             continue
         try:
