@@ -20,22 +20,24 @@ _SETUP = re.compile(
     r"\.\.\s*\2::(new|default)\(\)\s*\}\s*;?"
 )
 _ITERATING = re.compile(r"\b(?:yield|(?:by|from|when) iterating (?:over|through))\b", re.I)
-_ITERATED_VALUES = re.compile(
-    r"\b(?:what|which) (?:(?:relative|absolute) )?(?:paths?|lines?|links?)(?= "
+_ITERATED_PATHS = re.compile(
+    r"\b(?:what|which) (?:(?:relative|absolute) )?paths?(?= "
     r"(?:(?:does|do|will|would) \w+\(\) yield\b|"
     r"(?:do|will|would) (?:I|we) get (?:from|by) iterating (?:over|through) \w+\(\)))",
     re.I,
 )
 _SOURCE_LOCATION = re.compile(
-    r"\b(?:(?:file|path) ?names?|file *: *line|(?:file|source|code) paths?|"
-    r"(?:source|code) (?:files?|lines?|links?)|files? (?:and|&|/) lines?|line numbers?|"
-    r"(?:no|without|omit|skip|exclude|avoid|do not (?:include|show)|don't (?:include|show)) "
-    r"(?:(?:all|any|the|source|actual) ){0,3}(?:code|snippets?|sources?|implementation)|"
-    r"(?:with|include|show|list|need|want|like|give|provide|tell me|which|what) (?:the )?"
-    r"(?:(?:relative|absolute|full) )?(?:paths?|files?|links?|lines?)|"
-    r"(?:paths?|files?|links?|lines?) (?:only|please|would help)|"
-    r"locations?|references?|citations?|call sites?|callers?|definitions?|"
-    r"declarations?|signatures?)\b",
+    r"\b(?:file *: *line|files? (?:and|&|/) lines?|(?:code|source) (?:paths?|links?|lines?)|"
+    r"(?:with|include|show|list|need|want|like|give|provide|tell me) "
+    r"(?:(?:a|an|the|its|their|file|relative|absolute|full|exact) ){0,4}"
+    r"(?:paths?|files?|links?|lines?|(?:file|path) ?names?|locations?|citations?|references?)|"
+    r"(?:no|without|omit|skip|exclude|avoid|do not|don't) (?:\w+ ){0,4}"
+    r"(?:code|snippets?|sources?|implementation))\b",
+    re.I,
+)
+_RESULTS_ONLY = re.compile(
+    r"(?:(?:I|we) (?:only )?(?:want|need) )?(?:only |just )?(?:the )?"
+    r"(?:two |both )?(?:sets|results|values|answers|output)(?: only)?[.!]?",
     re.I,
 )
 
@@ -56,21 +58,12 @@ def asks_for_iterator_locations(query: str) -> bool:
         _EXAMPLE.fullmatch(part.strip()) for part in query.split("`")[1::2]
     ):
         return False
-    # Exclude the literal inputs and the values emitted by the iterator.
-    text = _ITERATED_VALUES.sub("which results", _QUOTED_INPUT.sub("input()", query))
-    if _SOURCE_LOCATION.search(text.replace("’", "'")):
-        return True
-    # A separate constraint can be a fragment with no interrogative or verb.
-    tail = text.partition("?")[2]
-    return any(
-        "?" not in sentence
-        and re.search(
-            r"\b(?:code|sources?|snippets?|implementations?|paths?|files?|lines?|links?|tests?)\b",
-            sentence,
-            re.I,
-        )
-        for sentence in re.split(r"(?<=[.?!;])\s+", tail)
+    # A quoted coordinate is a format request, while a literal argument is input.
+    text = _QUOTED_INPUT.sub(
+        lambda m: m[0][1:-1] if re.fullmatch(r"file *: *line", m[0][1:-1], re.I) else "input()",
+        query,
     )
+    return bool(_SOURCE_LOCATION.search(text.replace("’", "'")))
 
 
 def iterator_request(query: str) -> _Request | None:
@@ -123,8 +116,8 @@ def iterator_request(query: str) -> _Request | None:
         return None
     if asks_for_iterator_locations(query):
         return None
-    text = _ITERATED_VALUES.sub("which results", "".join(parts))
-    questions = []
+    text = _ITERATED_PATHS.sub("which results", "".join(parts))
+    questions: list[str] = []
     for sentence in re.split(r"(?<=[.?!;])\s+", text):
         if _EXTRA_REQUEST.search(
             re.sub(r"^((?:I|we)(?: would)? )also ", r"\1", sentence, flags=re.I)
@@ -132,6 +125,10 @@ def iterator_request(query: str) -> _Request | None:
             return None
         ask = _REQUEST.search(sentence)
         if not ask and "?" not in sentence:
+            # After an output question, leave extra instructions to the
+            # ordinary classifier unless they only restate the desired result.
+            if questions and not _RESULTS_ONLY.fullmatch(sentence):
+                return None
             continue
         if not ask or not sentence.endswith("?") or not _ITERATING.search(sentence[ask.start() :]):
             return None
