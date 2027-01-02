@@ -178,6 +178,7 @@ def _comparison_copy(rel: str) -> bool:
 # BANNED_DIGESTS. Every entry here is also in that set.
 PRODUCT_DIGESTS = frozenset(
     {
+        "38957521bc93f876",
         "0c52ce0ffa591ba8",
         "1321e95ab8255216",
         "3320129ca98837c9",

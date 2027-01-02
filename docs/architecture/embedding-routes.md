@@ -237,6 +237,7 @@ same call. With fallback off (the default), nothing is sent there:
 | A knowledge ingest job              | Goes back to pending until the route's wait ends, its attempt given back. No other org's jobs wait.                                                    |
 | A source sync turn                  | Stops with the source held for the route's wait, no item charged. The process's shared embedder hold, which every org's passes read, stays off.        |
 | The embedding worker                | Leaves the rows for a later pass, as for any held model call.                                                                                          |
+| The extraction worker               | Marks the replay `held` for the route's wait, no attempt spent; while a probe finds the route not serving, its other replays make no model call.       |
 | The embedding drain                 | Leaves the chunks queued for a later pass.                                                                                                             |
 
 A knowledge write's answer from a routed org ends no hold of the deployment's embedder:

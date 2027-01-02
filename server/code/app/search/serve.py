@@ -6,17 +6,19 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.continued_hit import fit_continuation
+from server.code.app.search.go_method_options import fit_method_options
 from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
 from server.code.app.search.private_result import fit_private
-from server.code.app.search.resolved_method import fit_resolved_method
+from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredSource, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -109,7 +111,7 @@ def _deferred_body(
     preferred: int | None,
     group: tuple[int, ...],
     top_k: int,
-) -> DeferredBody | None:
+) -> DeferredSource | None:
     """Complete the named call or its group before considering a supporting function."""
     from server.code.app.search.function_question import asks_for_behavior_source
 
@@ -141,7 +143,9 @@ def _deferred_body(
         or not asks_for_behavior_source(" ".join(question.split()))
     ):
         return None
-    return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
+    return DeferredSource(
+        ((card, source),), estimate_unit_tokens(source) - estimate_unit_tokens(card)
+    )
 
 
 async def _fit_group(
@@ -273,15 +277,15 @@ async def _serve_page(
         elif prefer and preferred is None and not group:
             if (
                 alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_method_options(st, ranked, question, token_budget, defer=defer_body)
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
+                or await fit_called_methods(repo, org, ns, st, ranked, question, token_budget)
+                or await fit_continuation(st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
-        result.deferred_body = (
-            _deferred_body(st, ranked, question, preferred, group, top_k)
-            if defer_body and (group or preferred is not None)
-            else None
-        )
+        if defer_body and (group or preferred is not None):
+            result.deferred_source = _deferred_body(st, ranked, question, preferred, group, top_k)
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

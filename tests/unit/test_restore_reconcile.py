@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import jobs, leases, pg
+from server.core import jobs, label_scope, leases, pg
 from server.core.principals import personal_name
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
@@ -1991,7 +1991,10 @@ async def test_a_replayed_redaction_of_an_expirys_version_keeps_each_stamp_and_s
     )
     assert (held[4]["value"], held[4]["redaction_reason"]) == (redaction_store.REDACTED_VALUE, "|")
     profile = ("-", "-", "-", _PROFILE)
-    bounds = await past_time._bounds(ch, "o", "n", [profile], 4, WHOLE_NAMESPACE)
+    label = await label_scope.scope("o", ["n"])
+    bounds, _ = await past_time._bounds(
+        ch, "o", "n", [profile], 4, WHOLE_NAMESPACE, label=label, kept=None
+    )
     assert bounds[profile]["n"].anonymized_through is None
 
 

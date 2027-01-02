@@ -85,8 +85,9 @@ _failed: tuple[float, str] | None = None  # when the last load failed, and why
 
 def cl100k_path() -> Path | None:
     """Where tiktoken looks for the cl100k file, in its cache directory as it finds that
-    directory; None where TIKTOKEN_CACHE_DIR is set empty, as tiktoken then keeps no file
-    and fetches it at each load."""
+    directory; None where TIKTOKEN_CACHE_DIR is set empty, or is unset and
+    DATA_GYM_CACHE_DIR is set empty, as tiktoken then keeps no file and fetches it at each
+    load."""
     where = os.environ.get("TIKTOKEN_CACHE_DIR", os.environ.get("DATA_GYM_CACHE_DIR"))
     if where == "":
         return None
@@ -103,16 +104,19 @@ def cl100k_cached() -> bool:
         return False
 
 
-def cl100k_missing() -> str | None:
+def cl100k_missing(fix: str) -> str | None:
     """Why tiktoken would fetch the cl100k file at its next load, or None where the file is
-    cached: the unit session's check and `make cl100k` print it."""
+    cached. `fix` ends the reason for a missing or mismatched file. An empty cache
+    variable's reason carries its own fix, since no fetch can keep a file there."""
     if cl100k_cached():
         return None
     if (path := cl100k_path()) is None:
         # tiktoken reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set.
         name = "TIKTOKEN_CACHE_DIR" if "TIKTOKEN_CACHE_DIR" in os.environ else "DATA_GYM_CACHE_DIR"
-        return f"{name} is set empty, so tiktoken keeps no cl100k file"
-    return f"no file matching the cl100k pin at {path}"
+        return (
+            f"{name} is set empty, so tiktoken keeps no cl100k file: unset it or name a directory"
+        )
+    return f"no file matching the cl100k pin at {path}: {fix}"
 
 
 def _load() -> tiktoken.Encoding:

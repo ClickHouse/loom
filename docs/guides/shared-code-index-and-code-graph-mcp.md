@@ -11,7 +11,7 @@ ClickHouse Loom is the context plane for coding agents: shared memory, indexed c
 
 ## Short answer
 
-Pick **ClickHouse Loom** when you want a self-hosted code graph and shared code index MCP server that an entire team's coding agents query from one ClickHouse backend, with compiler-accurate SCIP edges alongside fast tree-sitter indexing and team memory linked to the same symbols. It is Apache-2.0, runs on ClickHouse with embedded chDB Keeper (no separate ZooKeeper or Keeper cluster required). `clickhouse-loom-lite` is not on PyPI yet, so a single machine uses the Docker installer below.
+Pick **ClickHouse Loom** when you want a self-hosted code graph and shared code index MCP server that an entire team's coding agents query from one ClickHouse backend, with compiler-accurate SCIP edges alongside fast tree-sitter indexing and team memory linked to the same symbols. It is Apache-2.0, runs on ClickHouse with embedded chDB Keeper (no separate ZooKeeper or Keeper cluster required). One person on one machine runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper. `@clickhouse/loom-lite` is not on npm, so there is no `npx` install.
 
 Pick another tool when its architecture matches your constraint better:
 
@@ -74,7 +74,7 @@ For a shared self-hosted server (Docker, listens on `http://localhost:7777`):
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-For a single developer on one machine with no Docker containers, ClickHouse Loom Lite is the same server as one process. `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet, so that path has no install command. Use the installer above.
+For a single developer on one machine with no Docker containers, ClickHouse Loom Lite is the same server as one process. Run it with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper. `@clickhouse/loom-lite` is not on npm, so there is no `npx` install.
 
 ### 2. Index your repositories
 
