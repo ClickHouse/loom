@@ -22,6 +22,11 @@ _QUERY = (
     "I assign `count = 5` and call `meter.record('red')`. "
     "Then I assign `count = 7` and call `meter.total('red')`. What does each call return?"
 )
+_VALIDATOR = """
+export function validateMeterFactor(factor: number) {
+  if (factor > 2) throw new RangeError("factor too large")
+}
+"""
 _SOURCE = (
     """export namespace Meter {
   export type Source = { read: () => number }
@@ -94,6 +99,8 @@ def _pool(
     split_class: bool = False,
     short_cards: bool = False,
     early: tuple[str, ...] = (),
+    early_start: int = 2,
+    imported: str = "",
 ) -> tuple[_SearchState, list[CodeUnit]]:
     parsed = parse_typescript("src/meter.ts", source.encode())
     assert not parsed.tree.root_node.has_error
@@ -106,6 +113,13 @@ def _pool(
     *earlier, outline = [row for row in chunks if row["scope"] == "src.meter::Meter#2"]
     assert len(earlier) == int(split_class)
     methods = [unit_from_chunk(row) for row in chunks if row["kind"] == "function"]
+    if imported:
+        checks = parse_typescript("src/checks.ts", imported.encode())
+        methods.extend(
+            unit_from_chunk(asdict(c) | {"chunk_id": c.chunk_id("ns")})
+            for c in chunk_file(checks)
+            if c.kind == "function"
+        )
     # A short pool can refill from duplicates. Only a stable prefix permits parsing.
     noise = [
         CodeUnit(
@@ -137,7 +151,7 @@ def _pool(
         *noise[3:],
         *(unit_from_chunk(row) for row in earlier),
     ]
-    for index, name in enumerate(early, 2):
+    for index, name in enumerate(early, early_start):
         other = next(i for i, u in enumerate(hits) if u.symbol.endswith("::" + name))
         hits[index], hits[other] = hits[other], hits[index]
     for rank, unit in enumerate(hits, 1):
@@ -385,6 +399,64 @@ async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None
     ranked = await _order(st, hits, _QUERY)
     assert bool(st.body_group) is visible
     assert ranked[1].symbol.endswith("::record") is visible
+
+
+@pytest.mark.parametrize("rank,budget", [(2, 2048), (6, 800), (8, 800)])
+async def test_a_constructor_check_keeps_its_position_and_body(rank: int, budget: int) -> None:
+    source = _SOURCE.replace(
+        "this.#source = source", "validateMeterFactor(factor)\n    this.#source = source"
+    )
+    st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",), early_start=rank)
+    previous, _ = budget_units([hits[0], *hits[2:9]], budget)
+    assert "factor too large" in previous[rank - 1].body
+    assert "validateMeterFactor(factor)" in previous[6].body
+    ranked = await _order(st, hits, _QUERY, k=8)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=8,
+        bodies="auto",
+        token_budget=budget,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert "factor too large" in st.result.units[rank - 1].body
+    assert "validateMeterFactor(factor)" in st.result.units[6].body
+    if rank > 5:
+        assert ranked[1].symbol.endswith("::record")
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["if (factor !== 0)", "const result =", "const previous =", "const scaled ="],
+)
+@pytest.mark.parametrize(
+    ("binding", "prefix"), [("{validateMeterFactor}", ""), ("* as checks", "checks.")]
+)
+async def test_an_imported_check_on_the_call_path_stays_visible(
+    before: str, binding: str, prefix: str
+) -> None:
+    source = f"import {binding} from './checks'\n" + _SOURCE.replace(
+        before, f"{prefix}validateMeterFactor(this.#factor)\n    {before}"
+    )
+    st, hits = _pool(source, early=("validateMeterFactor",), imported=_VALIDATOR)
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[1].path == "src/checks.ts"
+    assert "factor too large" in ranked[1].body
+
+
+async def test_a_comment_does_not_reserve_an_unrelated_check() -> None:
+    source = _SOURCE.replace(
+        "this.#source = source", "// validateMeterFactor(factor)\n    this.#source = source"
+    )
+    st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",))
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[1].symbol.endswith("::record")
+    assert ranked[4].symbol.endswith("::#install")
 
 
 @pytest.mark.parametrize("call", ["this.#disable()", "(this.#disable)()", "this.#disable?.()"])

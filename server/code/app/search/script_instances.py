@@ -24,6 +24,7 @@ from server.code.app.search.script_options import _Function, _parse
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.units import CodeUnit
 
@@ -224,7 +225,6 @@ def _stable(
     function: _Function, assigned: dict[str, Any], protected: set[str], *, caller: bool
 ) -> bool:
     from server.code.app.search.continued_hit import _write
-    from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
 
     # An async or generator method can run the assignment after the caller
     # checks its result, or never run it at all.
@@ -292,8 +292,6 @@ def _executed(body: Any, *, installer: bool) -> Iterator[Any]:
 
 def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False) -> set[str] | None:
     """Find direct calls on this instance and reject helpers that can abort setup."""
-    from server.code.domain.extract.lang_typescript_nodes import _unwrap
-
     calls: set[str] = set()
     for node in _executed(body, installer=installer):
         if helper and node.type == "throw_statement":
@@ -310,6 +308,24 @@ def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False)
             return None
         calls.add(fn.child_by_field_name("property").text.decode())
     return calls
+
+
+def _helper_names(*methods: _Function) -> set[str]:
+    """A direct call or a namespace import can run a check outside the class."""
+    names = set()
+    for method in methods:
+        for node in named_descendants(method.body):
+            if node.type != "call_expression":
+                continue
+            fn = _unwrap(node.child_by_field_name("function"))
+            if fn.type == "identifier":
+                names.add(fn.text.decode())
+            elif (
+                fn.type == "member_expression"
+                and _unwrap(fn.child_by_field_name("object")).type == "identifier"
+            ):
+                names.add(fn.child_by_field_name("property").text.decode())
+    return names
 
 
 def _other_methods(
@@ -393,7 +409,7 @@ def _installed(
 
 def _trace(
     st: _SearchState, pool: list[CodeUnit], cls: CodeUnit, example: _Example
-) -> tuple[int, ...]:
+) -> tuple[tuple[int, ...], set[str]] | tuple[()]:
     scope = unnumbered(cls.symbol)
     span = _class_range(pool, example.owner, scope, cls)
     if not span or not (positive := _positive(cls.path, example.options)):
@@ -472,7 +488,7 @@ def _trace(
         init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
-    return selected
+    return selected, _helper_names(ctor, init, entry.method, body, *others)
 
 
 async def installed_methods(
@@ -507,22 +523,25 @@ async def installed_methods(
     cls = page[owners[-1]]
     if cls.via != "both":
         return None
-    selected = await _checked(
+    match = await _checked(
         st, lambda: _trace(st, [*ranked, *duplicates], cls, example), "installed methods"
     )
-    if not selected or not group_subject(
-        example.subject, page, tuple(ranked[i].unit_id for i in selected)
-    ):
+    if not match:
+        return None
+    selected, helpers = match
+    if not group_subject(example.subject, page, tuple(ranked[i].unit_id for i in selected)):
         return None
     # A longer page can already contain constructor checks or another
     # implementation. Keep those positions even when grouping the calls.
     prefix = unnumbered(cls.symbol) + "::"
-    methods = tuple(
+    protected = tuple(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if i not in selected
         and u.kind == "function"
-        and u.path == cls.path
-        and u.symbol.startswith(prefix)
+        and (
+            (u.path == cls.path and u.symbol.startswith(prefix))
+            or bare_name(unnumbered(u.symbol)) in helpers
+        )
     )
-    return selected, example.subject, owners + methods
+    return selected, example.subject, owners + protected

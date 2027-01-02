@@ -458,12 +458,12 @@ async def _place_installed(
         or not (match := await installed_methods(st, ranked, duplicates, query))
     ):
         return ranked
-    selected, subject, owners = match
+    selected, subject, protected = match
     # A short page can already reach the worker or installer before the public wrapper.
     early = tuple(i for i in selected if i < _FIRST_PAGE)
-    reserved = owners + early + _named_slots(ranked, query, selected)
+    reserved = protected + early + _named_slots(ranked, query, selected)
     direct = {
-        i for i in (*owners, *selected) if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
+        i for i in protected + selected if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
     }
     preview = _order(ranked, selected, subject, 1, reserved=reserved)
     if not preview or (direct and not _affordable(ranked, preview, direct)):
