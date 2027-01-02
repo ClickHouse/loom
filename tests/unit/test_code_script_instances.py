@@ -208,6 +208,17 @@ async def test_the_example_must_activate_one_instance_and_ask_about_its_results(
         ("this.#install()", "const later = () => this.#install()"),
         ("this.#install()", "this.#install()\n      this.#adjust = value => value"),
         ("this.#install()", "this.#install()\n      this.record = () => 0"),
+        ("this.#install()", "this.#install();\n      (this as any).record = () => 0"),
+        ("this.#install()", "this.#install();\n      this!.total = () => 0"),
+        ("this.#install()", "this.#install();\n      (this satisfies Meter).total = () => 0"),
+        (
+            "this.#install()",
+            "this.#install();\n      let other: Meter; other = this; other.total = () => 0",
+        ),
+        (
+            "this.#install()",
+            "this.#install();\n      const other = [this]; other[0].total = () => 0",
+        ),
         ("this.total =", "this.record = () => 0\n    this.total ="),
         ("this.#install()", "this.#install()\n      Object.assign(this, {total: () => 0})"),
         (
@@ -218,6 +229,11 @@ async def test_the_example_must_activate_one_instance_and_ask_about_its_results(
         ("  #install() {", "  *#install() {"),
         ("this.total =", "if (factor === 3) return\n    this.total ="),
         ("return result", "this['total'] = () => 0\n    return result"),
+        ("return result", "holder.value = this; holder.value.total = () => 0\n    return result"),
+        (
+            "return result",
+            "holder.value = this; holder['value'].total = () => 0\n    return result",
+        ),
         ("this.#adjust(this.#source.read())", "this.#source.read()"),
         (
             "return value + current\n    }",

@@ -205,31 +205,46 @@ def _activated(ctor: _Function, helper: str, positive: set[bytes]) -> bool:
     return not any(n.type == "return_statement" for n in named_descendants(ctor.body))
 
 
-def _stable(function: _Function, assigned: dict[str, Any], protected: set[str]) -> bool:
+def _output_field(expr: Any, body: Any) -> bool:
+    """Allow the caller to report the instance on a field it never reads back."""
+    if expr.type != "assignment_expression" or expr.parent.type != "expression_statement":
+        return False
+    left = expr.child_by_field_name("left")
+    if left.type != "member_expression" or left.child_by_field_name("object").type != "identifier":
+        return False
+    field = left.child_by_field_name("property")
+    return not any(
+        n.type == "subscript_expression" or (n != field and n.text == field.text)
+        for n in named_descendants(body)
+    )
+
+
+def _stable(
+    function: _Function, assigned: dict[str, Any], protected: set[str], *, caller: bool
+) -> bool:
     from server.code.app.search.continued_hit import _write
+    from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
 
     # An async or generator method can run the assignment after the caller
     # checks its result, or never run it at all.
     if any(c.type in {"async", "*"} for c in function.body.parent.children):
         return False
-    for node in named_descendants(function.body):
-        if node.type == "this":
-            parent = node.parent
-            while parent.type in {
-                "parenthesized_expression",
-                "as_expression",
-                "non_null_expression",
-            }:
-                parent = parent.parent
-            # A call such as Object.assign(this, ...) can replace a method
-            # without a member assignment in the visible source.
-            if parent.type in {"arguments", "variable_declarator"}:
-                return False
+    for receiver in named_descendants(function.body):
+        if receiver.type != "this":
+            continue
+        node = receiver.parent
+        while node.type in _WRAPPERS:
+            node = node.parent
+        # Passing the receiver to another call or saving it as an alias
+        # can replace a method without an explicit write through this.
+        if caller and _output_field(node, function.body):
+            continue
         if (
             node.type not in {"member_expression", "subscript_expression"}
-            or node.child_by_field_name("object").type != "this"
-            or not _write(node)
+            or _unwrap(node.child_by_field_name("object")) != receiver
         ):
+            return False
+        if not _write(node):
             continue
         if node.type == "subscript_expression":
             return False
@@ -263,7 +278,10 @@ def _installed(
     if first in assigned or target not in assigned or not dependencies:
         return False
     protected = {*dependencies, first, target}
-    return all(_stable(fn, assigned, protected) for fn in (initializer, worker, ctor, caller))
+    return all(
+        _stable(fn, assigned, protected, caller=fn is caller)
+        for fn in (initializer, worker, ctor, caller)
+    )
 
 
 def _trace(
