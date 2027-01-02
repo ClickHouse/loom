@@ -3260,7 +3260,7 @@ The other labelled tables follow the same placement:
   over it to the version below. With `stated_dates_only`, the rule finds a version with no
   stated start at or below the newest version an expiry anonymized, which it answers as
   `redacted`, where the page takes it as withheld unless that version is redacted itself.
-  The page ranks by the list's rule where a read by key ranks by its own, which hides a
+- The page ranks by the list's rule where a read by key ranks by its own, which hides a
   version past its expiry at the bound and serves every status about the record alone and
   the live ones about a world time, so where the two rules find different versions under a
   name, such as one past its expiry at the bound, the page counts the name whose answer
@@ -3343,7 +3343,7 @@ The other labelled tables follow the same placement:
   newest first until 256 readable ones or 512 rows (`past_time.LIST_ROWS_MAX`) are taken,
   so a hidden version neither takes the place of a readable one nor fills the list, and a
   name with fewer than 256 readable versions returns every hidden one too, up to 512 rows.
-  A read of named versions (`app.past_time.read_versions`) reads each key once: the
+- A read of named versions (`app.past_time.read_versions`) reads each key once: the
   statement groups a key's versions under each name by the lowest version asked at or
   above each and keeps each group as a read at that version keeps a list, so a version in
   the lists of several versions asked is read once, and each version asked takes from
