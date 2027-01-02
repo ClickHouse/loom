@@ -877,8 +877,11 @@ OS thread. The default async feature set does not include the blocking client.
 - **Record one run.** Start with `client.start_run(...)`, use the handle's
   bound client for the work, and finish the run explicitly. A run labels
   calls without narrowing search to the run. `run.used(keys)` names the
-  memories it used, and `RunFinishOptions::memories_misled(keys)` those that
-  sent it the wrong way.
+  memories it used. With a hit from the bound client's `memory_search`,
+  `run.used_hit(&hit)` records the version for hits in the run's namespace.
+  For private notes in another namespace, `run.used(keys)` can report
+  unambiguous keys without a version. Use
+  `RunFinishOptions::memories_misled(keys)` for memories that sent it the wrong way.
 - **Authenticate a workload.** Pass `MachineLogin` as the credential provider
   to exchange a workload identity for a Loom token without a stored user login.
 - **Expose tools to a model.** Use `tool_definitions` to supply tool schemas

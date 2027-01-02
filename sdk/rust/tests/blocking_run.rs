@@ -15,8 +15,8 @@ use std::{
 
 use clickhouse_loom::{
     blocking::{Client, RunHandle},
-    AssistantEvent, CallOptions, Error, MemorySetInput, RetryPolicy, RouteRequest, RunBeginInput,
-    RunCompleteInputRetain, RunFinishError, RunFinishOptions, RunState,
+    AssistantEvent, CallOptions, Error, MemorySearchHit, MemorySetInput, RetryPolicy, RouteRequest,
+    RunBeginInput, RunCompleteInputRetain, RunFinishError, RunFinishOptions, RunState,
 };
 use serde_json::{json, Value};
 
@@ -1065,6 +1065,28 @@ fn locally_refused_begin_preserves_supplied_options_without_dispatch() {
         );
         assert!(server.requests.try_recv().is_err());
     }
+    server.finish();
+}
+
+#[test]
+fn typed_search_hit_version_follows_explicit_key_override() {
+    let server = Server::new(vec![begin("run"), completed("run", "completed")]);
+    let mut run = server.client().start_run("task").unwrap();
+    server.request("/v1/run.begin");
+    let hit: MemorySearchHit = serde_json::from_value(json!({
+        "memory_key": "hit", "memory_type": "fact", "content_excerpt": "",
+        "distance": 0.0, "similarity": 1.0, "version": 42
+    }))
+    .unwrap();
+    run.used_hit(&hit).unwrap();
+    run.used(["plain"]).unwrap();
+    let options = RunFinishOptions::completed().memories_used(["plain", "hit"]);
+    run.finish_with_options(options, CallOptions::default())
+        .unwrap();
+
+    let sent = server.request("/v1/run.complete").body;
+    assert_eq!(sent["memories_used"], json!(["plain", "hit"]));
+    assert_eq!(sent["used_versions"], json!(["0", "42"]));
     server.finish();
 }
 

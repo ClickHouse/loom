@@ -12,8 +12,9 @@ use std::{
 
 use clickhouse_loom::{
     CallOptions, CallResult, Client, CredentialFuture, CredentialProvider, Error, Integer,
-    MemoryAskInput, MemorySetInput, RetryPolicy, RunBeginInput, RunCompleteInputOutcome,
-    RunCompleteInputRetain, RunFinishError, RunFinishOptions, RunReflection, RunState,
+    MemoryAskInput, MemorySearchHit, MemorySetInput, RetryPolicy, RunBeginInput,
+    RunCompleteInputOutcome, RunCompleteInputRetain, RunFinishError, RunFinishOptions,
+    RunReflection, RunState,
 };
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Mutex};
@@ -722,8 +723,87 @@ async fn explicit_used_delivered_and_override_keep_order_without_rewriting_serve
         assert_eq!(result.result.data.undelivered.to_string(), "9");
         let sent = server.request().await;
         assert_eq!(sent.body["memories_used"], json!(expected));
+        assert!(sent.body.get("used_versions").is_none());
         assert!(sent.body.get("memories_delivered").is_none());
     }
+}
+
+#[tokio::test]
+async fn typed_search_hits_send_versions_in_final_used_key_order() {
+    let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let hit = |key, version, source, parent| {
+        serde_json::from_value::<MemorySearchHit>(json!({
+            "memory_key": key, "memory_type": "fact", "content_excerpt": "",
+            "distance": 0.0, "similarity": 1.0, "version": version,
+            "source": source, "parent_memory_key": parent
+        }))
+        .unwrap()
+    };
+
+    run.used(["plain", "first"]).unwrap();
+    run.used_hit(&hit("first", u64::MAX, "fact", "")).unwrap();
+    run.used_hit(&hit("first", 2, "fact", "")).unwrap();
+    run.used_hit(&hit("hidden", 3, "fact", "")).unwrap();
+    run.used_hit(&hit("misled", 4, "fact", "")).unwrap();
+    run.used_hit(&hit("passage", 5, "chunk", "parent")).unwrap();
+    run.used_hit(&hit("orphan", 6, "chunk", "")).unwrap();
+    run.used_hit(&hit("last", 7, "fact", "")).unwrap();
+    run.delivered(["plain", "first", "misled", "parent", "orphan", "last"])
+        .unwrap();
+    let options = RunFinishOptions::completed().memories_misled(["misled"]);
+    let done = run
+        .finish_with_options(options, CallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(done.filtered_out, ["hidden"]);
+    let sent = server.request().await.body;
+    assert_eq!(
+        sent["memories_used"],
+        json!(["plain", "first", "parent", "last"])
+    );
+    assert_eq!(
+        sent["used_versions"],
+        json!(["0", "18446744073709551615", "0", "7"])
+    );
+    assert_eq!(sent["memories_misled"], json!(["misled"]));
+}
+
+#[tokio::test]
+async fn typed_search_hits_reject_other_namespaces_before_recording_keys_or_versions() {
+    let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let hit = |key, namespace, version, private| {
+        serde_json::from_value::<MemorySearchHit>(json!({
+            "memory_key": key, "memory_type": "fact", "content_excerpt": "",
+            "distance": 0.0, "similarity": 1.0, "namespace": namespace,
+            "version": version, "private": private
+        }))
+        .unwrap()
+    };
+
+    for foreign in [
+        hit("prefs", "other", 202, false),
+        hit("foreign-only", "other", 303, false),
+        hit("prefs", "personal", 404, true),
+    ] {
+        assert!(matches!(
+            run.used_hit(&foreign),
+            Err(RunFinishError::Input {
+                error: Error::Input(_)
+            })
+        ));
+    }
+    run.used_hit(&hit("prefs", "ns", 101, false)).unwrap();
+    run.used(["private-note"]).unwrap();
+    run.complete("done").await.unwrap();
+
+    let sent = server.request().await.body;
+    assert_eq!(sent["memories_used"], json!(["prefs", "private-note"]));
+    assert_eq!(sent["used_versions"], json!(["101", "0"]));
 }
 
 #[tokio::test]
