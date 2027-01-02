@@ -40503,6 +40503,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       An N first part writes its batch's record before the part, under a claim on the ID,
       which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store
       its part under the record of another tier's first upload to an N pod.
+      N refuses a first upload under an ID that holds parts and no record, whose record
+      expired, where N-1 counts those parts as the new upload's. N-1 stores a first part
+      before its record, so an upload whose N-1 pod stopped between the two is refused by N
+      and takes another ID.
       Under the Postgres authority a failing N run leaves the batch's job running where an
       upload recorded a part since the run's claim, and an N part that replaces one, or the
       last of those a failed N run found no longer stored, makes an ended job ready again.

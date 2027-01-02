@@ -432,7 +432,9 @@ async def _reserve_batch(
     is refused, as a job's row is created under the Postgres authority
     (`pg_scip_jobs.begin_part`). A batch's parts name no upload: unreserved, the other's
     part could replace the first's under the record the first writes after its part, and
-    the apply would read it as the first's."""
+    the apply would read it as the first's. So an ID that holds parts and no record is
+    refused: each part is kept 7 days from its own insert and the record 30 from the first
+    part's, so a part sent late outlives it, and would complete this upload's parts."""
     name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
     async with leases.holding(name, ttl_s=_RESERVE_TTL_S, wait_s=5.0, settle_writes=True) as mine:
         if not mine:
@@ -442,6 +444,12 @@ async def _reserve_batch(
             )
         with own_write_reads():
             existing = await repo.get_scip_batch(org, ns, input.batch_id)
+            left = not existing and await repo.scip_part_hashes([(org, ns, input.batch_id)])
+        if left:
+            raise ValidationError(
+                f"scip batch {input.batch_id} holds {len(left)} part(s) of an upload whose"
+                " record expired; this upload takes a batch_id of its own"
+            )
         if existing is None:
             await _record_batch(repo, org, ns, input, None)
     return existing

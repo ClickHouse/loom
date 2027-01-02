@@ -60,6 +60,9 @@ class _Repo:
     async def scip_parts_received(self, org: str, ns: str, batch_id: str, total: int) -> int:
         return len(self.parts)
 
+    async def scip_part_hashes(self, batches: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        return [{"seq": seq, "payload_hash": h} for seq, (_, h) in self.parts.items()]
+
 
 def _symbol(name: str) -> ScipSymbol:
     return ScipSymbol(qualified_name=name, line_start=1, line_end=2)
@@ -151,6 +154,24 @@ def test_a_fresh_commit_inherits_no_part_of_an_applied_batch(repo: _Repo) -> Non
         _ingest(seq=0, payload=parts(newer, "new")[0], commit_sha=newer)
     assert [repo.parts[seq][0] for seq in (0, 1)] == old
     assert repo.batch["status"] == "applied" and repo.batch["commit_sha"] == SHA
+
+
+@pytest.mark.parametrize("seq", [0, 1], ids=["the-other-part", "the-part-left"])
+def test_an_id_whose_record_expired_before_a_part_of_it_takes_no_new_upload(
+    repo: _Repo, seq: int
+) -> None:
+    """A batch's record is kept 30 days from its first part, and each part 7 days from its
+    own insert, so a part sent again late in the record's life outlives it. A new upload
+    under the ID, of another commit or the same, would complete with that part."""
+    for n in (0, 1):
+        _ingest(seq=n, payload=f'{{"old": {n}}}')
+    repo.batch = None
+    del repo.parts[0], repo.copies[0]
+    repo.upserts.clear()
+    for commit in ("b" * 40, SHA):
+        with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+            _ingest(seq=seq, payload='{"new": 0}', commit_sha=commit)
+    assert (repo.batch, repo.upserts, set(repo.parts)) == (None, [], {1})
 
 
 def test_a_part_whose_batch_another_upload_took_as_it_landed_is_refused(repo: _Repo) -> None:

@@ -3782,7 +3782,9 @@ A batch ID belongs to one upload: `code.scip_ingest` refuses a part whose commit
 part count or producer's tier is not its batch's, which takes an ID of its own. A batch's
 first part writes its record, naming its upload, before the part lands, under a claim on
 the batch's ID, so of two first uploads of one ID the later reads the earlier's record and
-is refused. A part sent again with other bytes makes another batch to the apply: before it
+is refused. So is a first upload under an ID that holds parts and no record: a part sent
+late is kept past the record of its upload, and would count as one of the new upload's.
+A part sent again with other bytes makes another batch to the apply: before it
 applies them, it marks stale the files an earlier attempt of the batch wrote. The batch
 stays pending, and no watermark moves, where the record, read again after its parts, names
 another upload, as an ingest pod of the release before can leave it, or where an upload
