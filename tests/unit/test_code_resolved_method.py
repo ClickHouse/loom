@@ -289,6 +289,8 @@ async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
         ("items=()", "What does Queue.take_one return when there are no items?"),
         ("items=()", "What does Queue.take_one return with the default parameters?"),
         ("items=()", "What is the return value of Queue.take_one if there are no items?"),
+        ("items=()", "What does Queue.take_one return? What about when there are no items?"),
+        ("items=()", "What does Queue.take_one return? What is its value when there are no items?"),
         (
             "items=()",
             "What does Queue.take_one return when there are no items? Does it raise an error?",

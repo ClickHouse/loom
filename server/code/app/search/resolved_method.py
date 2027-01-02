@@ -98,7 +98,21 @@ def _properties(subject: str) -> str:
     )
 
 
-def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
+def _other_member(
+    subject: str, outline: CodeUnit, targets: set[str], *, followup: bool = False
+) -> bool:
+    # For a single method, require a second question whose complete
+    # subject names a property. A condition on input is still about the call.
+    requested = set()
+    if followup:
+        for question in _requests(subject).casefold().split("?")[1:]:
+            match = re.fullmatch(
+                r"what is (?:(?:the|its) )?([\w ]+)|is (\w+) an? \w+", question.strip()
+            )
+            if match:
+                requested.add(match[1] or match[2])
+        if not requested:
+            return False
     # The object of a return question can also be a member's name.
     subject = re.sub(
         r"\bwhat (?:value|result|output)s? (?=(?:do|does|did|will|would) [^?!]*\breturn\b)",
@@ -135,6 +149,11 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     exact = set(re.findall(r"\w+", subject))
     words = " " + " ".join(re.findall(r"\w+", properties)) + " "
     for name in (members | parameters) - targets - {bare_name(outline.symbol)}:
+        if followup:
+            spelled = " ".join(part.casefold() for part in _subtokens(name))
+            if {name.casefold(), spelled, "default " + spelled} & requested:
+                return True
+            continue
         if (name in members and name in exact) or f" {name.casefold()} " in words:
             return True
         # Match methods by spelling. Neither "call" nor "is empty"
@@ -181,12 +200,11 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
     members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", page[0].body))
     others = members - {target, bare_name(page[0].symbol)}
-    followups = " ".join(part for part in _requests(subject).split("?")[1:] if target not in part)
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
         and not others.intersection(re.findall(r"\b\w+\b", subject))
-        and not (followups and _other_member(_properties(followups), page[0], {target}))
+        and not _other_member(subject, page[0], {target}, followup=True)
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 
