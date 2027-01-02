@@ -224,7 +224,7 @@ class Reader:
                     yield _batch(held, landed is True)
             if row.kind == CLOSING:
                 self._lowest.setdefault(epoch, row.head_version)
-                withdrawn = cb.rows_of(row.payload).get("heads", [])
+                withdrawn = cb.heads_of(row.payload)
                 if withdrawn:
                     heads = {"heads": withdrawn}
                     yield Batch(row.head_version, heads, True, row.written_at, len(row.payload))

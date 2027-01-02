@@ -108,6 +108,29 @@ def test_a_closing_rows_withdrawn_heads_are_inserted() -> None:
     assert found[0].size == len(closing.payload)
 
 
+def test_a_closing_rows_heads_are_read_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a closing row's payload is read whole: its heads are read alone
+    (`content_batch.heads_of`), and a table after them is not replayed."""
+    hv = cb.head_version(1, 1)
+    withdrawn = [_head(DOC_A, hv, hv, cb.WITHDRAWN)]
+    rows = {"heads": withdrawn, "segments": [_segment(DOC_A, hv)]}
+    closing = _log(1, 1, replay.CLOSING, prev_landed=False, rows=rows)
+    read: list[str] = []
+    heads_of = cb.heads_of
+
+    def whole(payload: str) -> dict[str, list[dict[str, Any]]]:
+        raise AssertionError("a closing row's payload was read whole")
+
+    def heads(payload: str) -> list[dict[str, Any]]:
+        read.append(payload)
+        return heads_of(payload)
+
+    monkeypatch.setattr(cb, "heads_of", heads)
+    monkeypatch.setattr(cb, "rows_of", whole)
+    assert [b.rows for b in replay.Reader().feed([closing])] == [{"heads": withdrawn}]
+    assert read == [closing.payload]
+
+
 def test_a_dead_writers_last_batch_is_replayed_with_its_outcome_unknown() -> None:
     found = replay.batches([_log(1, 1), _log(1, 2)])
     assert not found[-1].recorded

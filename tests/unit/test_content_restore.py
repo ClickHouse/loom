@@ -12,7 +12,9 @@ shard's by its UUID, clears of this cell's rows where another cell's namespaces 
 it, or keeps whole where its `placement` does not read, a run on a replaced shard that does
 that step again, a per-org run's scratch database, the tables it leaves and the namespaces
 it hands the org lists, its refusal of an org with no namespace on the shard, the backups a
-run refuses, what the runs mean for the backups, and a restore whose status row is gone.
+run refuses, what the runs mean for the backups, a restore whose status row is gone, the
+thread a replay parses its logged batches on, the loop it leaves free and a run cancelled
+during a parse.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -21,10 +23,14 @@ import argparse
 import asyncio
 import contextlib
 import dataclasses
+import gc
 import logging
+import random
 import re
+import threading
+import time
 import uuid
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -43,7 +49,7 @@ from server.knowledge.app import content_holds, content_writer, org_lists
 from server.knowledge.app import content_restore as restore
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import NO_HOLDS, ShardHolds
-from server.knowledge.domain.content_postings import TermCount
+from server.knowledge.domain.content_postings import Posting, TermCount
 from server.knowledge.domain.content_replay import Batch
 from server.knowledge.store import batch_logs, content_moves, shard_holds, shard_writes
 from server.knowledge.store import content_backups as backup_store
@@ -292,6 +298,139 @@ async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
     assert [t for t, _ in replayed.inserted] == ["segments", "heads", "sync_entries", "heads"]
     entries = [r["value"] for t, rows in replayed.inserted if t == "sync_entries" for r in rows]
     assert entries == ["new"]
+
+
+async def test_each_logged_batch_is_parsed_on_the_restore_thread(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replay parses a logged batch on the event loop: one of 100 long
+    documents held it for over a second. A batch the next row decides, a closing row's heads
+    and the last batch, which no row decides, are parsed on the restore's thread."""
+    ran: dict[str, set[str]] = {"rows_of": set(), "heads_of": set()}
+
+    def recording(name: str) -> Callable[[str], Any]:
+        step = getattr(cb, name)
+
+        def recorded(payload: str) -> Any:
+            ran[name].add(threading.current_thread().name)
+            return step(payload)
+
+        return recorded
+
+    for name in ran:
+        monkeypatch.setattr(cb, name, recording(name))
+    out = await restore._replay(object(), _entry(), [0, 1], AT)  # type: ignore[arg-type]
+    assert (out.batches, out.unknown) == (4, 1)
+    assert ran == dict.fromkeys(ran, {"loom-content-restore_0"})
+
+
+def _long_batch() -> str:
+    """The payload of a batch of 100 documents of about 2,800 tokens, as a writer logs it:
+    their heads and a posting a token, over 50 MB."""
+    rng = random.Random(7)
+    rows: dict[str, list[dict[str, Any]]] = {"heads": [], "postings": []}
+    for _ in range(100):
+        doc = rng.randbytes(16)
+        rows["heads"].append(_head(doc, cb.head_version(1, 1)))
+        key8 = int.from_bytes(doc[:8], "big")
+        rows["postings"] += [
+            Posting(7, 9, rng.getrandbits(64), 1, key8, 5, i // 265, 1, 265, 0, 0, 0)._asdict()
+            for i in range(2_800)
+        ]
+    return cb.payload(rows)
+
+
+async def test_a_replay_leaves_the_loop_free_while_it_parses_a_long_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The loop stays free while a replay parses a logged batch of 100 documents of about
+    2,800 tokens: a timer task on it is never late by 200 ms. Parsed on the loop, the batch
+    held it for over a second, and every lease renewal and statement of the run waited."""
+    text = _long_batch()
+    assert len(text) > 50_000_000
+    hv = cb.head_version(1, 1)
+    logs = [
+        Log(7, 9, "acme", 0, hv, batch_logs.BATCH, True, text, AT),
+        Log(7, 9, "acme", 0, hv, batch_logs.CLOSING, True, cb.payload({}), AT),
+    ]
+
+    async def page(*args: Any) -> list[Log]:
+        # One page, then none after its last row.
+        return [] if args[5] is not None else logs
+
+    monkeypatch.setattr(batch_logs, "page", page)
+    late: list[float] = []
+    reading = True
+
+    async def timer() -> None:
+        while reading:
+            at = time.perf_counter()
+            await asyncio.sleep(0.01)
+            late.append(time.perf_counter() - at - 0.01)
+
+    # As a server's startup does (`boot.freeze_startup_heap`; tests/conftest.py unfreezes):
+    # a full collection then walks what was made since, not every module the test loaded.
+    gc.collect()
+    gc.freeze()
+    ticking = asyncio.create_task(timer())
+    await asyncio.sleep(0.05)
+    cell: Any = object()
+    found: list[Batch] = []
+    try:
+        async for b in restore._logged(cell, _entry(), 0, AT, 10, 1 << 30):
+            found.append(b)
+    finally:
+        reading = False
+        await ticking
+    assert [(b.head_version, len(b.rows["postings"]), b.size) for b in found] == [
+        (hv, 280_000, len(text))
+    ]
+    late.sort()
+    p99 = late[len(late) * 99 // 100]
+    assert late[-1] < 0.2, f"the loop waited {late[-1]:.3f} s (p99 {p99:.3f} s)"
+
+
+async def test_a_replay_cancelled_while_a_batch_parses_inserts_each_logged_row_once(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run cancelled while a batch parses on the restore thread inserts nothing of that
+    batch, whose parse goes on there, and a run started again inserts each logged row once,
+    the restored table holding what the first run inserted."""
+    doc = b"d" * 16
+    logs = [_log(0, 1, n, AT + n * SECOND, segments=[_segment(doc, n)]) for n in range(1, 5)]
+    replayed.logs = {0: logs}
+    # One batch a page: each goes in before the next is parsed.
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
+    parsing, release = threading.Event(), threading.Event()
+    rows_of = cb.rows_of
+
+    def parse(payload: str) -> dict[str, list[dict[str, Any]]]:
+        if payload == logs[2].payload and not release.is_set():
+            parsing.set()
+            release.wait(5)
+        return rows_of(payload)
+
+    async def present(_c: Any, table: Any, *_a: Any) -> set[tuple[str, ...]]:
+        rows = [r for t, found in replayed.inserted if t == table.name for r in found]
+        return {restore.content_replay.present_key(table, r) for r in rows}
+
+    def chunks() -> list[int]:
+        return [r["chunk"] for t, found in replayed.inserted if t == "segments" for r in found]
+
+    monkeypatch.setattr(cb, "rows_of", parse)
+    monkeypatch.setattr(store, "present", present)
+    c: Any = object()
+    run = asyncio.create_task(restore._replay(c, _entry(1), [0], AT))
+    assert await asyncio.to_thread(parsing.wait, 5)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    release.set()
+    # The parse ends on the thread, and nothing takes its batch.
+    await asyncio.get_running_loop().run_in_executor(restore._PARSES, lambda: None)
+    assert chunks() == [1, 2]
+    await restore._replay(c, _entry(1), [0], AT)
+    assert chunks() == [1, 2, 3, 4]
 
 
 def test_a_splits_replay_keeps_the_postings_pairs_and_heads_of_its_buckets_documents() -> None:

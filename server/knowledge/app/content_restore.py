@@ -95,6 +95,7 @@ import heapq
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -150,6 +151,11 @@ LOG_MARGIN: Final = timedelta(hours=1)
 # The states a run restores a namespace from: a namespace being moved or dropped waits for
 # its operation.
 _RESTORABLE: Final = frozenset({"active", "restoring"})
+# The thread a replay parses its logged batches on (`_parsed`), off the event loop, one
+# batch at a time in a process. Not the writers' build thread: a parse of a batch of 100
+# long documents takes about a second, which a take's close of a batch
+# (`content_writer.close_batch`) would wait for there.
+_PARSES: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-content-restore")
 
 
 @dataclass
@@ -520,17 +526,27 @@ async def _logged(
 ) -> AsyncIterator[content_replay.Batch]:
     """Bucket `bucket`'s batches logged since `since`, in head order
     (`content_replay.Reader`), read up to `limit` log rows and `max_bytes` of payload at a
-    time, each parsed only as it is taken."""
+    time, each parsed only as it is taken, on the parse thread (`_parsed`)."""
     reader = content_replay.Reader()
     after = None
     while page := await batch_logs.page(
         cell, entry.org_id, entry.ns_id, bucket, since, after, limit, max_bytes
     ):
-        for b in reader.feed(page):
+        decided = reader.feed(page)
+        while (b := await _parsed(next, decided, None)) is not None:
             yield b
         after = page[-1]
-    for b in reader.end():
+    for b in await _parsed(reader.end):
         yield b
+
+
+async def _parsed[T](step: Callable[..., T], *args: Any) -> T:
+    """`step(*args)` on the parse thread, awaited: the next batch a reader decides, which
+    it parses there (`content_batch.rows_of` parses a row a call, so the loop takes the
+    GIL back between two). A cancelled awaiter leaves its step running on the thread; the
+    batch it parses belongs to the cancelled replay, which nothing reads again: a run
+    started again reads the logs with a reader of its own."""
+    return await asyncio.get_running_loop().run_in_executor(_PARSES, step, *args)
 
 
 _NEVER: Final = datetime.min.replace(tzinfo=UTC)

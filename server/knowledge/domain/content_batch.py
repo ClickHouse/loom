@@ -880,34 +880,54 @@ def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
     return "{" + ",".join(tables) + "}"
 
 
-def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
-    """The rows a batch log's payload holds, by table, as the batch inserted them."""
-    return {table: _rows(found) for table, found in json.loads(text).items()}
-
-
-def _rows(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{k: _value(v) for k, v in r.items()} for r in found]
-
-
 _DECODER: Final = json.JSONDecoder()
+
+
+def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
+    """The rows a batch log's payload holds, by table, as the batch inserted them, parsed a
+    row a call (`_rows_at`)."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    at = 1
+    while text.startswith('"', at):
+        table, at = _DECODER.raw_decode(text, at)
+        found[table], at = _rows_at(text, at + 1)
+        at += 1
+    return found
 
 
 def heads_of(text: str) -> list[dict[str, Any]]:
     """`rows_of(text).get("heads", [])`, reading no table after the heads. A payload holds
     its tables in sorted order and without spaces, so the postings and pairs, most of a
     large payload, come after the heads and are never parsed. The tables before them are
-    parsed a row a call: one call holds the GIL, and on the build thread the event loop
-    takes it back between two."""
+    parsed a row a call, as `rows_of` parses every table."""
     at = 1
     while text.startswith('"', at):
         table, at = _DECODER.raw_decode(text, at)
         if table > "heads":
             break
-        found, at = _array_at(text, at + 1)
         if table == "heads":
-            return _rows(found)
+            return _rows_at(text, at + 1)[0]
+        _, at = _array_at(text, at + 1)
         at += 1
     return []
+
+
+def _rows_at(text: str, at: int) -> tuple[list[dict[str, Any]], int]:
+    """The rows of the table whose array starts at `at` in `text`, each value as the batch
+    inserted it (`_value`), and the index just past the array. A row a call: one call holds
+    the GIL, and on a worker thread the event loop takes it back between two. Each call
+    makes new strings of a row's column names, so the rows keep the first ones, as one
+    `json.loads` would: a batch of 100 long documents logs about 270,000 postings of a dozen
+    columns each."""
+    rows = []
+    names: dict[str, str] = {}
+    at += 1
+    while text[at] != "]":
+        row, at = _DECODER.raw_decode(text, at)
+        rows.append({names.setdefault(k, k): _value(v) for k, v in row.items()})
+        if text[at] == ",":
+            at += 1
+    return rows, at + 1
 
 
 def _array_at(text: str, at: int) -> tuple[list[Any], int]:
