@@ -484,6 +484,7 @@ async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) ->
         "if err := r.rows[0].read(); err != nil { return }",
         "item := r.row.load()",
         "convert := r.row.converter(); item := convert(raw)",
+        "convert := r.row.converter()\n        item := convert(raw)",
     ],
 )
 async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
@@ -500,7 +501,7 @@ async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
     page[0] = _unit("Reader::read", data, 10)
     budget = _budget(page)
     got = await _reply(page, budget)
-    assert call in got[0].body
+    assert all(line.strip() in got[0].body for line in call.splitlines())
     if call.startswith("convert"):
         assert got[0].granularity == "preview"
     else:
@@ -562,6 +563,29 @@ async def test_a_local_callable_can_carry_its_receiver(binding: str, invoke: str
     got = await _reply(page, budget)
     assert got == budget_units(page, budget)[0]
     assert binding in got[0].body
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["for _, decode := range decoders {", "if decode := decoders[0]; decode != nil {"],
+)
+async def test_a_callback_from_a_collection_can_update_the_record(setup: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, decoders []DecodeFunc) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        f"        {setup}\n"
+        "            if err := decode([]byte(raw)); err != nil { return }\n"
+        + "            items = reflect.Append(items, next())\n" * 50
+        + "        }\n        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "decode([]byte(raw))" in got[0].body
 
 
 @pytest.mark.parametrize("kind", ["DecodeFunc", "func([]byte) error"])

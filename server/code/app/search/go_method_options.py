@@ -233,6 +233,28 @@ def _bound_calls(method: _Function, block: Any) -> set[str]:
     return bound
 
 
+def _keep_invocation(node: Any, block: Any, kept: set[int]) -> bool:
+    """Keep the complete binding of the result and any same-line condition."""
+    step = node.parent.parent
+    if not step or _binding(step)[1] != node:
+        return False
+    if step.parent.type == "if_statement":
+        condition = _field(step.parent, "condition")
+        if (
+            not condition
+            or condition.end_point[0] != step.end_point[0]
+            or any(
+                n.type == "return_statement"
+                for n in named_descendants(_field(step.parent, "consequence"))
+            )
+        ):
+            return False
+    elif step.parent.parent != block:
+        return False
+    kept.update(range(step.start_point[0], step.end_point[0] + 1))
+    return True
+
+
 def _passes_outer_value(
     method: _Function, block: Any, field: str, destination: str, kept: set[int]
 ) -> bool:
@@ -282,6 +304,7 @@ def _passes_outer_value(
         if any(_base_name(value) in names for value in right):
             names.add(_text(left))
     bound = _bound_calls(method, block)
+    lookups = set()
     for node in named_descendants(block):
         if node.type != "call_expression":
             continue
@@ -290,6 +313,11 @@ def _passes_outer_value(
             function = _one(function)
         if _text(function) in bound:
             return True
+        if _text(function) in names:
+            # Preserve both the lookup and the invocation. An indexed
+            # function or range value has no visible lookup to explain it.
+            if _text(function) not in lookups or not _keep_invocation(node, block, kept):
+                return True
         receiver = _field(function, "operand")
         if _base_name(receiver) in names:
             arg = _one(node, "arguments")
@@ -305,6 +333,7 @@ def _passes_outer_value(
                 step = node.parent.parent
                 if not step or _binding(step)[1] != node or step.parent.parent != block:
                     return True
+                lookups.add(_binding(step)[0])
                 kept.update(range(step.start_point[0], step.end_point[0] + 1))
         if any(
             n.type == "identifier" and _text(n) in names
