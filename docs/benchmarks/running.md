@@ -2871,9 +2871,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   million at 40 to 46, about 64 hours.
 - Each loader keeps at most two glibc malloc arenas. Without that cap glibc gives a thread
   an arena of its own, up to eight a core, and an arena keeps what was freed in it: on the
-  documents above, one loader's peak RSS past its first batch grew from 1.5 to 1.6 GB after
-  400 documents to 2.1 GB after 2,000. With the cap it was 1.3 GB after 400 and 1.4 GB after
-  2,000.
+  documents above, one loader's peak RSS past its first batch grew from about 1.5 GB after
+  400 documents to 2.1 GB after 2,000. With the cap it was about 1.3 GB after 400 and 1.4 GB
+  after 2,000.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard

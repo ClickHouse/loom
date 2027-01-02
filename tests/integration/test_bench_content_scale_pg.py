@@ -433,6 +433,37 @@ async def _no_mark(n: int) -> None:
     return None
 
 
+def _h1_args(
+    shards: Shards, out: Path, documents: int, corpus: str, **changes: Any
+) -> SimpleNamespace:
+    """A rung H1 run's arguments for one loader of `documents` from `corpus` at the hosted
+    defaults (`--batch` 200, writes in flight from the second batch, 8 embedding calls at
+    once) on the test's services, with `changes` over them."""
+    args = {
+        "rung": "H1",
+        "leg": None,
+        "corpus": corpus,
+        "rig": None,
+        "texts": None,
+        "documents": documents,
+        "queries": 2,
+        "seed": 0,
+        "writer": shards.writer,
+        "search": shards.search,
+        "database": shards.databases[0],
+        "out": str(out),
+        "deal_dir": None,
+        "resume": False,
+        "loaders": 1,
+        "batch": 200,
+        "in_flight": None,
+        "neighbour_documents": 0,
+        "training_wait": 120.0,
+        "embed_concurrency": 8,
+    }
+    return SimpleNamespace(**(args | changes))
+
+
 @pytest.mark.parametrize("generated", [True, False], ids=["generator", "real"])
 async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_load(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, generated: bool
@@ -474,26 +505,16 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
             return hosted.generator_source(spec, queries)
         return await hosted.real_source(texts, model, queries)
 
-    args = SimpleNamespace(
-        rung="H1",
-        leg=None,
-        corpus="generator" if generated else "real",
+    args = _h1_args(
+        shards,
+        tmp_path / "h1.json",
+        total,
+        "generator" if generated else "real",
         rig=str(rig_out),
         texts=str(texts),
-        documents=total,
         queries=queries,
-        seed=0,
-        writer=shards.writer,
-        search=shards.search,
-        database=shards.databases[0],
-        out=str(tmp_path / "h1.json"),
-        deal_dir=None,
-        resume=False,
         loaders=4,
         batch=50 if generated else 200,
-        in_flight=None,
-        neighbour_documents=0,
-        training_wait=120.0,
         embed_concurrency=2,
     )
     marked: list[tuple[int, int, int]] = []
@@ -630,26 +651,13 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
         )
         rig_out = tmp_path / f"rig-{total}.json"
         rig_out.write_text(json.dumps({"spec": asdict(spec), "generator_check": []}))
-        args = SimpleNamespace(
-            rung="H1",
-            leg=None,
-            corpus="generator",
+        args = _h1_args(
+            shards,
+            tmp_path / f"h1-{total}.json",
+            total,
+            "generator",
             rig=str(rig_out),
-            texts=None,
-            documents=total,
-            queries=2,
-            seed=0,
-            writer=shards.writer,
-            search=shards.search,
-            database=shards.databases[0],
-            out=str(tmp_path / f"h1-{total}.json"),
-            deal_dir=None,
-            resume=False,
-            loaders=1,
-            batch=200,
             in_flight=2,
-            neighbour_documents=0,
-            training_wait=120.0,
             embed_concurrency=2,
         )
         source = hosted.generator_source(spec, 2)
@@ -663,14 +671,6 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
     assert many <= 1.2 * few, peaks
 
 
-def _high_water_mb(pid: int) -> int:
-    """Process `pid`'s resident high-water mark (VmHWM), in MB."""
-    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-        if line.startswith("VmHWM:"):
-            return int(line.split()[1]) // 1024
-    raise ValueError(f"process {pid} has no VmHWM")
-
-
 def _peaks_past_warm_up(
     run: hosted.Run, warm_up: int, counts: Sequence[int], stop: threading.Event
 ) -> dict[int, int]:
@@ -678,22 +678,33 @@ def _peaks_past_warm_up(
     documents landed, as its buckets' records say, read every 0.2 s from outside until
     `stop` is set. Its high-water mark is set back to its RSS once `warm_up` documents
     landed, so what the warm-up held at once is not counted."""
-    folder, reset = loaders.deal_folder(run.args), False
-    peaks: dict[int, int] = {}
     earlier = {p.pid for p in multiprocessing.active_children()}
+    # The load deals the documents, then starts exactly one child process: the loader.
+    # Listing the children also reaps one that exited, and the load's join of it still
+    # returns its exit code.
+    started: list[int] = []
+    while not started:
+        if stop.wait(0.2):
+            return {}
+        children = multiprocessing.active_children()
+        started = [p.pid for p in children if p.pid is not None and p.pid not in earlier]
+    [pid] = started
+    folder = loaders.deal_folder(run.args)
+    buckets = [(ns, b) for ns, b, _ in run.results["deal"]["sizes"]]
+
+    def landed() -> int:
+        return sum(loaders.read_record(folder, key).written for key in buckets)
+
+    while landed() < warm_up:
+        if stop.wait(0.2):
+            return {}
+    Path(f"/proc/{pid}/clear_refs").write_text("5")
+    peaks: dict[int, int] = {}
     while len(peaks) < len(counts) and not stop.wait(0.2):
-        started = [p.pid for p in multiprocessing.active_children() if p.pid not in earlier]
-        if "deal" not in run.results or not started:
-            continue
-        [pid] = started
-        sizes = run.results["deal"]["sizes"]
-        landed = sum(loaders.read_record(folder, (ns, b)).written for ns, b, _ in sizes)
-        if not reset and landed >= warm_up:
-            Path(f"/proc/{pid}/clear_refs").write_text("5")
-            reset = True
+        now = landed()
         for n in counts:
-            if reset and landed >= n and n not in peaks:
-                peaks[n] = _high_water_mb(pid)
+            if now >= n and n not in peaks:
+                peaks[n] = loaders.high_water_mb(pid)
     return peaks
 
 
@@ -710,34 +721,12 @@ async def test_a_loaders_peak_rss_on_long_text_after_2000_documents_is_within_a_
     load writes a batch past 2,000, so its process still runs when that peak is read."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rss-long"))
     monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
-    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
     batch, few, many = 200, 400, 2000
     total = many + batch
     entries = await load.place(shards.pooled[0])
     texts = tmp_path / "corpus.jsonl"
     _real_corpus(texts, total + 10)
-    args = SimpleNamespace(
-        rung="H1",
-        leg=None,
-        corpus="real",
-        rig=None,
-        texts=str(texts),
-        documents=total,
-        queries=2,
-        seed=0,
-        writer=shards.writer,
-        search=shards.search,
-        database=shards.databases[0],
-        out=str(tmp_path / "h1.json"),
-        deal_dir=None,
-        resume=False,
-        loaders=1,
-        batch=batch,
-        in_flight=None,
-        neighbour_documents=0,
-        training_wait=120.0,
-        embed_concurrency=8,
-    )
+    args = _h1_args(shards, tmp_path / "h1.json", total, "real", texts=str(texts), batch=batch)
     source = await hosted.real_source(texts, entries[hosted.FIXED].models[0], 2)
     run = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=0)
     stop = threading.Event()
