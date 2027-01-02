@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
 
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
+from server.knowledge.domain.served_counts import LABELS_FIELD
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -355,3 +356,29 @@ def uncounted_receipt(subject: Mapping[str, Any]) -> dict[str, Any]:
     cut = {k: v for k, v in subject.items() if k != "hold_ids"}
     cut.update((k, None) for k in RECEIPT_COUNTS if k in cut)
     return cut
+
+
+# The event of a delete's audit row. One of a retirement page or of a released hold's
+# delete names its addresses in a list (`LISTED_ADDRESSES`: `address_hmacs`, or an earlier
+# build's `address_sha256s`), counts them and names the lapsed removal entries of the
+# namespace when it was written (`served_counts.LABELS_FIELD`, which an earlier build's
+# row lacks); a person's delete and a sync's retirement of one document name one
+# `source_uri` and count nothing.
+DELETE_EVENT: Final = "knowledge.delete"
+LISTED_ADDRESSES: Final = ("address_hmacs", "address_sha256s")
+
+
+def lists_addresses(subject: Mapping[str, Any]) -> bool:
+    """Whether a `DELETE_EVENT` subject names its addresses in a list (`LISTED_ADDRESSES`)."""
+    return any(f in subject for f in LISTED_ADDRESSES)
+
+
+def uncounted_delete(subject: Mapping[str, Any]) -> dict[str, Any]:
+    """A `DELETE_EVENT` subject as a reader not served its counts gets it
+    (`failure_reason.caller_audit_subject`): one that lists its addresses with `documents`
+    null and neither list nor the removal entries it names; any other as given."""
+    if not lists_addresses(subject):
+        return dict(subject)
+    cut = (*LISTED_ADDRESSES, LABELS_FIELD)
+    kept = {k: v for k, v in subject.items() if k not in cut}
+    return {**kept, "documents": None}
