@@ -79,9 +79,8 @@ from server.knowledge.store import (
 )
 from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.settings import settings
-from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._content_shards import Shards, backup_for_restore, writer_shards
 from tests.integration._resources import unique_org
-from tests.integration.test_content_restore_pg import _backed_up
 
 pytestmark = pytest.mark.asyncio
 
@@ -674,7 +673,7 @@ async def test_the_keys_a_release_notes_on_a_wait_outlive_a_restore_of_the_shard
     monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
     entry, run = await _held_meeting(shards, "sp-shard-restore")
     shard_id = entry.shard_of(doc_address(MEETING))
-    await _backed_up(monkeypatch, shard_id)
+    await backup_for_restore(monkeypatch, shard_id)
     key = f"m:{entry.org}/{entry.namespace}/ship"
     await _note(entry, run, key)
 

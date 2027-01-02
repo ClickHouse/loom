@@ -49,7 +49,6 @@ from clickhouse_connect.driver.binding import quote_identifier
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, content_placement, leases, pg
-from server.core import content_backups as backups
 from server.core.content_directory import Shard, ShardRefused
 from server.erasure.app import content_masking
 from server.knowledge.app import (
@@ -80,7 +79,6 @@ from server.knowledge.store import (
     permission_feeds,
     shard_writes,
 )
-from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
@@ -89,7 +87,13 @@ from server.knowledge.store import org_lists as org_lists_store
 from server.knowledge.store.permission_feeds import FeedKey
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
+from tests.integration._content_shards import (
+    Shards,
+    backup_for_restore,
+    full_backup,
+    refresh_term_stats,
+    writer_shards,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -151,44 +155,6 @@ async def _current(entry: content_directory.Entry, uri: str) -> StoredHead:
     head = await _head(entry, uri)
     assert head is not None
     return head
-
-
-async def _ended(c: ch.ContentShardClient, backup_id: str) -> dict[str, Any]:
-    """The `system.backups` row of `backup_id` once it is no longer being taken."""
-    for _ in range(1200):
-        row = await c.query_one(
-            "SELECT status, error FROM system.backups WHERE id = {id:String}", {"id": backup_id}
-        )
-        if row is not None and row["status"] != "CREATING_BACKUP":
-            return row
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"backup {backup_id} still running after 120 s")
-
-
-async def _backup(shard_id: int) -> tuple[str, datetime, str]:
-    """A full backup of shard `shard_id` on the backup disk: its name, when it started, and
-    the source a restore reads it from."""
-    c = await content_directory.writer_client(shard_id)
-    database = (await content_directory.get_shard(shard_id)).database
-    run = uuid.uuid4().hex[:8]
-    started = await backup_store.now(c)
-    name = backups.backup_name(started, full=True)
-    source = f"Disk('backups', 'content-{run}/{backups.shard_path(0, shard_id)}/{name}/')"
-    await backup_store.start(c, database, source, None, f"it-{run}")
-    taken = await _ended(c, f"it-{run}")
-    assert taken["status"] == "BACKUP_CREATED", taken["error"]
-    return name, started, source
-
-
-async def _backed_up(monkeypatch: pytest.MonkeyPatch, shard_id: int) -> None:
-    """A full backup of shard `shard_id` on the backup disk, the one its restore reads."""
-    name, started, source = await _backup(shard_id)
-
-    async def backup_of(_shard: Shard, _backup: str) -> tuple[str, datetime]:
-        return name, started
-
-    monkeypatch.setattr(content_restore, "_backup_of", backup_of)
-    monkeypatch.setattr(content_restore, "_source", lambda _shard, _name: source)
 
 
 # Each table a test compares, as read back but for when each row was inserted, which a
@@ -360,7 +326,7 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
     # An org list row of the org, which no set holds: the restore deletes it on the copy.
     await _code_org_row(old, entry)
     assert await _org_rows(old, entry.org_id) == 1
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     # It leaves the lost shard after the backup, so the run drops the lost database.
     await content_placement.insert(
         old, [dataclasses.replace(theirs, state="dropped", generation=2)]
@@ -540,7 +506,7 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     feeds = {e.org: FeedKey(e.org, e.namespace, str(uuid.uuid4())) for e in (a, b)}
     for key in feeds.values():
         await permission_feeds.listed(key, started_at=listed_at, cursor="c0")
-    await _backed_up(monkeypatch, shard_id)
+    await backup_for_restore(monkeypatch, shard_id)
     for e in (a, b):
         assert await cw.submit(e, [_write(e, SECOND, "second notes", keys=("sql:b",))]) == [None]
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df", "vectors")
@@ -620,7 +586,7 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     await restore_store.delete_pairs(
         old, lexical, {(entry.org_id, entry.ns_id)}, content_masking.PATCHED_TABLES
     )
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
 
     report = await content_restore.restore_shard(lost)
     try:
@@ -645,7 +611,7 @@ async def test_queue_rows_the_drain_settled_after_the_backup_are_not_sent_again(
     model = entry.models[0]
     written = [_write(entry, FIRST, "kept notes"), _write(entry, SECOND, "ended notes")]
     assert await cw.submit(entry, written) == [None, None]
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     # After the backup the second document ends, and the drain lands the first one's vector
     # and deletes both queue rows, deletes the batch logs do not hold.
     second = await _current(entry, SECOND)
@@ -696,7 +662,7 @@ async def test_a_queue_row_put_back_beside_a_parked_row_under_its_model_is_delet
     assert await restore_store.queue_page(old, entry.org_id, entry.ns_id, None, 10) == []
     parked = await _rows(old, entry, ("embed_queue",))
     assert len(parked["embed_queue"]) == len(queued)
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
 
     report = await content_restore.restore_shard(lost)
     try:
@@ -717,7 +683,7 @@ async def test_a_batch_of_unknown_outcome_ends_again_under_a_later_user_erasure(
     lost = shards.pooled[0]
     org = unique_org("cr-unknown")
     entry = await directory_cases.place(org, "docs", lost)
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     assert await cw.submit(entry, [_write(entry, FIRST, "ann's notes")]) == [None]
     assert await cw.submit(entry, [_write(entry, BOB, "bob's notes", user="bob")]) == [None]
 
@@ -822,7 +788,7 @@ async def test_a_run_stopped_midway_comes_back_the_same_when_started_again(
     org = unique_org("cr-resume")
     entry = await directory_cases.place(org, "docs", lost)
     assert await cw.submit(entry, [_write(entry, FIRST, "first notes")]) == [None]
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     for uri, text in ((SECOND, "second notes"), (THIRD, "third notes")):
         assert await cw.submit(entry, [_write(entry, uri, text)]) == [None]
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df")
@@ -885,7 +851,7 @@ async def test_a_shards_namespaces_come_back_at_once_and_a_failed_one_alone_wait
     entries = [await directory_cases.place(org, name, lost) for name in ("a", "b", "c")]
     for e in entries:
         assert await cw.submit(e, [_write(e, FIRST, f"{e.namespace} first notes")]) == [None]
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     for e in entries:
         assert await cw.submit(e, [_write(e, SECOND, f"{e.namespace} second notes")]) == [None]
     tables = ("heads", "segments", "postings", "term_df")
@@ -1071,7 +1037,7 @@ async def test_a_moves_target_restored_whole_loses_what_the_move_copied_and_the_
     old = await content_directory.writer_client(lost)
     for e in (moving, erased, deleted):
         assert await _rows(old, e) != {"heads": [], "segments": []}, e.namespace
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
 
     async def mark(_conn: Any) -> None:
         return None
@@ -1181,7 +1147,7 @@ async def test_a_move_whose_drop_was_claimed_ends_after_a_whole_restore_of_its_t
     on_source = await content_directory.writer_client(source)
     assert (await _placed(on_source, entry))[0] == "draining"
     # The backup the claim waited for, taken since the flip.
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
     # The dry run and the report name the namespace whose move still drops its source copy.
     assert (await content_restore.plan(lost))["moves_to_finish"] == [f"{org}/moved"]
 
@@ -1284,7 +1250,7 @@ async def test_a_claimed_move_an_erasure_renumbered_ends_by_a_whole_restore(
         with pytest.raises(ConnectionError):
             await content_move.move(org, "moved", lost)
     # The backup the claim waited for, taken since the flip.
-    await _backed_up(monkeypatch, lost)
+    await backup_for_restore(monkeypatch, lost)
 
     if older:
         await _erased_on_an_older_build(org, "moved")
@@ -1359,7 +1325,7 @@ async def _moved_after_backups(
         assert await cw.submit(e, [_write(e, FIRST, f"{e.namespace} notes")]) == [None]
     # Both shards' backups start after the first batches were logged.
     await asyncio.sleep(1)
-    taken = {shard_id: await _backup(shard_id) for shard_id in (source, target)}
+    taken = {shard_id: await full_backup(shard_id) for shard_id in (source, target)}
 
     async def backup_of(shard: Shard, _backup: str) -> tuple[str, datetime]:
         name, started, _ = taken[shard.shard]
@@ -1544,7 +1510,7 @@ async def test_a_source_restored_from_a_backup_taken_before_a_set_back_keeps_eve
     SECOND back."""
     m = await _moved_after_backups(shards, monkeypatch, "cr-drained")
     org, source, target = m.org, m.source, m.target
-    m.taken[source] = await _backup(source)
+    m.taken[source] = await full_backup(source)
     assert (await content_restore.restore_org(target, org)).set_back == 1
     assert await _moves(org) == {"moved": ("reverted", True)}
     await _served_whole(org, source, ("moved",))

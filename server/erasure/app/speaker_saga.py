@@ -2267,7 +2267,7 @@ async def _rewrite_shards(run: SpeakerRun) -> int:
     written."""
     if not pg.enabled():
         return 0
-    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure  # Postgres mode only
 
     entries = await content_erasure.placed(run.org, run.namespaces)
     if not entries:
@@ -2437,19 +2437,19 @@ async def shard_documents_left(
         for page in pages(sorted(by_uri)):
             docs = await content_speaker.heads(entry, page)
             todo = [u for u, d in docs.items() if by_uri[u](d)]
-            n += len(todo) - len(await _left_to_holds(run, entry, todo))
+            n += len(todo) - len(await _left_to_holds(entry, run.erasure_id, todo))
     return n
 
 
-async def _left_to_holds(run: SpeakerRun, entry: Entry, uris: Collection[str]) -> set[str]:
-    """Those of `uris` on a content shard that a hold names now and a wait of the erasure
-    names, of any of its steps: a document keeps one wait row per hold and erasure, the
-    newest step's, so a step that counted only its own would run again and replace
-    another's. One whose holds ended before the release leg ran its wait is not left: the
-    step, which reads the holds again, does its own work on it."""
+async def _left_to_holds(entry: Entry, erasure_id: str, uris: Collection[str]) -> set[str]:
+    """Those of `uris` on a content shard that a hold names now and a wait of erasure
+    `erasure_id` names, of any of its steps: a document keeps one wait row per hold and
+    erasure, the newest step's, so a step that counted only its own would run again and
+    replace another's. One whose holds ended before the release leg ran its wait is not
+    left: the step, which reads the holds again, does its own work on it."""
     from server.knowledge.app import content_speaker  # Postgres mode only
 
-    waited = await content_speaker.waited(entry, run.erasure_id, uris)
+    waited = await content_speaker.waited(entry, erasure_id, uris)
     if not waited:
         return set()
     return waited & (await content_speaker.held(entry, waited)).keys()
@@ -2462,7 +2462,7 @@ async def rewrite_shard_documents(run: SpeakerRun, by_ns: Mapping[str, Sequence[
     a namespace the preview did not search. The namespaces it reached."""
     if not pg.enabled() or not by_ns:
         return set()
-    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure  # Postgres mode only
 
     entries = await content_erasure.placed(run.org, sorted(by_ns))
     if not entries:
@@ -2479,7 +2479,7 @@ async def shard_rewrites_left(run: SpeakerRun, by_ns: Mapping[str, Sequence[str]
     `rewrite_shard_documents` left (`_shard_page_left`)."""
     if not pg.enabled() or not by_ns:
         return 0
-    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure  # Postgres mode only
 
     n = 0
     for entry in await content_erasure.placed(run.org, sorted(by_ns)):
@@ -2635,12 +2635,12 @@ async def _release_on_shard(
                 continue
             if d is None:  # no version left on the shard
                 continue
-            record = erased.get(d.source_uri)
+            raw = erased.get(d.source_uri)
             plan = released_shard_plan(
                 se,
                 d,
                 mirror=mirror,
-                record=None if record is None else json.loads(record),
+                record=None if raw is None else json.loads(raw),
                 erasure_id=erasure_id,
             )
             if plan is None:
@@ -3804,7 +3804,7 @@ async def _shard_residue(run: SpeakerRun, out: dict[str, int]) -> None:
     (`_shard_page_left`), read as it reads them."""
     if not pg.enabled():
         return
-    from server.knowledge.app import content_erasure, content_speaker  # Postgres mode only
+    from server.knowledge.app import content_erasure  # Postgres mode only
 
     entries = await content_erasure.placed(run.org, run.namespaces)
     if not entries:
@@ -3827,7 +3827,7 @@ async def _shard_page_left(
 
     docs = (await content_speaker.load(entry, page)).values()
     todo = [d.source_uri for d in docs if shard_plan(run, entry.namespace, sel, d) != (None, [])]
-    return len(todo) - len(await _left_to_holds(run, entry, todo))
+    return len(todo) - len(await _left_to_holds(entry, run.erasure_id, todo))
 
 
 async def _receipt_residue(run: SpeakerRun, out: dict[str, int]) -> None:

@@ -64,9 +64,8 @@ from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import hold_keys, pg_legal_holds, shard_writes
 from server.knowledge.store import shard_holds as shard_store
 from server.settings import settings
-from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._content_shards import Shards, backup_for_restore, writer_shards
 from tests.integration._resources import unique_org
-from tests.integration.test_content_restore_pg import _backed_up
 
 pytestmark = pytest.mark.asyncio
 
@@ -662,7 +661,7 @@ async def test_a_restore_from_before_a_held_erasure_ends_the_unheld_again_and_ke
     assert await cw.submit(entry, writes) == [None, None]
     await _place(org, 1, Target("document", HELD))
     shard_id = entry.shard_of_bucket(0)
-    await _backed_up(monkeypatch, shard_id)
+    await backup_for_restore(monkeypatch, shard_id)
     saga = str(uuid.uuid4())
     assert await content_erasure.erase_user(org, "ann", ["ann"], saga=saga) == 0
     assert await _drop(org) == 1

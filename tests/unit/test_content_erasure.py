@@ -935,12 +935,13 @@ async def test_a_user_step_whose_writers_a_move_holds_runs_again_without_countin
     assert not saga._gives_back_attempt(saga_steps.ErasureStepError(step, starting.value))
 
 
-async def test_a_speaker_wait_end_and_note_whose_writers_a_move_holds_run_again_uncounted(
+async def test_a_speaker_wait_end_and_note_whose_writers_a_move_holds_answer_move_holds_writers(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A speaker step's wait and end of a shard document, and its release's note of the
     decision keys, go through the writer as the user step's entries do: MoveHoldsWriters
-    while a move holds the writers, whose attempt the saga gives back."""
+    while a move holds the writers. The saga gives back the step's attempt; the release leg
+    has no attempt and leaves the wait for a later pass."""
     moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
     fakes.entries = [moving]
     sent: list[cb.Entry] = []
@@ -958,11 +959,12 @@ async def test_a_speaker_wait_end_and_note_whose_writers_a_move_holds_run_again_
     for call in (
         content_speaker.wait(moving, erasure, "speaker", [content_speaker.Wait(d, (1,))]),
         content_speaker.end(moving, [(d.source_uri, 2)], kept=(), erasure_id=erasure, actor="a"),
-        content_speaker.note_decisions(moving, erasure, d, freed, ["m:acme/team/ship"]),
     ):
         with pytest.raises(MoveHoldsWriters) as e:
             await call
         assert saga._gives_back_attempt(saga_steps.ErasureStepError("speaker.rewrite", e.value))
+    with pytest.raises(MoveHoldsWriters):
+        await content_speaker.note_decisions(moving, erasure, d, freed, ["m:acme/team/ship"])
     assert [(x.op, x.content_version) for x in sent] == [
         (cb.Op.CARRY, 2),
         (cb.Op.ERASE, 2),

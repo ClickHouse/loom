@@ -7,7 +7,9 @@ dedicated shard, the warehouse has one service in both roles. The pooled warehou
 service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the Postgres
 the process is configured with; `own_shards` first gives the test a Postgres database of its
 own (LOOM_PG_DSN) as the cell's, and takes the chance out of placement's draw
-(`_Likeliest`)."""
+(`_Likeliest`). `full_backup` takes a full backup of a shard on the test ClickHouse's backup
+disk (dev/clickhouse-ci/backups.xml), and `backup_for_restore` has the shard's restore read
+it."""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import random
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import asyncpg
@@ -33,10 +36,13 @@ from server.core import (
     pg_mirrors,
     pg_registry,
 )
+from server.core import content_backups as backups
+from server.core.content_directory import Shard
 from server.core.schema import content_migrate
-from server.knowledge.app import vector_leg
+from server.knowledge.app import content_restore, vector_leg
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.vector_lists import Candidate, Rescored
+from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store import vector_codes
 from server.knowledge.store.vector_codes import LegQuery
@@ -288,6 +294,44 @@ async def end_org_checks() -> None:
     for task in checks:
         task.cancel()
     await asyncio.gather(*checks, return_exceptions=True)
+
+
+async def _ended(c: ch.ContentShardClient, backup_id: str) -> dict[str, Any]:
+    """The `system.backups` row of `backup_id` once it is no longer being taken."""
+    for _ in range(1200):
+        row = await c.query_one(
+            "SELECT status, error FROM system.backups WHERE id = {id:String}", {"id": backup_id}
+        )
+        if row is not None and row["status"] != "CREATING_BACKUP":
+            return row
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"backup {backup_id} still running after 120 s")
+
+
+async def full_backup(shard_id: int) -> tuple[str, datetime, str]:
+    """A full backup of shard `shard_id` on the backup disk: its name, when it started, and
+    the source a restore reads it from."""
+    c = await content_directory.writer_client(shard_id)
+    database = (await content_directory.get_shard(shard_id)).database
+    run = uuid.uuid4().hex[:8]
+    started = await backup_store.now(c)
+    name = backups.backup_name(started, full=True)
+    source = f"Disk('backups', 'content-{run}/{backups.shard_path(0, shard_id)}/{name}/')"
+    await backup_store.start(c, database, source, None, f"it-{run}")
+    taken = await _ended(c, f"it-{run}")
+    assert taken["status"] == "BACKUP_CREATED", taken["error"]
+    return name, started, source
+
+
+async def backup_for_restore(monkeypatch: pytest.MonkeyPatch, shard_id: int) -> None:
+    """A full backup of shard `shard_id` on the backup disk, the one its restore reads."""
+    name, started, source = await full_backup(shard_id)
+
+    async def backup_of(_shard: Shard, _backup: str) -> tuple[str, datetime]:
+        return name, started
+
+    monkeypatch.setattr(content_restore, "_backup_of", backup_of)
+    monkeypatch.setattr(content_restore, "_source", lambda _shard, _name: source)
 
 
 async def vector_leg_search(
