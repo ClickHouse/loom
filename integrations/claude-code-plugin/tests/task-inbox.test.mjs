@@ -146,6 +146,7 @@ test("questionsNotice: the person's text, singular and plural, over one, two and
   assert.deepEqual(one, {
     priority: 4,
     key: "agent-questions",
+    routine: true,
     text: "1 agent question for you in questions-dev: answer it in the Loom dashboard or with `loom questions`.",
   });
   // No marker: the day's throttle alone, so a count that waits is told again.

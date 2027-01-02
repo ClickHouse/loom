@@ -747,9 +747,9 @@ async function answer(wait) {
   // compaction forgets both under it too.
   const compact = EVENT === "PreCompact" && planeEnabled("memory");
   if (!ENABLED && !firstEdit && !compact) return undefined;
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) return undefined;
-  const payload = await readStdinJson();
   // Off the record too: records shown before the switch leave the context as well.
   if (EVENT === "PreCompact") clearShown(payload.session_id);
   // Off the record: nothing else. A call that may read no memory (lib/recall-gate.mjs):

@@ -91,6 +91,7 @@ export function questionsNotice(q, { systemMessage = false } = {}) {
   return {
     priority: 4,
     key: "agent-questions",
+    routine: true,
     text:
       `${q.n} agent question${q.n === 1 ? "" : "s"} for you in ${where}: answer ${them} in the Loom dashboard` +
       `${systemMessage ? " or with `loom questions`" : ""}.`,

@@ -261,6 +261,30 @@ export function recordSessions(env = process.env, config = loomConfig()) {
   return envSwitch("LOOM_RECORD_SESSIONS", envSwitch("CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS", fromFile, env), env);
 }
 
+// --- git only and quiet notices ------------------------------------------------
+// Two switches, off unless set: the environment, then ~/.loom/config.json (Codex
+// has no plugin options), then the plugin option.
+const optIn = (key, env, config) => {
+  const option = envSwitch(`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, false, env);
+  return envSwitch(`LOOM_${key.toUpperCase()}`, envSwitch(key, option, config), env);
+};
+
+/** Whether the hooks do nothing for a call outside a git working tree. */
+export const gitOnly = (env = process.env, config = loomConfig()) => optIn("git_only", env, config);
+
+/** Whether the notices that report no problem stay unsaid. */
+export const quietNotices = (env = process.env, config = loomConfig()) => optIn("quiet_notices", env, config);
+
+// Set by a call git_only keeps out: from then on its process renews no token.
+let _keptOut = false;
+
+/** Whether git_only keeps the call of `payload` out: it is on, and the call's
+ *  directory is in no git working tree, or git cannot tell. */
+export function outsideGitOnly(payload) {
+  _keptOut = gitOnly() && !gitToplevel(checkoutDir(payload));
+  return _keptOut;
+}
+
 /** A recall setting that names no mode, "" when it names one or nothing is
  *  set. `prompt_recall` is free text at install: such a value turns the recall
  *  off, and the status check prints it, so only its first characters: text
@@ -535,7 +559,7 @@ export function agentToken({
   const path = agentTokenPath(env);
   let saved = readConfigFile(path);
   if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
-  if (!(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
+  if (!_keptOut && !(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
     if (_hostProcess) {
       _exchanging ??= exchange({ env })
         .catch(() => false)
@@ -2063,9 +2087,22 @@ export function asHookScript(script, fn) {
  *  parse: each gets an object of its own whose values are the others' too,
  *  and none changes them. Also sets the attribution headers (conversation,
  *  prompt, tool call, hook event) that this process's requests carry, and
- *  arms the send gate of a session off the record. */
-export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload).then(attributeHook);
+ *  arms the send gate of a session off the record.
+ *  A call git_only keeps out ends the process here, silently; a hook that has
+ *  local work to do for such a call passes `exitOutsideGitOnly: false` and asks
+ *  outsideGitOnly itself. */
+export function readStdinJson({ exitOutsideGitOnly = true } = {}) {
+  if (!shared)
+    return readStdinText()
+      .then(parsePayload)
+      .then((payload) => {
+        if (outsideGitOnly(payload) && exitOutsideGitOnly) {
+          // A Loom tool works there too, and its answer can flag the session: that is kept.
+          applySessionRule(payload);
+          process.exit(0);
+        }
+        return attributeHook(payload);
+      });
   shared.payload ??= parsePayload(shared.raw);
   return Promise.resolve({ ...attributeHook(shared.payload) });
 }

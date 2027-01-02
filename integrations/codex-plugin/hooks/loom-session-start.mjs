@@ -66,6 +66,8 @@ import {
   git,
   hookCheckout,
   okBody,
+  outsideGitOnly,
+  quietNotices,
   planeEnabled,
   postBounded,
   postBoundedResult,
@@ -233,7 +235,7 @@ import { workPointerProvider, workStartNotice } from "../lib/workstream-start.mj
 const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
-  const payload = await readStdinJson();
+  const payload = await readStdinJson({ exitOutsideGitOnly: false });
   // A resume, fork or clear can change context while the session id survives.
   if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
@@ -319,6 +321,8 @@ async function main() {
   // earlier part learned. Before the sign-up below: a session it signs up
   // started with no credential, and its commands so far were not noted.
   if (payload.session_id) startFlags(payload.session_id, payload.source);
+  // The setup above sends nothing. git_only stops here, with nothing added to the session.
+  if (outsideGitOnly(payload)) return scheduleExit(0);
   const startView = protectedView(view, protection.protected);
   if (startView.off) {
     const { section, notice } = offStartAnswer(startView, {
@@ -339,7 +343,8 @@ async function main() {
   // Told once a conversation begins or goes on, not after a compaction inside one. In every
   // mode: without the memory plane it still loses the offer of a pull request's decisions.
   const heldOut = recallArm(process.env, payload.session_id) === "holdout";
-  const holdout = heldOut && payload.source !== "compact" ? holdoutLine() : "";
+  const quiet = quietNotices();
+  const holdout = heldOut && !quiet && payload.source !== "compact" ? holdoutLine() : "";
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header). The run
   // ledger is not the primer's: its flags come from the health answer either way.
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
@@ -517,7 +522,7 @@ async function main() {
   // unless it is alone in a CLAUDE.md beside an AGENTS.md with text of its
   // own: the file is shared by checkouts whose index differs.
   const setup =
-    ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
+    !quiet && ["claude-code", "codex"].includes(client) && envSwitch("LOOM_SETUP_LINE", true) && codeIndex?.indexed
       ? setupNotice(checkout.root(), {
           client,
           pointers: promptsGetPointers(promptPointersSetting(), codeIndex.entry),
@@ -744,6 +749,7 @@ function attentionFor(
       ...codeNotices,
     ],
     systemMessage: ownsMcpEntry(),
+    quiet: quietNotices(),
     scopeKey,
   });
 }

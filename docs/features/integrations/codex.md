@@ -186,12 +186,12 @@ ledger are as for [Claude Code](claude-code.md#the-read-surface-opt-in).
 
 ### Where things live
 
-| What        | Where                                                                                                                                                                                     |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                             |
-| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                                          |
-| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?, vocabulary?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
-| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                             |
+| What        | Where                                                                                                                                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP entry   | the plugin's `.mcp.json`; a `[mcp_servers.loom]` in `~/.codex/config.toml` overrides it whole                                                                                                                        |
+| Bearer      | `LOOM_API_KEY` → `~/.loom/config.json` `token` → `~/.loom/token`                                                                                                                                                     |
+| Hook config | `~/.loom/config.json` `{url, token, namespace?, org?, record_sessions?, user_corrections?, pr_decisions?, vocabulary?, git_only?, quiet_notices?}`; `LOOM_BASE_URL` overrides; with no `url`, `plugin-defaults.json` |
+| Plugin      | `~/.codex/plugins/cache/loom/loom/<version>/`                                                                                                                                                                        |
 
 ## What differs from Claude Code
 

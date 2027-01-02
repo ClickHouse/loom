@@ -35,6 +35,7 @@ import {
   loomConfig,
   planeEnabled,
   postBounded,
+  quietNotices,
   readConfigFile,
   tokenId,
   writePrivateFile,
@@ -298,6 +299,7 @@ export function attentionItem({ state, entry, on, namespace, tokenId: digest }) 
     noun: ["memory to review", "memories to review"],
     line: waitingLine(state.waiting, state.expiring_3d),
     person: waitingNotice(state.waiting, state.expiring_3d),
+    urgent: state.expiring_3d > 0,
   };
 }
 
@@ -429,13 +431,25 @@ async function askedThisSession(namespaceState) {
 /** The session's one Stop line, or null: stop-holding, else X2, else the
  *  offer of held memories, suggestions or both. `suggestions` is the count
  *  read at `suggestReadAt`. `patch` is the entry update the hook writes when
- *  it sends the line. Pure. */
-export function stopLine({ state, entry, on, sessionId, suggestions = 0, suggestReadAt = 0, now = Date.now() }) {
+ *  it sends the line. With `quiet` (quiet_notices), only the offer of held
+ *  memories, which is not routine: none expires until it was offered. Pure. */
+export function stopLine({
+  state,
+  entry,
+  on,
+  sessionId,
+  suggestions = 0,
+  suggestReadAt = 0,
+  quiet = false,
+  now = Date.now(),
+}) {
   const heldOk = Boolean(state) && state.own === true && state.supported;
-  if (heldOk && state.question === "stop" && on) return { line: STOP_HOLDING_LINE, patch: { stop_holding_at: now } };
-  if (heldOk && state.question === "x2" && !on) return { line: x2Line(state.corrected_7d), patch: { x2_at: now } };
+  if (heldOk && !quiet && state.question === "stop" && on)
+    return { line: STOP_HOLDING_LINE, patch: { stop_holding_at: now } };
+  if (heldOk && !quiet && state.question === "x2" && !on)
+    return { line: x2Line(state.corrected_7d), patch: { x2_at: now } };
   // A list of suggestions since the count was read: the person has seen them.
-  const sugg = suggestions >= 1 && !((entry.suggestions_listed_at || 0) > suggestReadAt);
+  const sugg = !quiet && suggestions >= 1 && !((entry.suggestions_listed_at || 0) > suggestReadAt);
   // A round, or `off`, since this session began: the held counts it read are stale.
   const held =
     heldOk && reviewing(on, entry) && !(Math.max(entry.listed_at || 0, entry.off_at || 0) > state.started_at);
@@ -520,6 +534,7 @@ export function stopReviewLine({
     sessionId: payload.session_id,
     suggestions,
     suggestReadAt,
+    quiet: quietNotices(env),
   });
   const cwd = String(payload.cwd || process.cwd());
   const sends =

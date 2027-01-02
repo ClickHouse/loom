@@ -312,7 +312,7 @@ async function main() {
   const event = String(process.argv[2] || "");
   let found;
   try {
-    found = await handle(event, await readStdinJson());
+    found = await handle(event, await readStdinJson({ exitOutsideGitOnly: false }));
   } catch {
     found = NOTHING;
   }

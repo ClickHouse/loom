@@ -285,6 +285,8 @@ export function agentLine(outcome) {
 }
 
 export const STILL_NOTICE = "Loom: still off the record; `loom: on-record` resumes.";
+/** What the person reads when git_only keeps a switch's action from running. */
+export const GIT_ONLY_LINE = "Loom: git_only is on and this is not a git repository, so nothing was sent.";
 export const UNREAD_NOTICE =
   "Loom: cannot read ~/.loom/state, so every session is off the record until it can; fix its permissions.";
 export const DURABLE_NOTICE = `Loom: off the record for this session.${T_DURABLE} \`loom: on-record\` resumes.`;
@@ -299,6 +301,7 @@ export const START_LOST_NOTICE = {
 export const SWITCHES_NOTICE = {
   priority: 4,
   key: "switches",
+  routine: true,
   once: true,
   version: 2,
   machine: true,

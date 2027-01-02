@@ -92,12 +92,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   const sessionId = payload.session_id || "";
   if (!sessionId) {
     scheduleExit(0);

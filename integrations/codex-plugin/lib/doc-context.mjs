@@ -29,7 +29,7 @@ import { dueNotice, onceNotice, tokensOf } from "./attention.mjs";
 import { sectionFinder, textSha256, WORD_CHAR } from "./doc-sections.mjs";
 import { heldLine, markedWithin, seenKey, withFenceNote, withHeld, withMarks } from "./file-context.mjs";
 import { hookClient } from "./hook-client.mjs";
-import { envNumber, envSwitch, patchText } from "./loom-client.mjs";
+import { envNumber, envSwitch, patchText, quietNotices } from "./loom-client.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
 import { gitBeside, gitExitBeside } from "./session-memory.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
@@ -752,7 +752,8 @@ const offNotice = ({ repo_id: repoId, notice: text }) =>
 
 /** Whether the documents-off notice of `repositoryDocuments` is still to be
  *  shown on this machine. Writes no marker. */
-export const documentsOffDue = (repositoryDocuments) => Boolean(dueNotice([offNotice(repositoryDocuments)]));
+export const documentsOffDue = (repositoryDocuments) =>
+  !quietNotices() && Boolean(dueNotice([offNotice(repositoryDocuments)]));
 
 /** The documents-off notice of a repository whose Markdown files are not
  *  documents (`repositoryDocuments`, the server's), once per repository on this
@@ -761,7 +762,9 @@ export const documentsOffDue = (repositoryDocuments) => Boolean(dueNotice([offNo
  *  the agent relays and, on the next line, the agent's own instruction, which
  *  is never relayed. null when it was shown before. */
 export function documentsOffNotice(repositoryDocuments, client) {
-  const shown = onceNotice(offNotice(repositoryDocuments), { systemMessage: client === "claude-code" });
+  const notice = offNotice(repositoryDocuments);
+  const options = { systemMessage: client === "claude-code", quiet: quietNotices() };
+  const shown = onceNotice(notice && { ...notice, routine: true }, options);
   if (!shown) return null;
   return shown.systemMessage
     ? { systemMessage: shown.systemMessage }

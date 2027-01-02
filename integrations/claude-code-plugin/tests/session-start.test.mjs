@@ -1774,6 +1774,15 @@ test("the holdout says so once, to the person, and the start reads no stored tex
   const bare = await start("startup", { env: { LOOM_INJECT_CONTEXT: "false" } });
   assert.deepEqual(JSON.parse(bare), { systemMessage: line });
   assert.ok((await start("startup", { client: "codex" })).startsWith(`${line}\n\n`));
+  // quiet_notices leaves the line out wherever it goes; the session is held out all the same.
+  const quiet = { LOOM_QUIET_NOTICES: "on" };
+  for (const more of [{}, { client: "codex" }]) {
+    loom.ops.length = 0;
+    const out = await start("startup", { ...more, env: quiet });
+    assert.doesNotMatch(out, /holdout|Deploys go out/);
+    assert.ok(!loom.ops.includes("context.pack"));
+  }
+  assert.equal(await start("startup", { env: { ...quiet, LOOM_INJECT_CONTEXT: "false" } }), "");
   // A session with no memory plane loses the offer of a pull request's decisions, so it is told.
   const code = { CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "code") };
   assert.equal(JSON.parse(await start("startup", { env: code })).systemMessage, line);
@@ -4348,7 +4357,7 @@ test("a resumed or compacted bound session names its workstream; a fork says how
   const work = { name: "ledger-move", org: "o", namespace: "code-x", at_ms: 1 };
   const own = "This session continues workstream ledger-move.";
   const fork = "This fork continues workstream ledger-move; for separate work type loom: work new <name>.";
-  const notice = (text) => ({ priority: 3, key: "workstream", always: true, text });
+  const notice = (text) => ({ priority: 3, key: "workstream", always: true, routine: true, text });
   for (const source of ["resume", "compact"]) {
     assert.deepEqual(workStartNotice({ work, forked: false }, source, SCOPE_XY), notice(own), source);
   }

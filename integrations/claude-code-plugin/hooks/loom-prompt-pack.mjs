@@ -292,12 +292,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   // Off the record or under `loom: no-recall`: no lookup.
   const view = offView(payload);
   if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {

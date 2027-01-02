@@ -725,6 +725,7 @@ test("the switches notice is at version 2 with the PRD text", () => {
   assert.deepEqual(SWITCHES_NOTICE, {
     priority: 4,
     key: "switches",
+    routine: true,
     once: true,
     version: 2,
     machine: true,

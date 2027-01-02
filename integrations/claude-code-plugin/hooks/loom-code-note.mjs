@@ -50,6 +50,7 @@ import {
   okBody,
   planeEnabled,
   postBoundedResult,
+  quietNotices,
   readStdinJson,
   repoHeader,
   repoIdentity,
@@ -146,7 +147,8 @@ async function checkEdits({ op, input, body, payload, root, entry, edited, deadl
 function offer() {
   const chosen = settingWord(process.env.LOOM_WORKING_TREE) || !["", "note"].includes(workingTreeWord());
   if (chosen || !ownsMcpEntry()) return null;
-  return onceNotice({ key: "working-tree-offer", text: OFFER, once: true, machine: true }, { systemMessage: true });
+  const notice = { key: "working-tree-offer", text: OFFER, once: true, machine: true, routine: true };
+  return onceNotice(notice, { systemMessage: true, quiet: quietNotices() });
 }
 
 async function main() {

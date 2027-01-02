@@ -26,17 +26,23 @@
 // prompt hook (integrations/cline) calls promptSwitchAnswer.
 
 import { hookClient } from "../lib/hook-client.mjs";
-import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
+import { outsideGitOnly, planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { derivationNotice } from "../lib/run-citation.mjs";
 import { relayContext, switchContext } from "../lib/run-hook.mjs";
 import { withDueNotices } from "../lib/save-report.mjs";
-import { applyPromptSwitch, offView, protectedPromptNotice } from "../lib/session-switches.mjs";
+import { GIT_ONLY_LINE, applyPromptSwitch, offView, protectedPromptNotice } from "../lib/session-switches.mjs";
 
 async function main() {
   if (!planeEnabled("ledger")) return scheduleExit(0);
   // The payload read has its own bound (lib/hook-stdin.mjs), so the exit waits for the parse.
-  const payload = await readStdinJson();
+  const payload = await readStdinJson({ exitOutsideGitOnly: false });
   const client = hookClient();
+  // git_only: the switch applies, since it is local; nothing else runs and nothing is sent.
+  if (outsideGitOnly(payload)) {
+    scheduleExit(0);
+    const kept = applyPromptSwitch(payload, { client, context: () => ({}) });
+    return added(relayContext(kept.action ? { ...kept, person: GIT_ONLY_LINE } : kept, client));
+  }
   const switched = applyPromptSwitch(payload, { client, context: () => switchContext(payload, client) });
   let done = switched;
   if (switched.action) {
@@ -58,9 +64,10 @@ async function main() {
     ? ""
     : protectedPromptNotice(offView(payload), payload.session_id, { systemMessage: false })?.line;
   const context = [relayContext({ ...switched, ...lines }, client), refused, kept].filter(Boolean).join("\n");
-  return context
-    ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } }
-    : undefined;
+  return added(context);
 }
+
+const added = (context) =>
+  context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : undefined;
 
 runHookMain(main);

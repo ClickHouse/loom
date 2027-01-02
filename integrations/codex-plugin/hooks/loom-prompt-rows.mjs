@@ -99,12 +99,12 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  const payload = await readStdinJson();
   const token = resolveToken();
   if (!token) {
     scheduleExit(0);
     return;
   }
-  const payload = await readStdinJson();
   if (!mayRecall({ payload, kind: "prompt" }).ok) {
     scheduleExit(0);
     return;

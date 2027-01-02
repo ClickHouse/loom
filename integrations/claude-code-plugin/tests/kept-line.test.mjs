@@ -195,3 +195,16 @@ test("a host that shows no notice prints the line last, after the primer, for th
   assert.equal(lines.at(-1), `Tell the user once: ${keptLine({ count: 12, link: LINK })}`);
   assert.ok(out.indexOf("Deploys go out on Tuesdays.") < out.indexOf(SAID));
 });
+
+test("quiet_notices: the count is still said, it says who can read those rows", async (t) => {
+  const start = home(t);
+  const env = { ...PLUGIN, LOOM_QUIET_NOTICES: "on" };
+  await start(null, { env });
+  const { out } = await start({ count: 3, capped: false, link: LINK }, { env });
+  assert.equal(parts(out).notice.split("\n").at(-1), keptLine({ count: 3, link: LINK }), out);
+  const codex = await start(
+    { count: 3, capped: false, link: LINK },
+    { client: "codex", env: { LOOM_QUIET_NOTICES: "on" } },
+  );
+  assert.equal(codex.out.trimEnd().split("\n").at(-1), `Tell the user once: ${keptLine({ count: 3, link: LINK })}`);
+});
