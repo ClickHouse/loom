@@ -41015,7 +41015,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1501. **Where a coding session's rows lie is walked past the namespaces the caller does not
+1504. **Where a coding session's rows lie is walked past the namespaces the caller does not
       read, and the judged reads of what a session was served wait for every memory row
       Postgres committed** (no migration, no setting, no stored form, no wire field;
       `session_walk.walk`, `session_pages.runs_walk`, `session_pages.namespaces_walks`,
