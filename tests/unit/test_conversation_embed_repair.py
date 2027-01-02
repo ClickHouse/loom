@@ -866,3 +866,27 @@ def test_the_deadline_holds_the_longest_try_after_the_time_tries_start(
     usual = registry.default_max_pass_seconds(settings.conversation_embed_repair_interval_seconds)
     spec = registry.worker_spec("conversation_embed_repair")
     assert spec.deadline_seconds() == usual + repair._try_s()
+
+
+async def test_backfill_failure_does_not_stall_embed_repair(walk, monkeypatch) -> None:
+    order: list[str] = []
+
+    async def tracked_walk(turns, run):
+        order.append("walk")
+        return len(turns)
+
+    async def failing_backfill(*_a: object, **_kw: object) -> int:
+        order.append("backfill")
+        raise RuntimeError("Query exceeded max_execution_time")
+
+    walk.turns = [_turn(5, "m1")]
+    monkeypatch.setattr(repair, "_walk", tracked_walk)
+    monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", failing_backfill)
+    counts, ctx = await _pass()
+    assert order == ["walk", "backfill"]
+    assert counts["repos_backfilled"] == 0
+    assert counts["behind_seconds"] == 0
+    first = ctx.first()
+    assert first is not None
+    assert first[0] == "conversation embedding repo backfill"
+    assert "max_execution_time" in first[2]

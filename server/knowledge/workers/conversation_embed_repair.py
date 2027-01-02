@@ -296,12 +296,6 @@ async def run_pass() -> dict[str, int]:
         now = naive_utc_now()
         since = now - timedelta(seconds=settings.conversation_embed_repair_window_seconds)
         until = now - timedelta(seconds=conversations.STORE_GRACE_S)
-        # Catch up `repo` on recent embedding rows written with `embedding_dim > 0` by an
-        # older build during a rolling upgrade; `turns_to_embed` skips those rows.
-        if not pass_context.stop_requested() and not org_registry.gate_shut():
-            counts["repos_backfilled"] = await conversation_repo.backfill_embedding_repos(
-                since=since, exclude_orgs=run.refused
-            )
         after = _resumed()
         if after is None or after.ts <= since:
             after = WalkedTurn(since, "", "", "", "", "")
@@ -335,4 +329,20 @@ async def run_pass() -> dict[str, int]:
             # How far the first turn the walk left trails the window's end.
             counts["behind_seconds"] = max(0, int((until - left.ts).total_seconds()))
         metrics_gauges.set_conversation_embed_lag(counts["behind_seconds"])
+        # Catch up `repo` on recent embedding rows written with `embedding_dim > 0` by an
+        # older build during a rolling upgrade; `turns_to_embed` skips those rows. Runs
+        # after the walk and isolated so a slow or failing catch-up cannot stall repair.
+        if (
+            not pass_context.stop_requested()
+            and not org_registry.gate_shut()
+            and pass_context.time_left() > _STATEMENTS_S
+        ):
+            try:
+                counts["repos_backfilled"] = await conversation_repo.backfill_embedding_repos(
+                    since=since,
+                    exclude_orgs=run.refused,
+                    max_execution_time=max(1, int(min(30.0, pass_context.time_left() - 10.0))),
+                )
+            except Exception as e:  # noqa: BLE001 — repo catch-up must not stall embed repair
+                pass_context.note_failure(e, "conversation embedding repo backfill")
         return counts

@@ -212,25 +212,101 @@ async def test_embed_and_store_preserves_stored_repo(
     assert repo_of_metadata(seen_rows[0].metadata) == "acme/loom"
 
 
-async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs() -> None:
-    executed: list[tuple[str, dict[str, Any]]] = []
+async def test_backfill_embedding_repos_scopes_label_set_and_excluded_orgs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.errors import ErasureUnfinished
+    from server.knowledge.store import erasure_hold
+
+    queried: list[tuple[str, dict[str, Any]]] = []
+    executed: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    held_checks: list[tuple[str, str, tuple[str, ...]]] = []
 
     class _ExecCH:
-        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
-            executed.append((sql, dict(params or {})))
-            return 2
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+        ) -> list[dict[str, Any]]:
+            queried.append((sql, dict(params or {})))
+            return [
+                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t1"},
+                {"org": "ok-org", "namespace": "ns-held", "thread_id": "t2"},
+                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-held"},
+                {"org": "ok-org", "namespace": "ns-mix", "thread_id": "t-ok"},
+            ]
 
+        async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> int:
+            executed.append((sql, dict(params or {}), dict(kw)))
+            return 1
+
+    async def fake_hold(
+        org: str,
+        namespace: str,
+        *,
+        what: str,
+        sessions: tuple[str, ...] = (),
+        ch: Any = None,
+    ) -> None:
+        held_checks.append((org, namespace, tuple(sessions)))
+        if namespace == "ns-held":
+            raise ErasureUnfinished("held", whole_namespace=True)
+        if sessions == ("t-held",):
+            raise ErasureUnfinished("held", whole_namespace=False)
+
+    monkeypatch.setattr(erasure_hold, "hold", fake_hold)
     since = datetime(2026, 6, 1, 0, 0)
     written = await conversation_repo.backfill_embedding_repos(
         since=since,
         exclude_orgs=("suspended-org",),
         ch=_ExecCH(),  # type: ignore[arg-type]
     )
-    assert written == 2
+    assert written == 1
+    assert len(queried) == 1
+    q_sql, q_params = queried[0]
+    assert "e.label_set_id = c.label_set_id" in q_sql
+    assert "e.org NOT IN {excluded:Array(String)}" in q_sql
+    assert q_params == {"since": since, "limit": 500, "excluded": ["suspended-org"]}
+    # Whole-namespace hold skips t2 without a second ledger check; session hold keeps t-ok.
+    assert held_checks == [
+        ("ok-org", "ns-held", ("t1",)),
+        ("ok-org", "ns-mix", ("t-held",)),
+        ("ok-org", "ns-mix", ("t-ok",)),
+    ]
     assert len(executed) == 1
-    sql, params = executed[0]
+    sql, params, kw = executed[0]
     assert "e.label_set_id = c.label_set_id" in sql
     assert "e.repo = ''" in sql
     assert "e.embedding_dim > 0" in sql
-    assert "e.org NOT IN {excluded:Array(String)}" in sql
-    assert params == {"since": since, "excluded": ["suspended-org"]}
+    normalized_sql = " ".join(sql.split())
+    assert (
+        "(e.org, e.namespace, e.thread_id) IN {eligible:Array(Tuple(String, String, String))}"
+        in normalized_sql
+    )
+    assert params == {"since": since, "eligible": [("ok-org", "ns-mix", "t-ok")]}
+    assert kw.get("dedup") is False
+
+
+async def test_backfill_embedding_repos_skips_write_when_no_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import erasure_hold
+
+    class _EmptyCH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+        ) -> list[dict[str, Any]]:
+            return []
+
+        async def execute(self, *args: Any, **kwargs: Any) -> int:
+            raise AssertionError("execute must not run when no candidates exist")
+
+    async def fail_hold(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("erasure_hold must not run when no candidates exist")
+
+    monkeypatch.setattr(erasure_hold, "hold", fail_hold)
+    assert (
+        await conversation_repo.backfill_embedding_repos(
+            since=datetime(2026, 6, 1, 0, 0),
+            ch=_EmptyCH(),  # type: ignore[arg-type]
+        )
+        == 0
+    )

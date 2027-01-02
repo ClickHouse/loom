@@ -24,7 +24,7 @@ from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import OverloadedError
+from server.core.errors import ErasureUnfinished, OverloadedError
 from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors import codes_state
@@ -2365,24 +2365,29 @@ async def backfill_embedding_repos(
     *,
     since: datetime,
     exclude_orgs: Collection[str] = (),
+    limit: int = 500,
+    max_execution_time: int = 30,
     ch: _CHClient | None = None,
 ) -> int:
     """Copy `metadata.repo` from live turns onto recent live embedding rows whose `repo` is
     still empty (turns written by a build without the `repo` column during a rolling
     upgrade, which `turns_to_embed` skips because they already hold a vector). Matches
-    `label_set_id` so derived-shadow copies never cross-copy `repo`. Returns rows written."""
+    `label_set_id` so derived-shadow copies never cross-copy `repo`. Checks `erasure_hold`
+    for each `(org, namespace, thread_id)` before rewriting eligible rows, and sends the
+    `INSERT ... SELECT` with `dedup=False` because retries select only rows still empty.
+    Returns rows written."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"since": since}
+    exec_s = max(1, min(120, int(max_execution_time)))
+    params: dict[str, Any] = {"since": since, "limit": max(1, int(limit))}
     org_filter = ""
     if exclude_orgs:
         org_filter = " AND org NOT IN {excluded:Array(String)}"
         params["excluded"] = sorted(exclude_orgs)
     e_org_filter = " AND e.org NOT IN {excluded:Array(String)}" if exclude_orgs else ""
     with sequential_reads():
-        return await ch.execute(
+        candidates = await ch.query_all(
             f"""
-            INSERT INTO loom.conversation_embeddings
-            SELECT e.* REPLACE (c.repo AS repo)
+            SELECT DISTINCT e.org, e.namespace, e.thread_id
             FROM loom.conversation_embeddings AS e FINAL
             INNER JOIN (
                 SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
@@ -2409,11 +2414,80 @@ async def backfill_embedding_repos(
                     AND JSONExtractString(metadata, 'repo') != ''{org_filter}
                   LIMIT 1
               )) > 0
-            SETTINGS max_execution_time = 120, max_threads = 4,
+              AND (SELECT count() FROM (
+                  SELECT 1 FROM loom.conversation_embeddings
+                  WHERE ts > {{since:DateTime64(3)}}
+                    AND repo = ''
+                    AND embedding_dim > 0
+                    AND tombstoned_at IS NULL{org_filter}
+                  LIMIT 1
+              )) > 0
+            LIMIT {{limit:UInt32}}
+            SETTINGS max_execution_time = {exec_s}, max_threads = 4,
+                     max_bytes_before_external_group_by = 268435456, max_block_size = 8192
+            """,
+            params=params,
+        )
+    if not candidates:
+        return 0
+    held_namespaces: set[tuple[str, str]] = set()
+    eligible: list[tuple[str, str, str]] = []
+    for row in candidates:
+        org = str(row["org"])
+        namespace = str(row["namespace"])
+        thread_id = str(row["thread_id"])
+        if (org, namespace) in held_namespaces:
+            continue
+        try:
+            await erasure_hold.hold(
+                org,
+                namespace,
+                what="A conversation turn's vector",
+                sessions=(thread_id,),
+                ch=ch,
+            )
+        except ErasureUnfinished as e:
+            if e.whole_namespace:
+                held_namespaces.add((org, namespace))
+            continue
+        eligible.append((org, namespace, thread_id))
+    if not eligible:
+        return 0
+    write_params: dict[str, Any] = {"since": since, "eligible": eligible}
+    with sequential_reads():
+        return await ch.execute(
+            f"""
+            INSERT INTO loom.conversation_embeddings
+            SELECT e.* REPLACE (c.repo AS repo)
+            FROM loom.conversation_embeddings AS e FINAL
+            INNER JOIN (
+                SELECT org, namespace, agent, thread_id, msg_id, label_set_id,
+                       argMax(JSONExtractString(metadata, 'repo'), ts) AS repo
+                FROM loom.conversations
+                WHERE ts > {{since:DateTime64(3)}}
+                  AND (org, namespace, thread_id)
+                      IN {{eligible:Array(Tuple(String, String, String))}}
+                GROUP BY org, namespace, agent, thread_id, msg_id, label_set_id
+                HAVING argMax(tombstoned_at, ts) IS NULL AND repo != ''
+            ) AS c
+                ON e.org = c.org
+               AND e.namespace = c.namespace
+               AND e.agent = c.agent
+               AND e.thread_id = c.thread_id
+               AND e.msg_id = c.msg_id
+               AND e.label_set_id = c.label_set_id
+            WHERE e.ts > {{since:DateTime64(3)}}
+              AND (e.org, e.namespace, e.thread_id)
+                  IN {{eligible:Array(Tuple(String, String, String))}}
+              AND e.repo = ''
+              AND e.embedding_dim > 0
+              AND e.tombstoned_at IS NULL
+            SETTINGS max_execution_time = {exec_s}, max_threads = 4,
                      max_bytes_before_external_group_by = 268435456, max_block_size = 8192,
                      min_insert_block_size_rows = 8192, min_insert_block_size_bytes = 0
             """,
-            params,
+            write_params,
+            dedup=False,
         )
 
 

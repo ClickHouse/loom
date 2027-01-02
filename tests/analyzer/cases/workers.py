@@ -235,9 +235,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await conversation_repo.backfill_embedding_repos(since=since, exclude_orgs=("off-org",), ch=ch)
 
 
-# The usage fold's cut always answers one row.
+# The usage fold's cut always answers one row; backfill_embedding_repos answers one
+# candidate scope so its INSERT ... SELECT shape is recorded as well.
 _FOLD_CUT_ROWS = rows_by_substring(
-    {"max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}]}
+    {
+        "max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}],
+        "SELECT DISTINCT e.org, e.namespace, e.thread_id": [
+            {"org": ORG, "namespace": NS, "thread_id": "t1"}
+        ],
+    }
 )
 
 

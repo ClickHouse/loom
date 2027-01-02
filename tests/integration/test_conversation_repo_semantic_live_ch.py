@@ -351,3 +351,68 @@ async def test_peer_handoff_preserves_surviving_peers_repo(
     assert row["agent"] == "agent-b"
     assert row["repo"] == "repo-beta"
     assert row["tombstoned_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_backfill_embedding_repos_skips_erasure_held_turn_beside_eligible(
+    _ch: Any, scope: tuple[str, str]
+) -> None:
+    org, ns_held = scope
+    ns_ok = f"{ns_held}-ok"
+    now = naive_utc_now().replace(microsecond=0)
+    since = now - timedelta(hours=1)
+    stamp = now - timedelta(minutes=5)
+
+    for target_ns, tid, repo in (
+        (ns_held, "t-ns-held", "repo-ns-held"),
+        (ns_ok, "t-sess-held", "repo-sess-held"),
+        (ns_ok, "t-eligible", "repo-eligible"),
+    ):
+        await _append_with_vec(
+            _ch,
+            org=org,
+            ns=target_ns,
+            agent="agent-a",
+            thread_id=tid,
+            msg_id="m1",
+            content=f"turn for {tid}",
+            repo=repo,
+            emb_repo="",
+            ts=stamp,
+        )
+
+    await _ch.insert(
+        "loom.erasure_requests",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "namespace",
+                "scope_value": ns_held,
+                "requester": "itest",
+                "status": "in_progress",
+                "version": 1,
+            },
+            {
+                "id": uuid.uuid4(),
+                "org": org,
+                "scope_type": "session",
+                "scope_value": json.dumps({"namespace": ns_ok, "session_id": "t-sess-held"}),
+                "requester": "itest",
+                "status": "in_progress",
+                "version": 1,
+            },
+        ],
+    )
+
+    written = await conversation_repo.backfill_embedding_repos(since=since, ch=_ch)
+    assert written == 1
+    rows = await _ch.query_all(
+        "SELECT namespace, thread_id, repo FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)}",
+        params={"org": org, "nss": [ns_held, ns_ok]},
+    )
+    by_key = {(r["namespace"], r["thread_id"]): r["repo"] for r in rows}
+    assert by_key[(ns_held, "t-ns-held")] == ""
+    assert by_key[(ns_ok, "t-sess-held")] == ""
+    assert by_key[(ns_ok, "t-eligible")] == "repo-eligible"
