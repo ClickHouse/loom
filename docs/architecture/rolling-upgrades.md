@@ -39804,7 +39804,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_entity_pairs_served_items.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1463. **A search at a past time counts a key a hidden version leaves out as the caller's
+1472. **A search at a past time counts a key a hidden version leaves out as the caller's
       readable head today answers** (no migration, no setting, no stored form, no wire
       field). Under a label scope that can leave a version out, N's as-of set, in the
       statement for a caller who reads no shadow of the namespace and in the one that
