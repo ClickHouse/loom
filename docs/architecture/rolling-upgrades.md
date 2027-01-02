@@ -41097,6 +41097,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1505. **A legal hold's repository target is accepted for an admin whose hold counts are
+      withheld with no check of its documents, and warned when it is no repository they
+      read in the code index** (no migration, no setting, no stored form, no wire field;
+      `legal_holds._validated`, `legal_holds.unread_repository_warnings`). For an admin
+      whose label scope does not keep every row of the namespace and of its derived shadow
+      (`_Counted.whole`), N's acceptance check in `knowledge.legal_hold.place` and in an
+      `update` that adds the target reads none of the repository's documents, and accepts
+      the repository whether or not the namespace has a document of it; a placement's
+      audit row still counts them as private work, on both builds. N answers such an admin
+      a sentence in `warnings` for each such repository that is not one they read in the
+      code index (`code_readers.readable_repo`), none while the registry is unread, which
+      `degraded` notes as `hold_warnings_unread`. N-1 reads the repository's documents in
+      the namespace, whatever their labels, refuses one with none `unknown_repository`,
+      and sends no such warning. While both serve, the same call can be answered on N and
+      refused on N-1 for such an admin; a hold N wrote on a repository with no document
+      yet is read by both builds as any repository target, and keeps the documents the
+      code ingest pass later writes at its addresses. An admin whose counts are answered
+      and a request with no caller are answered the same on both builds, and both write
+      the same hold rows, so a rollback needs no step.
+      `tests/unit/test_hold_counts_served.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

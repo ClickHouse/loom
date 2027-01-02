@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -30,8 +30,16 @@ import pytest
 
 from server.auth import context as auth_context
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.code.app.repo_scope import Repository
+from server.code.domain.index.repo_documents import address, repo_id
+from server.code.domain.index.repos import RegistryUnread
 from server.core import diagnostics, label_scope, leases, naming, request_work
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import (
+    BadConfigError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.label_scope import LabelScope
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.domain.failure_reason import caller_audit_subject
@@ -45,10 +53,16 @@ from server.knowledge.api.models_legal_holds import (
     KnowledgeLegalHoldReleaseInput,
     KnowledgeLegalHoldUpdateInput,
 )
-from server.knowledge.app import legal_holds, source_governance
-from server.knowledge.domain.legal_holds import Target, target_key, would_run_sha256
+from server.knowledge.app import legal_holds, revocation_purge, source_governance
+from server.knowledge.domain.legal_holds import (
+    HOLD_TARGETS_MIGRATION,
+    Target,
+    target_key,
+    would_run_sha256,
+)
 from server.knowledge.domain.served_counts import NO_COUNTS, AuditCounts
 from server.knowledge.store import legal_holds as store
+from server.observability import degradations
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, HoldsWorld, _counted
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
@@ -57,6 +71,8 @@ OTHER = "other"
 # A removal entry of the namespace that lapsed, which the partial reader does not hold.
 ENTRY = "hr#1:everyone"
 HIDDEN = "docs://a/hidden"
+# A repository with no document in the namespace until a test stores one.
+RID = repo_id("https://git.example/acme/handbook.git", "acme/handbook")
 
 # The statements that count what a hold keeps or what its release lets run: a caller whose
 # counts are withheld sends none of them.
@@ -435,6 +451,182 @@ def test_a_hold_op_records_its_counts_whole_whoever_sends_it(
     with monkeypatch.context() as m:
         _no_caller(m)
         assert {op: _counts(_audited(op)) for op in _AUDITED} == recorded
+
+
+def _hide_repository(w: HoldsWorld, kind: str) -> None:
+    """The second world of a repository target: the repository's one document in the
+    namespace, which the caller is not served."""
+    inside = address(RID, "README.md")
+    if kind == "removal":
+        w.doc(inside, title="README.md", reach_removed=[ENTRY])
+    else:
+        # The tombstone a labelled write left under the namespace when it moved the
+        # document into the shadow under set 7, which the caller does not read.
+        w.doc(inside, deleted=True)
+
+
+def _repository_outcome(op: str, *, dry_run: bool = True) -> Any:
+    """The answer of a call that places a hold over the repository, or adds it to H-7,
+    dumped as the wire carries it, or the reason of its refusal. An applied update sends
+    the confirm of its own dry run."""
+    target = [HoldTargetInput(kind="repository", value=f"repo:{RID}")]
+    body: Any = (
+        _body("place").model_copy(update={"targets": target, "dry_run": dry_run})
+        if op == "place"
+        else KnowledgeLegalHoldUpdateInput(
+            org=ORG, namespace=NS, hold_id="H-7", add_targets=target, dry_run=True
+        )
+    )
+    handler = getattr(legal_holds, f"handle_knowledge_legal_hold_{op}")
+    try:
+        if op == "update" and not dry_run:
+            preview = asyncio.run(handler(body)).would_run.preview_sha256
+            body = body.model_copy(
+                update={"dry_run": False, "confirm": "H-7", "preview_sha256": preview}
+            )
+        return asyncio.run(handler(body)).model_dump()
+    except BadConfigError as e:
+        return e.extra["reason"]
+
+
+# The warning a caller whose counts are withheld is answered for RID.
+UNREAD = (
+    f"repo:{RID} is not a repository you read in the code index; the hold keeps whatever "
+    "its addresses hold in this namespace, nothing if the id is mistyped."
+)
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, readable: Collection[str] | None) -> list[str]:
+    """`code_readers.readable_repo` over a registry where the caller reads the repositories
+    of the ids in `readable` and no other (an unknown one answers as an unreadable one);
+    None: a registry this process has not read yet. Returns the references asked."""
+    asked: list[str] = []
+
+    async def readable_repo(org: str, ref: str) -> Repository | None:
+        asked.append(ref)
+        if readable is None:
+            raise RegistryUnread("the self-service repository registry is not read yet; retry")
+        rid = ref.removeprefix("repo:")
+        return Repository(rid, "acme/handbook", "handbook") if rid in readable else None
+
+    monkeypatch.setattr(legal_holds.code_readers, "readable_repo", readable_repo)
+    return asked
+
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_a_repository_target_is_taken_alike_whether_or_not_it_has_a_document_the_caller_is_not_served(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
+) -> None:
+    """Fails when a placement or an added target over a repository answers a caller whose
+    counts are withheld otherwise, or sends other statements, when the repository's only
+    document in the namespace is one they are not served than when it has none there:
+    refused in one world and held in the other. Such a caller has the repository accepted
+    with no check of its documents, as their answer counts none of it, and is warned by
+    the code index alone."""
+    _install(monkeypatch, kind)
+    _registry(monkeypatch, readable=set())
+    answers: list[Any] = []
+    without = _noted(corpus, lambda: answers.append(_repository_outcome(op)))
+    _hide_repository(corpus, kind)
+    hidden = _noted(corpus, lambda: answers.append(_repository_outcome(op)))
+    assert answers[1] == answers[0]
+    assert hidden == without
+    hold = answers[0]["hold"]
+    assert hold["counts_withheld"] is True
+    assert ("repository", RID) in [(t["kind"], t["value"]) for t in hold["targets"]]
+    assert answers[0]["warnings"] == [UNREAD]
+
+
+@pytest.mark.parametrize("caller", ("whole", "none"))
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_a_caller_whose_counts_are_whole_is_refused_a_repository_with_no_document(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, caller: str
+) -> None:
+    """Fails when a caller who reads every row of the namespace and of its shadow, or a
+    request with no caller, is not refused a repository with no document in the namespace
+    (`unknown_repository`, the refusal a mistyped id gets), or is refused one whose only
+    document other readers are not served, or is warned of it or checked against the code
+    index: the refusal tells them a mistyped id."""
+    _install(monkeypatch, None)
+    if caller == "none":
+        _no_caller(monkeypatch)
+    asked = _registry(monkeypatch, readable=set())
+    assert _repository_outcome(op) == "unknown_repository"
+    _hide_repository(corpus, "removal")
+    got = _repository_outcome(op)
+    assert got["hold"]["counts_withheld"] is False
+    assert {c["target"]: c["documents"] for c in got["hold"]["coverage"]}[f"repository:{RID}"] == 1
+    assert got["warnings"] == [] and asked == []
+
+
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_a_caller_whose_counts_are_withheld_is_warned_of_a_repository_they_do_not_read(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when a caller whose counts are withheld is not warned of a repository target
+    that is not one they read in the code index (an unknown id and an unreadable
+    repository alike), is warned of one they read, or is refused or warned when the
+    registry cannot be read, which is noted in `degraded` instead."""
+    _install(monkeypatch, "removal")
+
+    async def none_rolling(srcs: Any) -> frozenset[str]:
+        return frozenset()
+
+    # H-7's sources roll under no window, so the answer's warnings are the repository's.
+    monkeypatch.setattr(revocation_purge, "rolling_ids", none_rolling)
+    asked = _registry(monkeypatch, readable=set())
+    assert _repository_outcome(op)["warnings"] == [UNREAD]
+    assert asked == [f"repo:{RID}"]
+    _registry(monkeypatch, readable={RID})
+    assert _repository_outcome(op)["warnings"] == []
+    _registry(monkeypatch, readable=None)
+    with degradations.scoped() as notes:
+        got = _repository_outcome(op)
+    assert got["warnings"] == [] and got["hold"]["counts_withheld"] is True
+    assert notes == [
+        "knowledge: hold_warnings_unread (BACKEND_UNAVAILABLE: the self-service repository "
+        "registry is not read yet; retry)"
+    ]
+
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_an_applied_op_of_a_caller_whose_counts_are_withheld_stores_a_repository_with_no_document(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
+) -> None:
+    """Fails when an applied placement, or an applied update in both of its passes (the
+    second under the hold's lease), by a caller whose counts are withheld refuses a
+    repository with no document in the namespace, stores a hold that does not name it,
+    reads the namespace's documents for it outside private work, or writes it before every
+    server reads repository targets."""
+    _install(monkeypatch, kind)
+    _ready(monkeypatch)
+    _registry(monkeypatch, readable=set())
+    passes: list[tuple[bool, bool, list[Target]]] = []
+    validated = legal_holds._validated
+
+    async def recorded(*a: Any, **k: Any) -> tuple[Target, ...]:
+        out = await validated(*a, **k)
+        passes.append((k["write"], k.get("taken", False), [t for t in out if t.kind != "source"]))
+        return out
+
+    monkeypatch.setattr(legal_holds, "_validated", recorded)
+    corpus.fleet_short = {HOLD_TARGETS_MIGRATION}
+    with pytest.raises(OverloadedError) as e:
+        _repository_outcome(op, dry_run=False)
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    assert corpus.writes == []
+    corpus.fleet_short = set()
+    passes.clear()
+    answers: list[Any] = []
+    sent = _noted(corpus, lambda: answers.append(_repository_outcome(op, dry_run=False)))
+    assert ("repository", RID, "") in corpus.writes[-1]["targets"]
+    assert ("repository_counts", False) not in sent
+    assert answers[0]["hold"]["counts_withheld"] is True and answers[0]["warnings"] == [UNREAD]
+    repo = [Target("repository", RID)]
+    applied = [(True, False, repo), (True, True, repo)] if op == "update" else [(True, False, repo)]
+    assert passes[-len(applied) :] == applied
 
 
 def _ready(monkeypatch: pytest.MonkeyPatch) -> None:

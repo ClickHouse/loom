@@ -29,6 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import keeping_unverified, note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
+from server.code.domain.index.repos import RegistryUnread
 from server.core import ch, label_scope, leases, pg, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
@@ -75,7 +76,7 @@ from server.knowledge.api.models_legal_holds import (
     WouldRunErasure,
 )
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
-from server.knowledge.app import field_masking
+from server.knowledge.app import code_readers, field_masking
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import (
     HOLD_TARGETS_MIGRATION,
@@ -1269,9 +1270,14 @@ async def _validated(
     write: bool,
     taken: bool = False,
 ) -> tuple[Target, ...]:
-    """`targets` with each source's id, once every source is one a hold may name and
-    every repository has a document in the namespace. A `write` naming a mirrored source
-    or a repository waits until every server of the fleet keeps what such a hold covers.
+    """`targets` with each source's id, once every source is one a hold may name and, for
+    a caller whose counts of the namespace are answered (`_Counted.whole`), every
+    repository has a document in the namespace (`unknown_repository`, the refusal a
+    mistyped id gets). Any other caller may not be served a repository's documents, so
+    each repository they name is held with no read of them, as `coverage` counts none of
+    them for such a caller, and the answer does not depend on what is stored. A `write`
+    naming a mirrored source or a repository waits until every server of the fleet keeps
+    what such a hold covers.
 
     For a caller who is not narrowed (`_Counted.narrowed`), every document names a stored
     one of the namespace the caller is served: an address with a row, or a link or
@@ -1289,14 +1295,14 @@ async def _validated(
     pass took (an update under its lease): a narrowed caller's documents are kept as
     given, since a form of a link can have forms of its own."""
     sources = {s.name: s for s in await sources_store.list_sources(org, namespace)}
-    repos = await store.repository_counts(
-        org, namespace, [t.value for t in targets if t.kind == "repository"]
-    )
+    rids = [t.value for t in targets if t.kind == "repository"]
+    whole = namespace in counted.whole
+    repos = await store.repository_counts(org, namespace, rids) if whole else {}
     out: list[Target] = []
     gated = False
     for t in targets:
         if t.kind == "repository":
-            if t.value not in repos:
+            if whole and t.value not in repos:
                 raise BadConfigError(
                     f"no documents of repository repo:{t.value} in {quoted_name(namespace)}",
                     reason="unknown_repository",
@@ -1418,6 +1424,7 @@ async def handle_knowledge_legal_hold_place(
     targets = await _validated(org, ns, targets, counted, write=not input.dry_run)
     if len(targets) > MAX_TARGETS:  # a narrowed caller's link holds each of its forms
         raise BadConfigError(_TARGET_LIMIT, reason="target_limit")
+    unread = await unread_repository_warnings(org, ns, targets, counted)
     if input.dry_run:
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
             raise BadConfigError(_HOLD_LIMIT, reason="hold_limit")
@@ -1426,7 +1433,7 @@ async def handle_knowledge_legal_hold_place(
         out = await _answered(draft, counted, written=False)
         _record_answered(out)
         return KnowledgeLegalHoldPlaceOutput(
-            hold=out, placed=False, warnings=await rolling_warnings(draft)
+            hold=out, placed=False, warnings=[*await rolling_warnings(draft), *unread]
         )
     async with _holds_lease(org, ns):
         if len(await _active_or_503(org, ns)) >= MAX_ACTIVE_HOLDS:
@@ -1440,7 +1447,7 @@ async def handle_knowledge_legal_hold_place(
     out = await _answered(hold, counted, written=True)
     _record_answered(out)
     return KnowledgeLegalHoldPlaceOutput(
-        hold=out, placed=True, warnings=await rolling_warnings(hold)
+        hold=out, placed=True, warnings=[*await rolling_warnings(hold), *unread]
     )
 
 
@@ -1570,6 +1577,39 @@ async def rolling_warnings(hold: Hold) -> list[str]:
         "terms bound, and a credential revocation's purge waits until the hold is released."
         for src in found
         if src.source_id in rolling
+    ]
+
+
+# The sentence for a repository target a caller whose counts are withheld names unchecked.
+_UNREAD_REPOSITORY = (
+    "repo:{rid} is not a repository you read in the code index; the hold keeps whatever "
+    "its addresses hold in this namespace, nothing if the id is mistyped."
+)
+
+
+async def unread_repository_warnings(
+    org: str, namespace: str, targets: Sequence[Target], counted: _Counted
+) -> list[str]:
+    """One sentence per repository of `targets` that a caller whose counts of the
+    namespace are withheld names (`_validated` reads none of its documents for them) and
+    that is not a repository they read in the code index (`code_readers.readable_repo`,
+    which answers an unknown and an unreadable repository alike): what tells such a caller
+    a mistyped id, from the registry and their own reach alone: one reach check of each
+    repository's code namespace, `authz.REACH_CHECKS_AT_ONCE` at once. A registry that
+    cannot be read answers none and is noted in `degraded`; the target is kept either way."""
+    rids = sorted({t.value for t in targets if t.kind == "repository"})
+    if not rids or namespace in counted.whole:
+        return []
+    try:
+        found = await bounded_gather(
+            authz.REACH_CHECKS_AT_ONCE,
+            (code_readers.readable_repo(org, f"repo:{rid}") for rid in rids),
+        )
+    except RegistryUnread as e:
+        degradations.partial("knowledge", "hold_warnings_unread", e)
+        return []
+    return [
+        _UNREAD_REPOSITORY.format(rid=r) for r, repo in zip(rids, found, strict=True) if not repo
     ]
 
 
@@ -1879,6 +1919,7 @@ async def handle_knowledge_legal_hold_update(
     change = await _change(org, hold, add, remove, input.reason, counted, write=not input.dry_run)
     # Added links are taken once, before the lease: under it the targets taken are sent.
     add = change.added
+    unread = await unread_repository_warnings(org, ns, add, counted)
     _reason_changed.set(change.reason != hold.reason)
     wr, digest = await would_run(org, ns, hold, change.removed, counted)
     if input.dry_run:
@@ -1888,7 +1929,7 @@ async def handle_knowledge_legal_hold_update(
             hold=await _answered(draft, counted, written=False),
             would_run=wr.model_copy(update={"preview_sha256": digest}),
             changed=False,
-            warnings=await rolling_warnings(draft),
+            warnings=[*await rolling_warnings(draft), *unread],
         )
     confirm = {
         "confirm": input.confirm,
@@ -1940,7 +1981,7 @@ async def handle_knowledge_legal_hold_update(
         hold=await _answered(hold, counted, written=True),
         would_run=wr,
         changed=changed,
-        warnings=await rolling_warnings(hold),
+        warnings=[*await rolling_warnings(hold), *unread],
     )
 
 
