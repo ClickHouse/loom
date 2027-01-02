@@ -7463,6 +7463,7 @@ be8a5594971f	SELECT agent, user_id, session_id, memory_key, newest, first_write,
 be8b0e3c6424	SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull(JSONExtractString(metadata, ?), ?, ?) AS item_time FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND so
 be8bd377952a	SELECT ? AS found FROM loom.documents FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND superseded_at IS NULL AND user_id = ? LIMIT ?
 be90acf7ca8a	ALTER TABLE loom.memory_copy_rule_runs DELETE WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})) AND ({erasure_mutation_tag:String} = {erasure_mut
+be96f085cb2f	SELECT owner_email AS subject, anyIf(contact_email, contact_email != ?) AS contact, max(password_hash != ?) AS has_pw, anyIf(contact_email, contact_email != ? AND (password_hash = ? OR (org, namespace
 be98ba249409	SELECT chunk_id, path, cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} A
 bea1afdda413	SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line, argMax(from_qualified_name, version) AS from_qualified_name, argMax(to_qualified_name, version) AS to_qualified_name, argMax(confidenc
 beae07ebdadf	ALTER TABLE loom.entity_communities DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) AND ({loom_mutation_mark:S
@@ -9633,7 +9634,6 @@ f53aa40cc3a1	DELETE FROM loom.code_paths_parts WHERE org = {org:String} AND name
 f540a9f864f7	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 f547eb2e2072	SELECT namespace, agent, user_id, session_id, memory_key, toString(status) AS row_status, duplicate_of AS canonical_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace, agent, user_id, s
 f54988a245b6	SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, ifNull(toString(r.memory_id), ?) AS mid, r.record_json AS record_json, r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_
-f54993aa5f24	SELECT owner_email AS subject, anyIf(contact_email, contact_email != ?) AS contact, max(password_hash != ?) AS has_pw, anyIf(contact_email, contact_email != ? AND (password_hash = ? OR (org, namespace
 f55165b4fbd3	SELECT count() OVER () AS total, a.memory_key AS memory_key, toString(a.memory_id) AS memory_id, a.ents AS memory_entities, b.ents AS embedding_entities FROM (SELECT org, namespace, agent, user_id, se
 f551a0354139	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 f5587aa13109	SELECT ? AS x FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String} AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) LIMIT ?

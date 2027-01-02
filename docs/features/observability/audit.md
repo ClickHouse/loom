@@ -719,9 +719,11 @@ last activity `admin.users` and an evidence pack's `grants` file answer for each
 ([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
 reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
 for no caller, so an account whose only activity is such reads shows no last activity.
-Neither counts a row of a restricted namespace the caller may not read, of a namespace
-whose default label the request does not hold or of a collection it cannot read, nor an
-erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of a restricted namespace the caller may not read, of a repository
+its reach as an org admin does not cover, of a namespace whose default label the request
+does not hold or of a collection it cannot read, nor an erasure row under `-` that names
+one, as an org-wide `audit.list` lists none of them. Both answer 503 where the repository
+registry cannot be read.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

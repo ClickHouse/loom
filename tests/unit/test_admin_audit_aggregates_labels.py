@@ -29,7 +29,11 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import audit_label, label_scope
-from server.core.errors import ScopeTooLargeError, register_exception_handler
+from server.core.errors import (
+    BackendUnavailableError,
+    ScopeTooLargeError,
+    register_exception_handler,
+)
 from server.core.label_scope import LabelScope
 from server.insights.app import admin_routes
 from server.insights.app.admin_models import AuditSummaryInput
@@ -319,11 +323,15 @@ def hiding_ch(tmp_path: Path) -> KeptCH:
 
 
 async def _hiding_summary(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, **body: Any
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    repositories: dict[str, list[str]] | None = None,
+    **body: Any,
 ) -> dict[str, int]:
     """Each event type's count a platform admin's summary of `_HIDING_ROWS` answers, naming
     no org unless `body` does: a reader of `READ_SET` in `acme` and of no label set in
-    `OTHER`."""
+    `OTHER`, hidden in each org the repositories `repositories` names there (none by
+    default)."""
     from server.auth import namespace_labels, sharing
 
     ops = AuthInfo(
@@ -345,12 +353,16 @@ async def _hiding_summary(
     async def readable(auth: Any, org: str) -> list[str]:
         return [OPEN] if org == ORG else []
 
+    async def repositories_hidden(auth: Any, org: str) -> list[str]:
+        return (repositories or {}).get(org, [])
+
     async def admitted(info: Any, orgs: Any) -> list[str]:
         return sorted(set(orgs))
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(namespace_labels, "hidden_names", labelled)
     monkeypatch.setattr(sharing, "readable", readable)
+    monkeypatch.setattr(context, "repositories_hidden", repositories_hidden)
     monkeypatch.setattr(admin_routes, "admitted_orgs", admitted)
     monkeypatch.setattr(admin_routes, "admit_org", AsyncMock())
     monkeypatch.setattr(admin_repo, "_default_client", lambda: ch)
@@ -475,6 +487,49 @@ async def test_a_label_list_served_in_one_org_counts_there_alone(
     """Fails when the rows of a label list count in every org once it is served in one:
     the same list, a shadow's name and set, is judged by each org's own label state."""
     assert (await _hiding_summary(hiding_ch, monkeypatch))["memory.update"] == 1
+
+
+# `REPO` is a repository of `acme` that the caller's reach as an org admin does not cover
+# (`context.repositories_hidden`): an org-wide `audit.list` lists none of its rows, nor an
+# erasure row under `-` that names it.
+REPO = "code-closed"
+_REPOSITORY_ROWS = (
+    _row(_ago(5), "memory.set"),
+    _row(_ago(5), "memory.set", namespace=REPO),
+    _row(_ago(6), "memory.get", namespace=REPO),
+    _row(_ago(5), _SPEAKER_PREVIEW, subject={"namespaces": [REPO]}, namespace="-"),
+    _row(_ago(6), _SPEAKER_PREVIEW, subject={"namespaces": [TARGET]}, namespace="-"),
+)
+
+
+async def test_the_summary_counts_no_row_of_a_repository_the_callers_reach_does_not_cover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row of such a repository, or an erasure row under `-` that names it, is
+    counted, whether the call names the repository or not."""
+    ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
+    hidden = {ORG: [REPO]}
+    assert await _hiding_summary(ch, monkeypatch, hidden) == {
+        "memory.set": 1,
+        _SPEAKER_PREVIEW: 1,
+    }
+    assert await _hiding_summary(ch, monkeypatch, hidden, org=ORG, namespace=REPO) == {}
+    # A caller whose reach covers it counts its rows.
+    assert await _hiding_summary(ch, monkeypatch) == {
+        "memory.set": 2,
+        "memory.get": 1,
+        _SPEAKER_PREVIEW: 2,
+    }
+
+
+async def test_the_summary_answers_503_when_the_repository_registry_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the summary counts an org whose repositories hidden from the caller
+    cannot be told (`repositories_hidden` answers `*`)."""
+    ch = KeptCH(tmp_path, ddl("audit_log"), *_REPOSITORY_ROWS)
+    with pytest.raises(BackendUnavailableError):
+        await _hiding_summary(ch, monkeypatch, {ORG: ["*"]})
 
 
 # ---- admin.users and the evidence pack ---------------------------------------------
@@ -669,3 +724,43 @@ async def test_last_active_moves_on_no_row_a_listing_or_audit_list_leaves_out(
         "ann": datetime(2026, 9, 1),
         "bob": datetime(2026, 9, 2),
     }
+
+
+# ann's newer rows are of `REPO`, a repository the caller's reach does not cover, or under
+# `-` name it; bob's one row, a person's, is of `REPO`.
+_REPOSITORY_ACTIVITY_ROWS = (
+    _row("'2026-09-01 00:00:00'", "memory.get", "ann"),
+    _row("'2026-09-05 00:00:00'", "memory.get", "ann", namespace=REPO),
+    _row("'2026-09-06 00:00:00'", _SPEAKER_PREVIEW, "ann", {"namespaces": [REPO]}, namespace="-"),
+    _row("'2026-09-04 00:00:00'", "memory.set", "human:bob", namespace=REPO),
+)
+
+
+async def test_last_active_moves_on_no_row_of_a_repository_the_callers_reach_does_not_cover(
+    users: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row of such a repository, or an erasure row under `-` that names it,
+    moves an account's last activity in `admin.users` or the evidence pack, counts it as
+    active or marks it a person's."""
+    client = _CH(tmp_path / "repository", _REPOSITORY_ACTIVITY_ROWS)
+    monkeypatch.setattr(users, "get_client", lambda: client)
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[REPO]))
+    _scope(monkeypatch, READS_ONE)
+    listed, _, notes = await _listed(users)
+    assert listed == {"ann": (datetime(2026, 9, 1), None), "bob": (None, None)}
+    assert notes == []
+    assert await users.last_active_by_subject(ORG) == {"ann": datetime(2026, 9, 1)}
+
+
+async def test_an_unread_repository_registry_answers_503_before_any_audit_row_is_read(
+    users: Any, client: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `admin.users` or the evidence pack answers a last activity or a contact
+    while the repositories hidden from the caller cannot be told."""
+    monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=["*"]))
+    _scope(monkeypatch, READS_ONE)
+    with pytest.raises(BackendUnavailableError):
+        await _listed(users)
+    with pytest.raises(BackendUnavailableError):
+        await users.last_active_by_subject(ORG)
+    assert client.sent == []

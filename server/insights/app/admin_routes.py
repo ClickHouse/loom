@@ -460,10 +460,11 @@ async def admin_audit_summary(
     when one is named, and counts the rows of those that admit the caller alone. Whether
     the body names a namespace or not, it leaves out, as an org-wide `audit.list` does
     (`_summary_hidden`), the rows of a restricted namespace the gate refuses the caller,
-    of a namespace whose default label the request does not hold and of a collection it
-    cannot read, and an erasure row under `-` that names one of them. A call that names
-    such a namespace answers as for a namespace with no audit rows. It answers 503 when
-    the restricted set of an org it counts cannot be read.
+    of a repository its reach as an org admin does not cover, of a namespace whose
+    default label the request does not hold and of a collection it cannot read, and an
+    erasure row under `-` that names one of them. A call that names such a namespace
+    answers as for a namespace with no audit rows. It answers 503 when the restricted set
+    or the repository registry of an org it counts cannot be read.
 
     A row counts, and moves its event type's first and last time, only where `audit.list`
     would serve it to the caller. The label lists of each org's rows are read first and
@@ -537,18 +538,23 @@ async def _summary_hidden(
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]] | None]:
     """What the summary leaves out of `orgs`, as an org-wide `audit.list` by `auth` leaves
     it out: the `(org, namespace)` pairs of the restricted namespaces the gate refuses it
-    (`hidden_namespaces`) and of those whose default label the request does not hold
-    (`namespace_labels.hidden_names`), and the pairs of the collections it reads, each
-    other collection left out (`sharing.readable`; None with auth off, which reads every
-    one). Raises `LabelStateUnavailable` (503) when the label state of an org cannot be
-    read."""
-    from server.auth import namespace_labels, sharing
+    (`hidden_namespaces`), of the repositories its reach as an org admin does not cover
+    (`context.repositories_hidden`) and of the namespaces whose default label the request
+    does not hold (`namespace_labels.hidden_names`), and the pairs of the collections it
+    reads, each other collection left out (`sharing.readable`; None with auth off, which
+    reads every one). Raises BackendUnavailableError (503) when the repository registry of
+    an org cannot be read, and `LabelStateUnavailable` (503) when its label state cannot."""
+    from server.auth import context, namespace_labels, sharing
 
     hidden = await hidden_namespaces(auth, orgs)
     if auth is None or orgs is None:
         return hidden, None
     collections: list[tuple[str, str]] = []
     for org in sorted(set(orgs)):
+        repositories = await context.repositories_hidden(auth, org)
+        if "*" in repositories:
+            raise BackendUnavailableError("the repositories of an org cannot be read yet")
+        hidden += [(org, name) for name in repositories]
         hidden += [(org, name) for name in await namespace_labels.hidden_names(auth, org)]
         collections += [(org, name) for name in await sharing.readable(auth, org)]
     return sorted(set(hidden)), collections

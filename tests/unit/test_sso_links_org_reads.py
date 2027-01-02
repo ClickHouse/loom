@@ -187,7 +187,8 @@ async def _admins_mailed() -> Any:
 
 
 async def _users_contacts() -> Any:
-    rows = await admin_users._contacts(_client(), ORG, ["eve", "max", "kim"])
+    every = admin_users._AccountScope(hidden=[], collections=None)
+    rows = await admin_users._contacts(_client(), ORG, ["eve", "max", "kim"], every)
     return sorted((r["subject"], r["contact"], r["verified_email"]) for r in rows)
 
 

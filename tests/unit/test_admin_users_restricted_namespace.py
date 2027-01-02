@@ -575,3 +575,104 @@ async def test_on_postgres_the_listing_of_people_leaves_out_an_operator_in_any_c
     page, total = sent
     for sql in (page, total):
         assert "NOT starts_with(lower(subject), 'platform:')" in sql
+
+
+# eve owns `eve`, whose row holds no contact, and `cellar`, whose row holds her contact
+# email and a password; fay owns `fay` and `personal-fay`, restricted, the namespace Loom
+# provisions for a person's token. Each case hides `cellar` from the caller one way; the
+# collection case names it `col-cellar`.
+def _contact_rows(cellar: str, classification: str) -> tuple[str, ...]:
+    return (
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        ddl("sso_links"),
+        ddl("person_aliases"),
+        ddl("audit_log"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, classification, active, created_at, updated_at) VALUES"
+        " ('o', 'eve', 'eve', '', '', 'standard', 1, now(), now()),"
+        f" ('o', '{cellar}', 'eve', 'eve@example.com', 'hash', '{classification}', 1,"
+        " now(), now()),"
+        " ('o', 'fay', 'fay', '', '', 'standard', 1, now(), now()),"
+        " ('o', 'personal-fay', 'fay', '', '', 'restricted', 1, now(), now())",
+    )
+
+
+# (contact_email, has_password_auth, is_service_account) of eve and fay.
+_Contact = tuple[str, bool, bool | None]
+
+
+async def _contacts_listed(
+    monkeypatch: pytest.MonkeyPatch, rows: tuple[str, ...], caller: AuthInfo | None
+) -> dict[str, _Contact]:
+    monkeypatch.setattr(admin_users, "get_client", lambda: LocalCH(*rows))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*rows))
+    install_grant_map(monkeypatch, {})
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    nc.reset()
+    try:
+        out = await _users(caller)
+    finally:
+        nc.reset()
+    return {
+        u.subject: (u.contact_email, u.has_password_auth, u.is_service_account) for u in out.users
+    }
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("how", ["restricted", "labelled", "collection", "repository"])
+async def test_a_contact_on_a_namespace_row_the_caller_may_not_read_is_not_answered(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when an account's contact email, its password flag or the evidence of a person
+    is read from the row of a namespace the caller may not read: a restricted one the gate
+    refuses it, one whose default label it does not hold, a collection it cannot read or a
+    repository its reach does not cover. eve and fay then show no evidence either way."""
+    from server.auth import namespace_labels, sharing
+
+    cellar = "col-cellar" if how == "collection" else "cellar"
+    rows = _contact_rows(cellar, "restricted" if how == "restricted" else "standard")
+    if how == "labelled":
+
+        async def labelled(auth: Any, org: str, among: Any = None) -> list[str]:
+            return [cellar]
+
+        monkeypatch.setattr(namespace_labels, "hidden_names", labelled)
+    if how == "collection":
+        monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    if how == "repository":
+        monkeypatch.setattr(context, "repositories_hidden", AsyncMock(return_value=[cellar]))
+    listed = await _contacts_listed(monkeypatch, rows, _caller("boss", "*"))
+    assert listed == {"eve": ("", False, None), "fay": ("", False, None)}
+
+
+@needs_clickhouse
+async def test_with_no_caller_every_row_of_an_account_is_its_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With auth off nothing is hidden: eve's contact and password come from `cellar`, and
+    fay's provisioned namespace shows she is a person."""
+    listed = await _contacts_listed(monkeypatch, _contact_rows("cellar", "restricted"), None)
+    assert listed == {"eve": ("eve@example.com", True, False), "fay": ("", False, False)}
+
+
+async def test_on_postgres_the_contacts_read_no_row_the_caller_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres read of the contacts binds no term for the namespaces the
+    caller may not read: the hidden names and, of the collections, those it reads."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(admin_users.pg, "enabled", lambda: True)
+    monkeypatch.setattr(admin_users.pg, "fetch_rows", fetch_rows)
+    scope = admin_users._AccountScope(hidden=["cellar", "vault"], collections=["col-open"])
+    await admin_users._contacts(None, "o", ["eve"], scope)  # type: ignore[arg-type]
+    [(sql, args)] = sent
+    assert "n.namespace <> ALL($4::text[])" in sql
+    assert "NOT starts_with(n.namespace, $5::text) OR n.namespace = ANY($6::text[])" in sql
+    assert args[3:] == (["cellar", "vault"], "col-", ["col-open"])

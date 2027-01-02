@@ -439,7 +439,8 @@ async def _admins_mailed() -> Any:
 
 
 async def _users_contacts() -> Any:
-    rows = await admin_users._contacts(ch.get_client(), ORG, ["eve", "pat"])
+    every = admin_users._AccountScope(hidden=[], collections=None)
+    rows = await admin_users._contacts(ch.get_client(), ORG, ["eve", "pat"], every)
     return sorted((r["subject"], r["contact"], r["verified_email"]) for r in rows)
 
 
@@ -674,7 +675,7 @@ async def test_the_postgres_contact_rows_of_admin_users_stay_counted(
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
     unused: Any = None  # the Postgres arm sends nothing through the ClickHouse client
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
-        await admin_users._contacts(unused, ORG, ["eve"])
+        await admin_users._contacts(unused, ORG, ["eve"], admin_users._AccountScope([], None))
     assert counted == [True]
     assert bag.pg_statements == 1
 

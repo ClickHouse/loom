@@ -63,8 +63,9 @@ leaves a row out for that reason, and a list of namespaces in scope that does, w
 hides the one namespace whose grant was not read or, with the restricted set or the
 repository registry unread, every namespace. The `last_active` of `grants` comes from the
 audit rows the caller is served, read as `admin.users` reads them: outside the namespaces
-a listing of the org leaves out for it and the collections it cannot read, and without an
-erasure row under `-` that names one. Where `admin.users` would withhold it (a label
+a listing of the org leaves out for it, the repositories its reach as an org admin does
+not cover and the collections it cannot read, and without an erasure row under `-` that
+names one. Where `admin.users` would withhold it (a label
 state that cannot be read, or the org's audit rows in the namespaces it reads carry more
 than 50,000 label lists, served or not), and where those namespaces cannot be told, each row's `last_active` is null with
 `last_active_withheld` true beside it, so no null reads as no activity; a row whose last
