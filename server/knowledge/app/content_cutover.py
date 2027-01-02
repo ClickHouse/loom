@@ -33,9 +33,9 @@ For a namespace it:
    under each active hold's key with that hold's number; and carries each `waiting` row in
    `loom.erasure_hold_waits` of a scope whose step a shard's release leg runs
    (`content_holds.SHARD_SCOPES`: a user's, a namespace's, a list's or a label reach's) as a
-   `hold_waits` row per (hold, erasure, document) naming that scope, and for a label
-   reach's the versions its row names. A waiting row of any other scope refuses the
-   namespace before step 1 places it: no shard's release leg runs its step;
+   `hold_waits` row per (hold, erasure, document) naming that scope and, but for a user's,
+   the versions its release ends. A waiting row of any other scope, or one that names no
+   hold, refuses the namespace before step 1 places it;
 7. verifies what the shard holds against what main holds, the waits by scope, and records
    the namespace done.
 
@@ -53,7 +53,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 from uuid import UUID
@@ -70,8 +70,7 @@ from server.core import (
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking
-from server.erasure.app.label_reach import VERSION_KEY
+from server.erasure.app import content_masking, label_reach
 from server.knowledge.app import (
     content_holds,
     content_recount,
@@ -164,7 +163,7 @@ class Expected:
     sync_entries: int = 0
     carried: dict[str, int] = field(default_factory=dict)
     originals: tuple[int, int] = (0, 0)
-    hold_waits: Counter[str] = field(default_factory=Counter)
+    hold_waits: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -920,18 +919,28 @@ async def _original_keys(
 
 
 async def carried_waits(org: str, namespace: str) -> list[dict[str, Any]]:
-    """Main's `waiting` rows of the namespace's erasures. CutoverMismatch for a row of a
-    scope whose step no shard's release leg runs (`content_holds.SHARD_SCOPES`), such as
-    a speaker erasure's or the drafts of a label reach's: a carried row would be written
-    done at step 9, and its erasure would never run on the shard's copy."""
+    """Main's `waiting` rows of the namespace's erasures. CutoverMismatch for a row no
+    shard's release leg would finish, which step 9 would write done with its erasure never
+    run on the shard's copy: one that names no hold, which a restore's record writes for a
+    document no active hold covers and the cell's release runs on its next pass; and one of
+    a scope no shard runs a step of (`content_holds.SHARD_SCOPES`), such as a speaker
+    erasure's, or a label reach's at an address with held drafts
+    (`label_reach.DRAFT_WAIT_SCOPE`): the drafts stay in main, but the row also names the
+    held versions, which move to the shard."""
     waiting = await store.waiting(org, namespace)
-    other = Counter(
+    unrun = Counter(
         str(r["scope_type"]) for r in waiting if r["scope_type"] not in content_holds.SHARD_SCOPES
     )
-    if other:
+    if unrun:
         raise CutoverMismatch(
             f"{quoted_scope(org, namespace)}: erasures waiting on a legal hold whose step no "
-            f"content shard runs at the release, by scope: {dict(sorted(other.items()))}"
+            f"content shard runs at the release, by scope: {dict(sorted(unrun.items()))}"
+        )
+    unheld = Counter(str(r["scope_type"]) for r in waiting if not r["hold_ids"])
+    if unheld:
+        raise CutoverMismatch(
+            f"{quoted_scope(org, namespace)}: erasures waiting on no legal hold, which the "
+            f"cell's release runs on its next pass, by scope: {dict(sorted(unheld.items()))}"
         )
     return waiting
 
@@ -943,14 +952,24 @@ async def _waits(
     expected: Expected,
 ) -> None:
     """Carry each of main's waiting rows `waiting` of the namespace as a `hold_waits` row
-    per (hold, erasure, document), its document keyed by its address, naming the row's
-    scope and, for a label reach's, the versions it names. Main's rows stay `waiting` until
-    step 9, so a shard rebuilt before its backup verifies reads them again."""
+    per (hold, erasure, document), its document keyed by its address, naming the row's scope
+    and the versions the shard's release ends (`_carried_versions`), read from the heads the
+    copy wrote. Main's rows stay `waiting` until step 9, so a shard rebuilt before its
+    backup verifies reads them again."""
+    keys = {
+        content_seal.doc_address(str(r["source_uri"]))
+        for r in waiting
+        if r["scope_type"] != content_holds.USER_SCOPE
+    }
+    copied: dict[bytes, set[int]] = defaultdict(set)
+    for h in await shard_writes.heads_of(c, entry.org_id, entry.ns_id, keys):
+        copied[h.doc_key].add(h.content_version)
     rows = []
     for r in waiting:
         doc_key = content_seal.doc_address(str(r["source_uri"]))
         erasure = UUID(str(r["erasure_id"]))
         who = {"agent": str(r["agent"]), "session_id": str(r["session_id"])}
+        versions = _carried_versions(r, copied[doc_key])
         for hold in sorted({int(h) for h in r["hold_ids"]}):
             row = content_holds.wait_row(
                 entry,
@@ -960,21 +979,24 @@ async def _waits(
                 str(r["user_id"]),
                 done=False,
                 scope_type=str(r["scope_type"]),
-                versions=_named_versions(r),
+                versions=versions,
             )
             rows.append({**row, **who})
     await shard_writes.insert(c, "hold_waits", rows)
-    expected.hold_waits = Counter(await store.waiting_counts(entry.org, entry.namespace))
+    expected.hold_waits = await store.waiting_counts(entry.org, entry.namespace)
 
 
-def _named_versions(row: Mapping[str, Any]) -> list[int]:
-    """The versions a label reach's waiting row names in its decision keys
-    (`label_reach.VERSION_KEY`), which its release ends; none for a row of another
-    scope, whose keys name decisions."""
-    if row["scope_type"] != content_holds.REACHED_SCOPE:
-        return []
-    keys = [str(k) for k in row.get("decision_keys") or ()]
-    return sorted({int(k.removeprefix(VERSION_KEY)) for k in keys if k.startswith(VERSION_KEY)})
+def _carried_versions(row: Mapping[str, Any], copied: Collection[int]) -> Collection[int]:
+    """The versions the shard's release ends for main's waiting row `row`, whose document's
+    versions the copy wrote are `copied`: none for a user's, whose step reads the heads
+    then; those a label reach's row names (`label_reach.named_versions`); and every one
+    copied for a namespace's or a list's, which the cell's release takes whole. A version
+    written on the shard after the copy is no erasure's and stays."""
+    if row["scope_type"] == content_holds.USER_SCOPE:
+        return ()
+    if row["scope_type"] == label_reach.WAIT_SCOPE:
+        return label_reach.named_versions(row)
+    return copied
 
 
 async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
@@ -994,7 +1016,7 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
         "sync_entries": expected.sync_entries,
         "carried": {t: expected.carried.get(t, 0) for t in CARRIED_TABLES},
         "originals": expected.originals,
-        "hold_waits": dict(+expected.hold_waits),
+        "hold_waits": expected.hold_waits,
     }
     differs = {k: (v, found[k]) for k, v in wanted.items() if found[k] != v}
     if differs:

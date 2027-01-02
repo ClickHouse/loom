@@ -1012,10 +1012,11 @@ class _Waits:
         self.done: list[tuple[int, bytes]] = []
         self.done_rows: list[dict[str, Any]] = []
         # The head rows of each document, as (content_version, state), and the entries the
-        # release's ends sent through the writer, which refuses those of the addresses
-        # `refused`.
+        # release's ends sent through the writer, with each batch's size, which refuses
+        # those of the addresses `refused`.
         self.heads: dict[bytes, list[tuple[int, str]]] = {}
         self.ended: list[tuple[str, cb.Op, int]] = []
+        self.batches: list[int] = []
         self.refused: set[str] = set()
         self.fails: set[int] = set()
         # The shard a namespace's waits are on, where it is not shard 0.
@@ -1115,6 +1116,7 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
 
     async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[Any]:
         w.ended += [(e.source_uri, e.op, e.content_version) for e in entries]
+        w.batches.append(len(entries))
         return [cb.Refusal.ABSENT if e.source_uri in w.refused else None for e in entries]
 
     async def spellings(org: str, user_id: str) -> list[str]:
@@ -1136,7 +1138,7 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
 
 
 def _wait(hold: int, doc_key: bytes) -> shard_holds.Waiting:
-    return shard_holds.Waiting(hold, ERASURE, doc_key, "ann")
+    return shard_holds.Waiting(hold, ERASURE, doc_key, "ann", "user_id", ())
 
 
 def _scoped(hold: int, doc_key: bytes, scope: str, *versions: int) -> shard_holds.Waiting:
@@ -1328,22 +1330,23 @@ async def test_no_waits_run_while_the_cell_gate_is_shut(
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
 
 
-async def test_the_release_ends_what_each_scopes_erasure_takes(waits: _Waits) -> None:
+async def test_the_release_ends_the_versions_each_scopes_wait_names(waits: _Waits) -> None:
     """Fails when the leg runs every wait as a user erasure's, which for a namespace's or a
     label reach's erases the user '-' and ends nothing, or writes such a wait done without
-    its scope; when a namespace's or a list's wait leaves a version of its document, a
-    label reach's ends a version its row does not name, or a version already erased gets
-    another head."""
+    its scope and versions; when it ends a version its row does not name, such as one
+    written on the shard after the cutover copied the document; or when a version already
+    erased gets another head."""
     waits.rows = {
         11: [
             _wait(1, b"A"),
-            _scoped(1, b"B", "namespace"),
+            _scoped(1, b"B", "namespace", 1, 2),
             _scoped(1, b"C", "label_reached", 3),
-            _scoped(1, b"D", "namespace_list"),
+            _scoped(1, b"D", "namespace_list", 5, 6),
         ]
     }
     waits.heads = {
-        b"B": [(1, "superseded"), (2, "live")],
+        # Version 7 was written after the copy carried the wait with 1 and 2.
+        b"B": [(1, "superseded"), (2, "superseded"), (7, "live")],
         b"C": [(1, "superseded"), (3, "superseded"), (4, "live")],
         b"D": [(5, "erased"), (6, "deleted")],
     }
@@ -1359,14 +1362,38 @@ async def test_the_release_ends_what_each_scopes_erasure_takes(waits: _Waits) ->
     ]
     assert [(r["doc_key"], r["done"], r["scope_type"], r["versions"]) for r in waits.done_rows] == [
         (b"A", 1, "user_id", []),
-        (b"B", 1, "namespace", []),
+        (b"B", 1, "namespace", [1, 2]),
         (b"C", 1, "label_reached", [3]),
-        (b"D", 1, "namespace_list", []),
+        (b"D", 1, "namespace_list", [5, 6]),
     ]
     assert (result.waits, result.left, result.failed) == (4, False, [])
     again = content_holds.Released()
     await ce.finish_waits(again, FOREVER)
     assert again.waits == 0 and len(waits.ended) == 4
+
+
+async def test_the_release_sends_a_page_of_versions_a_batch(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the ends of a page of waits go in one batch, as large as the histories of
+    its documents, rather than `content_erasure_page_versions` at a time."""
+    monkeypatch.setattr(settings, "content_erasure_page_versions", 2)
+    waits.rows = {11: [_scoped(1, b"B", "namespace", 1, 2, 3), _scoped(1, b"C", "namespace", 4, 5)]}
+    waits.heads = {
+        b"B": [(1, "superseded"), (2, "superseded"), (3, "live")],
+        b"C": [(4, "superseded"), (5, "live")],
+    }
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    assert waits.batches == [2, 2, 1]
+    assert [(uri, v) for uri, _, v in waits.ended] == [
+        ("doc://B", 1),
+        ("doc://B", 2),
+        ("doc://B", 3),
+        ("doc://C", 4),
+        ("doc://C", 5),
+    ]
+    assert result.waits == 2
 
 
 async def test_a_refused_end_leaves_its_waits_for_a_later_pass(
@@ -1375,7 +1402,7 @@ async def test_a_refused_end_leaves_its_waits_for_a_later_pass(
     """Fails when a wait whose `erased` head the writer refused is written done: its
     document would keep the versions its erasure takes."""
     noted = _noting(monkeypatch)
-    waits.rows = {11: [_scoped(1, b"B", "namespace")]}
+    waits.rows = {11: [_scoped(1, b"B", "namespace", 2)]}
     waits.heads = {b"B": [(2, "live")]}
     waits.refused = {"doc://B"}
     result = content_holds.Released()

@@ -4,10 +4,10 @@
 rows a document target lacks and their read-back, the holds that name a document, the hold
 rule's `erased` heads, the waiting `hold_waits` rows with their erasure's scope and the done
 rows the release leg writes. The writer writes the `held_keys` rows and the waits
-(`content_batch.Op.CARRY`), so they reach the batch log a restore replays. Each goes
-through the client its caller resolved, the writer's for every write and every read a step
-decides by, which sends it under the decision settings. ClickHouse-only and Loom Lite never
-call this module.
+(`content_batch.Op.CARRY`), so they reach the batch log a restore replays. Each goes through
+the client its caller resolved, the writer's for every write and every read a step decides
+by, which sends it under the decision settings. ClickHouse-only and Loom Lite never call
+this module.
 """
 
 from __future__ import annotations
@@ -89,15 +89,15 @@ class Lacking:
 @dataclass(frozen=True)
 class Waiting:
     """A `hold_waits` row not done: the erasure `erasure` of scope `scope_type` skipped
-    `doc_key` under `hold`; a user erasure's for the user `user_id`, a label reach's for the
+    `doc_key` under `hold`; a user erasure's for the user `user_id`, another's for the
     versions `versions`."""
 
     hold: int
     erasure: UUID
     doc_key: bytes
     user_id: str
-    scope_type: str = "user_id"
-    versions: tuple[int, ...] = ()
+    scope_type: str
+    versions: tuple[int, ...]
 
 
 @dataclass(frozen=True)

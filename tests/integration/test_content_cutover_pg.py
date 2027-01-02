@@ -24,9 +24,10 @@ verified backup and is not held by a namespace made since, the namespaces owed a
 those main holds heads or sync members of, a run after the copy ended copies nothing and its
 step 9 refuses them while the served writes and a namespace made on its shard since keep
 their rows, a user's, a namespace's and a label reach's erasure waiting on a hold are
-carried with their scopes and finished by the shard's release leg once the hold is released,
-a speaker erasure's wait refuses its namespace before it is placed, a ClickHouse-only cell
-keeps its rows, and a shard lost before its backup verified, found by a
+carried with their scopes and the versions they end, and finished by the shard's release leg
+once the hold is released, which leaves a version written on the shard since, a speaker
+erasure's wait, or one that names no hold, refuses its namespace before it is placed, a
+ClickHouse-only cell keeps its rows, and a shard lost before its backup verified, found by a
 connected process or one that connects first, is rebuilt from main's tables with what was
 written since replayed, while a restore from its backup taken before the copy ended is
 refused."""
@@ -42,6 +43,7 @@ import math
 import time
 import uuid
 from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -1973,15 +1975,18 @@ async def _main_wait(
 
 
 async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_release(
-    shards: Shards,
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Main holds a user's, a namespace's and a label reach's erasure waiting on a held
-    document each: the copy carries each per hold naming its scope, the label reach's with
-    the version its row names, and verifies them by scope. While the hold is active the
-    shard's release leg ends nothing and every document reads; once it is released, the
-    leg ends the user's version, every version of the namespace's document, and the label
-    reach's named version alone, whose newer version still reads, and writes every wait
-    done with its scope. Step 9's settle then writes each of main's rows done."""
+    document each: the copy carries each per hold naming its scope, the namespace's with the
+    versions it copied of the document and the label reach's with the version its row names,
+    and verifies them by scope. While the hold is active the shard's release leg ends
+    nothing and every document reads, and the namespace's document takes a new version on
+    the shard. Once the hold is released, the leg ends the user's version, the namespace's
+    copied versions, whose new version still reads, and the label reach's named version
+    alone, whose newer version still reads, and writes every wait done with its scope; then
+    step 9's settle writes each of main's rows done."""
+    _shard_writes(monkeypatch)
     org = unique_org("cutover-scoped-waits")
     v = time.time_ns()
     await _main_version(org, "doc://users", v, "bo's notes\n", revision=1, user_id="bo")
@@ -2015,7 +2020,7 @@ async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_releas
         for r in carried
     ) == [
         ("label_reached", str(erasures["label_reached"]), 1, [v + 2], 0),
-        ("namespace", str(erasures["namespace"]), 1, [], 0),
+        ("namespace", str(erasures["namespace"]), 1, [v + 1, v + 11], 0),
         ("user_id", str(erasures["user_id"]), 1, [], 0),
     ]
     caller = principals()
@@ -2039,6 +2044,13 @@ async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_releas
     assert (await finish()).waits == 0
     assert await text("doc://whole") == "second plan\n"
     assert await text("doc://reached", revision=1) == "labelled text\n"
+    # A version written on the shard after the copy, which no erasure asked to end.
+    copied = await _current(entry, "doc://whole")
+    over = Read(copied.content_version, copied.head_version)
+    write = replace(_write(entry, "doc://whole", "third plan\n"), over=over, revision=3)
+    assert await cw.submit(entry, [write]) == [None]
+    later = (await _current(entry, "doc://whole")).content_version
+    assert later > v + 11
 
     await pg.execute(
         "UPDATE loom.legal_holds SET state = 'released' WHERE org = $1 AND namespace = $2 "
@@ -2048,9 +2060,10 @@ async def test_each_scopes_waiting_erasure_is_carried_and_finished_at_the_releas
     )
     assert (await finish()).waits == 3
     assert await states("doc://users") == {v: "erased"}
-    assert await states("doc://whole") == {v + 1: "erased", v + 11: "erased"}
+    assert await states("doc://whole") == {v + 1: "erased", v + 11: "erased", later: "live"}
     assert await states("doc://reached") == {v + 2: "erased", v + 12: "live"}
-    assert await text("doc://users") is None and await text("doc://whole") is None
+    assert await text("doc://users") is None
+    assert await text("doc://whole") == "third plan\n"
     assert await text("doc://reached") == "later text\n"
     assert await text("doc://reached", revision=1) is None
     done = await _shard_rows(entry, f"SELECT scope_type, done {waits}")
@@ -2083,6 +2096,24 @@ async def test_a_wait_no_shard_step_runs_refuses_the_copy(shards: Shards, scope_
     await _hold(org, 1, Target("document", "doc://only"))
     erasure = await _main_wait(org, "doc://only", scope_type, [1])
     refusal = rf"by scope: \{{'{scope_type}': 1\}}"
+    with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
+        await content_cutover.cutover_namespace(org, NS)
+    assert NS not in (await content_directory.resolve(org, [NS])).placed
+    assert not await store.done(org, NS)
+    [wait] = await store.waiting(org, NS)
+    assert str(wait["erasure_id"]) == str(erasure)
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace"])
+async def test_a_wait_that_names_no_hold_refuses_the_copy(shards: Shards, scope_type: str) -> None:
+    """A waiting row with no hold, as a restore's record writes for a document no active
+    hold covers: no shard row would carry it, and step 9 would write it done with the
+    document left on the shard. The namespace is neither placed nor copied, no wait is
+    carried, and main's row stays waiting for the cell's release."""
+    org = unique_org("cutover-unheld-wait")
+    await _one_document(org)
+    erasure = await _main_wait(org, "doc://only", scope_type, [])
+    refusal = rf"waiting on no legal hold, .* by scope: \{{'{scope_type}': 1\}}"
     with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)
     assert NS not in (await content_directory.resolve(org, [NS])).placed

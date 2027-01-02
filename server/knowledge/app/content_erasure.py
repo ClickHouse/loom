@@ -27,14 +27,13 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   being moved has its move aborted first, and what the target holds of it dropped; after
   the flip, until the move drops its source copy, both copies turn `dropping`, and the
   transaction that gives the fresh id ends the move `dropped`
-  (docs/architecture/content-shards.md#moving-a-namespace). It writes no wait: the hold
-  rule the release runs ends each version whose key it deleted once no hold keeps it
+  (docs/architecture/content-shards.md#moving-a-namespace). It writes no wait: the hold rule
+  the release runs ends each version whose key it deleted once no hold keeps it
   (`content_holds.release_holds`).
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
-  the scope its row names: the user step for a user's; for a namespace's or a list's, whose
-  waits the cutover carries from the cell, an `erased` head on every version of the
-  document, as the cell's release takes the document whole; and for a label reach's, on
-  the versions the row names.
+  the scope its row names: the user step for a user's, and for a namespace's, a list's or a
+  label reach's, whose waits the cutover carries from the cell, an `erased` head on each
+  version the row names. A version written after those is no erasure's and stays.
 
 Holds that cannot be read hold everything: a step answers `HoldsUnreadableError`, and the
 saga runs it again without counting the attempt.
@@ -395,20 +394,25 @@ async def _finish_on(
         # A split's source copy keeps the moved buckets' waits: the shard that owns a
         # document runs its waits (`Entry.owned`).
         mine = [w for w in waits if entry.shard_of(w.doc_key) == shard_id]
-        still = await shard_holds.named(
-            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in mine}
-        )
-        # A wait of a scope this build has no step for waits for a build that has one:
-        # its done row would end an erasure that never ran.
-        if unrun := sorted({w.scope_type for w in mine} - content_holds.SHARD_SCOPES):
+        # A wait of a scope this build has no step for waits for a build that has one: its
+        # done row would end an erasure that never ran.
+        runnable: list[shard_holds.Waiting] = []
+        unrun: set[str] = set()
+        for w in mine:
+            if w.scope_type in content_holds.SHARD_SCOPES:
+                runnable.append(w)
+            else:
+                unrun.add(w.scope_type)
+        if unrun:
             log.warning(
                 "content erasure: waits of %s left for a build that runs their scopes: %s",
                 entry.quoted(),
-                log_value(", ".join(unrun)),
+                log_value(", ".join(sorted(unrun))),
             )
-        free = [
-            w for w in mine if w.doc_key not in still and w.scope_type in content_holds.SHARD_SCOPES
-        ]
+        still = await shard_holds.named(
+            c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in runnable}
+        )
+        free = [w for w in runnable if w.doc_key not in still]
         await _run_waits(entry, shard_id, c, free)
         # A done row goes to the shard alone: a restore that loses it, or replays its wait
         # above it, leaves the wait to a later pass, whose step finds nothing left to end.
@@ -447,8 +451,8 @@ async def _run_waits(
     entry: Entry, shard_id: int, c: ch.ContentShardClient, free: Sequence[shard_holds.Waiting]
 ) -> None:
     """The step of each erasure of `free`, waits no hold names any more, on their documents:
-    the user step of a user's, and the end of the versions a namespace's, a list's or a
-    label reach's takes (`_end_released`)."""
+    the user step of a user's, and the end of the versions the row of any other scope names
+    (`_end_named`)."""
     # in-body: saga_steps imports this module
     from server.erasure.app.saga_steps import folded_spellings
 
@@ -459,33 +463,34 @@ async def _run_waits(
     for (erasure, user_id), doc_keys in sorted(by_user.items()):
         names = await folded_spellings(entry.org, user_id)
         await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
-    await _end_released(entry, c, [w for w in free if w.scope_type != content_holds.USER_SCOPE])
+    await _end_named(entry, c, [w for w in free if w.scope_type != content_holds.USER_SCOPE])
 
 
-async def _end_released(
+async def _end_named(
     entry: Entry, c: ch.ContentShardClient, waits: Sequence[shard_holds.Waiting]
 ) -> None:
-    """An `erased` head, through the writer, for each version of the documents of `waits`
-    that their erasures take: every version of a namespace's or a list's document, as the
-    cell's release takes the document whole, and the versions a label reach's row names.
-    A version whose newest head is `erased` already is left."""
-    if not waits:
-        return
-    whole = {w.doc_key for w in waits if w.scope_type in content_holds.WHOLE_SCOPES}
+    """An `erased` head, through the writer, on each version the rows of `waits` name whose
+    newest head is not `erased` already, `content_erasure_page_versions` a batch, as the
+    user step's pages."""
     named: dict[bytes, set[int]] = defaultdict(set)
     for w in waits:
-        named[w.doc_key].update(w.versions)
+        if w.versions:
+            named[w.doc_key].update(w.versions)
     heads = await shard_writes.heads_of(c, entry.org_id, entry.ns_id, named)
     ends = [
         cb.Entry(
             str(h.row["source_uri"]), cb.Op.ERASE, content_version=h.content_version, erasure=True
         )
         for h in sorted(heads, key=lambda h: (h.doc_key, h.content_version))
-        if h.state != "erased" and (h.doc_key in whole or h.content_version in named[h.doc_key])
+        if h.state != "erased" and h.content_version in named[h.doc_key]
     ]
+    if not ends:
+        return
     # After the reads and before the writes, so what they read was the owner's.
     await _check_still_placed(entry)
-    await _submit(entry, ends)
+    page = int(settings.content_erasure_page_versions)
+    for at in range(0, len(ends), page):
+        await _submit(entry, ends[at : at + page])
 
 
 # -- the namespace step ------------------------------------------------------------------

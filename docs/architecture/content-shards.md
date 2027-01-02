@@ -1821,16 +1821,23 @@ path calls either yet. For a namespace it:
    hold is, goes instead once under each active hold's key (`content_seal.hold_sealing_key`)
    with that hold's number, so the release of one hold leaves the others' copies. An
    original whose bytes main's store does not hold whole, or that no longer hash to its sha,
-   raises `CutoverMismatch`. Each `waiting` row in `loom.erasure_hold_waits` of a user's,
-   a namespace's, a list's or a label reach's erasure (`content_holds.SHARD_SCOPES`)
-   becomes a `hold_waits` row per (hold, erasure, document) naming its `scope_type`, and
-   for a label reach's the versions its row names, which the shard's release leg ends
-   ([erasure](#erasure)); main's row stays `waiting` until step 9, so a shard rebuilt
-   before its backup verified reads it again. No shard step runs what a speaker erasure's
-   wait, or the drafts of a label reach's, keeps for the release: a carried row would be
-   written done at step 9 and its erasure never run on the shard's copy, so a waiting row
-   of such a scope raises `CutoverMismatch` before step 1 places the namespace, and the
-   namespace is copied once the hold's release has run it on main;
+   raises `CutoverMismatch`. Each `waiting` row in `loom.erasure_hold_waits` of a user's, a
+   namespace's, a list's or a label reach's erasure (`content_holds.SHARD_SCOPES`) becomes a
+   `hold_waits` row per (hold, erasure, document) naming its `scope_type` and, but for a
+   user's, the versions the shard's release leg ends ([erasure](#erasure)): those a label
+   reach's row names, and for a namespace's or a list's each version the copy wrote of the
+   document, which the cell's release takes whole. A version written on the shard after the
+   copy is no erasure's and stays. Main's row stays `waiting` until step 9, so a shard
+   rebuilt before its backup verified reads it again. A waiting row no shard's release leg
+   would finish raises `CutoverMismatch` before step 1 places the namespace, since step 9
+   would write it done with its erasure never run on the shard's copy: a row that names no
+   hold, which a restore's record writes for a document no active hold covers; a speaker
+   erasure's, as no content shard runs a speaker step yet; and a label reach's at an address
+   with held drafts (`label_reached_drafts`), whose drafts stay in main but whose row also
+   names the held versions, which move to the shard. The namespace is copied once the cell's
+   release has run the row on main, which for a row that names no hold is its next pass and
+   otherwise the hold's release; until then the copy's end is not recorded and the
+   deployment does not serve ([the run](#the-cutover-run));
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -2260,17 +2267,16 @@ It writes no wait: once no hold keeps a version whose key it deleted, the hold r
 release runs ends it. The user step skips each document an active hold names, with a
 `hold_waits` row per hold naming the erasure's scope, `user_id`. The release leg runs each
 wait once no hold names its document, by the scope the row names: the user step for a
-user's; for a namespace's or a list's, whose waits [the cutover copy](#the-cutover-copy)
-carries from the cell, an `erased` head on every version of the document, as the cell's
-release takes the document whole; and for a label reach's, on the versions the row names
-([holds on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be
-read hold everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or
-deletes a key, and the saga runs it again without counting the attempt. A namespace step
-that fails after it set `key_step` clears it in a transaction of its own under the same
-claim, and so does a first hold read that cannot read the holds, so a hold can be placed
-while the step waits or after the saga stops retrying; but not once step 3 turned the
-shards' rows `dropping`: from there no read serves the namespace, and only the unheld step
-can finish it.
+user's, and for a namespace's, a list's or a label reach's, whose waits [the cutover
+copy](#the-cutover-copy) carries from the cell, an `erased` head on each version the row
+names, `content_erasure_page_versions` a batch; a version written after those stays ([holds
+on content shards](legal-holds.md#holds-on-content-shards)). Holds that cannot be read hold
+everything: the step fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a
+key, and the saga runs it again without counting the attempt. A namespace step that fails
+after it set `key_step` clears it in a transaction of its own under the same claim, and so
+does a first hold read that cannot read the holds, so a hold can be placed while the step
+waits or after the saga stops retrying; but not once step 3 turned the shards' rows
+`dropping`: from there no read serves the namespace, and only the unheld step can finish it.
 
 ## The masking pass
 
@@ -2518,8 +2524,8 @@ step](#the-daily-step), then works on the namespaces the masking pass does:
    `content_compaction_group_page` a namespace, and the records the run read are dropped.
 4. The rows of each org list whose members were all erased, which no search probes, move to
    their nearest remaining lists ([org lists](#org-lists)).
-5. Each erasure's `hold_waits` rows whose done row is older than 90 days are deleted by
-   key, `content_hold_release_page` keys a read, every row of the wait written before then
+5. Each erasure's `hold_waits` rows whose done row is older than 90 days are deleted by key,
+   `content_hold_release_page` keys a read, every row of the wait written before then
    ([holds on content shards](legal-holds.md#holds-on-content-shards)). With reclaim off the
    masking pass runs this step with its [daily step](#the-daily-step).
 6. Once the shard's [compaction bound](#the-compaction-bound) is due since its last rewrite,
