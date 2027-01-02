@@ -2225,6 +2225,54 @@ def test_erasure_passes_judge_the_hourly_run_and_the_daily_posting_step_each_on_
     assert daily["daily posting step CPU"].detail == "the model gives no line"
 
 
+def test_erasure_passes_record_refused_supersedes_and_name_them_first() -> None:
+    results = passing_results()
+    # Most supersedes refused: the passes masked too few versions for the CPU's line.
+    results["erasure_passes"] |= {
+        "masking_cpu_s": 2.0,
+        "ended": {"deleted": 50, "superseded": 10, "refused": 40},
+    }
+
+    found = _line("erasure_passes", results)
+
+    by = {c.name: c for c in found.checks}
+    assert (by["supersedes refused"].verdict, by["supersedes refused"].detail) == (
+        "recorded",
+        "40 of 50",
+    )
+    assert by["masking CPU"].verdict == "fail"
+    assert found.then == "find why the writer refused the leg's supersedes and run the leg again"
+    landed = passing_results()
+    landed["erasure_passes"]["ended"] = {"deleted": 50, "superseded": 50, "refused": 0}
+    assert "supersedes refused" not in {c.name for c in _line("erasure_passes", landed).checks}
+
+
+@pytest.mark.parametrize(
+    ("unseen", "failed", "drain"),
+    [(40, 60, True), (0, 60, False), (40, 0, False)],
+    ids=["unseen-after-failed-passes", "all-seen", "no-failed-pass"],
+)
+def test_visibility_names_the_drain_when_documents_went_unseen_while_its_passes_failed(
+    unseen, failed, drain
+) -> None:
+    results = passing_results()
+    results["visibility"] |= {
+        "vector_p99_s": 900.0,
+        "unseen": unseen,
+        "drain_failed_passes": failed,
+    }
+
+    found = _line("visibility", results)
+
+    vector = found.checks[0]
+    assert vector.verdict == "fail"
+    noted = f"{unseen} documents unseen, {failed} drain passes failed"
+    assert (noted in vector.detail) == drain
+    # A harness fault, not the embedder's share.
+    assert ("drain's passes failed" in found.then) == drain
+    assert ("embedder a larger share" in found.then) == (not drain)
+
+
 @pytest.mark.parametrize(
     ("name", "key", "value"),
     [

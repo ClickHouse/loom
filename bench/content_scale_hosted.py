@@ -2229,12 +2229,17 @@ async def neighbour_load(
     return failed
 
 
+def _ensure_running(process: Any, what: str) -> None:
+    """RuntimeError, naming `process` as `what`, if it exited."""
+    if not process.is_alive():
+        raise RuntimeError(f"{what}'s process exited with {process.exitcode}")
+
+
 async def _started(process: Any, ready: Flag, what: str) -> None:
     """Back once `process` set `ready`; RuntimeError, naming it as `what`, if it exited
     first."""
     while not ready.is_set():
-        if not process.is_alive():
-            raise RuntimeError(f"{what}'s process exited with {process.exitcode}")
+        _ensure_running(process, what)
         await asyncio.sleep(NEIGHBOUR_POLL_S)
 
 
@@ -2729,8 +2734,7 @@ async def vector_times(
     while True:
         finished = writes.done()
         await asyncio.sleep(VISIBLE_POLL_S)
-        if not drain.alive():
-            raise RuntimeError(f"the drain's process exited with {drain.process.exitcode}")
+        _ensure_running(drain.process, "the drain")
         pending = [k for k in found.acked if k not in done]
         for part in itertools.batched(pending, POLL_KEYS):
             got = await seen(part)
@@ -2756,12 +2760,6 @@ class Drain:
 
     process: Any
     failed: Synchronized[int]
-
-    def alive(self) -> bool:
-        return bool(self.process.is_alive())
-
-    def failed_passes(self) -> int:
-        return int(self.failed.value)
 
 
 def drain_process(
@@ -2952,7 +2950,7 @@ async def visibility_leg(run: Run) -> dict[str, Any]:
     write_ms = [t.ms for t in found.timed]
     if not write_ms or not times:
         raise RuntimeError(f"the visibility leg timed no write: {found.refused} refused")
-    failed = drain.failed_passes()
+    failed = drain.failed.value
     print(
         f"visibility: {len(times)} documents, {unseen} not seen, {failed} drain passes "
         f"failed, holder {held}",
@@ -3342,9 +3340,10 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
     for part in itertools.batched(superseding, run.args.batch):
         await load.write_batch(entry, part, run.layouts[DIRECTORY], upserts=True)
     # The versions a new one replaced, a killed run's writes among them: a refused write
-    # leaves its version live, with its rows, which no pass should take.
+    # leaves its version live, with its rows, which no pass should take. A document with no
+    # live version has none that replaced its own, so it counts as refused.
     live_now = await load.live_versions(entry, old)
-    superseded = {d: v for d, v in old.items() if live_now.get(d, v) != v}
+    superseded = {d: v for d, v in old.items() if d in live_now and live_now[d] != v}
     if not superseded:
         raise RuntimeError("the erasure leg superseded no version")
     # A second past the settle time, so the servers' clock puts the heads before the cutoff.

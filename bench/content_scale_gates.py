@@ -1598,18 +1598,23 @@ def hosted_embedder(results: Results, model: Model) -> GateResult:
 def visibility(results: Results, model: Model) -> GateResult:
     """A document's vector visible within `VECTOR_VISIBLE_S` at p99, a synchronous write
     within the write p99, and with the writer's holder killed a synchronous write refused
-    as `writer_starting` within `WRITER_STARTING_S`, then taken on retry."""
+    as `writer_starting` within `WRITER_STARTING_S`, then taken on retry. Documents left
+    unseen while drain passes failed name the drain, not the embedder's share."""
     section = results.get("visibility")
     if not section:
         return outcome("visibility", [_missing("visibility")])
     held = section.get("holder_killed") or {}
     refused = f"{held.get('code')} in {held.get('refused_s')} s"
+    seen = f"{section['vector_p99_s']:.0f} s against {VECTOR_VISIBLE_S:.0f}"
+    then = ["give the embedder a larger share or tune the writer's batch"]
+    # A failed pass leaves documents unembedded: their times are the drain's failure, not
+    # the embedder's pace.
+    unseen, failed = section.get("unseen", 0), section.get("drain_failed_passes", 0)
+    if unseen and failed:
+        seen += f"; {unseen} documents unseen, {failed} drain passes failed"
+        then = ["find why the drain's passes failed (the run's stderr) and run the leg again"]
     checks = [
-        _check(
-            "vector visibility p99",
-            section["vector_p99_s"] <= VECTOR_VISIBLE_S,
-            f"{section['vector_p99_s']:.0f} s against {VECTOR_VISIBLE_S:.0f}",
-        ),
+        _check("vector visibility p99", section["vector_p99_s"] <= VECTOR_VISIBLE_S, seen),
         _check(
             "synchronous write p99",
             section["write_p99_ms"] <= WRITE_P99_MS,
@@ -1623,9 +1628,7 @@ def visibility(results: Results, model: Model) -> GateResult:
             f"{refused}, taken on retry: {held.get('retried')}",
         ),
     ]
-    return outcome(
-        "visibility", checks, ["give the embedder a larger share or tune the writer's batch"]
-    )
+    return outcome("visibility", checks, then)
 
 
 def permissions(results: Results, model: Model) -> GateResult:
@@ -1665,7 +1668,7 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
     parts written as a patch part that reads apply and a merge folds in, no part rewritten;
     no compacted row left to a read that applies no patch parts; the cache-key drop accepted
     and no replica caching a key of a replaced part; merge rates within `MERGE_RATE_BAND` of
-    the local ones."""
+    the local ones. Refused supersedes are recorded and named as what to fix first."""
     section = results.get("erasure_passes")
     if not section:
         return outcome("erasure_passes", [_missing("the masking and compaction passes")])
@@ -1699,6 +1702,13 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
             ("daily_mask_s", "daily posting step wall time"),
         )
     ]
+    # A refused supersede leaves its version live, so the passes masked fewer versions than
+    # the model's lines price.
+    ended = section.get("ended") or {}
+    refused = ended.get("refused", 0)
+    if refused:
+        n = refused + ended.get("superseded", 0)
+        checks.append(Check("supersedes refused", "recorded", f"{refused} of {n}"))
     patch = section.get("patch_parts") or {}
     checks.append(
         _check(
@@ -1717,6 +1727,8 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
         for kind, rate in sorted((section.get("merge_rates") or {}).items())
     ]
     then = ["derive the compaction bound's cost again and revisit its approval"]
+    if refused:
+        then = ["find why the writer refused the leg's supersedes and run the leg again"]
     if stale:
         then.append("a cached key that outlives its part takes the support path")
     return outcome("erasure_passes", checks, then)

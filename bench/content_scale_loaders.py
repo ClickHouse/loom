@@ -845,9 +845,7 @@ def loader_process(
     its slot of `chunks` as each batch lands; once it is done what it loaded, or why it
     failed."""
     fewer_arenas()
-    exit_with_parent()
-    for name, value in configured.items():
-        setattr(settings, name, value)
+    hosted.follow_parent(configured)
     try:
         found = asyncio.run(_loader(job, reports, go, chunks))
     except BaseException as e:

@@ -39,11 +39,11 @@ and the cost leg's components priced at the model's rates, each hedge known by i
 and a figure it could not read left out; each section judged as its gate reads it. H1's own
 legs, at H1 alone: the documents the load keeps for them, the hourly masking run and the
 daily posting step timed apart, each vector timed from its write until its chunks are read,
-a drain's failed pass counted and the next one run, and a drain gone ending the leg, a write
-to a killed holder's bucket refused then taken on retry past its lease's take, a call's
+a drain's failed pass counted and the next one run, a drain gone ending the leg, a write to
+a killed holder's bucket refused then taken on retry past its lease's take, a call's
 statements counted over each service once and gets only of documents that landed, a cached
 key dropped on a replica that holds it, the masking run starting from the erasure leg's
-start, only the supersedes that landed counted, each leg's process exiting with the run's,
+start, only the supersedes that landed counted, each child process exiting with the run's,
 and the legs in order on a settled queue. Fakes stand in for the services: no server and no
 spend."""
 
@@ -3762,7 +3762,7 @@ async def test_each_documents_vector_is_timed_from_its_write_until_each_chunk_is
         return {k: n for k, n in landed.items() if k in keys}
 
     task = asyncio.create_task(writes())
-    times, unseen = await hosted.vector_times(found, task, seen, _drain_running())
+    times, unseen = await hosted.vector_times(found, task, seen, _fake_drain())
 
     assert unseen == 1 and len(times) == 3
     assert max(times) >= 0.2  # the one never read counts the time it was waited for
@@ -3781,11 +3781,11 @@ async def test_a_write_that_failed_ends_the_vector_timing(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="the writer failed"):
         await hosted.vector_times(
-            hosted.Visible(), asyncio.create_task(writes()), seen, _drain_running()
+            hosted.Visible(), asyncio.create_task(writes()), seen, _fake_drain()
         )
 
 
-def _drain_running(failed: int = 0, exitcode: int | None = None) -> hosted.Drain:
+def _fake_drain(failed: int = 0, exitcode: int | None = None) -> hosted.Drain:
     """A drain whose process runs, or exited with `exitcode` when one is given, and
     `failed` of whose passes failed."""
     process = SimpleNamespace(is_alive=lambda: exitcode is None, exitcode=exitcode)
@@ -3805,7 +3805,9 @@ async def test_a_drain_that_exited_ends_the_vector_timing(monkeypatch) -> None:
 
     # A harness failure, not documents that were never visible.
     with pytest.raises(RuntimeError, match="the drain's process exited with 1"):
-        await hosted.vector_times(found, asyncio.create_task(writes()), seen, _drain_running(0, 1))
+        await hosted.vector_times(
+            found, asyncio.create_task(writes()), seen, _fake_drain(exitcode=1)
+        )
 
 
 async def test_a_failed_drain_pass_is_counted_and_the_next_one_runs(monkeypatch) -> None:
@@ -3852,7 +3854,7 @@ async def test_the_visibility_section_records_the_drains_failed_passes(monkeypat
 
     @contextlib.asynccontextmanager
     async def draining() -> AsyncIterator[hosted.Drain]:
-        drains.append(_drain_running(failed=2))
+        drains.append(_fake_drain(failed=2))
         yield drains[-1]
 
     async def visible_writes(entry, docs, group, found) -> None:
@@ -3893,14 +3895,16 @@ class _Started(Exception):
             ("o", [], frozenset(), 1),
             {"seed": (0, 1), "stop": None, "ready": None, "failed": None},
         ),
+        (loaders.loader_process, (None,), {"reports": None, "go": None, "chunks": None}),
     ],
-    ids=["drain", "holder", "neighbour"],
+    ids=["drain", "holder", "neighbour", "loader"],
 )
-def test_a_legs_process_exits_once_the_process_that_started_it_is_gone(
+def test_a_runs_child_process_exits_once_the_process_that_started_it_is_gone(
     monkeypatch, target, args, kwargs
 ) -> None:
     # A coordinator killed with SIGKILL stops none of its children: each must watch it.
     calls: list[str] = []
+    monkeypatch.setattr(loaders, "fewer_arenas", lambda: None)
 
     class Configured(dict):
         def items(self) -> Any:
@@ -4309,6 +4313,23 @@ async def test_a_resumed_erasure_leg_ends_only_the_saved_versions_still_live(
     ]
     assert section["ended"] == {"deleted": 2, "superseded": 2, "refused": 0}
     assert run.results[hosted.ERASURE_ENDS] == saved | {"masked": True}
+
+
+async def test_a_supersede_whose_document_has_no_live_version_counts_as_refused(
+    monkeypatch,
+) -> None:
+    run = _run(batch=10)
+    run.ended = [(0, None), (1, "a"), (2, None), (3, "b")]
+    # The killed run saved the versions it ends; document 3 has had no live version since.
+    saved = {"superseded": [[1, 7], [3, 8]], "deleted": [0, 2]}
+    run.results[hosted.ERASURE_ENDS] = json.loads(json.dumps(saved))
+    log = _erasing(monkeypatch, {0: 4, 1: 7, 2: 5})
+
+    section = await hosted.erasure_leg(run)
+
+    # No new version replaced document 3's: its rows are not read, and it counts as refused.
+    assert [e for e in log if e[0] == "rows"] == [("rows", [7])] * 3
+    assert section["ended"] == {"deleted": 2, "superseded": 1, "refused": 1}
 
 
 async def test_the_erasure_legs_masking_run_starts_where_an_hourly_run_would_have_left_it(
