@@ -294,7 +294,7 @@ async def _version_rows(entry: content_directory.Entry, uri: str, version: int) 
     key = {"o": entry.org_id, "n": entry.ns_id, "v": version}
     of = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
     found = {}
-    for table in ("heads", *VERSION_TABLES, "embed_queue"):
+    for table in ("heads", *VERSION_TABLES):
         where = f"{table} WHERE {of} AND doc_key = {{k:FixedString(16)}}"
         found[table] = await _count(c, where, **key, k=doc_address(uri))
     for table in ("postings", "pair_postings"):
