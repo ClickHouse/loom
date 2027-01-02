@@ -18,6 +18,7 @@ from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
+from server.erasure.domain import held_scope
 from server.erasure.domain.failure_reason import caller_reason, shown_reason
 from server.erasure.store import census as erasure_census
 from server.knowledge.app import document_removals, legal_holds, speaker_documents
@@ -492,7 +493,7 @@ async def test_a_release_whose_removal_is_refused_leaves_its_rows_waiting(
     monkeypatch.setattr(legal_holds, "held_now", held_now)
     world.heads = {ONE: _head(DOC_A)}
     reads.refusal = refusal
-    page = [{"source_uri": ONE, "decision_keys": [f"{speaker_derived.REVISION_KEY}3"]}]
+    page = [{"source_uri": ONE, "decision_keys": [f"{held_scope.REVISION_KEY}3"]}]
     with caplog.at_level(logging.WARNING, logger=hold_waits.__name__):
         done = await hold_waits._attempt(ORG, NS, hold_waits.ReleaseRunner(run=run), E1, page)
     assert done is None  # every row of the call stays waiting

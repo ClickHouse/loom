@@ -1648,8 +1648,8 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
             out["added:loom.discussion_turns"] += await _units_left(run, ns, uris)
         if pg.enabled():
             picks, rewrites = _shard_picks(run, rows)
-            for scope_type, by_ns in picks.items():
-                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, scope_type, by_ns)
+            for by_ns in picks.values():
+                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, by_ns)
             out[SHARD_RESIDUE] += await saga.shard_rewrites_left(run, rewrites)
     return {k: n for k, n in out.items() if n}
 

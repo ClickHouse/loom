@@ -2422,11 +2422,13 @@ def _head_kept(d: ShardDocument, ends: Collection[tuple[str, int]]) -> bool:
 
 
 async def shard_documents_left(
-    run: SpeakerRun, scope_type: str, picks: Mapping[str, Mapping[str, ShardPick]]
+    run: SpeakerRun, picks: Mapping[str, Mapping[str, ShardPick]]
 ) -> int:
     """Under the Postgres authority, the documents of `picks` whose pick still names a
-    version and that no `scope_type` wait of the erasure keeps: what `end_shard_documents`
-    left, a held document it wrote no wait for among them."""
+    version and that no wait of the erasure keeps: what `end_shard_documents` left, a held
+    document it wrote no wait for among them. A wait of another of the erasure's steps keeps
+    one too, as on the cell (`_held`): a document keeps one wait row per hold and erasure,
+    the newest step's, and a step that counted another's would run again and replace it."""
     if not pg.enabled() or not picks:
         return 0
     from server.knowledge.app import content_speaker  # Postgres mode only
@@ -2437,7 +2439,7 @@ async def shard_documents_left(
         for page in pages(sorted(by_uri)):
             docs = await content_speaker.heads(entry, page)
             todo = [u for u, d in docs.items() if by_uri[u](d)]
-            waited = await content_speaker.waited(entry, run.erasure_id, scope_type, todo)
+            waited = await content_speaker.waited(entry, run.erasure_id, todo)
             n += len(todo) - len(waited)
     return n
 
@@ -2524,25 +2526,44 @@ async def release_ends_on_shard(
 
 
 def released_shard_plan(
-    se: SuppressionEntry, d: ShardDocument, *, mirror: bool, erased: bool, erasure_id: str
+    se: SuppressionEntry,
+    d: ShardDocument,
+    *,
+    mirror: bool,
+    erased: str | None,
+    erasure_id: str,
 ) -> tuple[PlannedRewrite | None, list[tuple[str, int]]] | None:
     """What the release of a `speaker` wait does to `d`, a document on a content shard, as
-    `erase_released` does on the cell: (the head's rewrite or None, the versions it ends),
-    or None when the rewrite would leak a removed turn
+    `erase_released` does on the cell, `erased` the saga's `erased` record of its address
+    (None for none): (the head's rewrite or None, the versions it ends), or None when the
+    rewrite would leak a removed turn
     (docs/architecture/speaker-erasure.md#documents-on-content-shards)."""
     head = d.head
     if head is None:
         return None, d.ends()
     m, retitle_at = _NO_MATCH, None
     if d.loaded is not None:
-        m, retitle_at = _release_plan(se, d.loaded, mirror=mirror, erased=erased)
+        m, retitle_at = _release_plan(se, d.loaded, mirror=mirror, erased=erased is not None)
     holds = bool(m.turn_ids or m.participants or retitle_at is not None)
     if head.state == "live" and holds and d.loaded is not None:
         planned = speaker_documents.planned_rewrite(d.loaded, m, retitle_at, erasure_id=erasure_id)
         return None if planned is None else (planned, d.ends())
-    if head.state != "live" and (holds or erased):
+    if head.state != "live" and (holds or _recorded_deleted(erased, d)):
         return None, d.ends()
     return None, d.ends_below()
+
+
+def _recorded_deleted(erased: str | None, d: ShardDocument) -> bool:
+    """Whether the saga's `erased` record `erased` names `d`'s deleted head: the document
+    it recorded deleted, by its doc_id, as `_release_deleted` tells it on the cell. A
+    document written at the address during the hold is another one, and a head whose text
+    no longer opens names no doc_id."""
+    recorded = json.loads(erased or "{}")
+    return (
+        bool(recorded.get("deleted"))
+        and d.loaded is not None
+        and str(recorded.get("doc_id") or "") == d.loaded.row.doc_id
+    )
 
 
 async def release_on_shard(
@@ -2604,7 +2625,7 @@ async def _release_on_shard(
             if d is None:  # no version left on the shard
                 continue
             plan = released_shard_plan(
-                se, d, mirror=mirror, erased=d.source_uri in erased, erasure_id=erasure_id
+                se, d, mirror=mirror, erased=erased.get(d.source_uri), erasure_id=erasure_id
             )
             if plan is None:
                 left.add(key)
@@ -3783,14 +3804,14 @@ async def _shard_page_left(
     run: SpeakerRun, entry: Entry, sel: Mapping[str, tuple[str, ...]], page: Sequence[str]
 ) -> int:
     """The documents of `page` on a content shard that `shard_plan` still rewrites or ends a
-    version of and that no `speaker` wait of the erasure keeps: a held document the step
-    wrote no wait for among them, as the cell's census counts a held address no wait row
-    names."""
+    version of and that no wait of the erasure keeps, of this step's or another's
+    (`shard_documents_left`): a held document the step wrote no wait for among them, as the
+    cell's census counts a held address no wait row names."""
     from server.knowledge.app import content_speaker  # Postgres mode only
 
     docs = (await content_speaker.load(entry, page)).values()
     todo = [d.source_uri for d in docs if shard_plan(run, entry.namespace, sel, d) != (None, [])]
-    waited = await content_speaker.waited(entry, run.erasure_id, SPEAKER_WAIT, todo)
+    waited = await content_speaker.waited(entry, run.erasure_id, todo)
     return len(todo) - len(waited)
 
 

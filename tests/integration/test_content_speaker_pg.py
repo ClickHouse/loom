@@ -7,8 +7,9 @@ head and loses that version; the masking pass and its daily step then leave no r
 ended version in any shard table but its `erased` head, and the census finds nothing left. A
 Slack thread that names her only by the member id the preview found from her email is
 rewritten too; a copy in an included mirror keeps its permission list; a document an active
-legal hold names waits for its release, which rewrites it; and the versions the derived and
-added steps pick end, a held document's at the release."""
+legal hold names waits for its release, which rewrites it, and counts in no step's census
+once any step of the erasure wrote its wait; and the versions the derived and added steps
+pick end, a held document's at the release."""
 
 from __future__ import annotations
 
@@ -565,6 +566,32 @@ async def test_a_held_document_waits_and_its_release_rewrites_it(shards: Shards)
     assert sorted(await _named(entry, speaker_key("email", BEN.email))) == [MEETING, STANDUP]
 
 
+async def test_a_document_two_steps_leave_to_one_hold_counts_in_neither_census(
+    shards: Shards,
+) -> None:
+    """`speaker.rewrite` and `speaker.added` both leave the person's held document to its
+    hold: the shard keeps one wait of the erasure per hold and document, the newest step's,
+    and either step's census leaves the document to it, as the cell's does, so neither step
+    runs again to write its wait back over the other's."""
+    entry = await directory_cases.place(unique_org("sp-shard-both"), "docs", shards.pooled[0])
+    zoom = [source_tag("zoom")]
+    await _write(entry, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, tags=zoom)
+    await _hold(entry)
+    run = await _run(entry)
+    erase = held_scope.ADDED_ERASE
+    picks = {entry.namespace: {MEETING: speaker_added._release_pick(erase)}}
+
+    assert await speaker_saga._rewrite_shards(run) == 0
+    assert [w[3] for w in await _waits(entry)] == [held_scope.SPEAKER_WAIT]
+    assert await speaker_saga.end_shard_documents(run, erase, picks) == set()
+    assert [w[3] for w in await _waits(entry)] == [erase]
+
+    residue: dict[str, int] = {}
+    await speaker_saga._shard_residue(run, residue)
+    assert residue == {}
+    assert await speaker_saga.shard_documents_left(run, picks) == 0
+
+
 async def test_a_derived_documents_versions_end_and_a_held_ones_wait_for_the_release(
     shards: Shards,
 ) -> None:
@@ -582,7 +609,7 @@ async def test_a_derived_documents_versions_end_and_a_held_ones_wait_for_the_rel
     picks = {entry.namespace: {MEETING: through, STANDUP: through}}
     scope = held_scope.DERIVED_ERASE
     # The held document counts until its wait is written.
-    assert await speaker_saga.shard_documents_left(run, scope, picks) == 2
+    assert await speaker_saga.shard_documents_left(run, picks) == 2
 
     assert await speaker_saga.end_shard_documents(run, scope, picks) == {entry.namespace}
 
@@ -590,7 +617,7 @@ async def test_a_derived_documents_versions_end_and_a_held_ones_wait_for_the_rel
     assert _states(await _versions(entry, MEETING)) == ["superseded", "live"]
     wait = (1, run.erasure_id, doc_address(MEETING), scope, [meeting])
     assert await _waits(entry) == [(*wait, 0)]
-    assert await speaker_saga.shard_documents_left(run, scope, picks) == 0
+    assert await speaker_saga.shard_documents_left(run, picks) == 0
 
     assert (await _release(entry)).waits == 1
     assert _states(await _versions(entry, MEETING)) == ["erased", "live"]
@@ -657,13 +684,13 @@ async def test_a_held_added_documents_release_reads_the_heads_it_finds_then(
     below, erase = held_scope.ADDED_BELOW, held_scope.ADDED_ERASE
     below_picks = {entry.namespace: {MEETING: speaker_added._release_pick(below)}}
     erase_picks = {entry.namespace: {STANDUP: speaker_added._release_pick(erase)}}
-    assert await speaker_saga.shard_documents_left(run, below, below_picks) == 1
+    assert await speaker_saga.shard_documents_left(run, below_picks) == 1
 
     assert await speaker_saga.end_shard_documents(run, below, below_picks) == set()
     assert await speaker_saga.end_shard_documents(run, erase, erase_picks) == set()
 
-    assert await speaker_saga.shard_documents_left(run, below, below_picks) == 0
-    assert await speaker_saga.shard_documents_left(run, erase, erase_picks) == 0
+    assert await speaker_saga.shard_documents_left(run, below_picks) == 0
+    assert await speaker_saga.shard_documents_left(run, erase_picks) == 0
     meeting, standup = doc_address(MEETING), doc_address(STANDUP)
     waits = sorted(
         [(1, run.erasure_id, meeting, below, []), (1, run.erasure_id, standup, erase, [])]

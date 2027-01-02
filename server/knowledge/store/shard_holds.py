@@ -42,12 +42,13 @@ _WAITING = (
     f"AND (hold, erasure, doc_key) <= {{upto:{_WAIT_KEY}}} "
     "ORDER BY hold, erasure, doc_key LIMIT {limit:UInt32}"
 )
-# Those of the documents whose newest row of the erasure's scope still waits.
+# Those of the documents with a row of the erasure that still waits, whatever its scope:
+# the table keeps one row per (hold, erasure, document), the newest step's, as the cell's
+# `erasure_hold_waits` does.
 _WAITED = (
     f"{WAITS} SELECT DISTINCT hex(doc_key) AS doc_key_hex FROM hold_waits FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND erasure = {erasure:UUID} "
-    "AND doc_key IN {doc_keys:Array(FixedString(16))} AND done = 0 "
-    "AND scope_type = {scope_type:String}"
+    "AND doc_key IN {doc_keys:Array(FixedString(16))} AND done = 0"
 )
 # Those of the erasures with a wait still waiting in one of the org's namespaces, of a scope
 # that keeps its erasure waiting.
@@ -261,19 +262,14 @@ async def waiting(
 
 
 async def waited(
-    c: ch.ContentShardClient,
-    org_id: int,
-    ns_id: int,
-    erasure: UUID,
-    scope_type: str,
-    doc_keys: Collection[bytes],
+    c: ch.ContentShardClient, org_id: int, ns_id: int, erasure: UUID, doc_keys: Collection[bytes]
 ) -> set[bytes]:
-    """Those of `doc_keys` with a `scope_type` row of `erasure` still waiting on the shard
+    """Those of `doc_keys` with a row of `erasure`, of any scope, still waiting on the shard
     behind `c`."""
     found: set[bytes] = set()
     for part in ch_params.chunks(sorted(set(doc_keys))):
-        params = {**_ids(org_id, ns_id), "erasure": erasure, "scope_type": scope_type}
-        rows = await c.query_all(_WAITED, {**params, "doc_keys": part})
+        params = {**_ids(org_id, ns_id), "erasure": erasure, "doc_keys": part}
+        rows = await c.query_all(_WAITED, params)
         found |= {bytes.fromhex(str(r["doc_key_hex"])) for r in rows}
     return found
 

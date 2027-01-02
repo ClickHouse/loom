@@ -899,24 +899,27 @@ any step runs.
 
 A document on a shard that an active legal hold names is left as it is, with a `speaker`
 wait per hold on its shard (`hold_waits`), and the step writes the rest and completes. The
-census counts a held document until its wait is written, then leaves it to its hold. While
+census counts a held document until a wait of the erasure is written for it, then leaves it
+to its hold. A document holds one wait per hold and erasure, the newest step's, so a wait
+another step of the erasure wrote over it also leaves it to its hold, as on the cell. While
 a shard wait of the erasure waits, the erasure counts as waiting on its holds
 (`hold_waits.erasures_waiting`), so its removal requests stay held, as for a wait on the
-cell. Once no hold names the document, the shard's release leg
-([erasure on content shards](content-shards.md#erasure)) first purges the decisions the
-document's versions led to, found as the cell's release finds them, with the keys the wait
-records: those the cutover carried from the cell's wait, and those an earlier pass noted on
-the wait before its purge, so a purge left unconfirmed is tried again by key once main's
-rows are gone. It then judges the document by the erasure's entry, as the cell's release
-judges its own documents (`speaker_saga.released_shard_plan`): a live head that holds the
-person is rewritten without them, with an audit row, and every version read ends; a deleted
-head that holds the person or that the saga recorded `erased` ends with every version;
-below any other head the versions end; a document with no head ends every version left. A
-purge left unconfirmed, or a rewrite whose head moved since the load or that would leak a
-removed turn, keeps the wait for a later pass. With the entry gone, the namespace erasure
-that removed it took the namespace's documents, and the recorded keys alone are purged.
-Once a pass writes a speaker erasure's waits done, the release leg finishes its removal
-requests (`removal_requests.after_waits_done`), as the cell's release does.
+cell. Once no hold names the document, the shard's release leg ([erasure on content
+shards](content-shards.md#erasure)) first purges the decisions the document's versions led
+to, found as the cell's release finds them, with the keys the wait records: those the
+cutover carried from the cell's wait, and those an earlier pass noted on the wait before
+its purge, so a purge left unconfirmed is tried again by key once main's rows are gone. It
+then judges the document by the erasure's entry, as the cell's release judges its own
+documents (`speaker_saga.released_shard_plan`): a live head that holds the person is
+rewritten without them, with an audit row, and every version read ends; a deleted head that
+holds the person, or the deleted document the saga recorded `erased` (by its doc_id), ends
+with every version; below any other head, such as that of a document written at the address
+during the hold, the versions end; a document with no head ends every version left. A purge
+left unconfirmed, or a rewrite whose head moved since the load or that would leak a removed
+turn, keeps the wait for a later pass. With the entry gone, the namespace erasure that
+removed it took the namespace's documents, and the recorded keys alone are purged. Once a
+pass writes a speaker erasure's waits done, the release leg finishes its removal requests
+(`removal_requests.after_waits_done`), as the cell's release does.
 
 `speaker.derived` and `speaker.added` end, on the shards of the namespaces they reach, the
 versions of the documents they erase or purge in the cell

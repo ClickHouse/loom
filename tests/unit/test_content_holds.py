@@ -1272,18 +1272,20 @@ async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
-async def test_the_waits_of_a_speaker_erasure_are_read_by_scope_and_by_erasure(
+async def test_the_waits_of_a_speaker_erasure_are_read_by_document_and_by_erasure(
     tmp_path: Path,
 ) -> None:
-    """On a shard's `hold_waits` table: the documents of one erasure's scope whose newest
-    row still waits, a done row outranking its wait, and the erasures with such a row in the
-    namespaces asked, a scope set apart left out."""
+    """On a shard's `hold_waits` table: the documents of one erasure whose newest row still
+    waits, whatever its scope, a done row outranking its wait, and the erasures with such a
+    row in the namespaces asked, a scope set apart left out."""
     c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
     a, b, d = (bytes([n]) * 16 for n in (1, 2, 3))
     rows = [
         (11, _EARLY, a, 0, "speaker", 1),
         (11, _EARLY, b, 0, "speaker", 1),
         (11, _EARLY, b, 1, "speaker", 2),
+        # Another step of the erasure wrote over this one's wait.
+        (11, _EARLY, d, 0, "speaker", 0),
         (11, _EARLY, d, 0, "speaker_added", 1),
         (11, _LATE, a, 0, "speaker_derived", 1),
         (21, _LATE, b, 0, "speaker", 1),
@@ -1297,9 +1299,9 @@ async def test_the_waits_of_a_speaker_erasure_are_read_by_scope_and_by_erasure(
             for ns_id, e, k, done, scope, at in rows
         )
     )
-    assert await shard_store.waited(c, 7, 11, _EARLY, "speaker", [a, b, d]) == {a}
-    assert await shard_store.waited(c, 7, 11, _EARLY, "speaker_added", [a, b, d]) == {d}
-    assert await shard_store.waited(c, 7, 11, _LATE, "speaker", [a, b]) == set()
+    assert await shard_store.waited(c, 7, 11, _EARLY, [a, b, d]) == {a, d}
+    assert await shard_store.waited(c, 7, 11, _LATE, [a, b]) == {a}
+    assert await shard_store.waited(c, 7, 21, _EARLY, [a, b, d]) == set()
     apart = ("speaker_derived", "speaker_derived_scrub")
     both = [_EARLY, _LATE]
     assert await shard_store.erasures_waiting(c, 7, [11], both, apart=apart) == {_EARLY}

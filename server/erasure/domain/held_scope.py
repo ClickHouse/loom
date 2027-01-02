@@ -21,7 +21,7 @@ design.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -40,6 +40,9 @@ ADDED_BELOW: Final = "speaker_added_below"
 SPEAKER_SCOPES: Final = frozenset(
     {SPEAKER_WAIT, DERIVED_ERASE, DERIVED_SCRUB, ADDED_ERASE, ADDED_BELOW}
 )
+# A derived wait row's revisions, in its `decision_keys`: the judged head of an erase, or
+# the revisions a scrub deletes.
+REVISION_KEY: Final = "revision:"
 
 Kind = Literal["doc", "owner_doc", "version", "blob", "pending"]
 Mode = Literal["exclude", "include", "outside"]
@@ -49,6 +52,15 @@ _DOC = "cityHash64(namespace, source_uri)"
 _OWNER_DOC = "cityHash64(namespace, owner_uri)"
 # Cuts a list into lists that each fit one bound parameter (`ch_params.chunks`).
 Chunker = Callable[[Sequence[Any]], Iterable[Sequence[Any]]]
+
+
+def named_revisions(row: Mapping[str, Any]) -> list[int]:
+    """The revisions the derived wait row `row` names (`REVISION_KEY`)."""
+    return [
+        int(str(k).removeprefix(REVISION_KEY))
+        for k in row.get("decision_keys") or ()
+        if str(k).startswith(REVISION_KEY)
+    ]
 
 
 class FilterOverflow(Exception):

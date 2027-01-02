@@ -368,15 +368,15 @@ async def held(entry: Entry, uris: Collection[str]) -> dict[str, tuple[int, ...]
     return found
 
 
-async def waited(entry: Entry, erasure_id: str, scope_type: str, uris: Collection[str]) -> set[str]:
-    """Those of `uris` that a `scope_type` wait of the erasure `erasure_id` keeps on
+async def waited(entry: Entry, erasure_id: str, uris: Collection[str]) -> set[str]:
+    """Those of `uris` that a wait of the erasure `erasure_id`, of any of its steps, keeps on
     `entry`'s shards for its hold's release."""
     erasure = uuid.UUID(erasure_id)
     address = {doc_address(u): u for u in uris}
     found: set[str] = set()
     for shard_id, keys in sorted(_by_shard(entry, address).items()):
         c = await content_directory.writer_client(shard_id)
-        waits = await shard_holds.waited(c, entry.org_id, entry.ns_id, erasure, scope_type, keys)
+        waits = await shard_holds.waited(c, entry.org_id, entry.ns_id, erasure, keys)
         found |= {address[k] for k in waits}
     return found
 

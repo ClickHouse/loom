@@ -205,7 +205,9 @@ class Shard:
         self.ended: list[tuple[list[tuple[str, int]], set[str]]] = []
         self.keys: list[Sequence[str]] = []
         self.waits: list[tuple[str, list[tuple[str, tuple[int, ...], tuple[int, ...]]]]] = []
-        self.waited: dict[str, set[str]] = {}  # scope -> the addresses its waits keep
+        # address -> the scope of its wait: one per document, the newest step's, as the
+        # shard's `hold_waits` keys a wait without its scope.
+        self.waited: dict[str, str] = {}
         self.loads = 0
         self.placed_calls = 0
         self.applies = False  # whether `end` erases the versions it ends in `docs`
@@ -267,13 +269,11 @@ class Shard:
         if waits:
             found = [(w.doc.source_uri, w.holds, w.versions) for w in waits]
             self.waits.append((scope_type, found))
-            self.waited.setdefault(scope_type, set()).update(w.doc.source_uri for w in waits)
+            self.waited |= {w.doc.source_uri: scope_type for w in waits}
 
-    async def waited_of(
-        self, entry: Any, erasure_id: str, scope_type: str, uris: Collection[str]
-    ) -> set[str]:
+    async def waited_of(self, entry: Any, erasure_id: str, uris: Collection[str]) -> set[str]:
         assert erasure_id == sw.ERASURE_ID
-        return set(uris) & self.waited.get(scope_type, set())
+        return set(uris) & self.waited.keys()
 
     async def rewrite(
         self, entry: Any, key: SpeakerKey, d: LoadedDoc, planned: PlannedRewrite
@@ -386,15 +386,15 @@ async def test_the_census_counts_what_the_step_still_changes_but_what_a_wait_kee
     out: dict[str, int] = {}
     await speaker_saga._shard_residue(_run(), out)
     assert out == {speaker_saga.SHARD_RESIDUE: 3}
-    shard.waited = {held_scope.SPEAKER_WAIT: {"kb://eng/held"}}
+    shard.waited = {"kb://eng/held": held_scope.SPEAKER_WAIT}
     out = {}
     await speaker_saga._shard_residue(_run(), out)
     assert out == {speaker_saga.SHARD_RESIDUE: 2}
-    # A wait of another scope keeps nothing of this step's.
-    shard.waited = {held_scope.ADDED_ERASE: {"kb://eng/held"}}
+    # A wait another step of the erasure wrote over it keeps it too, as on the cell.
+    shard.waited = {"kb://eng/held": held_scope.ADDED_ERASE}
     out = {}
     await speaker_saga._shard_residue(_run(), out)
-    assert out == {speaker_saga.SHARD_RESIDUE: 3}
+    assert out == {speaker_saga.SHARD_RESIDUE: 2}
 
 
 async def test_clickhouse_alone_reads_and_writes_no_shard(
@@ -618,11 +618,11 @@ async def test_a_derived_documents_ends_wait_for_a_hold_with_the_versions_they_n
     shard.held = {OTHER}
     picks = {sw.NS: {URI: _every, OTHER: _through(1), done: _through(1)}}
     scope = held_scope.DERIVED_ERASE
-    assert await speaker_saga.shard_documents_left(_run(), scope, picks) == 2
+    assert await speaker_saga.shard_documents_left(_run(), picks) == 2
     assert await speaker_saga.end_shard_documents(_run(), scope, picks) == {sw.NS}
     assert shard.waits == [(scope, [(OTHER, (7,), (1,))])]
     assert shard.ended == [([(URI, 1), (URI, 2)], set())]
-    assert await speaker_saga.shard_documents_left(_run(), scope, picks) == 1  # URI's stand-in
+    assert await speaker_saga.shard_documents_left(_run(), picks) == 1  # URI's stand-in
 
     shard.ended, shard.waits = [], []
     assert await speaker_saga.end_shard_documents(_run(), scope, {sw.NS: {done: _every}}) == {sw.NS}
@@ -654,10 +654,15 @@ def _entry(selected: frozenset[str] | None = None) -> Any:
     return sw.entry_of(scope, selected=None if selected is None else {"x": selected})
 
 
+def _erased_record(**value: Any) -> str:
+    """The saga's `erased` record of an address."""
+    return json.dumps({"rev": 2, "deleted": False, **value})
+
+
 def test_the_release_plan_judges_a_head_as_the_cells_release_does() -> None:
     se = _entry()
     plan = speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "live"], ANAS), mirror=False, erased=False, erasure_id=sw.ERASURE_ID
+        se, _doc(["deleted", "live"], ANAS), mirror=False, erased=None, erasure_id=sw.ERASURE_ID
     )
     assert plan is not None
     planned, ends = plan
@@ -665,20 +670,25 @@ def test_the_release_plan_judges_a_head_as_the_cells_release_does() -> None:
     assert ends == [(URI, 1), (URI, 2)]
     # A live head that no longer holds her stays, and the versions below it end.
     assert speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "live"], BENS), mirror=False, erased=False, erasure_id=""
+        se, _doc(["deleted", "live"], BENS), mirror=False, erased=None, erasure_id=""
     ) == (None, [(URI, 1)])
-    # A deleted head that holds her ends with every version, as one the saga recorded
-    # erased; another deleted head stays.
-    for doc, erased in ((ANAS, False), (BENS, True)):
+    # A deleted head that holds her ends with every version, and so does the deleted
+    # document the saga recorded erased, by its doc_id.
+    deleted = _erased_record(deleted=True, doc_id=BENS.row.doc_id)
+    for doc, erased in ((ANAS, None), (BENS, deleted)):
         assert speaker_saga.released_shard_plan(
             se, _doc(["live", "deleted"], doc), mirror=False, erased=erased, erasure_id=""
         ) == (None, [(URI, 1), (URI, 2)])
-    assert speaker_saga.released_shard_plan(
-        se, _doc(["live", "deleted"], BENS), mirror=False, erased=False, erasure_id=""
-    ) == (None, [(URI, 1)])
+    # Any other deleted head stays, as on the cell: one no record names, one recorded erased
+    # under a live head, and a document written at the address during the hold.
+    since = _erased_record(deleted=True, doc_id="d-3-written-since")
+    for erased in (None, _erased_record(), since):
+        assert speaker_saga.released_shard_plan(
+            se, _doc(["live", "deleted"], BENS), mirror=False, erased=erased, erasure_id=""
+        ) == (None, [(URI, 1)])
     # No head: every version left ends.
     assert speaker_saga.released_shard_plan(
-        se, _doc(["deleted", "erased"]), mirror=False, erased=False, erasure_id=""
+        se, _doc(["deleted", "erased"]), mirror=False, erased=None, erasure_id=""
     ) == (None, [(URI, 1)])
 
 
@@ -687,7 +697,7 @@ def test_a_release_whose_rewrite_would_leak_writes_nothing(
 ) -> None:
     monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
     plan = speaker_saga.released_shard_plan(
-        _entry(), _doc(["live"], ANAS), mirror=False, erased=False, erasure_id=""
+        _entry(), _doc(["live"], ANAS), mirror=False, erased=None, erasure_id=""
     )
     assert plan is None
 
@@ -774,6 +784,22 @@ async def test_the_release_rewrites_the_held_documents_and_ends_their_versions(
     monkeypatch.setattr(speaker_documents, "planned_rewrite", lambda *a, **k: None)
     left = await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, docs)  # type: ignore[arg-type]
     assert left == {doc_address(URI)} and shard.rewritten == []
+
+
+async def test_the_release_ends_the_deleted_document_the_saga_recorded_erased_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By the doc_id its record names, as `_release_deleted` does on the cell: a document
+    written at the address during the hold and deleted keeps its deleted head."""
+    shard = Release(monkeypatch, {URI: _doc(["live", "deleted"], BENS)})
+    shard.erased = {URI: _erased_record(deleted=True, doc_id=BENS.row.doc_id)}
+    assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
+    assert shard.ended == [([(URI, 1), (URI, 2)], set())]
+
+    shard.ended = []
+    shard.erased = {URI: _erased_record(deleted=True, doc_id="d-3-written-since")}
+    assert await speaker_saga.release_on_shard(ENTRY, sw.ERASURE_ID, _freed(URI)) == set()  # type: ignore[arg-type]
+    assert shard.ended == [([(URI, 1)], {URI})]
 
 
 async def test_the_release_purges_the_decisions_first_and_waits_while_one_is_unconfirmed(
@@ -927,12 +953,12 @@ async def test_the_derived_step_ends_its_documents_on_shards_and_drops_their_cac
     monkeypatch.setattr(speaker_derived.speaker_outside, "note_reached", lambda *a: None)
     scope = held_scope.DERIVED_ERASE
     picks = speaker_derived._shard_picks([("derived", sw.NS, "a", erase)])[scope]
-    assert await speaker_saga.shard_documents_left(run, scope, picks) == 1
+    assert await speaker_saga.shard_documents_left(run, picks) == 1
     shard.applies = True
     await speaker_derived.step(run)
     assert shard.ended == [([(URI, 1), (URI, 2)], {URI})]
     assert shard.dropped == [{sw.NS}]
-    assert await speaker_saga.shard_documents_left(run, scope, picks) == 0
+    assert await speaker_saga.shard_documents_left(run, picks) == 0
 
 
 async def test_the_added_step_ends_and_rewrites_its_documents_on_shards(
