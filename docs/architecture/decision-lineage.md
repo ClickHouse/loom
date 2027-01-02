@@ -2903,12 +2903,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   widening moved into the collection with its key are filed alike, over HTTP and MCP.
 - **Counts.** No figure counts a per-item decision for a reader of the namespace its
   item's list leaves out, an admin included, except a decision stratum task's counts of
-  its drawn items: each origin's `precision_drawn`, `claimed` and `short`, and
-  `hidden_items` on a page of its items, reflect the per-item decisions the lists
-  admitted its drawer to, for every admin of the namespace. They state the sample as the
-  drawer's reads served it, as they do for a decision whose record the drawer's label
-  reads and another admin's does not; no key, text or id of such a decision is shown to
-  an admin its list refuses. Its `precision_reviewed` counts a review as the caller reads
+  its drawn items: each origin's `precision_drawn`, `claimed` and `short` reflect the
+  per-item decisions the lists admitted its drawer to, for every admin of the namespace.
+  They state the sample as the drawer's reads served it, as they do for a decision whose
+  record the drawer's label reads and another admin's does not; no key, text or id of
+  such a decision is shown to an admin its list refuses, and a page of the task's items
+  counts none it leaves out: it reads on past them, and its sealed cursor stands at an
+  item it lists. Its `precision_reviewed` counts a review as the caller reads
   it: a review of a decision the mirror stores is read, as private work, only for a
   caller the list of the item it governs from admits (and, for an item drawn from a
   per-item copy, that copy's list too), and counts for no one else, as a review of a

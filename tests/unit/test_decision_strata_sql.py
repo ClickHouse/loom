@@ -578,7 +578,7 @@ async def test_an_item_whose_document_a_labelled_write_moved_out_of_reach_is_not
     namespace when it moved the item's document into the shadow under a set the reader
     does not read: the live row there outranks it (`label_scope.judged_rows`), so the item
     is listed to that reader where an item of an address that never held a document is
-    counted in `hidden_items`; or when the two send other statements. Another person's
+    listed to no one; or when the two send other statements. Another person's
     kept version decides nothing, and a reader of the set is admitted."""
 
     async def possible(org: str) -> bool:

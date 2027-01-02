@@ -96215,8 +96215,6 @@ pub struct DecisionSampleOutput {
     pub origins: std::collections::HashMap<String, OriginProgress>,
     #[serde(default = "default_decision_sample_output_items")]
     pub items: Vec<SampledItemOut>,
-    #[serde(default = "default_decision_sample_output_hidden_items")]
-    pub hidden_items: Integer,
     #[serde(default = "default_decision_sample_output_next_cursor")]
     pub next_cursor: String,
     #[serde(default = "default_decision_sample_output_figures")]

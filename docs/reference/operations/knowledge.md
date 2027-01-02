@@ -3409,7 +3409,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 | `item_kind` | `Literal['labelling', 'precision']` | `'labelling'` | With `list` and `claim`: documents to label, or mined decisions to review. |
 | `count` | `int` | `5` | With `claim`: how many sets (documents) or items (decisions) to take (1-10). |
 | `limit` | `int` | `20` | With `list`: sets per page (1-50). |
-| `cursor` | `str` | `''` | With `list` and `claim`: the `next_cursor` of the call before, to read on from where it stopped. |
+| `cursor` | `str` | `''` | With `list` and `claim`: the `next_cursor` of the call before, to read on from where it stopped; read only for you, by the same action with the same `item_kind`. |
 | `item_id` | `str` | `''` | Required with `get`, `label`, `adjudicate` and `release`: the item. |
 | `decisions` | `list[GoldDecisionIn]` | *(computed)* | With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal names the first decision that does not validate. |
 | `revisions` | `dict[str, int]` | *(computed)* | With `label` and `adjudicate`: the revision each item the decisions are read from was read at, by item id, as `get` and `list` answer it: the item's own, and that of every item a `same_as` pointer names (at most 8). |
@@ -3421,7 +3421,7 @@ Claim, read, label, adjudicate or give back the sampled items of a namespace's d
 | `task_state` | `Literal['open', 'closed', 'none']` | `none`: the namespace has no open task and none was named. |
 | `items` | `list[LabelItemOut]` | The items the action read or claimed, by reference. |
 | `none_left` | `bool` | With `claim`: it took nothing and read every set left past `cursor`, so nothing there is left that you may take now. |
-| `next_cursor` | `str` | Pass as `cursor` to read on, '' once nothing is left: with `list`, the next page; with `claim`, the sets past the one it stopped at. |
+| `next_cursor` | `str` | Pass as `cursor` to read on, '' once nothing is left: with `list`, the next page; with `claim`, the sets past the one it stopped at, '' once no set your read admits follows it. |
 
 ## `knowledge.suites.decision_sample`
 
@@ -3438,7 +3438,7 @@ Draw, read, report on or close a namespace's measurement task of mined decisions
 | `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
 | `include_items` | `bool` | `False` | With any action: also list the sampled items your own read admits, a page at a time. |
 | `limit` | `int` | `50` | Items per page (1-100). |
-| `cursor` | `str` | `''` | The `next_cursor` of the page before. |
+| `cursor` | `str` | `''` | The `next_cursor` of the page before, sent by the same caller for the same task; not with `draw`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3448,9 +3448,8 @@ Draw, read, report on or close a namespace's measurement task of mined decisions
 | `rule_text` | `str` | The rule as one sentence a person can check. |
 | `drawn_at` | `datetime \| None` | When the task was drawn (UTC). |
 | `origins` | `dict[str, OriginProgress]` | Each drawn origin's progress. |
-| `items` | `list[SampledItemOut]` | With `include_items`: the page's items your own read admits, by reference. |
-| `hidden_items` | `int` | The page's items your read does not admit. |
-| `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+| `items` | `list[SampledItemOut]` | With `include_items`: up to `limit` items your own read admits, by reference; a page reads on past the items your read does not admit. |
+| `next_cursor` | `str` | Pass as `cursor` for the next page, by you for the same task; '' on the last. |
 | `figures` | `dict[str, OriginFigures]` | The task's latest report, as `report` computed it: every figure per drawn origin with its interval and state; empty before the first report. |
 | `by_source` | `dict[str, SourceFigures]` | The latest report's decision precision and recall per source. |
 | `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |

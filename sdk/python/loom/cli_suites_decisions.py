@@ -688,15 +688,17 @@ def _past(cursor: str) -> dict[str, str]:
 async def _held(agent: Any, body: Mapping[str, Any], until: str = "") -> dict[str, Any]:
     """`list` page by page, `LIST_PAGE` sets a page: the last page's answer with every
     page's items. Pages run by set id, so with `until` it stops at the page that reaches
-    that set."""
+    that set; the cursor is opaque, so that is read from the page's items."""
     items: list[Mapping[str, Any]] = []
     cursor = ""
     while True:
         sent = {**body, "action": "list", "limit": LIST_PAGE, **_past(cursor)}
         answer: dict[str, Any] = await agent.call(LABEL_OP, sent)
-        items += _rows(answer.get("items"))
+        page = _rows(answer.get("items"))
+        items += page
         cursor = str(answer.get("next_cursor") or "")
-        if not cursor or (until and cursor >= until):
+        reached = bool(until) and any(str(item.get("set_id")) >= until for item in page)
+        if not cursor or reached:
             return {**answer, "items": items}
 
 

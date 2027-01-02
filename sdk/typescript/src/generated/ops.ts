@@ -19211,7 +19211,6 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   drawn_at?: string | null;
   origins?: Record<string, OriginProgress>;
   items?: SampledItemOut[];
-  hidden_items?: number;
   next_cursor?: string;
   figures?: Record<string, OriginFigures>;
   by_source?: Record<string, SourceFigures>;

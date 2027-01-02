@@ -9,9 +9,11 @@ seats two labellers, and a third only while one of its items has two labels that
 disagree, to adjudicate it; a precision item (a mined decision, reviewed with
 `decision.review`) seats one reviewer. A holder keeps the role they claimed with: one who
 claimed a set to adjudicate has seen both labels, and never takes a labeller's seat that
-a release frees. Each labeller meets the sets in their own order, and a claim reads at
-most `CLAIM_READ` of them and answers where it stopped, so the next claim reads on from
-there. Seats go in claim order, and a claim reads the set's claims again after writing
+a release frees. Each labeller meets the sets in their own order, and a claim judges at
+most `CLAIM_READ` of the sets their read admits, reading past the others, and answers
+where it stopped, at a set their read admits, in a cursor sealed for them, so the next
+claim reads on from there; neither the cursor nor `none_left` tells of a set their read
+refuses. Seats go in claim order, and a claim reads the set's claims again after writing
 its own, so two claims racing for the last seat never seat both. A seat goes by when its
 claim row was written, which can be before it is seen: a claim can lose its seat to a
 racing one written first and seen later, and a label or adjudication by a holder outside
@@ -21,15 +23,16 @@ theirs to match a verdict they were shown.
 
 Every action but `release` reads the caller's sets again before it answers: a set with
 an item the caller's read no longer admits is released whole, which voids the caller's
-labels in it; a sampled document that moved past its pinned revision is pinned again
-while no one labelled it, and reads `drifted` once someone did, as does one a holder
-labelled at another revision than its pinned one (a label written while another call
-pinned it again). A sampled decision keeps the revision it was mined from. Those rows
-copy the item row, with the identity of the admin who drew it; a claim writes them with
-its claim rows, which copy the revision it pinned. A claim row keeps that revision when a
-later read pins its item again, so a partial privacy removal of the revision takes it.
-Every row an action writes names its item's address, so none is written while an
-erasure that may have taken a row it names runs (`_insert`). A label or adjudication
+labels in it, and a `list` page reads on past it, so neither the page nor its sealed
+cursor tells of it; a sampled document that moved past its pinned revision is pinned
+again while no one labelled it, and reads `drifted` once someone did, as does one a
+holder labelled at another revision than its pinned one (a label written while another
+call pinned it again). A sampled decision keeps the revision it was mined from. Those
+rows copy the item row, with the identity of the admin who drew it; a claim writes them
+with its claim rows, which copy the revision it pinned. A claim row keeps that revision
+when a later read pins its item again, so a partial privacy removal of the revision
+takes it. Every row an action writes names its item's address, so none is written while
+an erasure that may have taken a row it names runs (`_insert`). A label or adjudication
 names the revision it read each item at; one of an item now pinned at another, whoever
 pinned it again, answers `item_changed`, as does one pointing to a drifted or gone item.
 An item the caller holds no claim on, or no longer reads, answers `not_assigned`, so the
@@ -46,14 +49,22 @@ import asyncio
 import json
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import AbstractAsyncContextManager, aclosing
 from dataclasses import dataclass, field
-from itertools import batched
 from typing import Any, Final
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import person_behind
+from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -73,11 +84,14 @@ from server.knowledge.app import record_writes
 from server.knowledge.app.decision_strata import (
     Reviews,
     admitted,
+    cursor_scope,
     item_heads,
     item_out,
     item_texts,
     listed_reviews,
+    opened_cursor,
     require_fleet,
+    sealed_cursor,
     written_by,
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
@@ -86,12 +100,16 @@ from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.documents import RevisionHead
+from server.memory.app.filled_pages import filled
 from server.memory.domain.trust import subject_of
 
-# not a setting: the sets a claim may take that it reads at a time, and at most in all
-# before it answers where it stopped
+# not a setting: the sets a claim judges at a time, the most of them the caller's read
+# admits that it judges before it answers where it stopped, and the most it reads for the
+# caller's read alone at a time, whose decisions' ids still fit one form field
 CLAIM_BATCH: Final = 64
 CLAIM_READ: Final = 256
+ADMIT_BATCH_MAX: Final = 1024
+LABEL_OP: Final = "knowledge.suites.decision_label"
 
 
 def _not_assigned(message: str = "you hold no claim on this item") -> AuthInsufficientError:
@@ -513,24 +531,37 @@ def _items(
 
 
 async def list_claims(call: _Call) -> DecisionLabelOutput:
-    """A page of the caller's claimed sets of the kind, by set id, read again, by
-    reference."""
-    limit = call.input.limit
-    held = await store.held_by(
-        call.org,
-        call.namespace,
-        call.task_id,
-        call.labeller,
-        call.input.item_kind,
-        after=call.input.cursor,
-        limit=limit + 1,
-    )
-    page = held[:limit]
-    sets = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, page))
-    heads = await _recheck(call, sets)
-    standing = await _standing(call, sets)
-    items = _items(call, sorted(sets.values(), key=lambda s: s.set_id), standing, heads)
-    return call.answer(items, next_cursor=page[-1] if len(held) > limit else "")
+    """A page of the caller's claimed sets of the kind, by set id, read again (`_recheck`),
+    by reference. The page reads on past the sets the recheck releases until it holds
+    `limit` sets the caller keeps (`filled`), and its cursor, sealed, names the last of
+    them: neither tells of a set the caller's read no longer admits. Only its reads grow
+    with those sets, so the answer holds its store figures back."""
+    request_work.withhold_store_parts()
+    sets: dict[str, ds.SetRows] = {}
+    heads: dict[ds.Address, RevisionHead] = {}
+
+    async def held(after: str | None, size: int) -> list[str]:
+        return await store.held_by(
+            call.org,
+            call.namespace,
+            call.task_id,
+            call.labeller,
+            call.input.item_kind,
+            after=after or "",
+            limit=size,
+        )
+
+    async def kept(part: list[str]) -> list[str]:
+        read = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, part))
+        heads.update(await _recheck(call, read))
+        sets.update(read)
+        return [s for s in part if s in read]
+
+    page, last = await filled(held, kept, str, _after(call), call.input.limit, op=LABEL_OP)
+    shown = {s: sets[s] for s in page}
+    standing = await _standing(call, shown)
+    items = _items(call, [shown[s] for s in page], standing, heads)
+    return call.answer(items, next_cursor=sealed_cursor(_scope(call), last) if last else "")
 
 
 @dataclass(slots=True)
@@ -609,20 +640,22 @@ async def _unreviewed(call: _Call, scan: _Scan, sets: Sequence[str]) -> list[str
     return [s for s in sets if all(reviews.of(r).outcome == "pending" for r in scan.items[s])]
 
 
-def _eligible(call: _Call, scan: _Scan) -> list[str]:
-    """The sets the caller may take, in their own hash order of the task's sets, past the
-    set `cursor` names: sets they never claimed, with an undrifted item. A cursor that
-    names no set of the kind reads from the first."""
+# Where a claim reads on from: past a set's place in the caller's hash order and its id.
+_Place = tuple[int, str]
 
-    def place(s: str) -> tuple[int, str]:
+
+def _eligible(call: _Call, scan: _Scan, after: _Place | None) -> list[str]:
+    """The sets the caller may take, in their own hash order of the task's sets, past
+    `after`: sets they never claimed, with an undrifted item."""
+
+    def place(s: str) -> _Place:
         return scan.order[s], s
 
-    after = place(call.input.cursor) if call.input.cursor in scan.order else (-1, "")
     return sorted(
         (
             s
             for s in scan.order
-            if place(s) > after
+            if (after is None or place(s) > after)
             and s not in scan.claimed
             and any(r["state"] != "drifted" for r in scan.items[s])
         ),
@@ -630,42 +663,103 @@ def _eligible(call: _Call, scan: _Scan) -> list[str]:
     )
 
 
+async def _readable(call: _Call, scan: _Scan, sets: Sequence[str]) -> AsyncGenerator[str]:
+    """The sets of `sets`, in order, whose every item the caller's own read admits
+    (`admitted`). They are read for that alone, `CLAIM_BATCH` first and four times as many
+    each read after, up to `ADMIT_BATCH_MAX`: a long run of sets the caller does not read
+    takes few statements, and a claim that finds its sets early reads few more."""
+    size, at = CLAIM_BATCH, 0
+    while at < len(sets):
+        part = sets[at : at + size]
+        at += len(part)
+        shown = await admitted(call.org, call.namespace, [r for s in part for r in scan.items[s]])
+        for s in part:
+            if all(r["item_id"] in shown for r in scan.items[s]):
+                yield s
+        size = min(4 * size, ADMIT_BATCH_MAX)
+
+
+async def _next[T](it: AsyncIterator[T], n: int) -> list[T]:
+    """Up to `n` more of `it`, fewer once it ends."""
+    out: list[T] = []
+    async for x in it:
+        out.append(x)
+        if len(out) >= n:
+            break
+    return out
+
+
+async def _taken(
+    call: _Call, scan: _Scan, sets: Sequence[str]
+) -> tuple[list[str], dict[ds.Address, RevisionHead]]:
+    """The sets of `sets`, each of which the caller's read admits, that the caller may take
+    now: with a seat for them (`_with_room`) and a live undrifted item, and for a
+    precision item no standing review (`_unreviewed`). With the live heads read."""
+    room = await _with_room(call, scan, sets)
+    heads = await item_heads(call.org, [r for s in room for r in scan.items[s]])
+    taken = [
+        s
+        for s in room
+        if any(r["state"] != "drifted" and ds.item_address(r) in heads for r in scan.items[s])
+    ]
+    if call.input.item_kind == "precision":
+        taken = await _unreviewed(call, scan, taken)
+    return taken, heads
+
+
 async def _choose(
-    call: _Call, scan: _Scan
+    call: _Call, scan: _Scan, after: _Place | None
 ) -> tuple[list[str], dict[ds.Address, RevisionHead], str]:
-    """Up to `count` of the sets the caller may take (`_eligible`) with a seat free, whose
-    every item their read admits and one of which is live. The sets are read
-    `CLAIM_BATCH` at a time, and at most `CLAIM_READ` of them, so the reads a claim makes
-    are bounded whatever the task holds. With the live heads of the sets checked, and the
-    set the claim stopped at: the last it took once it took `count`, else the last it
-    read; '' once that is the last set the caller may take."""
-    eligible = _eligible(call, scan)
-    if not eligible:
-        return [], {}, ""
-    ahead = eligible[:CLAIM_READ]
+    """Up to `count` of the sets the caller may take (`_eligible`) past `after` whose every
+    item their read admits (`_readable`) and which they may take now (`_taken`), with the
+    live heads read, and the set the claim stopped at, '' once no set their read admits
+    follows it. The sets their read admits are judged `CLAIM_BATCH` at a time, at most
+    `CLAIM_READ` of them, until `count` are taken: the claim stops at the last set it took
+    once it took `count`, else at the last it judged, and then reads on for one more set
+    their read admits. So where it stops, and whether it says a set follows, is decided by
+    the sets the caller reads alone; only its reads grow with the others, so the answer
+    holds its store figures back."""
+    request_work.withhold_store_parts()
     count = call.input.count
     chosen: list[str] = []
     heads: dict[ds.Address, RevisionHead] = {}
-    for part in batched(ahead, CLAIM_BATCH):
-        room = await _with_room(call, scan, part)
-        rows = [r for s in room for r in scan.items[s]]
-        found, shown = await asyncio.gather(
-            item_heads(call.org, rows), admitted(call.org, call.namespace, rows)
-        )
-        heads |= found
-        taken = [
-            s
-            for s in room
-            if all(r["item_id"] in shown for r in scan.items[s])
-            and any(r["state"] != "drifted" and ds.item_address(r) in found for r in scan.items[s])
-        ]
-        if call.input.item_kind == "precision":
-            taken = await _unreviewed(call, scan, taken)
-        chosen += taken
-        if len(chosen) >= count:
-            break
-    stop = chosen[count - 1] if len(chosen) >= count else ahead[-1]
-    return chosen[:count], heads, "" if stop == eligible[-1] else stop
+    judged: list[str] = []
+    async with aclosing(_readable(call, scan, _eligible(call, scan, after))) as readable:
+        while len(chosen) < count and len(judged) < CLAIM_READ:
+            part = await _next(readable, min(CLAIM_BATCH, CLAIM_READ - len(judged)))
+            if not part:
+                break
+            taken, found = await _taken(call, scan, part)
+            heads |= found
+            chosen += taken
+            judged += part
+        if not judged:
+            return [], heads, ""
+        stop = chosen[count - 1] if len(chosen) >= count else judged[-1]
+        follows = stop != judged[-1] or bool(await _next(readable, 1))
+    return chosen[:count], heads, stop if follows else ""
+
+
+def _scope(call: _Call) -> list[str]:
+    """What the cursor of a `list` or a `claim` is bound to (`cursor_scope`): the caller,
+    the task, the action, the kind of its sets and the labeller, whose hash order a
+    claim's place is in. So a claim's cursor reads on no list, and a list's no claim."""
+    i = call.input
+    return cursor_scope(
+        LABEL_OP, call.org, call.namespace, call.task_id, i.action, i.item_kind, call.labeller
+    )
+
+
+def _after(call: _Call) -> Any:
+    """The position the call's `cursor` carries, None without one; refused as
+    `opened_cursor` refuses it."""
+    return opened_cursor(_scope(call), call.input.cursor) if call.input.cursor else None
+
+
+def _claim_after(call: _Call) -> _Place | None:
+    """The place a claim's `cursor` carries (`_after`)."""
+    place = _after(call)
+    return None if place is None else (int(place[0]), str(place[1]))
 
 
 async def claim(call: _Call) -> DecisionLabelOutput:
@@ -676,10 +770,13 @@ async def claim(call: _Call) -> DecisionLabelOutput:
     nothing written. Every item of a set is claimed in one insert with the copies, to
     label it or, once two hold it to label it, to adjudicate it; then the sets are read
     again, and a set where the write did not seat the caller is released whole.
-    `next_cursor` names the set the claim stopped at, for the next claim to read on from;
-    `none_left` says it kept none and read every set left."""
+    `next_cursor` carries, sealed, the place of the set the claim stopped at, one the
+    caller's read admits, for the next claim to read on from; `none_left` says it kept
+    none and no set the caller's read admits is left past `cursor`."""
+    after = _claim_after(call)
     scan = await _scan(call)
-    chosen, heads, stop = await _choose(call, scan)
+    chosen, heads, at = await _choose(call, scan, after)
+    stop = sealed_cursor(_scope(call), [scan.order[at], at]) if at else ""
     if not chosen:
         return call.answer(none_left=not stop, next_cursor=stop)
     picked = ds.set_rows(await store.set_rows(call.org, call.namespace, call.task_id, chosen))

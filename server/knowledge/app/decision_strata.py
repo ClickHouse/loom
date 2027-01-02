@@ -29,7 +29,9 @@ whose proof the reply's publication checks again, and a decision also while the 
 read serves its sampled row by id where it is stored: the miner's live row at the key
 holds the sampled id, the reader's label admits that row, it is not past its expiry, and
 a decision held in the namespace's live mirror is admitted to the reader as it is at a
-draw. The rest are counted in `hidden_items`. A per-item item reads as the namespace with
+draw. A page of items reads on past the rest until it holds its `limit`, and its cursor,
+sealed, stands at the last item it lists, so nothing in a reply tells of an item the
+reader's read does not admit. A per-item item reads as the namespace with
 `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
@@ -76,10 +78,11 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import fail_closed, machines, namespace_labels
-from server.auth.context import current_auth
-from server.core import audit_label, ch_params, label_scope, leases
+from server.auth.context import caller_in, current_auth
+from server.core import audit_label, ch_params, label_scope, leases, request_work
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
+from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_ms,
@@ -90,6 +93,7 @@ from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGI
 from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
+    CursorInvalidError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -135,6 +139,7 @@ from server.knowledge.store.mirrors import mirrors_of
 from server.knowledge.store.source_controls import read_controls
 from server.knowledge.store.sources import list_sources
 from server.memory.app import decision_mirror, decision_sample
+from server.memory.app.filled_pages import filled
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.lineage import origin_of
 from server.memory.domain.provenance import source_class_for
@@ -152,6 +157,13 @@ DRAW_WORK_S: Final = 48.0
 # not a setting: the documents one name read holds in memory while a report cuts names
 NAME_TEXTS_HELD: Final = 32
 NAME_READS_AT_ONCE: Final = 4  # not a setting: the name reads a report runs at once
+SAMPLE_OP: Final = "knowledge.suites.decision_sample"
+# The purpose a page cursor of a task's items, or of a claim, is sealed for
+# (`cursors.seal_bound`); its scope names the op.
+_CURSOR_PURPOSE: Final = "decision-strata-cursor"
+_RESTART: Final = (
+    "cursor: not a next_cursor this op answered you for this task; start again without a cursor"
+)
 
 
 async def require_fleet() -> None:
@@ -161,16 +173,24 @@ async def require_fleet() -> None:
 
 
 async def handle_decision_sample(input: DecisionSampleInput) -> DecisionSampleOutput:
+    """The action `input` names. A close is gated on the fleet before any statement. The
+    task's `cursor` is opened once the task is read and before any write (`items_after`),
+    so a close or a report it refuses writes nothing."""
     if input.action == "draw":
         return await draw(input)
-    row = await (close(input) if input.action == "close" else _named_task(input))
+    if input.action == "close":
+        await require_fleet()
+    row = await _named_task(input)
     if row is None:
         return DecisionSampleOutput(
             state="none", public_default_origins=list(RELEASED_DEFAULT_ORIGINS)
         )
-    if input.action == "report":
-        return await report(input, row)
-    return await get(input, row)
+    after = items_after(input, str(row["task_id"]))
+    if input.action == "close":
+        row = await close(input, row)
+    elif input.action == "report":
+        return await report(input, row, after=after)
+    return await get(input, row, after=after)
 
 
 def sample_audit_subject(input: DecisionSampleInput, response: dict[str, Any]) -> dict[str, Any]:
@@ -776,14 +796,11 @@ async def _named_documents(
 # --- get and close --------------------------------------------------------------------------
 
 
-async def close(input: DecisionSampleInput) -> dict[str, Any] | None:
-    """Close the task `input` names: the fleet gate first, before any statement, then a
-    newer task row with `state = 'closed'` that copies every column of the one it
-    replaces. A closed task is answered unchanged; a namespace with no task answers None
-    and nothing is written."""
-    await require_fleet()
-    row = await _named_task(input)
-    if row is None or row["state"] == "closed":
+async def close(input: DecisionSampleInput, row: dict[str, Any]) -> dict[str, Any]:
+    """Close the task `row` reads, which `input` names, once its caller passed the fleet
+    gate: a newer task row with `state = 'closed'` that copies every column of the one it
+    replaces. A closed task is answered unchanged and nothing is written."""
+    if row["state"] == "closed":
         return row
     closed = {**row, "org": input.org, "namespace": input.namespace, "state": "closed"}
     await store.insert_rows([closed])
@@ -845,12 +862,14 @@ async def _read_of(
 
 
 async def get(
-    input: DecisionSampleInput, row: dict[str, Any], *, read: _Read | None = None
+    input: DecisionSampleInput, row: dict[str, Any], *, after: str = "", read: _Read | None = None
 ) -> DecisionSampleOutput:
     """The task `row` reads, its progress per origin, its stored latest report, which
     counts no per-item item or decision and none that carries a label, and, with
-    `include_items`, a page of the items the caller's own read admits; from `read` when
-    one is given, else from one `_read`."""
+    `include_items`, a page of the items the caller's own read admits (`_items_page`) past
+    item id `after`, the position its `cursor` carries (`items_after`), with the next
+    page's cursor sealed for the caller and the task; from `read` when one is given, else
+    from one `_read`."""
     rule = rule_from_json(row["body"])
     task_id = str(row["task_id"])
     if read is None:
@@ -868,16 +887,74 @@ async def get(
         _with_report(out, read.report)
     if not input.include_items:
         return out
-    page = await store.items_page(
-        input.org, input.namespace, task_id, after=input.cursor, limit=input.limit + 1
-    )
-    more = len(page) > input.limit
-    page = page[: input.limit]
-    shown = await admitted(input.org, input.namespace, page)
-    out.items = [item_out(input.namespace, r) for r in page if r["item_id"] in shown]
-    out.hidden_items = len(page) - len(out.items)
-    out.next_cursor = page[-1]["item_id"] if more else ""
+    page, last = await _items_page(input.org, input.namespace, task_id, after, input.limit)
+    out.items = [item_out(input.namespace, r) for r in page]
+    out.next_cursor = "" if last is None else sealed_cursor(_items_scope(input, task_id), last)
     return out
+
+
+def _items_scope(input: DecisionSampleInput, task_id: str) -> list[str]:
+    """What a cursor of the task's item pages is bound to (`cursor_scope`)."""
+    return cursor_scope(SAMPLE_OP, input.org, input.namespace, task_id)
+
+
+def items_after(input: DecisionSampleInput, task_id: str) -> str:
+    """The item id the page of the task `task_id` that `input` asks for reads on after:
+    the position its `cursor` carries, sealed for the caller and the task, '' without
+    one; refused as `opened_cursor` refuses it. It reads nothing, so a caller opens it
+    before any write."""
+    if not input.cursor:
+        return ""
+    return str(opened_cursor(_items_scope(input, task_id), input.cursor))
+
+
+async def _items_page(
+    org: str, namespace: str, task_id: str, after: str, limit: int
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The first `limit` items of the task past item id `after` that the caller's own read
+    admits (`admitted`), in item id order, and the id of the last of them when another it
+    admits follows, else None. The page reads on past the items it leaves out
+    (`filled_pages.filled`), so neither its length nor where the next page starts tells of
+    them. Those reads grow with the items it leaves out, so the answer holds its store
+    figures back."""
+
+    async def read(at: str | None, size: int) -> list[dict[str, Any]]:
+        return await store.items_page(org, namespace, task_id, after=at or "", limit=size)
+
+    async def served(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        shown = await admitted(org, namespace, rows)
+        return [r for r in rows if r["item_id"] in shown]
+
+    request_work.withhold_store_parts()
+    return await filled(read, served, _item_id, after or None, limit, op=SAMPLE_OP)
+
+
+def _item_id(row: Mapping[str, Any]) -> str:
+    return str(row["item_id"])
+
+
+def cursor_scope(op: str, org: str, namespace: str, *bound: str) -> list[str]:
+    """What a cursor of `op` is bound to: the op, the caller as it is in `org`
+    (`context.caller_in`), the org, the namespace and `bound`, the task and whatever else
+    decides its rows, so it reads on no other list."""
+    return [op, caller_in(org), org, namespace, *bound]
+
+
+def sealed_cursor(scope: Sequence[str], position: Any) -> str:
+    """The cursor that reads on after `position`, sealed under `scope`: its caller reads
+    nothing of it."""
+    return seal_bound(_CURSOR_PURPOSE, scope, position)
+
+
+def opened_cursor(scope: Sequence[str], cursor: str) -> Any:
+    """The position `sealed_cursor` sealed under `scope`. A cursor answered for another
+    list, task or caller, edited, or not sealed by this build is refused, 422
+    `CURSOR_INVALID`: the client starts again without one."""
+    try:
+        position, _ = open_bound(_CURSOR_PURPOSE, scope, cursor)
+    except ValidationError:
+        raise CursorInvalidError(_RESTART, field="cursor") from None
+    return position
 
 
 def _with_report(out: DecisionSampleOutput, stored: Mapping[str, Any]) -> None:
@@ -1004,11 +1081,13 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
 # --- report ---------------------------------------------------------------------------------
 
 
-async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSampleOutput:
+async def report(
+    input: DecisionSampleInput, row: dict[str, Any], *, after: str = ""
+) -> DecisionSampleOutput:
     """Score the task `row` reads, open or closed, store the result as its latest report,
-    and answer as `get` does with the figures it computed. Every figure is a count over
-    items, so no reply names a per-item item's address, and nothing but the report row is
-    written.
+    and answer as `get` does, its items past item id `after`, with the figures it
+    computed. Every figure is a count over items, so no reply names a per-item item's
+    address, and nothing but the report row is written.
 
     The stored figures count only what every admin's read serves: no per-item item, one
     drawn from a mirror's document, no per-item decision, and no item, sampled decision or
@@ -1092,7 +1171,7 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         if counted
         else reported
     )
-    out = await get(input, row, read=_Read(rows, heads.keys(), reviews, answered))
+    out = await get(input, row, after=after, read=_Read(rows, heads.keys(), reviews, answered))
     out.caller_counted = counted
     out.caller_unchecked = unchecked + caller.unchecked
     return out

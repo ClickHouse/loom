@@ -51,8 +51,9 @@ class DecisionSampleInput(BaseModel):
     include_items: bool = False
     # Items per page (1-100).
     limit: int = Field(default=50, ge=1, le=100)
-    # The `next_cursor` of the page before.
-    cursor: str = Field(default="", max_length=64)
+    # The `next_cursor` of the page before, sent by the same caller for the same task; not
+    # with `draw`.
+    cursor: str = Field(default="", max_length=4096)
 
     @model_validator(mode="after")
     def _fields_of_their_action(self) -> DecisionSampleInput:
@@ -60,6 +61,8 @@ class DecisionSampleInput(BaseModel):
             raise ValueError("`rule` is sent with the `draw` action only")
         if self.task_id and self.action == "draw":
             raise ValueError("`task_id` is sent with `get` or `close` only; a draw makes one")
+        if self.cursor and self.action == "draw":
+            raise ValueError("`cursor` reads on a task's items; a draw answers the first page")
         return self
 
 
@@ -166,11 +169,10 @@ class DecisionSampleOutput(BaseModel):
     drawn_at: datetime | None = None
     # Each drawn origin's progress.
     origins: dict[str, OriginProgress] = Field(default_factory=dict)
-    # With `include_items`: the page's items your own read admits, by reference.
+    # With `include_items`: up to `limit` items your own read admits, by reference; a page
+    # reads on past the items your read does not admit.
     items: list[SampledItemOut] = Field(default_factory=list)
-    # The page's items your read does not admit.
-    hidden_items: int = 0
-    # Pass as `cursor` for the next page; '' on the last.
+    # Pass as `cursor` for the next page, by you for the same task; '' on the last.
     next_cursor: str = ""
     # The task's latest report, as `report` computed it: every figure per drawn origin
     # with its interval and state; empty before the first report.
@@ -245,8 +247,8 @@ class DecisionLabelInput(BaseModel):
     # With `list`: sets per page (1-50).
     limit: int = Field(default=20, ge=1, le=50)
     # With `list` and `claim`: the `next_cursor` of the call before, to read on from where
-    # it stopped.
-    cursor: str = Field(default="", max_length=64)
+    # it stopped; read only for you, by the same action with the same `item_kind`.
+    cursor: str = Field(default="", max_length=4096)
     # Required with `get`, `label`, `adjudicate` and `release`: the item.
     item_id: str = Field(default="", max_length=64)
     # With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal
@@ -304,5 +306,6 @@ class DecisionLabelOutput(BaseModel):
     # is left that you may take now.
     none_left: bool = False
     # Pass as `cursor` to read on, '' once nothing is left: with `list`, the next page;
-    # with `claim`, the sets past the one it stopped at.
+    # with `claim`, the sets past the one it stopped at, '' once no set your read admits
+    # follows it.
     next_cursor: str = ""

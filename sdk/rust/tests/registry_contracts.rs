@@ -28533,11 +28533,6 @@ fn knowledge_suites_decision_sample() {
         "knowledge.suites.decision_sample:items"
     );
     assert_eq!(
-        encoded["hidden_items"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.suites.decision_sample:hidden_items"
-    );
-    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.suites.decision_sample:next_cursor"

@@ -635,6 +635,11 @@ SHORT_LIVED: dict[str, str] = {
         "is stored to reseal, and one that does not open is refused with CURSOR_INVALID, "
         "so the listing is started again"
     ),
+    "decision-strata-cursor": (
+        "the position inside a decision sample's item page or a decision label claim's "
+        "cursor, which only the caller holds: nothing is stored to reseal, and one that "
+        "does not open is refused with CURSOR_INVALID, so the page or claim is started again"
+    ),
     "erasure-export-cursor": (
         "the position inside an erasure export's cursor, which only the caller holds: nothing "
         "is stored to reseal, and one that does not open is refused, so the export is started "
