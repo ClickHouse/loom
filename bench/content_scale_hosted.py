@@ -134,14 +134,20 @@ and directory ones (`Run.caller`).
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
 the hours it ran at `--hourly-usd`, and stops and deletes the services it names
-(`--service`) through the ClickHouse Cloud API, with the key in `LOOM_LADDER_CLOUD_KEY_ID`
-and `LOOM_LADDER_CLOUD_KEY_SECRET`. With `--keep-services` it keeps them, so the rung's
-suites that act on them run there, and `content_scale.py drop` later stops and deletes
-them and logs the hours they were kept (`drop_kept`). It refuses to start without what
-those need (`refusal`). A resumed run keeps what the run it resumes measured, and adds to
-the spend the hours its services ran that no spend entry counts: those that run kept them,
-or, for a run killed before it logged its spend, those since it started. It skips a leg
-that writes into the store whose section that run saved once the leg ended (`WRITES`).
+(`--service`, each with its price an hour, the warehouse's first service named first)
+through the ClickHouse Cloud API, with the key in `LOOM_LADDER_CLOUD_KEY_ID` and
+`LOOM_LADDER_CLOUD_KEY_SECRET`. With `--keep-services` it keeps them, so the rung's suites
+that act on them run there, and `content_scale.py drop` later stops and deletes them, or one
+of them, and logs the hours they were kept at their prices (`drop_kept`). Every minute the
+run reads its spend against `--spend-cap-usd` and stops at it (`capped`): it saves its
+results and drops its services, kept or not, and `content_scale.py guard` reads the kept
+services' hours the same way until they are dropped (`metered`). A service a drop on the
+way out leaves standing stays kept, so `drop` and the guard find it. It refuses to start
+without what those need (`refusal`). A resumed run keeps what the run it resumes measured,
+and adds to the spend the hours its services ran that no spend entry counts: those that run
+kept them, or, for a run killed before it logged its spend, those since it started. It
+skips a leg that writes into the store whose section that run saved once the leg ended
+(`WRITES`).
 """
 
 from __future__ import annotations
@@ -285,17 +291,32 @@ CLOUD_KEY = ("LOOM_LADDER_CLOUD_KEY_ID", "LOOM_LADDER_CLOUD_KEY_SECRET")
 STOP_WAIT_S = 1800.0
 DELETE_WAIT_S = 1800.0
 STATE_POLL_S = 15.0
+METER_S = 60.0  # how often a run and the guard read the spend against its cap
+
+
+def cap_reached(dollars: float, cap: float) -> str:
+    """What a run, the guard or the answers say on stopping at the spend cap."""
+    return f"its spend, ${dollars:,.2f}, reached --spend-cap-usd {cap:,.2f}"
+
+
+class CapReached(Exception):
+    """A hosted run's spend, or its kept services' with it, reached its cap."""
+
+    def __init__(self, dollars: float, cap: float) -> None:
+        super().__init__(cap_reached(dollars, cap))
+        self.dollars = round(dollars, 2)
 
 
 def refusal(args: argparse.Namespace) -> str | None:
-    """Why a hosted run may not start, past its endpoints and its approval: the Postgres
-    it runs under, the services it drops and the key it drops them with, the price its
-    spend is logged at, its corpus, its legs, for the filtered leg the model file that
-    gives rung L's draw count at the narrowest share, for H2's latency leg the model's 3x
-    peak and a query for each neighbour, for the cost leg the model's rates, for the
-    exhaustive leg a threshold to sweep around, and for the lexical leg a labelled set. A
-    resumed run continues on the services, deal and corpus of the run it resumes, and a
-    fresh one deals into a folder no earlier run left (`content_scale_loaders`)."""
+    """Why a hosted run may not start, past its endpoints and its approval: the Postgres it
+    runs under, the services it drops and the key it drops them with, the price its spend is
+    logged at and each service's within it, the spend cap it stops at, its corpus, its legs,
+    for the filtered leg the model file that gives rung L's draw count at the narrowest
+    share, for H2's latency leg the model's 3x peak and a query for each neighbour, for the
+    cost leg the model's rates, for the exhaustive leg a threshold to sweep around, and for
+    the lexical leg a labelled set. A resumed run continues on the services, deal and corpus
+    of the run it resumes, and a fresh one deals into a folder no earlier run left
+    (`content_scale_loaders`)."""
     from bench import content_scale_loaders as loaders  # it reads this module's helpers
 
     other = [leg for leg in legs(args) if leg not in gates.LEGS[args.rung]]
@@ -323,6 +344,12 @@ def refusal(args: argparse.Namespace) -> str | None:
         return why
     if not args.hourly_usd:
         return "its spend is logged at the services' price: --hourly-usd"
+    # In cents, so prices that add up to --hourly-usd pass whatever their float sum.
+    priced = round(sum(args.service.values()), 2)
+    if priced > args.hourly_usd:
+        return f"the services' prices, ${priced:,.2f} an hour, pass --hourly-usd"
+    if not args.spend_cap_usd:
+        return "it stops and drops its services at a spend cap: --spend-cap-usd"
     if args.corpus == "real" and not (args.texts and Path(args.texts).is_file()):
         return "a real corpus is read from a file: --texts"
     if args.corpus == "generator":
@@ -719,6 +746,54 @@ def _spend(what: str, hours: float, hourly_usd: float) -> dict[str, Any]:
     return {"what": what, "hours": round(hours, 3), "dollars": round(hours * hourly_usd, 2)}
 
 
+def metered(results: Mapping[str, Any], others: Sequence[Mapping[str, Any]], now: float) -> float:
+    """The dollars a spend cap counts: every spend entry of a run's results and of `others`
+    (the answers' model dollars), and the hours its kept services have run since they were
+    kept, each at its own price, which no entry holds until they are dropped."""
+    dollars: float = sum(s["dollars"] for r in (results, *others) for s in r.get("spend") or [])
+    if kept := results.get("kept"):
+        dollars += (now - kept["at"]) / 3600 * sum(kept["services"].values())
+    return dollars
+
+
+def spend_files(paths: Sequence[str]) -> list[dict[str, Any]]:
+    """The results files whose spend counts toward a run's cap beside its own; one not
+    written yet, as the answers' before they start, holds none (`name_unwritten`)."""
+    return [json.loads(Path(p).read_text()) for p in paths if Path(p).exists()]
+
+
+def name_unwritten(paths: Sequence[str]) -> None:
+    """Names the spend files not written yet, which count as none until they are, so a
+    mistyped path shows."""
+    if missing := [p for p in paths if not Path(p).exists()]:
+        print(
+            f"spend files not written yet, counted as none: {', '.join(missing)}", file=sys.stderr
+        )
+
+
+async def capped[T](work: Callable[[], Awaitable[T]], meter: Callable[[], float], cap: float) -> T:
+    """`work`, with `meter` read before it starts and every `METER_S` while it runs; once the
+    meter reaches `cap` the work is cancelled and CapReached raised."""
+    if (dollars := meter()) >= cap:
+        raise CapReached(dollars, cap)
+    task = asyncio.ensure_future(work())
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=METER_S)
+            if done:
+                return task.result()
+            if (dollars := meter()) >= cap:
+                raise CapReached(dollars, cap)
+    finally:
+        # Stopped at the cap or cancelled: the work's own exits, such as its loaders'
+        # termination, run before the caller drops the services, and what they raise does
+        # not hide why the work stopped.
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await task
+
+
 async def rung(
     args: argparse.Namespace,
     save: Callable[[dict[str, Any]], None],
@@ -731,16 +806,20 @@ async def rung(
     process's settings name; `save` takes the results and `keep` the points as each is
     measured. A resumed run starts from the results and points of the run it resumes
     (`earlier`, `points`), with the hours its services ran that no spend entry counts added
-    to its spend: those that run kept them, or, when it was killed before it logged its
-    spend, those since it started (`started_at`, saved with its results until its spend
-    replaces it). On the way out, whether it ended or failed, its spend is logged, the
-    results are saved, and its services are dropped, or kept for the rung's suites."""
+    to its spend: those that run kept them, at their prices, or, when it was killed before
+    it logged its spend, those since it started (`started_at`, saved with its results until
+    its spend replaces it). Its spend, the earlier entries and its hours at `--hourly-usd`,
+    is read against `--spend-cap-usd` every minute (`capped`). On the way out, whether it
+    ended or failed, its spend is logged, the results are saved, and its services are
+    dropped, or kept for the rung's suites; a run stopped at its cap drops them even with
+    `--keep-services`, and raises CapReached."""
     started, now = time.monotonic(), time.time()
     results: dict[str, Any] = {**(earlier or {}), "rung": args.rung}
     unlogged = []
     if kept := results.pop("kept", None):
         hours = (now - kept["at"]) / 3600
-        unlogged.append(_spend("services kept until the run resumed", hours, kept["hourly_usd"]))
+        what = "services kept until the run resumed"
+        unlogged.append(_spend(what, hours, sum(kept["services"].values())))
     if (since := results.pop("started_at", None)) is not None:
         hours = (now - since) / 3600
         what = "services of a run killed before its spend, until the run resumed"
@@ -748,37 +827,62 @@ async def rung(
     if unlogged:
         results["spend"] = [*results.get("spend", []), *unlogged]
     results["started_at"] = now
+    results["spend_cap"] = {"usd": args.spend_cap_usd}
+    prices: dict[str, float] = args.service
+    hourly_usd: float = args.hourly_usd
+
+    def meter() -> float:
+        hours = (time.monotonic() - started) / 3600
+        return metered(results, (), time.time()) + hours * hourly_usd
+
+    stopped = False
     try:
-        await _connected(args, results, save, keep, list(points))
+        await capped(
+            lambda: _connected(args, results, save, keep, list(points)), meter, args.spend_cap_usd
+        )
+    except CapReached as e:
+        stopped = True
+        results["spend_cap"]["reached"] = e.dollars
+        raise
     finally:
         del results["started_at"]
         hours = (time.monotonic() - started) / 3600
         spent = _spend(
-            f"rung {args.rung}, {args.corpus} corpus, {', '.join(legs(args))}",
-            hours,
-            args.hourly_usd,
+            f"rung {args.rung}, {args.corpus} corpus, {', '.join(legs(args))}", hours, hourly_usd
         )
+        ended = time.time()
         results["spend"] = [*results.get("spend", []), spent]
         print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h", file=sys.stderr)
-        if args.keep_services:
+        kept_now = args.keep_services and not stopped
+        if kept_now:
             # The suites on the kept services (`content_scale_suites`) reach the shard at its
-            # endpoints and database.
+            # endpoints and database; each service's price meters the hours it is kept.
             results["kept"] = {
                 "cloud_org": args.cloud_org,
-                "services": list(args.service),
-                "hourly_usd": args.hourly_usd,
-                "at": time.time(),
+                "services": prices,
+                "at": ended,
                 "writer": args.writer,
                 "search": args.search,
                 "database": args.database,
             }
-            print("services kept: drop them with `content_scale.py drop`", file=sys.stderr)
+            print(
+                "services kept: run `content_scale.py guard` while they are, and drop them "
+                "with `content_scale.py drop`",
+                file=sys.stderr,
+            )
         save(results)  # before the drop, so a drop that raises leaves them saved
-        if not args.keep_services:
-            left = await drop_services(args.cloud_org, args.service)
+        if not kept_now:
+            left = await drop_services(args.cloud_org, list(prices))
             if left:
+                # Kept from the run's end with no endpoints, as no suite runs on part of
+                # them: `drop` takes them by their ids and `guard` meters them.
+                standing = {s: usd for s, usd in prices.items() if s in left}
+                results["kept"] = {"cloud_org": args.cloud_org, "services": standing, "at": ended}
+                save(results)
                 print(
-                    f"services NOT dropped, drop them by hand: {', '.join(left)}", file=sys.stderr
+                    f"services NOT dropped, kept for `content_scale.py drop` and `guard`: "
+                    f"{', '.join(left)}",
+                    file=sys.stderr,
                 )
     return results
 
@@ -3219,24 +3323,76 @@ async def erasure_leg(run: Run) -> dict[str, Any]:
 
 
 # --- the services -------------------------------------------------------------------------
+def _cloud_api(org: str, transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+    """The ClickHouse Cloud API of organization `org`, with the key `CLOUD_KEY` names."""
+    auth = (os.environ.get(CLOUD_KEY[0], ""), os.environ.get(CLOUD_KEY[1], ""))
+    return httpx.AsyncClient(
+        base_url=f"{CLOUD_API}/organizations/{org}", auth=auth, timeout=60, transport=transport
+    )
+
+
+async def service_refusal(
+    org: str,
+    services: Sequence[str],
+    writer: str,
+    search: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> str | None:
+    """Why a hosted run may not start on `services`: the first is not the service at
+    `writer`'s host (`host:port`) or the second not the one at `search`'s, matched by the
+    host's first DNS label, or the Cloud API does not find or answer for one in `org`. A
+    drop deletes exactly these ids, the insert service last, so a wrong id would delete
+    another service and leave the run's own running."""
+    used = [("--writer", writer)]
+    if _label(search) != _label(writer):
+        used.append(("--search", search))
+    if len(used) == 1:
+        named = "the one service --writer and --search share"
+    else:
+        named = "the insert service (--writer's) first, then the search service (--search's)"
+    if len(services) != len(used):
+        return f"--service names each service the run uses, {len(used)} here: {named}"
+    async with _cloud_api(org, transport) as http:
+        for service, (flag, endpoint) in zip(services, used, strict=True):
+            try:
+                r = await http.get(f"/services/{service}")
+                if r.status_code == httpx.codes.NOT_FOUND:
+                    return f"the Cloud API finds no service {service} in {org}: --service"
+                r.raise_for_status()
+                endpoints = r.json()["result"].get("endpoints") or []
+                hosts = {_label(point["host"]) for point in endpoints}
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                return f"the Cloud API did not read service {service}: {type(e).__name__}: {e}"
+            if _label(endpoint) not in hosts:
+                return f"service {service} is not {flag} {endpoint}'s: --service names {named}"
+    return None
+
+
+def _label(endpoint: str) -> str:
+    """The first DNS label of `endpoint`'s host (`host:port` or a host), a Cloud service's
+    own, which its public and private link hostnames share."""
+    return endpoint.partition(":")[0].partition(".")[0].lower()
+
+
 async def drop_services(
     org: str, services: Sequence[str], transport: httpx.AsyncBaseTransport | None = None
 ) -> list[str]:
     """Each of `services` stopped, then deleted through the ClickHouse Cloud API one at a
     time, the last named first, each gone before the next is deleted: Cloud deletes a
     service after the call answers and a warehouse's first service only once its others
-    are gone, so a delete it refused is tried again once another is gone. The ids left
-    standing."""
+    are gone, so a delete it refused is tried again once another is gone. A service the
+    API no longer finds is gone already: a delete that finished after its wait, or one
+    whose drop was stopped before it was recorded; the run read each before it started
+    (`service_refusal`). The ids left standing."""
     left = []
-    auth = (os.environ.get(CLOUD_KEY[0], ""), os.environ.get(CLOUD_KEY[1], ""))
-    async with httpx.AsyncClient(
-        base_url=f"{CLOUD_API}/organizations/{org}", auth=auth, timeout=60, transport=transport
-    ) as http:
+    async with _cloud_api(org, transport) as http:
         stopped = []
         for service in services:
             try:
-                await _stop(http, service)
-                stopped.append(service)
+                if await _stop(http, service):
+                    stopped.append(service)
+                else:
+                    print(f"service {service} is gone already", file=sys.stderr)
             except Exception as e:  # noqa: BLE001 — one service left must not keep the others up
                 print(f"service {service}: {type(e).__name__}: {e}", file=sys.stderr)
                 left.append(service)
@@ -3258,9 +3414,14 @@ async def drop_services(
     return left
 
 
-async def _stop(http: httpx.AsyncClient, service: str) -> None:
-    (await http.patch(f"/services/{service}/state", json={"command": "stop"})).raise_for_status()
+async def _stop(http: httpx.AsyncClient, service: str) -> bool:
+    """`service` stopped; False, with nothing to stop, when the API no longer finds it."""
+    r = await http.patch(f"/services/{service}/state", json={"command": "stop"})
+    if r.status_code == httpx.codes.NOT_FOUND:
+        return False
+    r.raise_for_status()
     await _until(http, service, "stopped", STOP_WAIT_S)
+    return True
 
 
 async def _delete(http: httpx.AsyncClient, service: str) -> None:
@@ -3285,31 +3446,48 @@ async def _until(http: httpx.AsyncClient, service: str, state: str, wait_s: floa
         await asyncio.sleep(STATE_POLL_S)
 
 
-def drop_refusal(results: Mapping[str, Any]) -> str | None:
-    """Why `drop_kept` may not run on a run's results: it kept no services, or no key."""
+def drop_refusal(results: Mapping[str, Any], services: Sequence[str] = ()) -> str | None:
+    """Why `drop_kept` may not run on a run's results: it kept no services, a service named
+    is not one it recorded, the first one it recorded, the warehouse's first as `--service`
+    names it, is named while another it kept is not, which Cloud would stop and then refuse
+    to delete (`drop_services`), or no key."""
     if "kept" not in results:
         return "the run kept no services"
+    recorded = list(results["kept"]["services"])
+    if other := [s for s in services if s not in recorded]:
+        return f"the run kept no service {', '.join(other)}: a drop takes only the ids it recorded"
+    rest = [s for s in recorded[1:] if s not in services]
+    if services and recorded[0] in services and rest:
+        return (
+            f"Cloud deletes the first service the run recorded, {recorded[0]}, only once the "
+            f"others are gone: drop {', '.join(rest)} first, or with it"
+        )
     return key_refusal()
 
 
-async def drop_kept(results: dict[str, Any]) -> list[str]:
-    """The services a run kept (`--keep-services`) stopped and deleted, and the hours since
-    it ended, or since the last drop, added to its spend at its price; the ids left
-    standing, which stay kept from now, so a later drop finds them and logs only its own
-    hours. Their endpoints are not kept: a suite needs every service, some of which are
-    gone."""
-    kept = results.pop("kept")
-    now = time.time()
-    hours = (now - kept["at"]) / 3600
-    spent = _spend("services kept for the rung's suites", hours, kept["hourly_usd"])
-    results["spend"] = [*(results.get("spend") or []), spent]
-    print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h kept", file=sys.stderr)
-    left = await drop_services(kept["cloud_org"], kept["services"])
-    if left:
-        results["kept"] = {
-            "cloud_org": kept["cloud_org"],
-            "services": left,
-            "hourly_usd": kept["hourly_usd"],
-            "at": now,
-        }
+async def drop_kept(results: dict[str, Any], services: Sequence[str] = ()) -> list[str]:
+    """`services` of those a run kept (`--keep-services`), or every one, stopped and
+    deleted; the ids left standing. Once one is gone, the hours since the services were
+    kept, or since the last drop that took one, are added to its spend at the prices of
+    every service kept over them, so no two entries hold the same hour. The others stay
+    kept from then with the endpoints, so a suite that needs only what is left runs on it:
+    the migration suite needs the writer alone."""
+    kept = results["kept"]
+    prices = kept["services"]
+    # In the order the run recorded them, as `drop_services` deletes the last first.
+    chosen = [s for s in prices if not services or s in services]
+    left = await drop_services(kept["cloud_org"], chosen)
+    if gone := [s for s in chosen if s not in left]:
+        now = time.time()
+        hours = (now - kept["at"]) / 3600
+        # Kept for the suites, or left standing by a drop: either way kept until dropped.
+        what = f"services kept until dropped: {', '.join(prices)}"
+        spent = _spend(what, hours, sum(prices.values()))
+        results["spend"] = [*(results.get("spend") or []), spent]
+        print(f"spend: {spent['dollars']:,.2f} dollars over {hours:.2f} h kept", file=sys.stderr)
+        for s in gone:
+            del prices[s]
+        kept["at"] = now
+    if not prices:
+        del results["kept"]
     return left

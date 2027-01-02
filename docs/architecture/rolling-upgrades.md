@@ -40695,7 +40695,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1493. **A per-item source's re-derivation calls and its source worker's calls of its turn
+1494. **A per-item source's re-derivation calls and its source worker's calls of its turn
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
       migration, no setting, no stored form; on the wire, one value added: `mirrored`
       `true` on the answer of a `knowledge.source.worker.*` call that proves a turn of a
@@ -40720,7 +40720,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source (a claim that started no turn among them), marked or not, only to an org
       admin of the org on a token it uses itself and to complete namespace-day totals, and
       reads all nine operations from the events beside the roll-up, with one probe of the
-      sources they book to. N-1 leaves out at most the mining rows (rule 1492), so it
+      sources they book to. N-1 leaves out at most the mining rows (rule 1493), so it
       shows a viewer the other eight operations' ordinary rows of such a source, and a
       claim that started no turn, which N leaves out. N's catalogue card counts no row
       booked to a per-item source, where N-1 counts its re-derivation rows. N's source
