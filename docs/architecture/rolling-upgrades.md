@@ -40082,7 +40082,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1479. **The lineage worker judges the row a move stored back under the namespace's name in
+1480. **The lineage worker judges the row a move stored back under the namespace's name in
       place of the move's tombstone in the derived shadow, and a purge under an erasure
       cause that keeps a row there writes its edges `deleted`, marking why it stays, which
       the worker deletes once the row is gone** (no migration, no setting, no wire field;
