@@ -12,9 +12,10 @@ server and recall decisions saved in a namespace they have permission to read.
 Loom serves its operations as MCP tools at `<loom>/mcp`. A streamable-HTTP client connects
 with a URL and a bearer token (none on a single-user server; see local setup for
 [Cursor](cursor.md#mcp-tools) and [VS Code](vscode.md#local-single-user-server)); a
-stdio-only client goes through the `mcp-remote` bridge. A tool call runs the same auth,
-rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in the
-[MCP reference](../../reference/mcp.md).
+stdio-only client can run [Loom Lite directly over stdio](#stdio-only-clients-with-loom-lite)
+with no separate server or bridge, or reach a remote server through `mcp-remote`. A tool call
+runs the same auth, rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is
+in the [MCP reference](../../reference/mcp.md).
 
 ## Which settings do I need?
 
@@ -338,9 +339,49 @@ The two entry shapes, the first as the Cursor command above writes it:
 }
 ```
 
-The second is for stdio-only clients: `mcp-remote` bridges stdio to HTTP, and
-`--allow-http` lets it reach a local plain-HTTP server. Both shapes store the token in the
-config file; treat it as a secret.
+The second is for stdio-only clients reaching a remote HTTP server: `mcp-remote` bridges stdio
+to HTTP, and `--allow-http` lets it reach a local plain-HTTP server. Both shapes store the
+token in the config file; treat it as a secret.
+
+### Stdio-only clients with Loom Lite
+
+For a single-user local setup, a stdio-only client or launcher needs no running daemon and no
+`mcp-remote` bridge. Start Loom Lite with `--stdio` to speak MCP on stdin and stdout with the
+`coding` toolset and `compact` schemas, and stop when the client closes the pipe. If Loom Lite
+is already serving that data directory, `--stdio` proxies to it instead of opening the store a
+second time and leaves it running on exit:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "command": "uvx",
+      "args": ["--python", "3.13", "clickhouse-loom-lite", "--stdio"]
+    }
+  }
+}
+```
+
+Launchers and MCP catalogs that run each server as one container can run `ghcr.io/clickhouse/loom-lite`
+with a named volume mounted at `/home/loom/.loom/lite` so memories persist across restarts:
+
+```json
+{
+  "mcpServers": {
+    "loom": {
+      "command": "docker",
+      "args": [
+        "run",
+        "--rm",
+        "-i",
+        "-v",
+        "loom-lite:/home/loom/.loom/lite",
+        "ghcr.io/clickhouse/loom-lite"
+      ]
+    }
+  }
+}
+```
 
 ## Claude Code without the plugin
 

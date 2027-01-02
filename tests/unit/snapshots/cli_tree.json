@@ -76638,6 +76638,7 @@
         "ephemeral",
         "ready_file",
         "stop_on_stdin_close",
+        "stdio",
         "restore_cleanup",
         "move",
         "to_clickhouse",
@@ -76760,6 +76761,21 @@
        "type": null,
        "required": false,
        "help": "Stop Lite when its standard input closes, for a caller that holds a pipe to it: Lite then stops when the caller closes the pipe or exits",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--stdio"
+       ],
+       "dest": "stdio",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Serve MCP over standard input and output with the coding toolset and compact schemas, stopping when standard input closes. Proxies to a Lite already serving this data directory instead of opening it a second time",
        "metavar": null
       },
       {

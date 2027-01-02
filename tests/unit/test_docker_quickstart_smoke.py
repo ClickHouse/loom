@@ -319,10 +319,11 @@ def test_release_gate_installs_browser_dependencies_before_running_provider_flow
         "ghcr.io/clickhouse/loom",
         "ghcr.io/clickhouse/loom-extractor",
         "ghcr.io/clickhouse/loom-transcriber",
+        "ghcr.io/clickhouse/loom-lite",
     ]
     # The transcriber is the extractor Dockerfile's stt stage; the others its last.
     targets = {i["artifact"]: i.get("target") for i in matrix["include"] if "image" in i}
-    assert targets == {"server": None, "extractor": None, "transcriber": "stt"}
+    assert targets == {"server": None, "extractor": None, "transcriber": "stt", "lite": None}
     (build,) = [s for s in workflow["jobs"]["docker"]["steps"] if s.get("id") == "build"]
     assert build["with"]["target"] == "${{ matrix.target }}"
     # Each architecture on its own runner: no emulated build.
@@ -377,7 +378,7 @@ DOCKER_STUB = (
 
 
 def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> None:
-    """The release's tag step, run against six scans' artifacts and a stub docker:
+    """The release's tag step, run against eight scans' artifacts and a stub docker:
     each image's tags name one index of its amd64 and arm64 digests."""
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load((root / ".github/workflows/release.yml").read_text())
@@ -397,6 +398,7 @@ def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> 
             "transcriber.image.digest",
             "t:1.2.3\n",
         ),
+        ("lite", "ghcr.io/clickhouse/loom-lite", "lite.image.digest", "l:1.2.3\n"),
     ):
         for arch in ("amd64", "arm64"):
             d = tmp_path / f"scanned-{name}-{arch}"
@@ -431,17 +433,22 @@ def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> 
         "buildx imagetools create -t t:1.2.3"
         " ghcr.io/clickhouse/loom-transcriber@sha256:transcriber-amd64"
         " ghcr.io/clickhouse/loom-transcriber@sha256:transcriber-arm64",
+        "buildx imagetools create -t l:1.2.3"
+        " ghcr.io/clickhouse/loom-lite@sha256:lite-amd64"
+        " ghcr.io/clickhouse/loom-lite@sha256:lite-arm64",
     ]
     # The pin is the index's digest, not one architecture's.
     summary = (tmp_path / "summary").read_text()
     assert "`image.digest: sha256:index-loom`" in summary
     assert "`extractor.image.digest: sha256:index-x`" in summary
     assert "`transcriber.image.digest: sha256:index-t`" in summary
+    assert "`lite.image.digest: sha256:index-l`" in summary
     # What sign signs: each image's index, as image@digest.
     assert (tmp_path / "output").read_text() == (
         "digests=ghcr.io/clickhouse/loom@sha256:index-loom"
         " ghcr.io/clickhouse/loom-extractor@sha256:index-x"
-        " ghcr.io/clickhouse/loom-transcriber@sha256:index-t\n"
+        " ghcr.io/clickhouse/loom-transcriber@sha256:index-t"
+        " ghcr.io/clickhouse/loom-lite@sha256:index-l\n"
     )
 
     # Only the highest final version takes `:latest`, on every image.
@@ -454,6 +461,7 @@ def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> 
         in latest[1]
     )
     assert "-t ghcr.io/clickhouse/loom-transcriber:latest" in latest[2]
+    assert "-t ghcr.io/clickhouse/loom-lite:latest" in latest[3]
     env["LATEST"] = "false"
 
     # An index the registry cannot show fails the step instead of printing an empty pin.
@@ -470,7 +478,8 @@ def test_docker_tag_tags_every_scanned_image_and_refuses_one(tmp_path: Path) -> 
     failed = run()
     assert (
         failed.returncode != 0
-        and "expected the server's, the extractor's and the transcriber's scans" in failed.stdout
+        and "expected the server's, the extractor's, the transcriber's and Lite's scans"
+        in failed.stdout
     )
     assert not (tmp_path / "calls").exists()  # nothing tagged
 

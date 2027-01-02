@@ -70,7 +70,7 @@ permissions:
 
 env:
   # Every image the docker matrix builds (a unit test keeps the two equal).
-  IMAGES: ghcr.io/clickhouse/loom ghcr.io/clickhouse/loom-extractor ghcr.io/clickhouse/loom-transcriber
+  IMAGES: ghcr.io/clickhouse/loom ghcr.io/clickhouse/loom-extractor ghcr.io/clickhouse/loom-transcriber ghcr.io/clickhouse/loom-lite
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
   UV_VERSION: "0.12.19"
@@ -558,7 +558,7 @@ jobs:
       # A dry run reports every image's failure; a release stops at the first.
       fail-fast: ${{ !inputs.dry_run }}
       matrix:
-        artifact: [server, extractor, transcriber]
+        artifact: [server, extractor, transcriber, lite]
         arch: [amd64, arm64]
         include:
           - artifact: server
@@ -584,6 +584,14 @@ jobs:
             labels: |
               org.opencontainers.image.title=loom-transcriber
               org.opencontainers.image.description=Loom's transcriber, which turns audio and video into timed transcripts apart from the server
+              org.opencontainers.image.documentation=https://loom.clickhouse.com/docs/
+          - artifact: lite
+            image: ghcr.io/clickhouse/loom-lite
+            file: lite/Dockerfile
+            pin: lite.image.digest
+            labels: |
+              org.opencontainers.image.title=loom-lite
+              org.opencontainers.image.description=Loom Lite: single-container MCP stdio server on embedded chDB
               org.opencontainers.image.documentation=https://loom.clickhouse.com/docs/
           - arch: amd64
             runner: ubuntu-latest
@@ -638,8 +646,8 @@ jobs:
           # A dry run's goes to a file instead, which docker-smoke loads.
           outputs: ${{ inputs.dry_run && format('type=docker,name={0}:{1},dest={2}/image.tar', matrix.image, needs.version.outputs.version, runner.temp) || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', matrix.image) }}
           labels: ${{ steps.meta.outputs.labels }}
-          # The server's /v1/health build_commit, which the agent setup contract checks.
-          build-args: ${{ matrix.artifact == 'server' && format('LOOM_BUILD_COMMIT={0}', github.sha) || '' }}
+          # The server's and Lite's /v1/health build_commit, which the agent setup contract checks.
+          build-args: ${{ (matrix.artifact == 'server' || matrix.artifact == 'lite') && format('LOOM_BUILD_COMMIT={0}', github.sha) || '' }}
           provenance: ${{ !inputs.dry_run && 'mode=max' || 'false' }}
           sbom: ${{ !inputs.dry_run }}
           # Built from the package archives as they are now: a cached apt layer
@@ -738,8 +746,8 @@ jobs:
         run: |
           digests=()
           set -- scanned-*/
-          [ "$#" = 6 ] || { echo "::error::expected the server's, the extractor's and the transcriber's scans on amd64 and arm64, got: $*"; exit 1; }
-          for artifact in server extractor transcriber; do
+          [ "$#" = 8 ] || { echo "::error::expected the server's, the extractor's, the transcriber's and Lite's scans on amd64 and arm64, got: $*"; exit 1; }
+          for artifact in server extractor transcriber lite; do
             set -- scanned-"$artifact"-*/
             image=$(cat "$1image") pin=$(cat "$1pin")
             version_tag=$(head -n 1 "$1tags")
