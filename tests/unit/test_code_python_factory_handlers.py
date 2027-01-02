@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from server.code.app.search.public_import import RankedSources
 from server.code.app.search.python_factory_handlers import place_factory_handlers
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
@@ -160,9 +161,9 @@ async def test_a_cursor_retry_rebuilds_the_same_order_after_whitespace_changes(
         _QUERY.replace("What result does it return?", "What does `guess()` return?"),
     ],
 )
-def test_the_question_must_apply_the_literal_input_to_the_named_call(query: str) -> None:
+async def test_the_question_must_apply_the_literal_input_to_the_named_call(query: str) -> None:
     state, rows = _case()
-    assert place_factory_handlers(state, rows, query, []) is rows
+    assert await place_factory_handlers(state, rows, query, []) is rows
     assert not state.body_group
 
 
@@ -190,12 +191,14 @@ def test_the_question_must_apply_the_literal_input_to_the_named_call(query: str)
         _unit("other", "Plan", "class Plan: pass", 1, "class_skeleton"),
     ],
 )
-def test_conflicting_definitions_including_hidden_hits_block_placement(other: CodeUnit) -> None:
+async def test_conflicting_definitions_including_hidden_hits_block_placement(
+    other: CodeUnit,
+) -> None:
     state, rows = _case()
-    assert place_factory_handlers(state, rows, _QUERY, [other]) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, [other]) is rows
     assert not state.body_group
     rows.append(other)
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
 
 
 @pytest.mark.parametrize(
@@ -228,14 +231,16 @@ def test_conflicting_definitions_including_hidden_hits_block_placement(other: Co
         (5, "def another(job, value): return value"),
     ],
 )
-def test_a_plain_import_and_one_complete_handler_map_are_required(index: int, source: str) -> None:
+async def test_a_plain_import_and_one_complete_handler_map_are_required(
+    index: int, source: str
+) -> None:
     state, rows = _case()
     rows[index].body = source + "\n"
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
 
 
 @pytest.mark.parametrize("export", ["", "from . import ops", "from cart import ops as ops"])
-def test_package_aliases_and_relative_imports_bind_the_same_handlers(export: str) -> None:
+async def test_package_aliases_and_relative_imports_bind_the_same_handlers(export: str) -> None:
     state, rows = _case()
     if export:
         rows.append(_unit("__init__", "", export, 1, "other"))
@@ -245,36 +250,36 @@ def test_package_aliases_and_relative_imports_bind_the_same_handlers(export: str
         row.path = "src/" + row.path
         if row.symbol:
             row.symbol = "src." + row.symbol
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
 
 
-def test_only_a_direct_call_on_the_supplied_option_adds_a_method() -> None:
+async def test_only_a_direct_call_on_the_supplied_option_adds_a_method() -> None:
     state, rows = _case(callback=True)
     rows[5].body = "def round_off(job, value): job.meter = other; return job.meter.add_fee(value)\n"
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
 
 
-def test_a_closure_or_shadowed_binding_is_not_a_direct_helper() -> None:
+async def test_a_closure_or_shadowed_binding_is_not_a_direct_helper() -> None:
     state, rows = _case()
     rows[1].body = "def bundle(job, parts): return lambda: _fold(parts)\n"
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     assert order[3].unit_id == "round_off"
     assert "_fold" not in state.body_group
 
 
-def test_a_short_deadline_or_partial_search_keeps_the_order() -> None:
+async def test_a_short_deadline_or_partial_search_keeps_the_order() -> None:
     state, rows = _case()
     state.result.budget = Budget(ms=0)
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
     state.result.budget = None
     state.result.legs_timed_out = ["vector"]
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
     state.result.legs_timed_out = []
     rows[5].namespace = "another"
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
     assert not state.body_group
 
 
@@ -305,7 +310,9 @@ async def test_an_inherited_constructor_can_replace_the_callback() -> None:
 
 
 @pytest.mark.parametrize("replaces", [False, True])
-def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replaces: bool) -> None:
+async def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(
+    replaces: bool,
+) -> None:
     state, rows = _case(callback=True)
     rows[1].body = (
         "class Meter:\n    def __init__(self):\n    # … body elided …\n"
@@ -317,7 +324,7 @@ def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replace
     init = _unit("fees", "Meter::__init__", f"    def __init__(self): {write}", 2)
     init.body = "# extra field\n" + init.body
     rows.append(init)
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is not replaces
     assert init.body.startswith("# extra field")
@@ -332,14 +339,14 @@ def test_a_comment_above_the_initializer_keeps_its_method_writes_visible(replace
         ("round\tfee", "round\tfee"),
     ],
 )
-def test_whitespace_in_input_or_registration_keys_keeps_the_cursor_order(
+async def test_whitespace_in_input_or_registration_keys_keeps_the_cursor_order(
     requested: str,
     registered: str,
 ) -> None:
     state, rows = _case()
     query = _QUERY.replace("'round'", repr(requested))
     rows[6].body = _REGISTRATION.replace("'round'", repr(registered)) + "\n"
-    assert place_factory_handlers(state, rows, query, []) is rows
+    assert await place_factory_handlers(state, rows, query, []) is rows
     assert not state.body_group
 
 
@@ -351,7 +358,7 @@ async def test_a_costlier_handler_cannot_hide_a_later_direct_source(budget: int)
         row.score = 1 / rank
         row.vector_rank = rank
     baseline, _ = _case()
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     for search, page in ((baseline, rows), (state, order)):
         await _serve_page(
             cast(Any, Mock(spec_set=[])),
@@ -386,37 +393,37 @@ async def test_a_costlier_handler_cannot_hide_a_later_direct_source(budget: int)
         ("Job::apply_rules", "del self.meter.add_fee"),
     ],
 )
-def test_a_write_before_the_callback_keeps_only_the_registered_handlers(
+async def test_a_write_before_the_callback_keeps_only_the_registered_handlers(
     target: str, write: str
 ) -> None:
     state, rows = _case(callback=True)
     unit = next(row for row in rows if row.unit_id == target)
     unit.body = unit.body.replace(": ", f": {write}; ")
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
     assert order[4].unit_id != "Meter::add_fee"
 
 
-def test_the_callback_check_includes_handlers_listed_later() -> None:
+async def test_the_callback_check_includes_handlers_listed_later() -> None:
     state, rows = _case(callback=True)
     rows[9].body = "def bundle(job, parts): job.meter = replacement; return job.process(parts)\n"
     query = _CALLBACK.replace("'bundle': {'round': 2}", "'round': 2, 'bundle': 3")
-    order = place_factory_handlers(state, rows, query, [])
+    order = await place_factory_handlers(state, rows, query, [])
     assert [u.unit_id for u in order[2:4]] == ["round_off", "bundle"]
     assert "Meter::add_fee" not in state.body_group
 
 
-def test_a_handler_can_delegate_a_write_to_a_local_helper() -> None:
+async def test_a_handler_can_delegate_a_write_to_a_local_helper() -> None:
     state, rows = _case(callback=True)
     rows[9].body = "def bundle(job, parts): _reset(job); return job.process(parts)\n"
     rows.append(_unit("ops", "_reset", "def _reset(job): job.meter = replacement", 12))
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "_reset"]
 
 
 @pytest.mark.parametrize("changes", [True, False])
-def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: bool) -> None:
+async def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: bool) -> None:
     state, rows = _case(callback=True)
     rows[2] = rows[0]
     rows[0] = _unit("summary", "finish_order", "def finish_order(items): return list(items)", 1)
@@ -426,7 +433,7 @@ def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: bool) -
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}").replace(
         "job.apply_rules([])", "cart.summary.finish_order(job.apply_rules([]))"
     )
-    order = place_factory_handlers(state, rows, query, [])
+    order = await place_factory_handlers(state, rows, query, [])
     assert order[3].unit_id == "round_off"
     assert ("Meter::add_fee" in state.body_group) is not changes
 
@@ -436,12 +443,12 @@ def test_the_wrapped_method_must_preserve_the_supplied_callback(changes: bool) -
     "export",
     ["from .legacy import Plan", "from cart.plans import Other as Plan", "plans.Plan = alternate"],
 )
-def test_a_package_cannot_export_an_unrelated_plan(query: str, export: str) -> None:
+async def test_a_package_cannot_export_an_unrelated_plan(query: str, export: str) -> None:
     state, rows = _case()
     conflict = _unit("__init__", "", export, 1, "other")
-    assert place_factory_handlers(state, rows, query, [conflict]) is rows
+    assert await place_factory_handlers(state, rows, query, [conflict]) is rows
     rows.append(conflict)
-    assert place_factory_handlers(state, rows, query, []) is rows
+    assert await place_factory_handlers(state, rows, query, []) is rows
     assert not state.body_group
 
 
@@ -449,7 +456,7 @@ def test_a_package_cannot_export_an_unrelated_plan(query: str, export: str) -> N
     "export", ["from .plans import Plan", "from cart.plans import Plan as Plan"]
 )
 @pytest.mark.parametrize("src", [True, False])
-def test_a_package_can_reexport_the_registered_plan(export: str, src: bool) -> None:
+async def test_a_package_can_reexport_the_registered_plan(export: str, src: bool) -> None:
     state, rows = _case()
     rows.append(_unit("__init__", "", export, 1, "other"))
     if src:
@@ -458,14 +465,14 @@ def test_a_package_can_reexport_the_registered_plan(export: str, src: bool) -> N
             if row.symbol:
                 row.symbol = "src." + row.symbol
     query = "I use from cart import Plan. " + _QUERY
-    order = place_factory_handlers(state, rows, query, [])
+    order = await place_factory_handlers(state, rows, query, [])
     assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
 
 
 @pytest.mark.parametrize("method", [False, True])
 @pytest.mark.parametrize("hidden", [False, True])
 @pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
-def test_visible_writes_count_even_when_the_helper_is_not_promoted(
+async def test_visible_writes_count_even_when_the_helper_is_not_promoted(
     method: bool, hidden: bool, field: str
 ) -> None:
     state, rows = _case(callback=True)
@@ -479,7 +486,7 @@ def test_visible_writes_count_even_when_the_helper_is_not_promoted(
         helper = _unit("ops", "set_meter", f"def set_meter(job): job.{field} = other", 12)
     if not hidden:
         rows.append(helper)
-    order = place_factory_handlers(state, rows, _CALLBACK, [helper] if hidden else [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [helper] if hidden else [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
     assert helper.unit_id not in state.body_group
@@ -496,7 +503,7 @@ def test_visible_writes_count_even_when_the_helper_is_not_promoted(
     ],
 )
 @pytest.mark.parametrize("hidden", [True, False])
-def test_package_exports_must_match_the_supplied_owner(
+async def test_package_exports_must_match_the_supplied_owner(
     source: str, correct: bool, hidden: bool
 ) -> None:
     state, rows = _case(callback=True)
@@ -504,13 +511,13 @@ def test_package_exports_must_match_the_supplied_owner(
     query = "I use from cart import Meter. " + _CALLBACK
     if not hidden:
         rows.append(package)
-    order = place_factory_handlers(state, rows, query, [package] if hidden else [])
+    order = await place_factory_handlers(state, rows, query, [package] if hidden else [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is correct
 
 
 @pytest.mark.parametrize("one_handler", [True, False])
-def test_a_test_outline_before_the_named_owner_does_not_hide_it(one_handler: bool) -> None:
+async def test_a_test_outline_before_the_named_owner_does_not_hide_it(one_handler: bool) -> None:
     state, rows = _case(callback=True)
     rows.insert(
         1,
@@ -525,16 +532,16 @@ def test_a_test_outline_before_the_named_owner_does_not_hide_it(one_handler: boo
     query = (
         _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}") if one_handler else _CALLBACK
     )
-    order = place_factory_handlers(state, rows, query, [])
+    order = await place_factory_handlers(state, rows, query, [])
     assert order[:3] == rows[:3]
     expected = ["round_off", "Meter::add_fee"] if one_handler else ["bundle", "round_off"]
     assert [u.unit_id for u in order[3:5]] == expected
 
 
-def test_a_second_entry_definition_leaves_the_callback_unresolved() -> None:
+async def test_a_second_entry_definition_leaves_the_callback_unresolved() -> None:
     state, rows = _case(callback=True)
     other = _unit("api", "Job::apply_rules", "    def apply_rules(self, data): return None", 19)
-    order = place_factory_handlers(state, rows, _CALLBACK, [other])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [other])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
 
@@ -554,7 +561,7 @@ def test_a_second_entry_definition_leaves_the_callback_unresolved() -> None:
     ],
 )
 @pytest.mark.parametrize("hidden", [True, False])
-def test_a_factory_can_replace_a_registered_handler(change: str, hidden: bool) -> None:
+async def test_a_factory_can_replace_a_registered_handler(change: str, hidden: bool) -> None:
     state, rows = _case(callback=True)
     factory = _unit(
         "plans",
@@ -566,13 +573,15 @@ def test_a_factory_can_replace_a_registered_handler(change: str, hidden: bool) -
         rows.pop(3)
     else:
         rows[3] = factory
-    order = place_factory_handlers(state, rows, _CALLBACK, [factory] if hidden else [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [factory] if hidden else [])
     assert order is rows
     assert not state.body_group
 
 
 @pytest.mark.parametrize("field", ["meter", "meter.add_fee", "unrelated"])
-def test_a_factory_closure_can_change_the_callback_without_changing_handlers(field: str) -> None:
+async def test_a_factory_closure_can_change_the_callback_without_changing_handlers(
+    field: str,
+) -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit(
         "plans",
@@ -585,7 +594,7 @@ def test_a_factory_closure_can_change_the_callback_without_changing_handlers(fie
         "    return plan",
         5,
     )
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is (field == "unrelated")
 
@@ -614,7 +623,7 @@ async def test_a_larger_page_keeps_the_other_named_method_body() -> None:
         row.score = 1 / rank
         row.vector_rank = rank
     baseline, _ = _case()
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     for search, page in ((baseline, rows), (state, order)):
         await _serve_page(
             cast(Any, Mock(spec_set=[])),
@@ -642,7 +651,7 @@ async def test_a_larger_page_keeps_the_other_named_method_body() -> None:
         "alias = copy; alias.clear()",
     ],
 )
-def test_a_factory_can_replace_a_handler_in_a_copy(change: str) -> None:
+async def test_a_factory_can_replace_a_handler_in_a_copy(change: str) -> None:
     state, rows = _case()
     rows[3] = _unit(
         "plans",
@@ -650,36 +659,36 @@ def test_a_factory_can_replace_a_handler_in_a_copy(change: str) -> None:
         f"def build(handlers): copy = dict(handlers); {change}; return Job(copy)",
         5,
     )
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
 
 
-def test_a_factory_can_write_to_an_unrelated_mapping() -> None:
+async def test_a_factory_can_write_to_an_unrelated_mapping() -> None:
     state, rows = _case()
     rows[3] = _unit(
         "plans", "build", "def build(handlers): options['enabled'] = True; return Job(handlers)", 5
     )
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     assert [u.unit_id for u in order[3:5]] == ["round_off", "_fold"]
 
 
-def test_a_rebound_builder_cannot_prove_the_handler_map() -> None:
+async def test_a_rebound_builder_cannot_prove_the_handler_map() -> None:
     state, rows = _case()
     rows.append(_unit("plans", "", "build = other_builder", 9, "other"))
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
 
 
-def test_the_factory_may_supply_a_different_callback() -> None:
+async def test_the_factory_may_supply_a_different_callback() -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit(
         "plans", "build", "def build(handlers): return Job(handlers=handlers, meter=Fixed())", 5
     )
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
 
 
 @pytest.mark.parametrize("marker", ["def build(handlers):", "def other(handlers):"])
-def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
+async def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
     state, rows = _case()
     rows[3] = _unit("plans", "build", "def build(handlers):", 5)
     part = _unit(
@@ -690,7 +699,7 @@ def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
     )
     part.body = f"# … continued from {marker}\n" + part.body
     part.unit_id = "build:6"
-    order = place_factory_handlers(state, rows, _QUERY, [part])
+    order = await place_factory_handlers(state, rows, _QUERY, [part])
     assert (order is not rows) is (marker == "def build(handlers):")
 
 
@@ -704,7 +713,7 @@ def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
         "JobRules(table | {'round': fixed_round})",
     ],
 )
-def test_a_merge_on_the_way_to_the_job_replaces_the_copied_handler(argument: str) -> None:
+async def test_a_merge_on_the_way_to_the_job_replaces_the_copied_handler(argument: str) -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit(
         "plans",
@@ -713,7 +722,7 @@ def test_a_merge_on_the_way_to_the_job_replaces_the_copied_handler(argument: str
         5,
     )
     rows[4] = _unit("plans", "fixed_round", "def fixed_round(job, amount): return 0", 8)
-    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert await place_factory_handlers(state, rows, _CALLBACK, []) is rows
     assert not state.body_group
 
 
@@ -744,10 +753,10 @@ def _class_factory(change: str) -> CodeUnit:
         "del self.RULES['round']",
     ],
 )
-def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
+async def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory(change)
-    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert await place_factory_handlers(state, rows, _CALLBACK, []) is rows
     assert not state.body_group
 
 
@@ -773,11 +782,13 @@ def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
         ("self.meter = meter; super().__init__(data, Fixed())", False),
     ],
 )
-def test_a_returned_class_can_replace_or_forward_the_callback(change: str, retained: bool) -> None:
+async def test_a_returned_class_can_replace_or_forward_the_callback(
+    change: str, retained: bool
+) -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory(change)
     rows[4] = _unit("fees", "Fixed::add_fee", "    def add_fee(self, n): return 0", 24)
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is retained
 
@@ -787,7 +798,7 @@ def test_a_returned_class_can_replace_or_forward_the_callback(change: str, retai
 )
 @pytest.mark.parametrize("split", [True, False])
 @pytest.mark.parametrize("changes", [True, False])
-def test_callback_neighbor_writes_are_independent_of_helper_eligibility(
+async def test_callback_neighbor_writes_are_independent_of_helper_eligibility(
     header: str,
     split: bool,
     changes: bool,
@@ -804,13 +815,13 @@ def test_callback_neighbor_writes_are_independent_of_helper_eligibility(
         rows.append(first)
     else:
         rows.append(_unit("ops", "nearby", header + "\n" + body, 20))
-    order = place_factory_handlers(state, rows, _CALLBACK, hidden)
+    order = await place_factory_handlers(state, rows, _CALLBACK, hidden)
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is not changes
 
 
 @pytest.mark.parametrize("change", ["", "    if enabled: return Job(table | overrides)\n"])
-def test_a_copied_table_must_reach_the_constructor_intact(change: str) -> None:
+async def test_a_copied_table_must_reach_the_constructor_intact(change: str) -> None:
     state, rows = _case()
     rows[3] = _unit(
         "plans",
@@ -818,12 +829,12 @@ def test_a_copied_table_must_reach_the_constructor_intact(change: str) -> None:
         f"def build(handlers):\n    table = dict(handlers)\n{change}    return partial(Job, table)",
         5,
     )
-    order = place_factory_handlers(state, rows, _QUERY, [])
+    order = await place_factory_handlers(state, rows, _QUERY, [])
     assert (order is rows) is bool(change)
 
 
 @pytest.mark.parametrize("write", [True, False])
-def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None:
+async def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None:
     state, rows = _case(callback=True)
     body = "self.meter = other" if write else "return self.quantity"
     neighbor = _unit(
@@ -832,7 +843,7 @@ def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None
         f"    @property\n    def total(self): {body}",
         14,
     )
-    order = place_factory_handlers(state, rows, _CALLBACK, [neighbor])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [neighbor])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is not write
 
@@ -852,7 +863,7 @@ def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None
     ],
 )
 @pytest.mark.parametrize("forward", ["meter, handlers=handlers", "handlers=handlers, meter=meter"])
-def test_forwarded_callback_must_be_an_unchanged_parameter(
+async def test_forwarded_callback_must_be_an_unchanged_parameter(
     params: str,
     change: str,
     retained: bool,
@@ -870,7 +881,7 @@ def test_forwarded_callback_must_be_an_unchanged_parameter(
         5,
     )
     rows[4] = _unit("fees", "Fixed::add_fee", "    def add_fee(self, n): return 0", 24)
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is retained
 
@@ -887,7 +898,7 @@ def test_forwarded_callback_must_be_an_unchanged_parameter(
     ],
 )
 @pytest.mark.parametrize("hidden", [True, False])
-def test_a_module_can_change_a_published_dispatch_table(change: str, hidden: bool) -> None:
+async def test_a_module_can_change_a_published_dispatch_table(change: str, hidden: bool) -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory("self.meter = meter")
     rows[4] = _unit(
@@ -896,24 +907,24 @@ def test_a_module_can_change_a_published_dispatch_table(change: str, hidden: boo
     update = _unit("plans", "", change, 14, "other")
     if not hidden:
         rows.append(update)
-    order = place_factory_handlers(state, rows, _CALLBACK, [update] if hidden else [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [update] if hidden else [])
     assert order is rows
     assert not state.body_group
 
 
-def test_a_module_can_write_through_a_table_alias_in_another_piece() -> None:
+async def test_a_module_can_write_through_a_table_alias_in_another_piece() -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory("self.meter = meter")
     rows.append(_unit("plans", "", "rules = Plan.RULES", 13, "other"))
     update = _unit("plans", "", "rules['round'] = apply_fixed_rounding", 14, "other")
-    assert place_factory_handlers(state, rows, _CALLBACK, [update]) is rows
+    assert await place_factory_handlers(state, rows, _CALLBACK, [update]) is rows
 
 
-def test_a_module_can_read_the_dispatch_table_and_write_an_unrelated_mapping() -> None:
+async def test_a_module_can_read_the_dispatch_table_and_write_an_unrelated_mapping() -> None:
     state, rows = _case(callback=True)
     rows[3] = _class_factory("self.meter = meter")
     rows.append(_unit("plans", "", "defaults['round'] = Plan.RULES['round']", 14, "other"))
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
 
 
@@ -930,7 +941,7 @@ def test_a_module_can_read_the_dispatch_table_and_write_an_unrelated_mapping() -
         "job.handlers['round'], cost = replacement",
     ],
 )
-def test_the_returned_job_must_keep_its_original_dispatch_table(change: str) -> None:
+async def test_the_returned_job_must_keep_its_original_dispatch_table(change: str) -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit(
         "plans",
@@ -943,7 +954,7 @@ def test_the_returned_job_must_keep_its_original_dispatch_table(change: str) -> 
         "    return plan",
         5,
     )
-    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert await place_factory_handlers(state, rows, _CALLBACK, []) is rows
     assert not state.body_group
 
 
@@ -960,7 +971,7 @@ def test_the_returned_job_must_keep_its_original_dispatch_table(change: str) -> 
         "data, None, meter, handlers=handlers",
     ],
 )
-def test_only_forwarded_parameters_identify_the_callback(arguments: str) -> None:
+async def test_only_forwarded_parameters_identify_the_callback(arguments: str) -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit(
         "plans",
@@ -972,7 +983,7 @@ def test_only_forwarded_parameters_identify_the_callback(arguments: str) -> None
         "    return plan",
         5,
     )
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
 
@@ -992,7 +1003,7 @@ def test_only_forwarded_parameters_identify_the_callback(arguments: str) -> None
         ("dataclass", "other: Meter", False),
     ],
 )
-def test_generated_constructor_fields_must_accept_the_supplied_option(
+async def test_generated_constructor_fields_must_accept_the_supplied_option(
     decorator: str,
     declaration: str,
     retained: bool,
@@ -1009,21 +1020,21 @@ def test_generated_constructor_fields_must_accept_the_supplied_option(
         "    return Runner",
         5,
     )
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is retained
 
 
-def test_an_opaque_builder_proves_only_the_registered_handlers() -> None:
+async def test_an_opaque_builder_proves_only_the_registered_handlers() -> None:
     state, rows = _case(callback=True)
     rows[3] = _unit("plans", "build", "def build(handlers): return Runner(handlers)", 5)
-    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert "Meter::add_fee" not in state.body_group
 
 
 @pytest.mark.parametrize("factory_class", [True, False])
-def test_a_transform_is_not_a_direct_copy_of_the_handler_table(factory_class: bool) -> None:
+async def test_a_transform_is_not_a_direct_copy_of_the_handler_table(factory_class: bool) -> None:
     state, rows = _case()
     if factory_class:
         factory = _class_factory("self.meter = meter")
@@ -1033,4 +1044,165 @@ def test_a_transform_is_not_a_direct_copy_of_the_handler_table(factory_class: bo
             "plans", "build", "def build(handlers): table = replace(handlers); return Job(table)", 5
         )
     rows[3] = factory
-    assert place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
+
+
+@pytest.mark.parametrize("callback", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "self.TABLE['round'] = fixed_round",
+        "self.TABLE.update(round=fixed_round)",
+        "del self.TABLE['round']",
+        "table = self.TABLE; table['round'] = fixed_round",
+        "self.TABLE |= {'round': fixed_round}",
+        "self.TABLE = replacement",
+    ],
+)
+async def test_the_entry_method_can_change_the_dispatch_table(callback: bool, change: str) -> None:
+    state, rows = _case(callback=callback)
+    if not callback:
+        rows[3] = _class_factory("self.meter = meter")
+    field = "handlers" if callback else "RULES"
+    operation = rows[0 if callback else 2]
+    operation.body = f"    def apply_rules(self, data): {change.replace('TABLE', field)}; return self.run(data)\n"
+    assert await place_factory_handlers(state, rows, _CALLBACK if callback else _QUERY, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("closure", [False, True])
+@pytest.mark.parametrize("change", ["if strict: return StrictJob", "if strict: yield StrictJob"])
+async def test_an_early_factory_result_can_bypass_the_registered_handlers(
+    closure: bool, change: str
+) -> None:
+    state, rows = _case(callback=True)
+    body = (
+        "    def plan(data, meter): return Job(data, meter, handlers=handlers)\n    return plan"
+        if closure
+        else "    class Runner(Job):\n        RULES = dict(handlers)\n    return Runner"
+    )
+    rows[3] = _unit("plans", "build", f"def build(strict, handlers):\n    {change}\n{body}", 5)
+    rows[6].body = _REGISTRATION.replace("handlers=", "strict=True, handlers=") + "\n"
+    assert await place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    "change", ["Runner = StrictJob", "if enabled: Runner = Other", "Runner = wrap(Runner)"]
+)
+async def test_the_factory_must_return_the_registered_class(change: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers):\n    class Runner:\n        RULES = dict(handlers)\n    {change}\n    return Runner",
+        5,
+    )
+    assert await place_factory_handlers(state, rows, _QUERY, []) is rows
+    assert not state.body_group
+
+
+def _decorated() -> tuple[_SearchState, list[CodeUnit], CodeUnit]:
+    state, rows = _case()
+    publish = _unit(
+        "plans",
+        "publish",
+        "def publish(key):\n"
+        "    def mark(cls):\n"
+        "        catalogue[key] = cls\n"
+        "        return cls\n"
+        "    return mark",
+        2,
+    )
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner:\n"
+        "        RULES = dict(handlers)\n"
+        "    Runner = publish('order')(Runner)\n"
+        "    return Runner",
+        7,
+    )
+    rows[4] = _unit("summary", "guess", "def guess(): return None", 6)
+    rows[6] = _unit("plans", "", _REGISTRATION, 12, "other")
+    return state, rows, publish
+
+
+@pytest.mark.parametrize(
+    ("body", "accepted"),
+    [
+        ("catalogue[key] = cls", True),
+        ("cls = Other", False),
+        ("if enabled: return Other", False),
+        ("cls.RULES['round'] = fixed", False),
+        ("cls.RULES.update(round=fixed)", False),
+    ],
+)
+async def test_a_visible_class_decorator_must_preserve_the_class_and_table(
+    body: str, accepted: bool
+) -> None:
+    state, rows, publish = _decorated()
+    publish.body = publish.body.replace("catalogue[key] = cls", body)
+    rows.append(publish)
+    verify = AsyncMock()
+    order = await place_factory_handlers(state, rows, _QUERY, [], verify=verify)
+    assert (order is not rows) is accepted
+    verify.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "accepted"),
+    [
+        ("return cls", "return cls", True),
+        ("return cls", "return Other", False),
+        ("catalogue[key] = cls", "cls.RULES.clear()", False),
+        ("RULES = dict(handlers)", "RULES = other", False),
+        ("ops.round_off", "ops.skip", False),
+        ("def publish(key):", "def publish(key): bad:", False),
+        ("return mark", "return mark\npublish = other", False),
+        (_REGISTRATION, _REGISTRATION + "\nPlan = StrictJob", False),
+        (_REGISTRATION, _REGISTRATION + "\nPlan.RULES.clear()", False),
+    ],
+)
+async def test_missing_decorator_uses_only_the_matching_registration_module(
+    old: str,
+    new: str,
+    accepted: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state, rows, publish = _decorated()
+    source = "".join(u.body for u in (rows[8], publish, rows[3], rows[6]))
+    checked = []
+
+    async def verify(
+        repo: Any, org: str, ns: str, st: _SearchState, plan: RankedSources
+    ) -> str | None:
+        assert not plan.packages and not plan.shadows
+        assert plan.modules == {"cart/plans.py"}
+        checked.append(st)
+        return plan.match({"cart/plans.py": source.replace(old, new)})
+
+    monkeypatch.setattr("server.code.app.search.window._ranked_export", verify)
+    order = await _order(state, rows, _QUERY)
+    assert checked == [state]
+    assert ("round_off" in [u.unit_id for u in order[:5]]) is accepted
+    assert bool(state.body_group) is accepted
+
+
+@pytest.mark.parametrize("reason", ["deadline", "pinned", "entry", "terminal"])
+async def test_no_verification_when_the_group_cannot_be_used(reason: str) -> None:
+    state, rows, _ = _decorated()
+    if reason == "deadline":
+        state.result.budget = Budget(ms=80)
+    elif reason == "pinned":
+        rows[4] = _unit("ops", "round", "def round(): pass", 22)
+    elif reason == "entry":
+        rows[2].body = "    def apply_rules(self, data): self.RULES.clear()\n"
+    else:
+        state.result.retrieval_risk = "high"
+    verify = AsyncMock()
+    assert await place_factory_handlers(state, rows, _QUERY, [], verify=verify) is rows
+    assert not state.body_group and not state.result.partial
+    assert not state.result.budget or not state.result.budget.cut
+    verify.assert_not_awaited()

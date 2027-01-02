@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ast
 import re
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
+from server.code.app.search import public_import
+from server.code.app.search.factory_export import _returns_class
 from server.code.app.search.factory_member import _wildcard
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import (
@@ -28,14 +31,16 @@ from server.code.app.search.ranked_python import (
     source_lines,
 )
 from server.code.app.search.receiver_methods import _method
-from server.code.app.search.related_methods import _eligible, _place
+from server.code.app.search.related_methods import _eligible, _order, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
+from server.code.domain.deadline import STATEMENT_FLOOR_S
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
-from server.code.domain.extract.py_member_reads import _binding_nodes
+from server.code.domain.extract.py_member_reads import _binding_nodes, _child_scopes, _definitions
 from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 
 _TABLE_ROLES = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
 
@@ -221,6 +226,7 @@ class _Factory:
     nodes: list[ast.AST]
     field: str
     forwarded: set[str]
+    proof: public_import.RankedSources | None = None
 
 
 def _passed(fn: ast.FunctionDef, call: ast.Call, *, bound: bool = False) -> set[str]:
@@ -330,7 +336,10 @@ def _handoff(
             case _:
                 return None
     scope = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
-    if sum(isinstance(n, ast.Return) for n in scope) != 1:
+    if any(
+        isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) and n is not fn.body[-1]
+        for n in scope
+    ):
         return None
     if isinstance(stmt, ast.Return):
         if stmt is not fn.body[-1]:
@@ -427,7 +436,7 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
             nodes.extend(source)
             if method is constructor:
                 forwarded = supplied
-        return _Factory(nodes, field, forwarded)
+        return _Factory(nodes, field or table, forwarded)
     return None
 
 
@@ -543,6 +552,114 @@ def _method_sources(
     return [n for n in nodes if n not in forwarded], supplied
 
 
+def _identity_decorator(fn: ast.FunctionDef, call: ast.Call, field: str) -> bool:
+    """Only a local registration decorator that returns its original class is transparent."""
+    if fn.decorator_list or _arguments(fn, call, bound=False) is None:
+        return False
+    body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
+    match body:
+        case [ast.FunctionDef() as inner, ast.Return(value=ast.Name(id=name))] if (
+            inner.name == name
+        ):
+            return _returns_class(inner, field) and not _mutated(list(ast.walk(inner)), field)
+    return False
+
+
+def _decorator_proof(
+    units: list[CodeUnit],
+    registration: CodeUnit,
+    factory: ast.FunctionDef,
+    field: str,
+    name: str,
+    call: ast.Call,
+) -> bool | public_import.RankedSources:
+    path = registration.path
+    module = module_scope(path)
+    symbol = f"{module}::{name}"
+    hits = [u for u in units if u.path == path and unnumbered(u.symbol) == symbol]
+    statements = _statements(units, path, {name}, registration)
+    if statements is None or any(binding_counts(_binding_nodes(t))[name] for _, t in statements):
+        return False
+    if hits:
+        return (
+            len(hits) == 1
+            and hits[0].symbol == symbol
+            and hits[0].end_line < registration.start_line
+            and (fn := plain_function(hits[0], [])) is not None
+            and _identity_decorator(fn, call, field)
+        )
+
+    # The head can change after retrieval. Match both the assignment and every factory piece.
+    pieces = [
+        u.model_copy(update={"body": "".join(source_lines(u))})
+        for u in units
+        if u.path == path and (u is registration or u.symbol == f"{module}::{factory.name}")
+    ]
+
+    def match(texts: dict[str, str]) -> str | None:
+        text = texts[path]
+        if not public_import._matches_lines(pieces, text, text.count("\n") + 1):
+            return None
+        if not (parsed := public_import._module(text, path)):
+            return None
+        tree, scope, bindings = parsed
+        if not {factory.name, name} <= _definitions(bindings, scope, _child_scopes(scope)):
+            return None
+        # Exact lines can survive inside another scope or alongside a later replacement.
+        declaration = next((n for n in tree.body if n.lineno == registration.start_line), None)
+        if not isinstance(declaration, ast.Assign) or not isinstance(
+            declaration.targets[0], ast.Name
+        ):
+            return None
+        if binding_counts(bindings)[declaration.targets[0].id] != 1 or _mutated(bindings, field):
+            return None
+        for stmt in tree.body:
+            if (
+                isinstance(stmt, ast.FunctionDef)
+                and stmt.name == name
+                and stmt.lineno < registration.start_line
+            ):
+                return path if _identity_decorator(stmt, call, field) else None
+        return None
+
+    return public_import.RankedSources(set(), {path}, set(), match)
+
+
+def _result_proof(
+    units: list[CodeUnit], registration: CodeUnit, factory: ast.FunctionDef, field: str
+) -> bool | public_import.RankedSources:
+    """Require one outer return and one binding of its result, excluding nested returns."""
+    scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
+    last = factory.body[-1]
+    if not isinstance(last, ast.Return) or any(
+        isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) and n is not last for n in scope
+    ):
+        return False
+    if not isinstance(last.value, ast.Name):
+        return True
+    result = last.value.id
+    counts = binding_counts(n for n in scope if not isinstance(n, ast.arg))
+    counts.update(a.arg for a in ast.iter_child_nodes(factory.args) if isinstance(a, ast.arg))
+    if counts[result] == 1:
+        return True
+    if counts[result] != 2 or not any(
+        isinstance(n, ast.ClassDef) and n.name == result for n in factory.body
+    ):
+        return False
+    for stmt in scope:
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Name(id=target)],
+                value=ast.Call(
+                    func=ast.Call(func=ast.Name(id=decorator)) as call,
+                    args=[ast.Name(id=source)],
+                    keywords=[],
+                ),
+            ) if target == source == result and not counts[decorator]:
+                return _decorator_proof(units, registration, factory, field, decorator, call)
+    return False
+
+
 def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict, _Factory] | None:
     package = units[0].path.removeprefix("src/").partition("/")[0]
     assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
@@ -578,7 +695,10 @@ def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict,
                 and (factory := _factory_source(units, unit, builder))
                 and (checked := _factory_nodes(factory, table[0]))
                 and _published_table_intact(units, unit, checked.field)
+                and (proof := _result_proof(units, unit, factory, checked.field))
             ):
+                if isinstance(proof, public_import.RankedSources):
+                    checked = replace(checked, proof=proof)
                 return unit, table[1], checked
     return None
 
@@ -845,6 +965,17 @@ def _functions(rows: list[CodeUnit], hidden: list[CodeUnit], module: str) -> dic
     }
 
 
+def _entry_intact(entry: CodeUnit, hidden: list[CodeUnit], field: str) -> bool:
+    """An unreadable neighbor does not hide a write in the entry method itself."""
+    if fn := plain_function(entry, hidden):
+        return not _mutated(list(ast.walk(fn)), field)
+    return all(
+        (part := plain_function(u, [])) is not None and not _mutated(list(ast.walk(part)), field)
+        for u in [entry, *hidden]
+        if u.path == entry.path and u.symbol == entry.symbol
+    )
+
+
 def _select(
     rows: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -852,22 +983,22 @@ def _select(
     setup: ast.Call,
     entry: CodeUnit,
     fixed: int,
-) -> tuple[int, ...]:
+) -> tuple[tuple[int, ...], public_import.RankedSources | None] | None:
     units = rows + hidden
     if not isinstance(setup.func, ast.Name) or not (
         registration := _registration(units, setup.func.id)
     ):
-        return ()
+        return None
     unit, table, factory = registration
     targets = _targets(setup.args[0], table)
     aliases = {alias for alias, _ in targets}
     names = {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory.nodes, names):
-        return ()
+        return None
     if _rebound(query, module_scope(unit.path), setup.func.id):
-        return ()
+        return None
     if not (module := _imported(units, unit, setup.func.id, aliases.pop(), names)):
-        return ()
+        return None
     functions = _functions(rows, hidden, module)
     attempts = 0
     handlers = []
@@ -881,7 +1012,7 @@ def _select(
     for _, name in targets:
         index = functions.get(name)
         if index is None or not (fn := plain_function(rows[index], hidden)):
-            return ()
+            return None
         handlers.append(index)
         bound = binding_counts(ast.walk(fn))
         for node in _binding_nodes(ast.Module(body=fn.body, type_ignores=[])):
@@ -905,18 +1036,28 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    if callbacks and (sources := _callback_sources(units, hidden, entry, module)):
+    sources = _callback_sources(units, hidden, entry, module)
+    if sources and _mutated(sources, factory.field):
+        return None
+    if not sources and not _entry_intact(entry, hidden, factory.field):
+        return None
+    if callbacks and sources:
         sources.extend(factory.nodes)
         for local, call, field in callbacks:
             callback = _callback(rows, hidden, query, local, call, field, sources)
             # A pinned namesake can leave room for the handlers alone.
             if callback is not None and len({*range(fixed), *selected, callback}) <= _FIRST_PAGE:
                 selected.append(callback)
-    return tuple(dict.fromkeys(selected))
+    return tuple(dict.fromkeys(selected)), factory.proof
 
 
-def place_factory_handlers(
-    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+async def place_factory_handlers(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    hidden: list[CodeUnit],
+    *,
+    verify: Callable[[public_import.RankedSources], Awaitable[str | None]] | None = None,
 ) -> list[CodeUnit]:
     """Keep the named operation and its registered handlers together."""
     if not ranked or not ranked[0].path.endswith(".py") or "{" not in query or "=" not in query:
@@ -958,9 +1099,10 @@ def place_factory_handlers(
     )
     initial = tuple(i for i in direct if i < _FIRST_PAGE)
     fixed = initial[-1] + 1
-    selected = _select(ranked, hidden, query, *example, fixed)
-    if not selected or (budget is not None and not budget.left_ms()):
+    selection = _select(ranked, hidden, query, *example, fixed)
+    if not selection or (budget is not None and not budget.left_ms()):
         return ranked
+    selected, proof = selection
     # A cursor can ask for a longer page. A larger helper may then leave no space for a
     # second directly requested implementation, even when its slot is unchanged.
     reserved = tuple(i for i in direct if i >= _FIRST_PAGE and i not in selected)
@@ -973,6 +1115,21 @@ def place_factory_handlers(
     group = tuple(dict.fromkeys((*initial, *selected)))
     if not group_subject(query, page, tuple(ranked[i].unit_id for i in group)):
         return ranked
+    if proof:
+        if not verify or not _order(ranked, selected, query, fixed, reserved=reserved):
+            return ranked
+        # The verifier can spend half the time left and reserves a final statement.
+        if (
+            budget and not budget.allows(int(2 * STATEMENT_FLOOR_S * 1000))
+        ) or public_import._remaining_seconds(public_import._RANK_SECONDS) < STATEMENT_FLOOR_S:
+            degradations.unkeepable()
+            return ranked
+        if (
+            await verify(proof) not in proof.modules
+            or st.result.partial
+            or (budget and not budget.left_ms())
+        ):
+            return ranked
     # An earlier, costlier card can push the last direct body over a short page's budget.
     placed = _place(
         st, ranked, query, hidden, selected, priority=group, fixed=fixed, reserved=reserved
