@@ -1360,7 +1360,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview, a cost summary by group or an admin audit summary would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end

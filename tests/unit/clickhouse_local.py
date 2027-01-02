@@ -323,7 +323,7 @@ class LocalCH:
         **_: Any,
     ) -> Any:
         with TemporaryDirectory(prefix="loom-external-") as files:
-            tables = _external_tables(external_data, Path(files))
+            tables = external_tables(external_data, Path(files))
             return run([*self.setup, *tables], sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
@@ -442,7 +442,7 @@ class KeptCH:
             r"\g<1>2",
             sql,
         )
-        run([*_external_tables(external_data, self.path), sql], "SELECT 1", params, path=self.path)
+        run([*external_tables(external_data, self.path), sql], "SELECT 1", params, path=self.path)
         return 0
 
     async def insert(
@@ -472,7 +472,7 @@ class KeptCH:
         external_data: Any = None,
     ) -> list[Any]:
         lines = _output(
-            _external_tables(external_data, self.path),
+            external_tables(external_data, self.path),
             sql,
             params,
             path=self.path,
@@ -528,7 +528,7 @@ class KeptCH:
         return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])
 
 
-def _external_tables(data: Any, path: Path) -> list[str]:
+def external_tables(data: Any, path: Path) -> list[str]:
     """The statements that make each file of `data` (the driver's ExternalData) the
     temporary table of its name that ClickHouse makes of an external table, which
     clickhouse-local does not take: written beside the database under `path`, read in."""

@@ -11059,7 +11059,7 @@ class AdminUsersOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
-    total_active_last_7d: NotRequired[int]
+    total_active_last_7d: NotRequired[Optional[int]]
     platform_admins_configured: Required[list[str]]
     org_admin_count: NotRequired[Optional[int]]
 

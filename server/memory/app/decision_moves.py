@@ -497,8 +497,8 @@ class _Strays:
     kept: set[str] = field(default_factory=set)
 
 
-# Above every version (`next_version`, wall-clock nanoseconds): a check counting from it
-# counts no change request.
+# not a setting: a sentinel above every version (`next_version`, wall-clock nanoseconds);
+# a check counting from it counts no change request
 _ABOVE_EVERY_VERSION: Final = 2**63 - 1
 
 
