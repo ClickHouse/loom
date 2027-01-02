@@ -115,6 +115,50 @@ def _post_init_changes(hook: ast.FunctionDef, mapping: str) -> bool:
     return _mutated([n for n in nodes if n not in reads], mapping)
 
 
+def _field_flag(value: ast.expr | None, name: str, default: bool) -> bool | None:
+    if isinstance(value, ast.Call):
+        for option in value.keywords:
+            if option.arg == name:
+                flag = option.value
+                return (
+                    flag.value
+                    if isinstance(flag, ast.Constant) and isinstance(flag.value, bool)
+                    else None
+                )
+    return default
+
+
+def _positional_field(cls: ast.ClassDef, fields: set[str]) -> str:
+    """A keyword-only field can precede the field that accepts the example mapping."""
+    if not fields or len(cls.decorator_list) != 1:
+        return ""
+    keyword = _field_flag(cls.decorator_list[0], "kw_only", False)
+    if keyword is None:
+        return ""
+    for stmt in cls.body:
+        match stmt:
+            case ast.AnnAssign(target=ast.Name(id=name), annotation=ann, value=value):
+                annotation = _module_alias(ann.value if isinstance(ann, ast.Subscript) else ann)
+                if annotation.rpartition(".")[2] == "ClassVar":
+                    continue
+                if annotation.rpartition(".")[2] == "KW_ONLY":
+                    keyword = True
+                    continue
+            case ast.Assign(value=ast.Call(func=fn) as value) if (
+                _module_alias(fn).rpartition(".")[2] == "field"
+            ):
+                # An unannotated field can participate in a generated initializer.
+                name = ""
+            case _:
+                continue
+        init = _field_flag(value, "init", True)
+        named = _field_flag(value, "kw_only", keyword)
+        if init is False or named is True:
+            continue
+        return name if init and named is False and name in fields else ""
+    return ""
+
+
 def _generated_fields(cls: ast.ClassDef) -> set[str] | None:
     """A generated initializer accepts ordinary annotated fields without a converter or alias."""
     if len(cls.decorator_list) != 1:
@@ -134,7 +178,7 @@ def _generated_fields(cls: ast.ClassDef) -> set[str] | None:
             pass
         case _:
             return set()
-    fields = []
+    fields: set[str] = set()
     for stmt in cls.body:
         if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name):
             continue
@@ -160,15 +204,15 @@ def _generated_fields(cls: ast.ClassDef) -> set[str] | None:
                 pass
             case _:
                 continue
-        fields.append(stmt.target.id)
+        fields.add(stmt.target.id)
     if any(
         isinstance(hook, ast.FunctionDef)
         and hook.name in {"__post_init__", "__attrs_pre_init__", "__attrs_post_init__"}
-        and _post_init_changes(hook, fields[0] if fields else "")
+        and _post_init_changes(hook, _positional_field(cls, fields))
         for hook in cls.body
     ):
         return None
-    return set(fields)
+    return fields
 
 
 def _field_write(stmt: ast.stmt, job: str, table: str) -> bool:

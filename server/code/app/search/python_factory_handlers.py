@@ -708,6 +708,39 @@ def _receiver_replaced(units: list[CodeUnit], owners: set[str], targets: set[str
     )
 
 
+def _helpers_replaced(
+    sources: _DispatchSources, seen: set[_Dispatch], imports: _CallImports
+) -> bool:
+    """An assignment can replace a visible helper in its own module or via a module alias."""
+    helpers: dict[str, set[str]] = {}
+    for call in seen:
+        if call.scope and "::" not in call.scope and (call.scope, call.name) in sources.definitions:
+            helpers.setdefault(call.scope, set()).add(call.name)
+    for module in helpers.keys() | imports.modules.keys():
+        names = helpers.get(module, set())
+        attributes = {
+            name
+            for target, member in imports.modules.get(module, {}).values()
+            if not member
+            for name in helpers.get(target, ())
+        }
+        if not (protected := names | attributes):
+            continue
+        path = imports.paths.get(module, "")
+        candidates = [
+            u for u in imports.statements.get(path, []) if any(name in u.body for name in protected)
+        ]
+        imports.remaining -= sum(len(u.body) for u in candidates)
+        if imports.remaining < 0 or (pieces := _statements(candidates, path, protected)) is None:
+            return True
+        nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
+        if names & binding_counts(nodes).keys() or (
+            attributes and writes_attribute(nodes, attributes)
+        ):
+            return True
+    return False
+
+
 def _callback_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -774,6 +807,7 @@ def _callback_sources(
                 sources.initializers,
                 action if current == root else None,
                 multiple=len(outer_keys) > 1,
+                all_registered=outer_keys <= targets.keys(),
             ):
                 direct = [target for key, target in targets.items() if key in outer_keys]
                 if (
@@ -812,7 +846,9 @@ def _callback_sources(
         targets_on_owner = methods | {"__init__"} if factory.uses_base_initializer else methods
         if _receiver_replaced(units, owners, targets_on_owner):
             return None, False
-    if _method_writes(sources.nodes + factory.nodes, methods):
+    if _helpers_replaced(sources, seen, imports) or _method_writes(
+        sources.nodes + factory.nodes, methods
+    ):
         return None, False
     return sources.nodes, complete
 

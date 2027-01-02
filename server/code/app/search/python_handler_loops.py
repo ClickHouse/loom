@@ -9,7 +9,12 @@ from dataclasses import dataclass
 
 from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.python_context_manager import _arguments
-from server.code.app.search.python_handler_tables import _bound_fields, _Factory, _mutated
+from server.code.app.search.python_handler_tables import (
+    _bound_fields,
+    _Factory,
+    _mutated,
+    _positional_field,
+)
 
 
 def _alias_resolver(
@@ -46,14 +51,7 @@ def _input_field(
             return ""
         args = init.args.posonlyargs + init.args.args
         return args[1].arg if len(args) > 1 and args[1].arg in factory.forwarded else ""
-    for node in factory.nodes:
-        if (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.target.id in factory.forwarded
-        ):
-            return node.target.id
-    return ""
+    return _positional_field(factory.owner, factory.forwarded) if factory.owner else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +62,7 @@ class _LoopInput:
     aliases: dict[str, ast.Assign]
     generated: ast.ClassDef | None
     item_readers: frozenset[str]
+    all_registered: bool
 
 
 def _input_aliases(
@@ -172,7 +171,8 @@ def _handler_slots(
             return None
     # A membership check on this table cannot drop a registered key.
     match loop.ifs:
-        case []:
+        # A comprehension collects every pair before the first handler runs.
+        case [] if source.all_registered:
             pass
         case [
             ast.Compare(
@@ -344,6 +344,7 @@ def _iterates_handlers(
     action: ast.Call | None,
     *,
     multiple: bool,
+    all_registered: bool = True,
 ) -> bool:
     """A factory can collect indexed handlers and pass the job to each one in a loop."""
     if not any(isinstance(n, ast.For) for n in nodes) or not (
@@ -355,7 +356,9 @@ def _iterates_handlers(
     aliases = _input_aliases(fn, action, counts, mapping)
     generated = None if initializers else factory.owner
     readers = factory.item_readers if fn in factory.methods else frozenset()
-    inputs = _LoopInput(receiver, factory.field, mapping, aliases, generated, readers)
+    inputs = _LoopInput(
+        receiver, factory.field, mapping, aliases, generated, readers, all_registered
+    )
     for loop in fn.body:
         if not (
             isinstance(loop, ast.For)

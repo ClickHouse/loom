@@ -3204,6 +3204,102 @@ async def test_a_second_declaration_makes_a_factory_helper_ambiguous(name: str) 
     assert await place_factory_handlers(state, rows, query, [other]) is rows
 
 
+@pytest.mark.parametrize("scope", ["local", "import", "qualified", "caller"])
+@pytest.mark.parametrize(
+    "change", ["dispatch = fixed_round", "if live: dispatch = fixed_round", "alias = dispatch"]
+)
+async def test_a_module_can_replace_the_helper_called_by_the_receiver(
+    scope: str, change: str
+) -> None:
+    state, rows = _job_case("pass")
+    module = "api" if scope == "local" else "rules"
+    name = "rules.dispatch" if scope in {"qualified", "caller"} else "dispatch"
+    rows[0].body = f"    def apply_rules(self, data): return {name}(self, data)\n"
+    if scope != "local":
+        header = (
+            "from cart.rules import dispatch" if scope == "import" else "from cart import rules"
+        )
+        rows.append(_unit("api", "", header, 1, "other"))
+    path = "api" if scope == "caller" else module
+    rows[4] = _unit(path, "fixed_round", "def fixed_round(job, data): return 7", 3)
+    rows.append(
+        _unit(
+            module,
+            "dispatch",
+            "def dispatch(job, data): return job.handlers['round'](job, data)",
+            15,
+        )
+    )
+    statement = change.replace("dispatch", "rules.dispatch") if scope == "caller" else change
+    rows.append(_unit(path, "", statement, 18, "other"))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if change == "alias = dispatch":
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("mapping", ["data", "options"])
+@pytest.mark.parametrize(
+    ("decorator", "field", "slot"),
+    [
+        ("dataclass", "field(default_factory=dict, kw_only=True)", "data"),
+        ("define", "field(factory=dict, kw_only=True)", "data"),
+        ("dataclass", "field(init=False, default_factory=dict)", "data"),
+        ("dataclass", "field(kw_only=False)", "options"),
+        ("dataclass", "field(kw_only=dynamic)", ""),
+        ("dataclass(kw_only=True)", "field(default_factory=dict)", ""),
+        ("dataclass(kw_only=True)", "field(kw_only=False)", "options"),
+    ],
+)
+async def test_the_first_positional_field_receives_the_mapping(
+    mapping: str, decorator: str, field: str, slot: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0] = _loop_entry(f"self.{mapping}.items()")
+    rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    @{decorator}\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        f"        options: dict = {field}\n"
+        "        data: dict = field(default_factory=dict)\n"
+        "        meter: Meter = field(kw_only=True)\n"
+        "    return Runner",
+        5,
+    )
+    rows[6].start_line = rows[6].end_line = 18
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    assert ("round_off" in state.body_group) is (mapping == slot)
+    if mapping != slot:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("filtered", [True, False])
+@pytest.mark.parametrize(
+    "mapping", ["{'unknown': 0, 'round': 2}", "{'round': 2, 'unknown': 0}", "{'round': 2}"]
+)
+async def test_a_missing_key_can_interrupt_collection_before_the_loop(
+    filtered: bool, mapping: str
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _loop_entry(
+        "self.data.items() if k in self.handlers" if filtered else "self.data.items()"
+    )
+    order = await _order(state, rows, _CALLBACK.replace("{'bundle': {'round': 2}}", mapping))
+    if filtered or "unknown" not in mapping:
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 async def test_a_callback_can_share_the_registered_handler_name() -> None:
     state, rows = _job_case("self.child = Child()")
     rows[
