@@ -221,6 +221,7 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.decision_reviews:delete_by_memory_ids": "decision.purge",
     "server.memory.store.decision_reviews:delete_by_review_ids": "erasure.fence",
     "server.memory.store.decision_sources:_delete_keys": "store.derived",
+    "server.memory.store.decision_sources:delete_at_read": "store.derived",
     "server.memory.store.decision_sources:drop_edges": "store.derived",
     "server.memory.store.decision_sources:set_edge_state": "store.derived",
     "server.memory.store.edge_row_links:delete_links": "store.derived",

@@ -2901,12 +2901,16 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     """What decides which decisions a source's switch moves or retires and what a move
     copies or removes: the keys a source's documents hold edges to, their heads and edges,
     whether a kept decision's documents have a copy in the mirror or the collection, a key
-    with no row at the source and no copy at the target, the keys whose copy landed,
-    the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, the count of the change requests a move carries
-    once its purge found the target lacks them, the read of the source's redactions before
-    a removal carries one back, the records a copy reads at both ends, and what judges a
-    row the purge finds under the source's derived shadow."""
+    with no row at the source and no copy at the target, the keys whose copy landed, the
+    copies a stopped move left, by their rows and their edges, the key's memory versions,
+    every keyed copy's count, over a landed copy and where a redaction there blanked code
+    links' suggestions too, the count of the change requests a move carries once its purge
+    found the target lacks them, the read of the source's redactions before a removal
+    carries one back, what a redaction of a copy in the target removed there (its versions,
+    the source's records, the target's records of those it could have taken, read where a
+    purge of records deletes first, and the target's code links), the records a copy reads
+    at both ends, and what judges a row the purge finds under the source's derived
+    shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2925,7 +2929,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._CopyLeft()
     )
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
-        [], 0, {str(head.memory_id)}
+        [], 0, {str(head.memory_id)}, [], frozenset()
     )
     mid = str(head.memory_id)
 
@@ -2942,6 +2946,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(lease_writes, "fenced_many", open_fence)
         patch.setattr(m, "_raise_stamps", unraised)
         await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
+        await m._copy_keyed(
+            "acme", "k", [mid], **stores, to_key="k", scope="", stamp=1, landed=1, suggested=[]
+        )
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
         back = await m._carry_asks(
@@ -2978,6 +2985,25 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
             {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
         )
+
+    async def scrubbed(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        """A target whose one version a redaction scrubbed."""
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        red = "redacted_at IS NOT NULL AS red" in sql
+        return [{"version": 1, "sha": "a" * 64, "tomb": 0, "red": 1}] if red else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", scrubbed)
+        versions = m._Versions([], 0, {mid}, [], frozenset())
+        found = await m._target_redacted("acme", head, head, versions, **stores, to_key="k")
+        assert found.scrubbed
+        landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, {"k"}, **stores)
+        assert landed == set()
+        # The target's records of those the redaction could have taken, read where a purge
+        # of records deletes first.
+        assert await records.records_held("acme", "team", "k", [record_id]) == set()
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
