@@ -33,12 +33,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import gather_pair_or_cancel
-from server.core.cursors import (
-    decode_bound_cursor,
-    decode_cursor,
-    encode_bound_cursor,
-    encode_cursor,
-)
+from server.core.cursors import not_issued, open_bound, seal_bound
 from server.core.datetimes import parse_iso_aware, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -199,6 +194,8 @@ _LIST_WHEN_SET: Mapping[str, object] = {
 }
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
+# The purpose a list's cursor is sealed for (`cursors.seal_bound`), in each order.
+_CURSOR_PURPOSE: Final = "knowledge-list-cursor"
 # The refusals of a `chars` read.
 CHARS_WITH_LINES = "send chars or lines, not both"
 BAD_CHARS = "chars.end must be at least chars.start"
@@ -537,16 +534,18 @@ class _ListRenderer:
         stop: Position | None = None,
     ) -> KnowledgeListOutput:
         """The page of `ordinary` and `mirrored` rows; with `stop`, where the mirror was
-        read down to (`source_listing.Listing`), a short page continues from there."""
+        read down to (`source_listing.Listing`), a short page continues after its last
+        row, or from `stop` when it holds none."""
         request, short = self.request, self.stale_cursor
+        rows = self.selected(ordinary, mirrored, stop)
         if stop is not None:
-            input = request.input
-            short = _cursor_at(
-                stop, input.org, list(request.namespaces), input.order, request.repo_id
+            input, namespaces = request.input, list(request.namespaces)
+            short = (
+                _list_cursor(rows[-1], input.org, namespaces, input.order, request.repo_id)
+                if rows
+                else _cursor_at(stop, input.org, namespaces, input.order, request.repo_id)
             )
-        output = _list_output(
-            self.selected(ordinary, mirrored, stop), request, self.facts, self.living, short
-        )
+        output = _list_output(rows, request, self.facts, self.living, short)
         if self.held is not None:
             for r in output.rows:
                 r.on_hold, r.hold_ids = legal_holds.document_hold_fields(
@@ -810,17 +809,13 @@ async def _ordinary_rows(
     if selection.nothing:
         return [], None
     if input.order == list_living.STALE_SINCE:
-        addresses, cursor = await list_living.stale_since_page(
-            input,
-            namespaces,
-            selection,
-            after=request.stale_after,
-            withheld=withheld,
-            scope=_cursor_scope(input.org, namespaces, list_living.STALE_SINCE, request.repo_id),
+        addresses, last = await list_living.stale_since_page(
+            input, namespaces, selection, after=request.stale_after, withheld=withheld
         )
         at = await documents_repo.list_rows_at(
             input.org, addresses, include_superseded=input.include_superseded
         )
+        cursor = _stale_cursor(last, input.org, namespaces, request.repo_id) if last else None
         return list_living.in_order(at, addresses), cursor
     exclude = await selection.exclude(input.org, namespaces, withheld.sql)
     with list_living.stale_shaped() if selection.stale else nullcontext():
@@ -1027,10 +1022,7 @@ def _list_cursor(
     order: str = "ingested",
     repo_id: str = "",
 ) -> str:
-    """Position after `last` in a list in `order`. By write time: the plain `<ts>|<uri>`
-    cursor for one namespace, else a bound one; a build without `order` issues and reads
-    both. By date: a bound one for any number of namespaces, whose scope names the
-    order. A `repo` list's is bound to the repository (`_cursor_scope`)."""
+    """Position after `last` in a list in `order`, sealed (`_cursor_at`)."""
     at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
     return _cursor_at((at, last["namespace"], last["source_uri"]), org, namespaces, order, repo_id)
 
@@ -1038,13 +1030,22 @@ def _list_cursor(
 def _cursor_at(
     position: Position, org: str, namespaces: list[str], order: str, repo_id: str = ""
 ) -> str:
-    """`_list_cursor` of the row at `position`."""
+    """`_list_cursor` of the row at `position`, sealed under the list's scope in `order`
+    (`_cursor_scope`, `cursors.seal_bound`). The position can be a copy the caller is not
+    served (`_ListRenderer.render`), and the cursor tells nothing of it: not its time,
+    namespace or address."""
     at, namespace, uri = position
-    if order == "ingested" and len(namespaces) == 1 and not repo_id:
-        return encode_cursor(at, uri)
-    return encode_bound_cursor(
-        _cursor_scope(org, namespaces, order, repo_id), at, json.dumps([namespace, uri])
-    )
+    scope = _cursor_scope(org, namespaces, order, repo_id)
+    return seal_bound(_CURSOR_PURPOSE, scope, [at.isoformat(), namespace, uri])
+
+
+def _stale_cursor(last: StaleBound, org: str, namespaces: list[str], repo_id: str) -> str:
+    """The stale_since order's cursor past the stale key `last`, sealed as `_cursor_at`
+    seals a list's: the key can be an address whose document the page dropped, a
+    document deleted or removed for privacy whose marks are still open."""
+    sorts_last, since, namespace, uri = last
+    scope = _cursor_scope(org, namespaces, list_living.STALE_SINCE, repo_id)
+    return seal_bound(_CURSOR_PURPOSE, scope, [sorts_last, since.isoformat(), namespace, uri])
 
 
 def _list_position(
@@ -1052,7 +1053,8 @@ def _list_position(
 ) -> Position:
     """`_list_cursor` read back, for the same namespaces and `order`. A cursor made under
     another order names a place in another list: it is refused as that, never read as a
-    place in this one. A cursor that names no order is one by write time."""
+    place in this one. Any other cursor not sealed here for the list, the other build's
+    readable form included, is refused 422: the client starts the list again."""
     try:
         return _read_cursor(cursor, org, namespaces, order, repo_id)
     except ValidationError:
@@ -1096,17 +1098,23 @@ def _reads_in(cursor: str, org: str, namespaces: list[str], order: str, repo_id:
 def _read_cursor(
     cursor: str, org: str, namespaces: list[str], order: str, repo_id: str = ""
 ) -> Position:
-    if order == "ingested" and len(namespaces) == 1 and not repo_id:
-        at, uri = decode_cursor(cursor)
-        return at, namespaces[0], uri
-    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order, repo_id))
-    namespace, uri = json.loads(extra)
-    return at, namespace, uri
+    scope = _cursor_scope(org, namespaces, order, repo_id)
+    position, _ = open_bound(_CURSOR_PURPOSE, scope, cursor)
+    try:
+        at, namespace, uri = position
+        return datetime.fromisoformat(at), str(namespace), str(uri)
+    except (TypeError, ValueError):
+        raise not_issued() from None
 
 
 def _read_stale_cursor(cursor: str, org: str, namespaces: list[str], repo_id: str) -> StaleBound:
     scope = _cursor_scope(org, namespaces, list_living.STALE_SINCE, repo_id)
-    return list_living.read_stale_cursor(cursor, scope)
+    position, _ = open_bound(_CURSOR_PURPOSE, scope, cursor)
+    try:
+        sorts_last, since, namespace, uri = position
+        return bool(sorts_last), datetime.fromisoformat(since), str(namespace), str(uri)
+    except (TypeError, ValueError):
+        raise not_issued() from None
 
 
 def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = "") -> list[str]:

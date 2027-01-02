@@ -8,6 +8,7 @@ copy at the address it is stored at."""
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -359,6 +360,34 @@ async def test_rows_that_sort_last_come_after(world: World) -> None:
         _input(stale=True, order="stale_since", limit=2, cursor=page.next_cursor)
     )
     assert [r.source_uri for r in rest.rows] == ["doc://moved.md"]
+
+
+async def test_a_stale_since_cursor_tells_nothing_of_the_address_a_page_drops(
+    world: World,
+) -> None:
+    """The page's last key is a document removed for privacy whose mark is still open:
+    the page drops it for having no live row, and its cursor continues after it. Fails
+    when the cursor can be read for that address or its mark's time, or when the next
+    page does not continue after it."""
+    world.keys = [
+        _key("doc://a.md", 1),
+        _key("doc://salary-review.md", 2),
+        _key("doc://c.md", 3),
+    ]
+    world.rows = [_row("doc://a.md"), _row("doc://c.md")]
+    page = await document_reads.handle_knowledge_list(
+        _input(stale=True, order="stale_since", limit=2)
+    )
+    assert [r.source_uri for r in page.rows] == ["doc://a.md"] and page.next_cursor
+    cursor = page.next_cursor
+    text = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+    for told in ("salary-review", (AT + timedelta(days=2)).isoformat(), NS):
+        assert told.encode() not in text
+    rest = await document_reads.handle_knowledge_list(
+        _input(stale=True, order="stale_since", limit=2, cursor=cursor)
+    )
+    assert [r.source_uri for r in rest.rows] == ["doc://c.md"] and rest.next_cursor is None
+    assert world.asked["stale_page"][1]["after"][2:] == (NS, "doc://salary-review.md")
 
 
 async def test_cursor_of_other_repo_is_refused(

@@ -175,48 +175,71 @@ def test_a_cursor_names_its_order_and_the_other_order_refuses_it(
     assert str(refused.value) == "Start again without a cursor to change the order."
 
 
-def test_a_cursor_without_an_order_is_read_as_ingested() -> None:
-    """The two cursor forms a build without `order` issues name no order: each reads
-    back as a position by write time, and `recent` refuses it. Fails when the default
-    order's cursor changes its wire form, which would break a page across a rolling
-    upgrade."""
-    one = encode_cursor(AT, "doc://one")
-    several = encode_bound_cursor(
-        ["knowledge.list", "o", "a", "b"], AT, json.dumps(["b", "doc://one"])
+@pytest.mark.parametrize("namespaces", [["a"], ["a", "b"]])
+def test_a_cursor_in_the_readable_form_is_refused_as_one_not_issued(namespaces: list[str]) -> None:
+    """The forms a build that seals no list cursor issues by write time: the plain
+    `<time>|<address>` for one namespace and the bound one for several, each readable by
+    anyone holding it. Fails when either reads back as a position, or is refused as a
+    cursor of another order rather than as one not issued, which a client answers by
+    starting the list again."""
+    row = {"ingested_at": AT, "namespace": namespaces[-1], "source_uri": "doc://one"}
+    readable = (
+        encode_cursor(AT, "doc://one")
+        if len(namespaces) == 1
+        else encode_bound_cursor(
+            ["knowledge.list", "o", *namespaces], AT, json.dumps(["b", "doc://one"])
+        )
     )
-    row = {"ingested_at": AT, "namespace": "b", "source_uri": "doc://one"}
-    assert document_reads._list_cursor({**row, "namespace": "a"}, "o", ["a"], "ingested") == one
-    assert document_reads._list_cursor(row, "o", ["a", "b"], "ingested") == several
-    assert document_reads._list_position(one, "o", ["a"], "ingested") == (AT, "a", "doc://one")
-    assert document_reads._list_position(several, "o", ["b", "a"], "ingested") == (
-        AT,
-        "b",
-        "doc://one",
-    )
-    for cursor, namespaces in ((one, ["a"]), (several, ["a", "b"])):
-        with pytest.raises(CursorOrderChangedError):
-            document_reads._list_position(cursor, "o", namespaces, "recent")
+    sealed = document_reads._list_cursor(row, "o", namespaces, "ingested")
+    assert sealed != readable
+    for order in ORDERS:
+        with pytest.raises(ValidationError) as refused:
+            document_reads._list_position(readable, "o", namespaces, order)
+        assert not isinstance(refused.value, CursorOrderChangedError)
 
 
-@pytest.mark.parametrize("order", ORDERS)
-def test_a_page_ends_where_the_mirror_was_read_down_to(order: str) -> None:
-    """The mirror lost its page to rechecks and read down to the third document's place,
-    a copy it left out: the merged page ends there and the next page starts there. Fails
-    when the short page ends the list, or when the stored rows below that place carry the
-    cursor past copies the mirror never read."""
+def _mirror_stopped(order: str, at: int) -> tuple[Any, list[Any], list_order.Position]:
+    """A renderer of a page of three of the table's rows in `order`, those rows less the
+    one at `at` in the order, and that row's place: where the mirror was read down to,
+    at a copy it left out."""
     rows = {(ns, uri): _row(ns, uri, date, written) for ns, uri, date, written in TABLE}
     ordered = [rows[key] for key in EXPECTED[order]]
-    lost = ordered.pop(2)
+    lost = ordered.pop(at)
     stop = list_order.position(order, lost, lost["namespace"], lost["source_uri"])
     input = KnowledgeListInput(org="o", namespace="a", namespaces=["b"], order=order, limit=3)
     renderer = document_reads._ListRenderer(document_reads.ListRequest(input, ("a", "b"), None))
+    return renderer, ordered, stop
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_page_ends_where_the_mirror_was_read_down_to_after_its_last_row(order: str) -> None:
+    """The mirror lost its page to rechecks and read down to the third document's place,
+    a copy it left out: the merged page serves the rows above that place, and the next
+    page starts after the last of them. Fails when the short page ends the list, when the
+    stored rows below that place carry the cursor past copies the mirror never read, or
+    when the cursor stands at the copy left out."""
+    renderer, ordered, stop = _mirror_stopped(order, 2)
     page = renderer.render(ordered[:4], [], stop)
     assert [(row.namespace, row.source_uri) for row in page.rows] == EXPECTED[order][:2]
     assert page.next_cursor is not None
-    assert document_reads._list_position(page.next_cursor, "o", ["a", "b"], order) == stop
+    served = list_order.position(order, ordered[1], *EXPECTED[order][1])
+    assert document_reads._list_position(page.next_cursor, "o", ["a", "b"], order) == served
     # Read in full, the mirror names no place: the stored rows fill the page.
     full = renderer.render(ordered[:4], [])
     assert [(row.namespace, row.source_uri) for row in full.rows] == _addresses(ordered[:3])
+
+
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_page_the_mirror_leaves_empty_continues_from_where_it_read_down_to(
+    order: str,
+) -> None:
+    """The mirror read down to the first document's place, a copy it left out, and no
+    stored row is above it: the page is empty, and its cursor, sealed, continues from that
+    place. Fails when the empty page ends the list or serves a row below the place."""
+    renderer, ordered, stop = _mirror_stopped(order, 0)
+    page = renderer.render(ordered[:4], [], stop)
+    assert page.rows == [] and page.next_cursor is not None
+    assert document_reads._list_position(page.next_cursor, "o", ["a", "b"], order) == stop
 
 
 @pytest.fixture
@@ -393,14 +416,19 @@ def test_the_python_client_sends_the_order(order: str, sent: str | None) -> None
 
 
 @pytest.mark.parametrize("namespaces", [["a"], ["a", "b"]])
-def test_a_build_without_order_refuses_a_cursor_by_date(namespaces: list[str]) -> None:
-    """A build without `order` reads a cursor with the plain form for one namespace and
-    the bound form of the default order for several. Both refuse a cursor made by date.
-    Fails when such a cursor reads as a position by write time on the older build, which
-    would answer a page of another list during a rolling upgrade."""
+@pytest.mark.parametrize("order", ORDERS)
+def test_a_build_that_reads_readable_cursors_refuses_every_sealed_one(
+    namespaces: list[str], order: str
+) -> None:
+    """A build that seals no list cursor reads the plain form for one namespace and the
+    bound form of each order for several. It refuses every cursor this build issues, in
+    either order, as one it did not issue. Fails when a sealed cursor reads as a position
+    on the other build, which would answer a page of another list during a rolling
+    upgrade."""
     last = _row("a", "doc://one", "2024-03-01 00:00:00", "2025-01-05 00:00:00")
-    cursor = document_reads._list_cursor(last, "o", namespaces, "recent")
+    cursor = document_reads._list_cursor(last, "o", namespaces, order)
     with pytest.raises(ValidationError):
         decode_cursor(cursor)
-    with pytest.raises(ValidationError):
-        decode_bound_cursor(cursor, ["knowledge.list", "o", *sorted(namespaces)])
+    for scope in (["knowledge.list"], ["knowledge.list:recent"]):
+        with pytest.raises(ValidationError):
+            decode_bound_cursor(cursor, [*scope, "o", *sorted(namespaces)])

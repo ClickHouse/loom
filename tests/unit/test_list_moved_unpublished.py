@@ -241,11 +241,14 @@ async def _walk(shape: str, ch: Scanned, monkeypatch: pytest.MonkeyPatch) -> Wal
             timing.append(server_timing_header(1, narrowed=False))
             degraded.append(degradations.current())
         page = out.model_dump()
-        pages.append(page)
+        cursor = page["next_cursor"]
+        # A list by time's cursor is sealed anew on every answer: compared by its place.
+        placed = cursor and shape == "by time"
+        at = document_reads._list_position(cursor, ORG, [NS]) if placed else cursor
+        pages.append({**page, "next_cursor": at})
         statements.append(ch.sent[sent:])
         ledger.append(request_work_columns(work))
         pg_statements += work.pg_statements
-        cursor = page["next_cursor"]
         if cursor is None:
             break
     return Walked(pages, degraded, statements, timing, ledger, pg_statements)

@@ -963,39 +963,55 @@ def test_a_listing_reads_on_for_the_copies_its_source_leaves_out(
     assert stream.opened == 2
 
 
-def test_a_listing_reads_the_stream_at_most_twice_whatever_its_sources_answer(
+def test_a_listing_reads_the_stream_at_most_reads_max_times_whatever_its_sources_answer(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fifteen copies whose source fails every recheck, on a page of one: the first pass
-    picks the page and the copy past it, the second leaves them out and picks the four
-    copies below them, twice what the page lacks, and the page ends short, at the last
-    copy read. Fails when a refill reads on again."""
-    numbers = range(1, 16)
+    """Forty copies whose source fails every recheck, on a page of one: the first pass
+    picks the page and the copy past it, and each pass after it leaves out the copies
+    dropped before and picks twice as many others as the pass before dropped, 4, 8 and
+    16. The page ends short at the last copy the last pass read. Fails when a listing
+    reads on past `READS_MAX` passes, or stops before them."""
+    numbers = range(10, 50)
     for n in numbers:
         upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
     stream = _listed(monkeypatch, *numbers)
-    assert _selected(stream, upstream, limit=1) == ([], _at(4), {"recheck_unavailable": 6})
+    assert _selected(stream, upstream, limit=1) == ([], _at(20), {"recheck_unavailable": 30})
     # Listed by served address, last first.
-    assert upstream.verified == [_uri(n) for n in (9, 8, 7, 6, 5, 4)]
-    assert stream.opened == 2
+    assert upstream.verified == [_uri(n) for n in range(49, 19, -1)]
+    assert stream.opened == source_listing.READS_MAX == 4
 
 
-def test_a_short_listing_names_where_it_read_down_to_and_the_next_page_reads_on(
+def test_a_listing_reads_on_past_the_copies_its_sources_drop_to_the_copies_it_serves(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Copies 4 to 9 of a source whose rechecks all fail, listed above copies 1 to 3 of a
-    source with no age: a page of one loses all six over two passes and names copy 4, the
-    last it read, and the page from there holds the other source's copies. Fails when a
-    short page names no place, which ends the list above the other source's copies."""
+    source with no age: a page of one loses all six over two passes, and a third pass
+    leaves them out and serves the other source's copies, with no place the mirror was
+    read down to. Fails when the page ends short at copy 4, a copy the caller is not
+    served, whose place would then end the page and start the next."""
     mirror.other = True
     for n in range(4, 10):
         upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
     stream = _listed(monkeypatch, *range(4, 10), other=range(1, 4))
-    first = _selected(stream, upstream, limit=1, source_id=None)
-    assert first == ([], _at(4), {"recheck_unavailable": 6})
-    after = _selected(stream, upstream, limit=1, cursor=_at(4), source_id=None)
-    assert after == ([_uri(3, OTHER_ID), _uri(2, OTHER_ID)], None, {})
+    selected = _selected(stream, upstream, limit=1, source_id=None)
+    assert selected == ([_uri(3, OTHER_ID), _uri(2, OTHER_ID)], None, {"recheck_unavailable": 6})
     assert len(upstream.verified) == 6 and stream.opened == 3
+
+
+def test_a_listing_keeps_the_copies_it_serves_when_its_passes_end_short(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copy 49 is admitted and the thirty-nine below it get no answer: every pass keeps
+    copy 49 and the last ends short at copy 34, the last it read. Fails when a pass drops
+    a copy an earlier one kept, or the page ends anywhere but where the last pass
+    stopped, which the list positions no cursor at while the page serves a row."""
+    for n in range(10, 49):
+        upstream.answers[_uri(n)] = FreshUnavailable(reason="rate_limited")
+    stream = _listed(monkeypatch, *range(10, 50))
+    selected = _selected(stream, upstream, limit=1)
+    assert selected == ([_uri(49)], _at(34), {"recheck_unavailable": 15})
+    assert upstream.verified == [_uri(n) for n in range(49, 33, -1)]
+    assert stream.opened == 4
 
 
 def test_a_short_listing_reads_once_for_a_revoked_copy_no_other_source_holds(

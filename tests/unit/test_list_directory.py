@@ -4,21 +4,18 @@ mirror leg."""
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any
 from unittest.mock import ANY
 
 import pytest
 
-from server.core.cursors import encode_bound_cursor
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
     copy_freshness,
     document_reads,
     list_directory,
-    list_living,
     source_access,
 )
 from server.knowledge.app.copy_freshness import Withheld
@@ -86,8 +83,9 @@ async def test_a_cursor_of_the_namespaces_list_with_delimiter_is_another_order(
         document_reads._list_cursor(row, "acme", ["team"], order)  # type: ignore[arg-type]
         for order in ("ingested", "recent")
     ]
-    stale_scope = document_reads._cursor_scope("acme", ["team"], list_living.STALE_SINCE)
-    by_staleness = encode_bound_cursor(stale_scope, AT, json.dumps([0, "team", "docs/a.md"]))
+    by_staleness = document_reads._stale_cursor(
+        (False, AT, "team", "docs/a.md"), "acme", ["team"], ""
+    )
     for cursor in (*by_time, by_staleness):
         with pytest.raises(CursorOrderChangedError):
             await document_reads.handle_knowledge_list(_input(cursor=cursor))

@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeListInput
+from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeListOutput
 from server.knowledge.app import document_reads as app
 from server.knowledge.app import source_access, source_listing
 from server.knowledge.app.source_access import Admitted, ReadPlan
@@ -104,6 +105,14 @@ def request(**kwargs):
     return KnowledgeListInput(org="acme", namespace="team", limit=2, **kwargs)
 
 
+def placed(output: KnowledgeListOutput) -> tuple[dict[str, Any], Any]:
+    """`output` dumped with its cursor read back as the position it holds: a sealed cursor
+    differs on every render of one position."""
+    dumped = output.model_dump()
+    cursor = dumped.pop("next_cursor")
+    return dumped, cursor and app._list_position(cursor, "acme", ["team"])
+
+
 @pytest.mark.parametrize("fields", [None, ["title"]])
 async def test_late_loss_restores_the_whole_ordinary_page_projection_and_cursor(world, fields):
     state, _plan, ordinary = world
@@ -119,9 +128,12 @@ async def test_late_loss_restores_the_whole_ordinary_page_projection_and_cursor(
     assert checked.lost and checked.proofs is None
     assert documents.list_with_chunk_counts.await_count == calls
     baseline = await app.handle_knowledge_list(request(**options))
-    assert first.model_dump() == baseline.model_dump()
+    assert placed(first) == placed(baseline)
     assert [r.source_uri for r in first.rows] == [r["source_uri"] for r in ordinary[:2]]
-    assert first.next_cursor is not None and first.next_cursor != mixed_cursor
+    assert first.next_cursor is not None and mixed_cursor is not None
+    assert app._list_position(first.next_cursor, "acme", ["team"]) != app._list_position(
+        mixed_cursor, "acme", ["team"]
+    )
 
 
 async def test_forced_ordinary_reply_is_cached_and_never_readmits_still_valid_mirrors(world):

@@ -40966,6 +40966,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **`knowledge.list` seals its cursors, and a page ends at a row its caller is served**
+      (no migration, no setting, no wire field; `document_reads._cursor_at`,
+      `document_reads._stale_cursor`, `source_listing.select`, `source_listing.READS_MAX`).
+      N seals every `next_cursor` of a list by time, in either order, and of the
+      `stale_since` order, and the cursor of each row a reply cut to its budget resumes
+      after (`cursors.seal_bound`), since the position one carries can be a row its caller
+      is not served: a mirrored copy the source revoked or gave no answer for, or a marked
+      address whose document is gone. N-1's are readable: a cursor in its form tells that
+      row's time, namespace and address. Each build refuses the other's with a 422, and the
+      client starts the list again from its first page; a folder or deleted-documents list
+      answers the other build's cursor of a list by time as one it did not issue, not
+      `CURSOR_ORDER_CHANGED`. `cursor` takes any length on both builds. N's cursor is about
+      1,550 characters, more for an address past about 850 characters (about 4,300 for one
+      of 2,048). A page of N whose mirrored copies the sources drop reads the mirror again,
+      leaving them out, up to `READS_MAX` times, where N-1 reads it twice and ends the page
+      at the last copy it read: the same request can be answered more rows, and a next page
+      after another row or no next page, by N. Both builds read the same stored rows and
+      store nothing, so a rollback needs no step. `tests/unit/test_source_recheck.py`,
+      `tests/unit/test_knowledge_list_order.py`,
+      `tests/unit/test_knowledge_list_namespaces.py` and
+      `tests/unit/test_knowledge_list_stale.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
