@@ -57,7 +57,9 @@ sections ended a search's page: the masking pass taking what is left of each end
 code rows, postings and chunk terms, a pass cut short included, and the load writing their
 documents again, the search reading by key what it read before in as many rescoring rounds.
 Rung H1's own legs on one pooled shard, each writing the section its gate line reads with
-every check measured but the cache's."""
+every check measured but the cache's. And one loader over long text at the hosted defaults:
+its peak RSS after 2,000 documents within 20% of that after 400, both counted past its first
+batch."""
 
 from __future__ import annotations
 
@@ -65,10 +67,12 @@ import asyncio
 import contextlib
 import json
 import math
+import multiprocessing
+import platform
 import queue
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -657,6 +661,97 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
 
     few, many = peaks
     assert many <= 1.2 * few, peaks
+
+
+def _high_water_mb(pid: int) -> int:
+    """Process `pid`'s resident high-water mark (VmHWM), in MB."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) // 1024
+    raise ValueError(f"process {pid} has no VmHWM")
+
+
+def _peaks_past_warm_up(
+    run: hosted.Run, warm_up: int, counts: Sequence[int], stop: threading.Event
+) -> dict[int, int]:
+    """The peak RSS in MB of the one loader process the load starts once each of `counts`
+    documents landed, as its buckets' records say, read every 0.2 s from outside until
+    `stop` is set. Its high-water mark is set back to its RSS once `warm_up` documents
+    landed, so what the warm-up held at once is not counted."""
+    folder, reset = loaders.deal_folder(run.args), False
+    peaks: dict[int, int] = {}
+    earlier = {p.pid for p in multiprocessing.active_children()}
+    while len(peaks) < len(counts) and not stop.wait(0.2):
+        started = [p.pid for p in multiprocessing.active_children() if p.pid not in earlier]
+        if "deal" not in run.results or not started:
+            continue
+        [pid] = started
+        sizes = run.results["deal"]["sizes"]
+        landed = sum(loaders.read_record(folder, (ns, b)).written for ns, b, _ in sizes)
+        if not reset and landed >= warm_up:
+            Path(f"/proc/{pid}/clear_refs").write_text("5")
+            reset = True
+        for n in counts:
+            if reset and landed >= n and n not in peaks:
+                peaks[n] = _high_water_mb(pid)
+    return peaks
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="the arena cap is glibc's")
+async def test_a_loaders_peak_rss_on_long_text_after_2000_documents_is_within_a_fifth_of_400(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One loader over documents of about 10 windows at the hosted defaults: `--batch`
+    200, writes in flight from its second batch and 8 embedding calls at once. Past its
+    first batch, which opens its connections and starts its threads, its peak RSS after
+    2,000 documents is within 20% of its peak after 400. A glibc malloc arena keeps what
+    was freed in it, so without the loader's cap on arenas (`fewer_arenas`) each thread's
+    arena holds what its batches built and the peak grows with the documents written. The
+    load writes a batch past 2,000, so its process still runs when that peak is read."""
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-rss-long"))
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
+    batch, few, many = 200, 400, 2000
+    total = many + batch
+    entries = await load.place(shards.pooled[0])
+    texts = tmp_path / "corpus.jsonl"
+    _real_corpus(texts, total + 10)
+    args = SimpleNamespace(
+        rung="H1",
+        leg=None,
+        corpus="real",
+        rig=None,
+        texts=str(texts),
+        documents=total,
+        queries=2,
+        seed=0,
+        writer=shards.writer,
+        search=shards.search,
+        database=shards.databases[0],
+        out=str(tmp_path / "h1.json"),
+        deal_dir=None,
+        resume=False,
+        loaders=1,
+        batch=batch,
+        in_flight=None,
+        neighbour_documents=0,
+        training_wait=120.0,
+        embed_concurrency=8,
+    )
+    source = await hosted.real_source(texts, entries[hosted.FIXED].models[0], 2)
+    run = hosted.Run(args, entries, hosted.layouts(total), source, exhaustive_rows=0)
+    stop = threading.Event()
+    watch = asyncio.create_task(
+        asyncio.to_thread(_peaks_past_warm_up, run, batch, [few, many], stop)
+    )
+    try:
+        async with load.writing():
+            loaded = await loaders.load_over_processes(run, total, [], _no_mark)
+    finally:
+        stop.set()
+        peaks = await watch
+    assert loaded["documents"] == total
+    assert peaks[many] <= 1.2 * peaks[few], peaks
 
 
 async def test_a_trained_slice_gives_each_reader_its_exact_top_and_records_over_its_lists(
