@@ -31,6 +31,7 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -38,6 +39,7 @@ from server.code.domain.extract.extractor_stamp import STAGES
 from server.code.domain.index.state import NAME_TABLE_KEY
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
+from server.core.ch import own_write_reads
 from server.core.errors import caller_text
 from server.llm import customer
 
@@ -304,23 +306,29 @@ async def symbol_keys(repo: Any, org: str, ns: str, paths: list[str]) -> dict[st
 
 
 def changes_since(
-    before: Mapping[str, list[list[str]]], now: Mapping[str, list[list[str]]]
+    before: Mapping[str, list[list[str]]],
+    now: Mapping[str, list[list[str]]],
+    held: AbstractSet[str] = frozenset(),
 ) -> list[FileIngestStats]:
     """Each path's change between two `symbol_keys` reads, as `ingest_file` reports it:
     a key only `now` has is an added name, a key only `before` had is a removed name and
-    a retired id."""
+    a retired id. An id in `held` has a live row in a file neither read covers: nothing was
+    removed, but a file written while the row was retired resolved without the name, so it
+    is reported as added."""
     from server.code.app.index.ingest_stats import FileIngestStats
 
     out: list[FileIngestStats] = []
     for path in sorted(before):
         was = {(str(n), str(i)) for n, i in before[path]}
         is_now = {(str(n), str(i)) for n, i in now.get(path, [])}
+        kept = {(n, i) for n, i in was - is_now if i in held}
+        gone = sorted(was - is_now - kept)
         out.append(
             FileIngestStats(
                 path=path,
-                symbol_names_added=[n for n, _i in sorted(is_now - was)],
-                symbol_names_removed=[n for n, _i in sorted(was - is_now)],
-                symbols_tombstoned_ids=[i for _n, i in sorted(was - is_now)],
+                symbol_names_added=[n for n, _i in sorted((is_now - was) | kept)],
+                symbol_names_removed=[n for n, _i in gone],
+                symbols_tombstoned_ids=[i for _n, i in gone],
             )
         )
     return out
@@ -347,20 +355,38 @@ async def resolve_owed_dependents(
     rows a later heal wrote."""
     if not owed:
         return None
+    from server.code.app.index import gitrepo
+    from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import settle_owed
+    from server.code.app.index.shared_definitions import Scope, settled_changes
+    from server.embedding.embedder import get_embedder
 
-    now = await symbol_keys(repo, cfg.org, cfg.namespace, list(owed))
+    async def scope() -> Scope:
+        denylist = await load_denylist(cfg, head, gitrepo.show_file)
+        return Scope(get_embedder().model_name, cfg.path_prefixes, denylist)
+
+    changes = await settled_changes(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        cfg.git_dir,
+        head,
+        owed,
+        gitrepo=gitrepo,
+        load_scope=scope,
+    )
     try:
-        deps = await resolve_heal_dependents(
-            repo,
-            cfg,
-            head,
-            changes_since(owed, now),
-            result=result,
-            stop_after=stop_after,
-            reraise=True,
-            at_head=at_head,
-        )
+        with own_write_reads():  # as `settled_changes`: the record is cleared after the step
+            deps = await resolve_heal_dependents(
+                repo,
+                cfg,
+                head,
+                changes,
+                result=result,
+                stop_after=stop_after,
+                reraise=True,
+                at_head=at_head,
+            )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
             raise

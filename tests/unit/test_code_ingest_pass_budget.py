@@ -871,6 +871,12 @@ class _OwedRepo:
         self.file_reads += 1
         return []  # every refused path is already tombstoned
 
+    async def symbol_versions(self, *_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def paths_tagging_symbols(self, *_a: Any) -> dict[str, Any]:
+        return {}
+
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""
 

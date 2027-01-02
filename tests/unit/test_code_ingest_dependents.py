@@ -163,6 +163,12 @@ class _Repo:
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
 
+    async def symbol_versions(self, org, ns, ids):
+        return {}
+
+    async def paths_tagging_symbols(self, org, ns, ids, model):
+        return {}
+
     async def ingest_refusals(self, org, ns):
         return dict(self.refused)
 
@@ -2069,6 +2075,44 @@ async def test_a_dependents_step_that_fails_before_it_runs_is_recorded_and_keeps
         "the error's kind is kept, its text only logged"
     )
     assert any("denylist read" in r.getMessage() for r in caplog.records), "logged"
+
+
+@pytest.mark.asyncio
+async def test_a_heals_dependents_step_reads_the_rows_written_before_it(monkeypatch) -> None:
+    """The step's record is cleared once it has run, so a name table read from a lagging
+    replica would leave the callers of a row just written unresolved for good."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+    from server.core.ch import sequential_reads_active
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "added", "symbol_id": "idA"}]}
+    owed: dict[str, list[list[str]]] = {"src/a.cpp": []}
+    await d.owe(repo, "o", "n", owed)
+    sequential: list[bool] = []
+
+    async def fake_run(*a: Any, **k: Any) -> tuple[None, d.DependentsResult]:
+        sequential.append(sequential_reads_active())
+        return None, d.DependentsResult()
+
+    async def no_denylist(*a: Any, **k: Any) -> Denylist:
+        return Denylist()
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    result = ingest_budget.CodeIngestResult()
+    with (
+        patch("server.code.app.index.denylist.load_denylist", new=no_denylist),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch(
+            "server.embedding.embedder.get_embedder", new=lambda: SimpleNamespace(model_name="m")
+        ),
+    ):
+        await resolve_owed_dependents(repo, cfg, SHA, owed, result=result)
+
+    assert result.errors == []
+    assert sequential == [True]
+    assert _owed(repo) == {}
 
 
 @pytest.mark.asyncio

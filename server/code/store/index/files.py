@@ -748,7 +748,8 @@ class FilesMixin(CodeRepoBase):
     async def set_repair_done(
         self, org: str, ns: str, head: str, evidence: set[RetiredRow]
     ) -> None:
-        """Record only tombstones a completed repair actually wrote at this head."""
+        """Record the tombstones a completed repair wrote at this head, or the rows one is
+        about to write: a receipt whose row never lands matches nothing."""
         for group in batched(sorted(evidence), 1000):
             await self._fenced_insert(
                 REPAIR_DONE_TABLE,
@@ -763,7 +764,7 @@ class FilesMixin(CodeRepoBase):
     ) -> bool:
         """Detect rows of a publication that git_head does not yet name.
 
-        A finished repair only settles its own tombstones, by row identity and version.
+        A finished repair only settles its own rows, by row identity and version.
         An incomplete repair, a concurrent writer, or a receipt for a different head
         cannot settle them. This time comparison is an exclusion check, not a clock
         fence. The branch diff also re-reads its definition rows and tests them against
@@ -897,6 +898,43 @@ class FilesMixin(CodeRepoBase):
             """,
             {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": limit},
         )
+
+    async def paths_tagging_symbols(
+        self, org: str, ns: str, ids: list[str], embedding_model: str
+    ) -> dict[str, list[str]]:
+        """{symbol_id: the paths with a live chunk under `embedding_model` that tags it}, for
+        those of at most 500 `ids` that a path tags. `code_symbols` keeps one path for a key;
+        the chunk key holds the path.
+
+        The tag index finds the keys of the chunks any version of which had a tag, and the
+        newest version of each says whether it still has: FINAL over the tag index would read
+        whole key ranges."""
+        if not ids:
+            return {}
+        table = _chunk_table(embedding_model)
+        rows = await self._ch.query_all(
+            f"""
+            SELECT arrayJoin(arrayIntersect(tags, {{ids:Array(String)}})) AS symbol_id,
+                   groupUniqArray(path) AS paths
+            FROM (
+                SELECT path, argMax(symbol_ids, version) AS tags
+                FROM {table}
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}}
+                  AND (path, chunk_id) IN (
+                      SELECT path, chunk_id FROM {table}
+                      WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        AND embedding_model = {{model:String}}
+                        AND hasAny(symbol_ids, {{ids:Array(String)}})
+                  )
+                GROUP BY path, chunk_id
+                HAVING argMax(tombstoned_at IS NULL, version)
+            )
+            GROUP BY symbol_id
+            """,
+            {"org": org, "ns": ns, "ids": ids[:500], "model": embedding_model},
+        )
+        return {str(r["symbol_id"]): [str(p) for p in r["paths"]] for r in rows}
 
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str

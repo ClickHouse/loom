@@ -869,6 +869,18 @@ keeps the record's revision when the branch tip moves and preserves a name added
 commit and removed by the next. A scheduled reconciliation that finds an earlier record
 retries it, after the pass's drain leg, and heals nothing until it is gone.
 
+Files that define one name with one signature share a row of `code_symbols`, whose key holds
+no path: the row names the file written last. When that file is deleted, refused or loses the
+definition, the step first writes the row of another file that holds it
+(`server/code/app/index/shared_definitions.py`), so the definition is not reported as
+removed. It finds that file by the symbol ids on the live chunks, and parses it when the
+index holds the bytes the file has at the step's revision and the entry's rules still take
+it. A parse that could not run is tried once more, then logged, and the commits that
+follow do not wait for it. A symbol no chunk tags (a constant, a field, anything in a
+generated file) comes back with a tagged symbol of the same file, or when that file is
+ingested again. With both `code_ingest_dependents_enabled` and `code_closure_repair_enabled`
+off, no record is kept and the step does not run.
+
 ### An open pull request's files
 
 `pr_number` lays the post-image of an open pull request over the index for one read of

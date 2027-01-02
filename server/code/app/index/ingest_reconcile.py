@@ -82,6 +82,31 @@ def _symbol_as_shipped(row: dict[str, Any], s: Any) -> bool:
     )
 
 
+def symbol_row(
+    org: str, ns: str, path: str, s: Any, commit: str, *, version: int = 0
+) -> dict[str, Any]:
+    """The parser-tier `code_symbols` row of the definition `s` in `path`; `version` 0 is the
+    writer's clock."""
+    return build_row(
+        "code_symbols",
+        org=org,
+        namespace=ns,
+        tier="treesitter",
+        qualified_name=s.qualified_name,
+        symbol_id=s.id,
+        name=s.name,
+        kind=s.kind,
+        signature=s.signature,
+        return_type=s.return_type,
+        path=path,
+        start_line=s.start_line,
+        end_line=s.end_line,
+        doc_comment=s.doc_comment,
+        indexed_commit=commit,
+        version=version,
+    )
+
+
 async def _reconcile_symbols(
     repo: CodeRepo,
     org: str,
@@ -138,25 +163,7 @@ async def write_symbol_diff(
             stats.symbols_moved += 1
         else:
             stats.symbol_names_added.append(s.name)
-        sym_rows.append(
-            build_row(
-                "code_symbols",
-                org=org,
-                namespace=ns,
-                tier="treesitter",
-                qualified_name=s.qualified_name,
-                symbol_id=s.id,
-                name=s.name,
-                kind=s.kind,
-                signature=s.signature,
-                return_type=s.return_type,
-                path=path,
-                start_line=s.start_line,
-                end_line=s.end_line,
-                doc_comment=s.doc_comment,
-                indexed_commit=_commit(s, commit_sha, snapshot),
-            )
-        )
+        sym_rows.append(symbol_row(org, ns, path, s, _commit(s, commit_sha, snapshot)))
     gone = {
         key: row
         for key, row in existing_sym_keys.items()
