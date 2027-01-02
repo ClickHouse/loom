@@ -376,6 +376,7 @@ def test_a_head_gets_a_copy_of_the_document_of_its_content_at_an_older_version_e
     and its own vector. A stub goes only where no document of the head's content is."""
     recopy, stubs = restore_backlog._RECOPY, restore_backlog._STUBS
     assert "h.status AS status" in recopy and "h.invalid_at AS invalid_at" in recopy
+    assert "h.readers AS readers" in recopy and "m.readers AS readers" in stubs
     assert "h.verified AS verified" in recopy and "h.version AS version" in recopy
     assert "e.embedding AS embedding" in recopy and "e.created_at AS created_at" in recopy
     assert "e.conflict_checked_at AS conflict_checked_at" in recopy

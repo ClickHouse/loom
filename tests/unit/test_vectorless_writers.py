@@ -78,6 +78,7 @@ CLASSIFIED: dict[str, str] = {
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
     # memory.lock and memory.unlock: a version row that carries the head's text forward.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
+    "memory/app/memory_readers.py": WRITES_THE_VECTOR,  # re-emits the document with its readers
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
     # The team's memory with its search document, whose vectors its commit stages under the
     # Postgres authority; on ClickHouse a failed write of the document queues a stub. The

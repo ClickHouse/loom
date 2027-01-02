@@ -273,6 +273,8 @@ async def test_a_summary_sent_back_fenced_as_served_is_applied_under_the_copied_
     assert (summary["value"], summary["source_class"]) == (_SUMMARY, "imported")
     documents = [r for t, rows in world.ch.inserts if t == "loom.memory_embeddings" for r in rows]
     assert [r["source_class"] for r in documents] == ["imported"]
+    assert summary["seq"] is None
+    assert summary["readers"] == documents[0]["readers"] == []
     assert summary["applies_when"] == documents[0]["applies_when"] == []
 
 
