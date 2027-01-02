@@ -1986,18 +1986,19 @@ namespace the deployment makes after the end lives on its shard alone.
 Three carried tables put other columns between `org` and `namespace` in their sort key:
 `document_anchors` (by code path and name), `document_link_targets` (by target) and
 `document_mark_events` (by repository and day). A namespace's rows lie across its org's key
-range, so a read of one namespace reads the org's rows. `content_cutover.carry_org` reads
-each table once an org instead, once every namespace of the org verified: the org's rows in
-key order, `content_cutover_page_members` at a time past the last row's key, with FINAL's
-split of intersecting ranges into layers and the skip indexes off (`ORG_PAGE_SETTINGS`),
-since each costs a page every mark past it. A page's rows of the namespaces on one shard go
-in one insert, each row carried as step 2 carries it. A row of a namespace the copy did not
-place, or of a document with no copied head, is left out, and a log line counts those of
-namespaces not placed. Each namespace's shard must then hold the rows the pages gave it less
-those left out, or `CutoverMismatch` names the namespaces that differ. Each table's pass
-keeps a mark in `loom.cursors` keyed by the org and the table: `copying` before its first
-insert and `done` once it verified. A run skips a table marked done, and deletes from the
-shards what a pass marked `copying` wrote before it copies the table again. A rebuild ([the
+range, so a read of one namespace reads the org's rows. The copy reads each table once an
+org instead, once every namespace of the org verified: the org's rows in key order,
+`content_cutover_page_members` at a time past the last row's key, with FINAL's split of
+intersecting ranges into layers and the skip indexes off (`ORG_PAGE_SETTINGS`), since each
+costs a page every mark past it. A page's rows of the namespaces on one shard go in one
+insert, each row carried as step 2 carries it. A row of a namespace the copy did not place,
+or of a document with no copied head, is left out, and a log line counts those of namespaces
+not placed. Each namespace's shard must then hold the rows main holds of it, counted apart
+from the pages by one statement a table grouped by namespace, less those left out, or
+`CutoverMismatch` names the namespaces that differ. Each table's pass keeps a mark in
+`loom.cursors` keyed by the org and the table: `copying` before its first insert and `done`
+once it verified. A run skips a table marked done, and deletes from the shards what a pass
+marked `copying` wrote before it copies the table again. A rebuild ([the
 run](#the-cutover-run)) carries these tables for the namespaces it copies, each read once an
 org, and keeps no mark.
 

@@ -204,13 +204,9 @@ async def _migrated() -> dict[int, list[Entry]]:
     them."""
     found: dict[int, list[Entry]] = defaultdict(list)
     for org in await store.migrated_orgs():
-        verified = await store.verified(org)
-        async with pg.connection() as conn:
-            rows = await content_directory.org_rows(conn, org)
-        for e in rows:
-            if e.namespace in verified:
-                for shard_id in e.shard_ids():
-                    found[shard_id].append(e)
+        for e in await content_cutover.verified_entries(org):
+            for shard_id in e.shard_ids():
+                found[shard_id].append(e)
     return dict(sorted(found.items()))
 
 

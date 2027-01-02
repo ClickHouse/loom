@@ -465,15 +465,15 @@ async def delete_pairs(
     patched: Collection[str],
 ) -> None:
     """Delete every row of each (org_id, ns_id) of `pairs` from each of `tables`, one
-    lightweight delete a table, each returned once applied, those of `patched` writing a
-    patch part: the namespaces a restored shard does not restore, or an org's rows a
-    per-org restore copies back."""
-    if not pairs:
-        return
-    params = {"pairs": sorted(pairs)}
+    lightweight delete a table for each list of pairs that fits a field
+    (`ch_params.chunks`), each returned once applied, those of `patched` writing a patch
+    part: the namespaces a restored shard does not restore, or an org's rows a per-org
+    restore copies back."""
+    parts = list(ch_params.chunks(sorted(pairs)))
     with governance_journal.not_journalled("content.restore"):
         for table in tables:
-            await c.execute(delete_sql(table, table in patched), params)
+            for part in parts:
+                await c.execute(delete_sql(table, table in patched), {"pairs": part})
 
 
 def copy_sql(table: str, cols: Sequence[str], scratch: str, ordered: bool) -> str:

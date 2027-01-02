@@ -1527,8 +1527,9 @@ def _backups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 async def _document_key(entry: Entry, uri: str, version: int) -> content_seal.DocumentKey:
     c = await content_directory.writer_client(entry.shard_of_bucket(0))
-    found = await store.version_keys(c, entry.org_id, entry.ns_id, [doc_address(uri)])
-    [kept] = [v for v in found[doc_address(uri)] if v.content_version == version]
+    key = (entry.ns_id, doc_address(uri))
+    found = await store.org_version_keys(c, entry.org_id, [key])
+    [kept] = [v for v in found[key] if v.content_version == version]
     keys = await content_cutover._document_keys(entry.org, [(entry, kept)])
     return keys[(entry.namespace, kept.source_id, kept.key_no, kept.wrapped_key)]
 
@@ -1748,11 +1749,12 @@ async def _one_document(
 
 
 OTHER = "notes"
-# The carried tables whose sort key puts other columns between `org` and `namespace`.
-ORG_KEYED = ("document_anchors", "document_link_targets", "document_mark_events")
 # The rows of each org-keyed table `_org_keyed_rows` writes of each namespace that the copy
 # carries.
-ORG_KEYED_CARRIED = {NS: dict.fromkeys(ORG_KEYED, 2), OTHER: dict.fromkeys(ORG_KEYED, 1)}
+ORG_KEYED_CARRIED = {
+    NS: dict.fromkeys(content_cutover.ORG_KEYED, 2),
+    OTHER: dict.fromkeys(content_cutover.ORG_KEYED, 1),
+}
 
 
 def _anchor(org: str, ns: str, uri: str, i: int) -> dict[str, Any]:
@@ -1829,13 +1831,13 @@ async def _org_keyed_counts(org: str) -> dict[str, dict[str, int]]:
     for ns in (NS, OTHER):
         entry = await _entry(org, ns)
         c = await content_directory.writer_client(entry.shard_of_bucket(0))
-        found = await store.counts(c, entry.org_id, entry.ns_id, ORG_KEYED)
+        found = await store.counts(c, entry.org_id, entry.ns_id, content_cutover.ORG_KEYED)
         out[ns] = dict(found["carried"])
     return out
 
 
 async def _org_table_marks(org: str) -> dict[str, str]:
-    return {t: await store.record(store.ORG_TABLES, t, org=org) for t in ORG_KEYED}
+    return {t: await store.record(store.ORG_TABLES, t, org=org) for t in content_cutover.ORG_KEYED}
 
 
 def _cell_statements(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
@@ -1868,18 +1870,48 @@ async def test_an_orgs_org_keyed_tables_are_read_once_and_carried_to_each_namesp
 
     assert await _org_keyed_counts(org) == ORG_KEYED_CARRIED
     logged = [r.getMessage() for r in caplog.records if r.name == content_cutover.__name__]
-    for table in ORG_KEYED:
+    for table in content_cutover.ORG_KEYED:
         reads = [(sql, extra) for sql, extra in sent if f"loom.{table}" in sql]
-        # A page a row of the org's five, and the empty page that ends the pass.
-        assert len(reads) == 6, table
+        pages = [(sql, extra) for sql, extra in reads if "cutover:main_rows" in sql]
+        # A page a row of the org's five, the empty page that ends the pass, and the count
+        # of each namespace's rows the verify expects.
+        assert (len(pages), len(reads)) == (6, 7), table
         assert not [sql for sql, _ in reads if "namespace = {ns:String}" in sql], table
         # FINAL's layer split and the skip indexes off: a page costs its own marks.
-        assert all(extra.items() >= store.ORG_PAGE_SETTINGS.items() for _, extra in reads)
+        assert all(extra.items() >= store.ORG_PAGE_SETTINGS.items() for _, extra in pages)
         assert (
             f"content cutover: org {quoted_name(org)}: {table} rows of namespaces not copied, "
             "left out: 1"
         ) in logged
-    assert await _org_table_marks(org) == dict.fromkeys(ORG_KEYED, pg_cursors.DONE)
+    assert await _org_table_marks(org) == dict.fromkeys(content_cutover.ORG_KEYED, pg_cursors.DONE)
+
+
+async def test_an_org_pass_whose_pages_skip_a_row_of_main_does_not_verify(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pages of an org-keyed table that skip a row of main, as a cursor that compares a key
+    out of order would: the verify counts main's rows apart from the pages, so the
+    namespace that lost the row does not verify and the table's pass is not marked done."""
+    org = unique_org("cutover-org-skip")
+    await _org_keyed_rows(org)
+    rows_page = store.rows_page
+
+    async def skipping(
+        org_: str, namespace: str | None, table: store.CellTable, *args: Any, **kw: Any
+    ) -> list[dict[str, Any]]:
+        page = await rows_page(org_, namespace, table, *args, **kw)
+        if table.name != "document_anchors":
+            return page
+        return [r for r in page if r["namespace"] != OTHER]
+
+    monkeypatch.setattr(store, "rows_page", skipping)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_org(org)
+    assert str(refused.value) == (
+        "namespaces whose rows of document_anchors did not verify, 1 in all: "
+        f"{quoted_scope(org, OTHER)}"
+    )
+    assert (await _org_table_marks(org))["document_anchors"] == store.COPYING
 
 
 async def test_a_rerun_resumes_an_org_pass_a_failure_stopped_without_duplicating_rows(
@@ -1917,7 +1949,7 @@ async def test_a_rerun_resumes_an_org_pass_a_failure_stopped_without_duplicating
 
     assert await _org_keyed_counts(org) == ORG_KEYED_CARRIED
     assert not [sql for sql, _ in sent if "loom.document_anchors" in sql]
-    assert await _org_table_marks(org) == dict.fromkeys(ORG_KEYED, pg_cursors.DONE)
+    assert await _org_table_marks(org) == dict.fromkeys(content_cutover.ORG_KEYED, pg_cursors.DONE)
 
 
 async def test_a_killed_run_resumes_past_what_it_verified(

@@ -35,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.cli import content as content_cli
@@ -2394,3 +2395,23 @@ def test_the_postings_presence_read_filters_by_a_prefix_of_their_key() -> None:
     sql = store.present_sql(restore.content_replay.TABLES["postings"])
     assert "AND (term, level, doc_key8) IN {leads:Array(Tuple(UInt64, UInt16, UInt64))}" in sql
     assert "content_version IN" not in sql
+
+
+async def test_a_delete_of_many_namespaces_binds_its_pairs_a_field_at_a_time() -> None:
+    """Fails when the delete binds every (org_id, ns_id) pair in one parameter: ClickHouse
+    refuses a field past `http_max_field_value_size` (128 KiB), about 3,600 pairs of a cell's
+    ids, so the rows of an org with more namespaces on one shard could never be deleted."""
+    sent: list[tuple[str, list[tuple[int, int]]]] = []
+
+    class Shard:
+        async def execute(self, sql: str, params: dict[str, Any]) -> None:
+            sent.append((sql, params["pairs"]))
+
+    cell = 1 << 48
+    pairs = {(cell + 1, cell + n) for n in range(5_000)}
+    await store.delete_pairs(Shard(), ("document_anchors", "heads"), pairs, {"heads"})  # type: ignore[arg-type]
+    for table in ("document_anchors", "heads"):
+        parts = [part for sql, part in sent if f"DELETE FROM {table} " in sql]
+        assert len(parts) > 1, table
+        assert [p for part in parts for p in part] == sorted(pairs)
+        assert max(len(format_bind_value(part).encode()) for part in parts) < 128 * 1024

@@ -721,11 +721,10 @@ async def rows_page(
     holds `columns`, which name the key's."""
     where = "org = {org:String}"
     params: dict[str, Any] = {"org": org, "limit": limit}
-    settings: dict[str, Any] | None = dict(ORG_PAGE_SETTINGS)
+    settings = None if namespace is not None else dict(ORG_PAGE_SETTINGS)
     if namespace is not None:
         where += " AND namespace = {ns:String}"
         params["ns"] = namespace
-        settings = None
     if after is not None:
         past, bound = _after(table, after)
         where += f" AND {past}"
@@ -751,6 +750,18 @@ async def row_count(org: str, namespace: str, table: CellTable) -> int:
     return int((row or {"n": 0})["n"])
 
 
+async def org_row_counts(org: str, table: CellTable) -> dict[str, int]:
+    """`row_count` of each namespace of `org` that holds rows of `table`, in one statement:
+    what the org pass's verify expects, counted apart from its pages."""
+    final = " FINAL" if table.final else ""
+    sql = (
+        f"/* cutover:main_tally */ SELECT namespace, count() AS n FROM loom.{table.name}{final} "
+        "WHERE org = {org:String} GROUP BY namespace"
+    )
+    rows = await ch.get_client().query_all(sql, {"org": org})
+    return {str(r["namespace"]): int(r["n"]) for r in rows}
+
+
 class VersionKey(NamedTuple):
     """A version on a shard: its revision, and the source key its document key is wrapped
     under with the wrap."""
@@ -760,14 +771,6 @@ class VersionKey(NamedTuple):
     source_id: UUID
     key_no: int
     wrapped_key: bytes
-
-
-async def version_keys(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, doc_keys: Sequence[bytes]
-) -> dict[bytes, list[VersionKey]]:
-    """Every version the shard behind `c` holds of the documents `doc_keys`, by document."""
-    found = await org_version_keys(c, org_id, [(ns_id, k) for k in doc_keys])
-    return {doc_key: versions for (_, doc_key), versions in found.items()}
 
 
 async def org_version_keys(
@@ -1027,6 +1030,7 @@ __all__ = [
     "named_originals",
     "namespace_counts",
     "namespaces",
+    "org_row_counts",
     "org_version_keys",
     "orgs",
     "pg_datasets_page",
@@ -1043,7 +1047,6 @@ __all__ = [
     "uploaders",
     "vectors",
     "verified",
-    "version_keys",
     "wait_keys",
     "waiting",
     "waiting_counts",

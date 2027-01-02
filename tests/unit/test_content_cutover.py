@@ -408,7 +408,7 @@ def _org(
     monkeypatch.setattr(cutover_store, "namespaces", registered_namespaces)
     monkeypatch.setattr(pg_cursors, "namespaces", synced_namespaces)
     monkeypatch.setattr(content_cutover, "cutover_namespace", cutover_namespace)
-    monkeypatch.setattr(content_cutover, "carry_org", carry_org)
+    monkeypatch.setattr(content_cutover, "_carry_org", carry_org)
     return tried
 
 
@@ -751,8 +751,8 @@ async def test_an_org_pass_skips_a_done_table_and_deletes_what_a_stopped_one_wro
         assert (name, org) == (cutover_store.ORG_TABLES, "acme")
         calls.append(("mark", key, position))
 
-    async def placed(_org: str) -> dict[str, Entry]:
-        return {entry.namespace: entry}
+    async def verified_entries(_org: str) -> list[Entry]:
+        return [entry]
 
     async def cell_tables(names: Sequence[str]) -> dict[str, cutover_store.CellTable]:
         return {n: cutover_store.CellTable(n, True, ()) for n in names}
@@ -770,11 +770,11 @@ async def test_an_org_pass_skips_a_done_table_and_deletes_what_a_stopped_one_wro
     monkeypatch.setattr(cutover_store, "record", record)
     monkeypatch.setattr(cutover_store, "set_record", set_record)
     monkeypatch.setattr(cutover_store, "cell_tables", cell_tables)
-    monkeypatch.setattr(content_cutover, "_placed", placed)
+    monkeypatch.setattr(content_cutover, "verified_entries", verified_entries)
     monkeypatch.setattr(content_cutover, "_org_hmacs", hmacs)
     monkeypatch.setattr(content_cutover, "_delete_carried", delete_carried)
     monkeypatch.setattr(content_cutover, "_carry_org_table", carry)
-    await content_cutover.carry_org("acme")
+    await content_cutover._carry_org("acme")
     assert calls == [
         ("delete", "document_link_targets", [entry.namespace]),
         ("carry", "document_link_targets"),
@@ -783,6 +783,37 @@ async def test_an_org_pass_skips_a_done_table_and_deletes_what_a_stopped_one_wro
         ("carry", "document_mark_events"),
         ("mark", "document_mark_events", pg_cursors.DONE),
     ]
+
+
+async def test_an_org_pass_whose_org_has_no_speaker_key_is_refused_before_it_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the org pass marks a table copying, or writes to a shard, for an org with
+    no speaker key, whose turns' and facets' HMACs it cannot make."""
+
+    @asynccontextmanager
+    async def connection() -> AsyncIterator[object]:
+        yield object()
+
+    async def no_speaker_key(_conn: object, org: str) -> None:
+        assert org == "acme"
+
+    async def verified_entries(_org: str) -> list[Entry]:
+        return [_row((RUN_MODEL,))]
+
+    async def cell_tables(names: Sequence[str]) -> dict[str, cutover_store.CellTable]:
+        return {n: cutover_store.CellTable(n, True, ()) for n in names}
+
+    async def marked(*_: Any, **__: Any) -> str:
+        raise AssertionError("a table's pass started")
+
+    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(source_keys, "speaker_key", no_speaker_key)
+    monkeypatch.setattr(content_cutover, "verified_entries", verified_entries)
+    monkeypatch.setattr(cutover_store, "cell_tables", cell_tables)
+    monkeypatch.setattr(cutover_store, "record", marked)
+    with pytest.raises(content_cutover.CutoverMismatch, match="has no speaker key"):
+        await content_cutover._carry_org("acme")
 
 
 def _placed_on(ns_id: int, namespace: str, shard: int) -> Entry:
@@ -799,14 +830,68 @@ def _placed_on(ns_id: int, namespace: str, shard: int) -> Entry:
     )
 
 
+class _OrgPass:
+    """The fakes of an org pass over `document_mark_events` of the org `acme`: `pages` as
+    main's rows in key order, `main` as main's count of each namespace's rows, and two
+    shards that keep each insert and count what they hold. A row of the document
+    `doc://headless` has no copied head."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        pages: list[list[dict[str, Any]]],
+        main: dict[str, int],
+    ) -> None:
+        self.inserted: list[tuple[str, list[tuple[int, bytes]]]] = []
+        self.on_shard: dict[str, dict[int, int]] = {"shard3": {}, "shard4": {}}
+
+        async def rows_page(org: str, namespace: str | None, *_: Any) -> list[dict[str, Any]]:
+            assert (org, namespace) == ("acme", None)
+            return pages.pop(0) if pages else []
+
+        async def org_row_counts(org: str, table: cutover_store.CellTable) -> dict[str, int]:
+            assert (org, table.name) == ("acme", "document_mark_events")
+            return main
+
+        async def writer_client(shard: int) -> str:
+            return f"shard{shard}"
+
+        async def org_version_keys(
+            client: str, org_id: int, keys: Any
+        ) -> dict[tuple[int, bytes], list[cutover_store.VersionKey]]:
+            assert org_id == 7
+            version = cutover_store.VersionKey(1, 1, uuid.UUID(int=1), 0, b"w")
+            return {k: [version] for k in keys if k[1] != doc_address("doc://headless")}
+
+        async def insert(client: str, table: str, rows: list[dict[str, Any]]) -> None:
+            assert table == "document_mark_events"
+            self.inserted.append((client, sorted((r["ns_id"], r["doc_key"]) for r in rows)))
+            for r in rows:
+                counts = self.on_shard[client]
+                counts[r["ns_id"]] = counts.get(r["ns_id"], 0) + 1
+
+        async def namespace_counts(
+            client: str, _org_id: int, _t: str, ns_ids: Any
+        ) -> dict[int, int]:
+            return {n: self.on_shard[client][n] for n in ns_ids if n in self.on_shard[client]}
+
+        monkeypatch.setattr(cutover_store, "rows_page", rows_page)
+        monkeypatch.setattr(cutover_store, "org_row_counts", org_row_counts)
+        monkeypatch.setattr(cutover_store, "org_version_keys", org_version_keys)
+        monkeypatch.setattr(cutover_store, "namespace_counts", namespace_counts)
+        monkeypatch.setattr(content_directory, "writer_client", writer_client)
+        monkeypatch.setattr(shard_writes, "insert", insert)
+
+
 async def test_an_org_pass_sends_each_page_to_its_namespaces_shards_one_insert_each(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the org's pass inserts a page's rows a namespace at a time, thousands of
     small parts a page for an org of thousands of namespaces, sends a row to another
     namespace's shard, or carries a row of a namespace it did not place: two pages whose
-    rows interleave three placed namespaces on two shards and one not placed, and a row of
-    a document with no copied head, which the verify leaves out."""
+    rows interleave three placed namespaces on two shards and one not placed, the second
+    holding rows of two namespaces of one shard, and a row of a document with no copied
+    head, which the verify leaves out."""
     a, b, c = _placed_on(1, "a", 3), _placed_on(2, "b", 4), _placed_on(3, "c", 3)
     placed = {e.namespace: e for e in (a, b, c)}
     pages = [
@@ -814,51 +899,40 @@ async def test_an_org_pass_sends_each_page_to_its_namespaces_shards_one_insert_e
         [
             {"namespace": "stray", "source_uri": "doc://s"},
             {"namespace": "c", "source_uri": "doc://c"},
+            {"namespace": "a", "source_uri": "doc://a2"},
             {"namespace": "a", "source_uri": "doc://headless"},
         ],
     ]
-    inserted: list[tuple[str, list[tuple[int, bytes]]]] = []
-    on_shard: dict[str, dict[int, int]] = {"shard3": {}, "shard4": {}}
-
-    async def rows_page(org: str, namespace: str | None, *_: Any) -> list[dict[str, Any]]:
-        assert (org, namespace) == ("acme", None)
-        return pages.pop(0) if pages else []
-
-    async def writer_client(shard: int) -> str:
-        return f"shard{shard}"
-
-    async def org_version_keys(
-        client: str, org_id: int, keys: Any
-    ) -> dict[tuple[int, bytes], list[cutover_store.VersionKey]]:
-        assert org_id == 7
-        version = cutover_store.VersionKey(1, 1, uuid.UUID(int=1), 0, b"w")
-        return {k: [version] for k in keys if k[1] != doc_address("doc://headless")}
-
-    async def insert(client: str, table: str, rows: list[dict[str, Any]]) -> None:
-        assert table == "document_mark_events"
-        inserted.append((client, sorted((r["ns_id"], r["doc_key"]) for r in rows)))
-        for r in rows:
-            counts = on_shard[client]
-            counts[r["ns_id"]] = counts.get(r["ns_id"], 0) + 1
-
-    async def namespace_counts(client: str, org_id: int, table: str, ns_ids: Any) -> dict[int, int]:
-        return {n: on_shard[client][n] for n in ns_ids if n in on_shard[client]}
-
-    monkeypatch.setattr(cutover_store, "rows_page", rows_page)
-    monkeypatch.setattr(cutover_store, "org_version_keys", org_version_keys)
-    monkeypatch.setattr(cutover_store, "namespace_counts", namespace_counts)
-    monkeypatch.setattr(content_directory, "writer_client", writer_client)
-    monkeypatch.setattr(shard_writes, "insert", insert)
+    shards = _OrgPass(monkeypatch, pages, {"a": 3, "b": 1, "c": 1, "stray": 1})
     # The second page runs past its limit on rows that tie its last one's key.
     monkeypatch.setattr(settings, "content_cutover_page_members", 2)
     table = cutover_store.CellTable("document_mark_events", False, ())
     assert await content_cutover._carry_org_table("acme", table, placed, _hmacs) == 1
-    assert inserted == [
+    assert shards.inserted == [
         ("shard3", [(1, doc_address("doc://a1"))]),
         ("shard4", [(2, doc_address("doc://b"))]),
-        ("shard3", [(3, doc_address("doc://c"))]),
+        ("shard3", sorted([(1, doc_address("doc://a2")), (3, doc_address("doc://c"))])),
     ]
-    assert on_shard == {"shard3": {1: 1, 3: 1}, "shard4": {2: 1}}
+    assert shards.on_shard == {"shard3": {1: 2, 3: 1}, "shard4": {2: 1}}
+
+
+async def test_an_org_pass_refuses_a_namespace_whose_pages_skipped_a_row_of_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the org pass's verify expects the rows its own pages gave: pages that
+    skip a row of main, at a page's edge or past a key the cursor compares out of order,
+    would verify, and step 9 would then drop the row with main's table."""
+    a, b = _placed_on(1, "a", 3), _placed_on(2, "b", 4)
+    pages = [
+        [{"namespace": "a", "source_uri": "doc://a1"}, {"namespace": "b", "source_uri": "doc://b"}]
+    ]
+    _OrgPass(monkeypatch, pages, {"a": 2, "b": 1})
+    table = cutover_store.CellTable("document_mark_events", False, ())
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._carry_org_table("acme", table, {"a": a, "b": b}, _hmacs)
+    assert str(refused.value) == (
+        "namespaces whose rows of document_mark_events did not verify, 1 in all: 'acme/a'"
+    )
 
 
 async def test_an_org_pass_names_each_namespace_whose_rows_did_not_verify(
@@ -1094,10 +1168,10 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
     async def waiting_counts(_org: str, _namespace: str) -> dict[str, int]:
         return {wait["scope_type"]: 2}
 
-    async def version_keys(
-        _c: Any, _org_id: int, _ns_id: int, keys: Sequence[bytes]
-    ) -> dict[bytes, list[cutover_store.VersionKey]]:
-        read.extend(keys)
+    async def org_version_keys(
+        _c: Any, _org_id: int, keys: Sequence[tuple[int, bytes]]
+    ) -> dict[tuple[int, bytes], list[cutover_store.VersionKey]]:
+        read.extend(doc_key for _, doc_key in keys)
         return {k: [_copied_version(v) for v in (9, 4)] for k in keys}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
@@ -1106,7 +1180,7 @@ async def test_a_wait_is_carried_per_hold_with_its_scope_and_versions(
 
     monkeypatch.setattr(cutover_store, "waiting", waiting)
     monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
-    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
+    monkeypatch.setattr(cutover_store, "org_version_keys", org_version_keys)
     monkeypatch.setattr(shard_writes, "insert", insert)
     entry = _row((RUN_MODEL,))
     expected = content_cutover.Expected()
@@ -1147,11 +1221,11 @@ async def test_the_waits_are_carried_a_page_of_documents_at_a_time(
     reads: list[list[bytes]] = []
     inserts: list[list[tuple[bytes, str, list[int]]]] = []
 
-    async def version_keys(
-        _c: Any, _org_id: int, _ns_id: int, wanted: Sequence[bytes]
-    ) -> dict[bytes, list[cutover_store.VersionKey]]:
-        reads.append(list(wanted))
-        return {k: versions[k] for k in wanted}
+    async def org_version_keys(
+        _c: Any, _org_id: int, wanted: Sequence[tuple[int, bytes]]
+    ) -> dict[tuple[int, bytes], list[cutover_store.VersionKey]]:
+        reads.append([doc_key for _, doc_key in wanted])
+        return {(ns_id, doc_key): versions[doc_key] for ns_id, doc_key in wanted}
 
     async def insert(_c: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
         assert table == "hold_waits"
@@ -1161,7 +1235,7 @@ async def test_the_waits_are_carried_a_page_of_documents_at_a_time(
         return {}
 
     monkeypatch.setattr(settings, "content_cutover_page_documents", 2)
-    monkeypatch.setattr(cutover_store, "version_keys", version_keys)
+    monkeypatch.setattr(cutover_store, "org_version_keys", org_version_keys)
     monkeypatch.setattr(cutover_store, "waiting_counts", waiting_counts)
     monkeypatch.setattr(shard_writes, "insert", insert)
     entry = _row((RUN_MODEL,))
