@@ -302,12 +302,16 @@ def test_chunk_terms_are_keyed_and_kept_as_vectors_are() -> None:
     assert _key("chunk_terms") == _key("vectors")[:-1]
     assert list(terms.columns) == [
         *("org_id", "ns_id", "doc_key", "content_version", "chunk"),
-        *("terms", "tfs", "chunk_length", "ins_time"),
+        *("terms", "tfs", "chunk_length", "ins_time", "keys"),
     ]
     # The low 32 bits of each term id, each term's count at the same position.
     assert terms.columns["terms"] == "Array(UInt32)"
     assert terms.columns["tfs"] == "Array(UInt16)"
     assert terms.columns["chunk_length"] == "UInt32"
+    # The keyed HMAC of each of the chunk's exact lookup keys, never the key, found by a
+    # bloom filter over 64 rows, as `discussion_turns.speaker_keys` is.
+    assert terms.columns["keys"] == "Array(String) DEFAULT []"
+    assert terms.indexes == {"keys_bloom": "keys TYPE bloom_filter(0.01) GRANULARITY 8"}
     assert terms.columns["doc_key"] == TABLES["vectors"].columns["doc_key"] == "FixedString(16)"
     # Vectors' granularity, compact parts and patch-part deletes.
     assert _setting("chunk_terms", "index_granularity") == _setting("vectors", "index_granularity")
@@ -412,6 +416,8 @@ def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path
     }
     b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16;\n")
     assert content_schema.tables([a, b])["t"].columns == {"x": "UInt16"}
+    b.write_text("ALTER TABLE t ADD INDEX IF NOT EXISTS x_minmax x TYPE minmax GRANULARITY 1;\n")
+    assert content_schema.tables([a, b])["t"].indexes == {"x_minmax": "x TYPE minmax GRANULARITY 1"}
     b.write_text("ALTER TABLE t MODIFY COLUMN `z` UInt16;\n")
     with pytest.raises(ValueError, match="no column z"):
         content_schema.tables([a, b])

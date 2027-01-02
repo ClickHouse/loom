@@ -180,8 +180,8 @@ LEFT_BEHIND: Mapping[str, str] = {
     "copy does not read",
     "content_source_keys": "the keys the source's content shards' rows are sealed under, "
     "which the copy does not read",
-    "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "
-    "which the copy does not read",
+    "content_speaker_keys": "the key of the speaker and lookup key HMACs on the source's "
+    "content shards, which the copy does not read",
     "content_hold_keys": "the keys of legal holds on the source's content shards, which the "
     "copy does not read",
     "content_hold_source_keys": "the source keys legal holds keep on the source's content "

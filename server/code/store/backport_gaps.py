@@ -11,8 +11,8 @@ re-inserted every pass.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
 
 from server.core.ch import CHClient, get_client
@@ -83,12 +83,14 @@ class FixStamp:
 
 @dataclass(frozen=True, slots=True)
 class GapStats:
-    """What the table holds for a trunk namespace and when it was written."""
+    """What the table holds for a trunk namespace and when it was written; `branch_last`:
+    branch namespace → when its newest row was written, for a branch with rows."""
 
     fixes: int
     rows: int
     last_computed: datetime | None
     first_computed: datetime | None
+    branch_last: dict[str, datetime] = field(default_factory=dict)
 
 
 _EPOCH = datetime(1970, 1, 1)
@@ -201,20 +203,24 @@ class CodeBackportGapsRepo:
         )
         return cast(list[GapRow], rows)
 
-    async def fix_stamps(self, org: str, code_ns: str) -> dict[int, FixStamp]:
-        """pr_number → its `FixStamp`: when each fix was last computed
-        and whether every branch row is settled — the pass's order (never
-        computed first, then stalest) and its skip list, one statement over
-        the namespace prefix."""
+    async def fix_stamps(
+        self, org: str, code_ns: str, *, branches: list[str]
+    ) -> dict[int, FixStamp]:
+        """pr_number → its `FixStamp` on `branches` (the branch namespaces the pass
+        computes): when each fix was last computed there, how many of them hold its row
+        and whether every such row is settled — the pass's order (never computed first,
+        then stalest) and its skip list, one statement over the key prefix. A row of a
+        branch the pass no longer computes counts for nothing."""
         rows = await self._ch.query_all(
             f"""
             SELECT pr_number, max(computed_at) AS latest, min(settled) AS all_settled,
                    count() AS branch_rows
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
+              AND branch_namespace IN {{branches:Array(String)}}
             GROUP BY pr_number
             """,
-            {"org": org, "ns": code_ns},
+            {"org": org, "ns": code_ns, "branches": list(branches)},
         )
         out: dict[int, FixStamp] = {}
         for r in rows:
@@ -226,25 +232,35 @@ class CodeBackportGapsRepo:
             )
         return out
 
-    async def namespace_stats(self, org: str, code_ns: str) -> GapStats:
-        """How many fixes and rows the table holds for a trunk namespace and
-        when it was last written — the report's `pass` block."""
+    async def namespace_stats(self, org: str, code_ns: str, *, branches: list[str]) -> GapStats:
+        """How many fixes and rows the table holds for a trunk namespace on the
+        `branches` (branch namespaces) and when they were last written, in all and per
+        branch — the report's `pass` block and `stale`, which hold nothing of a branch
+        it does not cover."""
         row = await self._ch.query_one(
             f"""
             SELECT uniqExact(pr_number) AS fixes, count() AS branch_rows,
-                   max(computed_at) AS last_computed, min(computed_at) AS first_computed
+                   max(computed_at) AS last_computed, min(computed_at) AS first_computed,
+                   maxMap([branch_namespace], [toUnixTimestamp(computed_at)]) AS branch_last
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
+              AND branch_namespace IN {{branches:Array(String)}}
             """,
-            {"org": org, "ns": code_ns},
+            {"org": org, "ns": code_ns, "branches": list(branches)},
         )
         row = row or {}
         last, first = row.get("last_computed"), row.get("first_computed")
+        # unix seconds a branch: a number reads the same through every driver
+        names, stamps = row.get("branch_last") or ([], [])
         return GapStats(
             fixes=int(row.get("fixes") or 0),
             rows=int(row.get("branch_rows") or 0),
             last_computed=last if isinstance(last, datetime) else None,
             first_computed=first if isinstance(first, datetime) else None,
+            branch_last={
+                str(b): datetime.fromtimestamp(int(at), UTC).replace(tzinfo=None)
+                for b, at in zip(names, stamps, strict=True)
+            },
         )
 
 

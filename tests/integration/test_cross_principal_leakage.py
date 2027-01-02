@@ -6396,6 +6396,76 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
     assert _pending() == []
 
 
+def test_a_proposal_its_label_hides_is_decided_by_no_admin_who_cannot_read_it(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A pending proposal carries a removal entry that lapsed. A human admin of the
+    namespace who does not read the removed namespace names its key with the hash of its
+    text, beside a key nothing holds: each decision answers the two keys alike, with no
+    status or id, and decides nothing. An admin who reads the removed namespace too then
+    decides it with the same hash, so the proposal was still pending and the calls above
+    were no malformed ones."""
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org = unique_org("leak-decide-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    writer = mint_test_token(org=org, namespaces=[eng], roles=["writer"], subject="sa:writer")
+    key, absent = "badge_office", "badge_desk"
+    wrote = _post(
+        base,
+        writer,
+        "memory.set",
+        {
+            "labels": [],
+            "org": org,
+            "namespace": eng,
+            "agent": "a",
+            "memory_key": key,
+            "value": "Badges are issued on the second floor",
+            "proposed": True,
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
+    memory_id, sha = wrote.json()["memory_id"], wrote.json()["content_sha256"]
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    make_older(ch_client, org, eng, key, removed=entry)
+    # A call may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def _decide(token: str, decision: str) -> httpx.Response:
+        body = {"org": org, "namespace": eng, "memory_keys": [key, absent]}
+        hashes = {key: sha, absent: sha}
+        return _post(
+            base,
+            token,
+            "memory.proposal_decide",
+            {**body, "decision": decision, "approved_sha256": hashes},
+        )
+
+    admin = mint_test_token(
+        org=org, namespaces=[eng], roles=["admin"], subject="ada", is_service_account=False
+    )
+    for decision in ("accept", "reject"):
+        r = _decide(admin, decision)
+        assert r.status_code == 200, r.text[:300]
+        hidden, missing = r.json()["results"]
+        assert r.json()["decided"] == 0, r.text[:300]
+        assert (missing["code"], missing["status"], missing["memory_id"]) == ("not_found", "", "")
+        assert hidden == {**missing, "memory_key": key}, r.text[:300]
+        assert memory_id not in r.text
+
+    holder = mint_test_token(
+        org=org,
+        namespaces=[eng, removed],
+        roles=["admin"],
+        subject="ivy",
+        is_service_account=False,
+    )
+    decided = _decide(holder, "reject")
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text[:300]
+    assert decided.json()["results"][0]["memory_id"] == memory_id
+
+
 def test_a_proposals_cursor_reads_back_only_in_its_own_scope(
     control_plane_url, mint_test_token
 ) -> None:
@@ -30388,3 +30458,133 @@ async def test_shadow_label_ranges_through_clusters(
     assert probed and {(ns, k) for ns, k, _c in probed} == {(shadow, label)}, routes
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)
+
+
+# ---- an add over a closed repository: refused in words that name nothing of it ----
+
+
+async def test_an_add_over_a_closed_repository_names_nothing_of_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member of the org who holds no grant on a closed restricted repository is
+    answered its join as a name that does not exist. It then adds the repository's
+    branch, and another repository under a name that gives the closed namespace. An org
+    indexes a branch once and registers a name once, so both are refused with
+    `REPO_EXISTS`, in the words an open repository's branch and namespace draw, the
+    names aside: the first names no namespace, the second only the one the member's own
+    repository and name give, neither names the owner or offers a join, and nothing is
+    registered. Run in this process on the live registry, as `code.repo.add` runs
+    there."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.app.index import sandbox
+    from server.code.app.index.registry import insert_first_row
+    from server.code.store.index import CodeRepo
+    from server.core import pg, pg_code_repos
+    from server.core.ch import get_client
+    from server.core.errors import NotFoundError, ValidationError
+    from server.identity.api.models import NamespaceJoinInput
+    from server.identity.app.namespace_membership import handle_namespace_join
+    from server.identity.app.registration import namespace_row
+    from server.operations.base import Role
+    from server.settings import settings
+    from tests.integration._resources import mirror_sender
+
+    await get_client().connect()
+    monkeypatch.setattr(settings, "code_repos_json", "")
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(settings, "code_self_service_platform_admin_only", False)
+    monkeypatch.setattr(sandbox, "_available", True)
+
+    async def remote_ok(*_a: Any, **_k: Any) -> str:
+        return "0" * 40
+
+    monkeypatch.setattr(reg, "remote_has_branch", remote_ok)
+    lowest_live(monkeypatch, instances.schema_version())
+    reg.reset_for_tests()
+    if pg.enabled():
+        pg_code_repos.register_mirror()
+    tag = uuid.uuid4().hex[:8]
+    org = unique_org("leak-repo-add")
+    closed, opened = f"acme/vault-{tag}", f"acme/open-{tag}"
+    held = {closed: f"code-vault-{tag}", opened: f"code-open-{tag}"}
+    access = {closed: (True, "closed"), opened: (False, "open")}
+
+    async def join(namespace: str) -> str:
+        with pytest.raises(NotFoundError) as ei:
+            await handle_namespace_join(NamespaceJoinInput(org=org, namespace=namespace))
+        return str(ei.value.to_detail()["message"])
+
+    async def refusal(repo: str, **fields: Any) -> str:
+        with pytest.raises(ValidationError) as ei:
+            await repo_admin.handle_code_repo_add(
+                CodeRepoAddInput(org=org, repo=repo, branch="main", **fields)
+            )
+        detail = ei.value.to_detail()
+        assert detail["code"] == "REPO_EXISTS", detail
+        return str(detail["message"])
+
+    async with mirror_sender():
+        for repo, namespace in held.items():
+            restricted, join_policy = access[repo]
+            await reg.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                branch="main",
+                classification="restricted" if restricted else "standard",
+                join_policy=join_policy,
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                created_by=f"owner-{tag}@example.com",
+            )
+            await insert_first_row(
+                get_client(),
+                org=org,
+                namespace=namespace,
+                description=f"{repo} @ main",
+                restricted=restricted,
+                join_policy=join_policy,
+            )
+        member = AuthInfo(
+            subject=f"sam-{tag}@example.com",
+            org=org,
+            namespaces=("*",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+        set_current_auth(member)
+        try:
+            # The premise: the closed repository's directory row is there, and the member
+            # is answered it as a missing name.
+            row = await namespace_row(org, held[closed])
+            assert row is not None and bool(row.get("active")), row
+            assert (row.get("join_policy"), row.get("classification")) == (
+                "closed",
+                "restricted",
+            ), row
+            nowhere = f"code-none-{tag}"
+            joined = await join(held[closed])
+            assert joined.replace(held[closed], nowhere) == await join(nowhere), joined
+            of_the_closed, of_the_open = await refusal(closed), await refusal(opened)
+            # Another repository whose name gives the closed, or the open, namespace.
+            named = await refusal(f"other/thing-{tag}", name=f"vault-{tag}")
+            named_open = await refusal(f"other/thing-{tag}", name=f"open-{tag}")
+        finally:
+            set_current_auth(None)
+            for namespace in held.values():
+                await CodeRepo().deactivate_code_repo(org, namespace)
+            reg.reset_for_tests()
+    assert of_the_closed == f"'{closed}' @ 'main' is already indexed here"
+    assert of_the_closed.replace(closed, opened) == of_the_open
+    assert held[closed] not in of_the_closed
+    assert named == (
+        f"the namespace '{held[closed]}' is taken in this org; give the index another name"
+    )
+    assert named.replace(held[closed], held[opened]) == named_open
+    for message in (of_the_closed, named):
+        assert f"owner-{tag}" not in message and "join" not in message, message

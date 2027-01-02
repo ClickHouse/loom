@@ -27,8 +27,8 @@ from server.observability.event_args import (
     project_result,
 )
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
-pytestmark = pytest.mark.usefixtures("no_mined_source")
+# The summary's cut keeps every row of the nine operations of work on a source's items.
+pytestmark = pytest.mark.usefixtures("no_item_work_cut")
 
 
 # ---- the ledger row ---------------------------------------------------------

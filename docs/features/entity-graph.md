@@ -714,13 +714,14 @@ has not gone past, a walk follows every open pair and every open triple.
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
-restore, a rollback, a confidence the expiry sweep lowered and an accepted proposal. A memory write over a live row that
-retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
-validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends. A walk
-from a seed too long to be an entity name (more than 256 characters as written or once normalised) is not remembered:
-no node is stored under such a name. A closure is remembered per the stored forms and the direction its relation
-resolves to as well, and a walk over typed triples per the namespace's relation names: once a process's ontology
-cache holds a change of a relation's aliases or inverse, its next walk reads again.
+restore, a rollback, a confidence the expiry sweep lowered and an accepted proposal. A redaction of a memory version
+records one too, since a read with `as_of` counts no link of a redacted version ([above](#what-a-graph-read-serves)). A
+memory write over a live row that retires nothing and changes no value records none, so the remembered walks stay. A row
+that expires or whose validity ends does so with no write: a remembered walk can serve its pairs until the walk's own
+lifetime ends. A walk from a seed too long to be an entity name (more than 256 characters as written or once normalised)
+is not remembered: no node is stored under such a name. A closure is remembered per the stored forms and the direction
+its relation resolves to as well, and a walk over typed triples per the namespace's relation names: once a process's
+ontology cache holds a change of a relation's aliases or inverse, its next walk reads again.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default

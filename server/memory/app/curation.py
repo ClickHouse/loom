@@ -1488,18 +1488,28 @@ async def _scrub_version(
     # stamps nothing, and no answer cached after the deletes below reads one of them.
     if not _head_holds_text(target, heads.by_name().get(target.namespace)):
         await purge_operands(at_key, target.content_sha256, memory_id, version)
+    from server.memory.app import graph_write_marks
+
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
-    copies = await memory_repo.redact_versions(
-        at_key,
-        memory_id,
-        version,
-        when=now,
-        reason_blob=f"{reason_blob}|{by_blob}",
-        head=(str(head.memory_id), head.version) if head is not None else None,
-        profiles=[(p.session_id, p.memory_key) for p in profiles],
-    )
+    try:
+        copies = await memory_repo.redact_versions(
+            at_key,
+            memory_id,
+            version,
+            when=now,
+            reason_blob=f"{reason_blob}|{by_blob}",
+            head=(str(head.memory_id), head.version) if head is not None else None,
+            profiles=[(p.session_id, p.memory_key) for p in profiles],
+        )
+    finally:
+        # A graph read with `as_of` counts no link of a redacted version, and the rewrite
+        # is no insert: the graph write is noted here, whatever fails below, so the walks
+        # remembered before it are read again. A call that raised is noted too: a mutation
+        # ClickHouse registered still runs on the replicas after the wait for it ended in
+        # an error.
+        graph_write_marks.note_write(org, target.namespace)
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
     # the key is deleted or its head was scrubbed).

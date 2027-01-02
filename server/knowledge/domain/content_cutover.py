@@ -135,8 +135,9 @@ def checked_at(group: Group, row: Mapping[str, Any]) -> str:
 class OldChunk:
     """One chunk row main keeps of a version: its index, text and context, where its
     window starts in the version's text (None when the row holds no start), its heading
-    path and speakers, its hidden mark, its embedding (empty when not embedded), and its
-    heading's level and index and noise label, as its metadata records them."""
+    path and speakers, its hidden mark, its embedding (empty when not embedded), its
+    heading's level and index and noise label, as its metadata records them, and its exact
+    lookup keys."""
 
     chunk: int
     text: str
@@ -149,6 +150,7 @@ class OldChunk:
     depth: int = 0
     section_idx: int = 0
     noise: bool = False
+    keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -240,6 +242,7 @@ def _windows(chunks: Sequence[OldChunk], starts: Sequence[int], text: str) -> li
             depth=c.depth,
             section_idx=c.section_idx,
             noise=c.noise,
+            keys=c.keys,
         )
         for c, at in zip(chunks, starts, strict=True)
     ]
