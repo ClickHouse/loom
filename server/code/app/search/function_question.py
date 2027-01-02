@@ -288,8 +288,9 @@ _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
 _EXTRA_REQUEST = re.compile(
-    r"^(?:(?:please|also|then) +)*"
-    r"(?:(?:I|we) (?:also )?(?:need|want|would (?:also )?like)|return) +"
+    r"^(?:(?:please|also|then|only|just) +)*"
+    r"(?:(?:I|we)(?: (?:also )?(?:need|want)|(?: would|['’]d) (?:also )?like)|"
+    r"return|list|(?:show|tell|give) (?:me|us)|show) +(?:(?:only|just) +)?"
     r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
     r"source|relative|absolute) +){0,5}"
     r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
