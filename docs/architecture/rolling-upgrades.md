@@ -41045,8 +41045,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       applied or failed record takes one version past the record it read, so a record an
       upload wrote meanwhile stays the newest, where N-1's, at its host's clock, hides it.
       An N part that replaces one stored of an applied or failed batch makes the batch
-      pending again, where N-1 stores it and leaves the batch as it is: the tier's next N
-      writer then marks the files an applied one wrote, until a build applies them.
+      pending again, where N-1 stores it and leaves the batch as it is. Under the ClickHouse
+      authority the tier's next N writer then marks the files an applied one wrote, until a
+      build applies them; under the Postgres authority it marks none.
       An N part that changes nothing of a pending batch writes no record, where N-1 writes the pending
       one again after each part: one an N-1 pod writes while an N worker applies the batch
       has it applied twice, and the watermark is back at its commit until the tier's next
