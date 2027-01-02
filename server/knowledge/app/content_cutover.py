@@ -151,8 +151,8 @@ _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
 
 
 class CutoverMismatch(RuntimeError):
-    """A namespace's copy did not verify: its shard holds other rows than main holds, or
-    main holds a head whose text the copy would not hold."""
+    """The copy cannot carry a namespace onto its shard as main holds it; the message says
+    why."""
 
 
 @dataclass
@@ -215,9 +215,8 @@ async def cutover_org(org: str) -> list[str]:
 
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
-    CutoverMismatch when a head's segments would not hold main's text, or when the shard
-    holds other rows than main holds. Its reads of main's document tables pass the guard
-    on them (`shard_replaced_tables.migrating`)."""
+    CutoverMismatch when the copy cannot carry it as main holds it. Its reads of main's
+    document tables pass the guard on them (`shard_replaced_tables.migrating`)."""
     with shard_replaced_tables.migrating():
         return await _cutover_namespace(org, namespace)
 
