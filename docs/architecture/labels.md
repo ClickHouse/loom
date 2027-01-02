@@ -644,7 +644,8 @@ namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
 diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
 `/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
 `vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
-and the repositories of `workers.status` before its cap. In another org than
+and the repositories of `workers.status` before its cap; `workers.status` serves the
+text of a worker's pass to no caller it leaves a namespace out for. In another org than
 its token's, a platform admin holds a namespace a label names only through a platform
 grant there, so it reads no figure of a labelled namespace there without one on each.
 Each one the gate would refuse at the label step alone is noted as withheld with reason
