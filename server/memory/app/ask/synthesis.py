@@ -36,9 +36,11 @@ from server.memory.app.ask.question_shapes import (
     _option_lines,
     is_affect_intent,
     is_count_intent,
+    is_inference_question,
     is_latest_word_question,
     is_preference_intent,
     is_recommendation_question,
+    is_single_fact_question,
     is_total_number_question,
 )
 from server.memory.app.ask.rendering import (
@@ -66,6 +68,34 @@ from server.memory.domain.precedents import row_namespace
 from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, QUOTED_NOTE, has_fence
 
 logger = logging.getLogger(__name__)
+
+
+# Appended after the shared synthesis rules when the question asks for one fact.
+# The shared rules still tell a list, a how, or a why to keep its detail.
+_SHORT_FACT_INSTRUCTION = (
+    " This question asks for one fact. Answer in one sentence with the specific "
+    "value. Do not restate the question. Do not add background or any other "
+    "fact the question did not ask for."
+)
+
+
+def _use_short_fact(question: str, intent: Any, memories: list[Any]) -> bool:
+    """A single-fact question gets the one-sentence instruction. A count, a
+    preference, an affect, a recommendation, an inference, a multiple-choice
+    question, and a window of definitions of one name keep the longer rules."""
+    if not is_single_fact_question(question):
+        return False
+    if holds_definitions_of_one_name(memories):
+        return False
+    if _option_lines(question) >= 2:
+        return False
+    if is_count_intent(intent) or is_total_number_question(question):
+        return False
+    if is_preference_intent(intent, question) or is_affect_intent(question):
+        return False
+    if is_recommendation_question(question) or is_inference_question(question):
+        return False
+    return True
 
 
 _ANSWER_MARK_RE = re.compile(r"(?im)^\s*ANSWER\s*:\s*")
@@ -531,6 +561,10 @@ async def _synthesize(
     # The window, the knowledge passages, the source turns, the run notes and each quoted
     # note draw a code of their own, so the instructions also say where a block ends.
     system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE} {BLOCK_END_NOTE}"
+    # Before the mode notes, so a count, a latest-word note, or a definition note
+    # stays the last instruction when one of those is added.
+    if _use_short_fact(question, intent, memories):
+        system += _SHORT_FACT_INSTRUCTION
     excerpts, _notes = _context_notes(
         excerpts,
         question,

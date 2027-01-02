@@ -180,11 +180,11 @@ def _range_sites(
     return {m.end() for m in loops if m[3] in fields}
 
 
-def go_source(path: str) -> bool:
+def go_source(path: str, *, resolved_wrapper: bool = False) -> bool:
     return (
         path.endswith(".go")
         and not _noise_path(path, prose=True)
-        and not is_generated_file(path)
+        and (resolved_wrapper or not is_generated_file(path))
         and not is_ci_or_docs_path(path)
         and not is_vendored(path)
     )

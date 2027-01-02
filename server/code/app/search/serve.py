@@ -11,6 +11,7 @@ from server.code.app.search.go_method_options import fit_method_options
 from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
+from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
 from server.code.app.search.routes import _scoped_route
@@ -337,6 +338,10 @@ async def _serve_page(
             _preserve_direct_sources(st, ranked, top_k, token_budget, question)
         if defer_body and (group or preferred is not None):
             result.deferred_source = _deferred_body(st, ranked, question, preferred, group, top_k)
+        elif prefer and defer_body and result.deferred_source is None:
+            result.deferred_source = await defer_private_fields(
+                st, ranked, question, top_k, token_budget
+            )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:
