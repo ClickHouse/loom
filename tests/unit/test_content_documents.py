@@ -481,7 +481,7 @@ def _texts(*uris: str) -> dict[str, Text]:
     return {u: Text([Chunk(idx=0, text="the plan", context="")]) for u in uris}
 
 
-async def test_a_live_text_the_suites_did_not_admit_refuses_the_call_before_anything(
+async def test_a_live_text_the_suites_did_not_admit_refuses_the_call_before_anything_is_sent(
     shard: Shard,
 ) -> None:
     admitted = DocumentAdmission("acme", "team", frozenset({("doc://a", "sha-a")}))
@@ -489,7 +489,7 @@ async def test_a_live_text_the_suites_did_not_admit_refuses_the_call_before_anyt
         await content_documents.insert_many(
             [_doc("doc://a"), _doc("doc://c", "sha-c")], admission=admitted, over={}
         )
-    assert shard.done == []
+    assert shard.steps() == ["heads"]
 
 
 async def test_an_unfinished_erasure_refuses_the_call_before_the_batch(
@@ -504,7 +504,7 @@ async def test_an_unfinished_erasure_refuses_the_call_before_the_batch(
         await content_documents.insert_many(
             [row], admission=_admitted(row), over={}, texts=_texts("doc://a")
         )
-    assert shard.done == []
+    assert shard.steps() == ["heads"]
 
 
 def _admitted(*rows: dict[str, Any]) -> DocumentAdmission:
@@ -533,6 +533,58 @@ async def test_a_held_tombstone_refuses_the_whole_call_naming_each_held_one(
         "held_count": 2,
     }
     assert "submit" not in shard.steps() and "record" not in shard.steps()
+
+
+@pytest.mark.parametrize(
+    ("other", "read", "erasing"),
+    [
+        (_row("doc://n"), {}, False),  # a live row the suites did not admit: 503
+        (_gone("doc://b"), {"doc://b": 4}, False),  # a moved head: HeadMoved
+        (_gone("doc://b"), {"doc://b": 5}, True),  # an unfinished erasure: ErasureUnfinished
+    ],
+    ids=["unadmitted", "moved", "erasure"],
+)
+async def test_a_held_tombstone_is_refused_before_the_calls_other_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+    shard: Shard,
+    other: dict[str, Any],
+    read: dict[str, int],
+    erasing: bool,
+) -> None:
+    """Fails when the call answers its other refusal: main refuses a held tombstone before
+    its admission check and before its commit reads the erasures and the heads
+    (`documents._refuse_held`)."""
+
+    async def erasure(org: str, namespace: str, *, what: str) -> None:
+        raise erasure_hold.write_refused(whole_namespace=True)
+
+    if erasing:
+        monkeypatch.setattr(erasure_hold, "hold", erasure)
+    shard.heads = {u: _head(u) for u in ("doc://a", "doc://b")}
+    shard.holds = _Held("doc://a")
+    with pytest.raises(LegalHoldError) as held:
+        await content_documents.insert_many(
+            [_gone("doc://a"), other], admission=NO_NEW_TEXT, over={"doc://a": 5, **read}
+        )
+    assert (held.value.message, held.value.extra["held"]) == (PRESERVED["delete"], ["doc://a"])
+    assert "submit" not in shard.steps()
+
+
+async def test_a_dropped_source_tag_a_hold_keeps_refuses_the_whole_call(shard: Shard) -> None:
+    """Fails when the other row is sent: the writer alone would refuse the held row by
+    itself."""
+    shard.heads = {"doc://a": _head("doc://a")}
+    shard.holds = _Held("doc://a")
+    rows = [_row("doc://a"), _row("doc://b")]
+    with pytest.raises(LegalHoldError) as held:
+        await content_documents.insert_many(
+            rows,
+            admission=_admitted(*rows),
+            over={"doc://a": 5},
+            texts=_texts("doc://a", "doc://b"),
+        )
+    assert (held.value.message, held.value.extra["held"]) == (PRESERVED["retag"], ["doc://a"])
+    assert "submit" not in shard.steps()
 
 
 async def test_unread_holds_refuse_a_call_that_deletes_and_a_call_that_adds_reads_none(
@@ -615,7 +667,7 @@ async def test_originals_are_read_once_the_checks_passed_and_records_go_before_t
         originals_of=originals_of,
     )
     assert read == ["doc://b"]
-    assert shard.steps() == ["erasure", "heads", "quotas", "record", "submit"]
+    assert shard.steps() == ["heads", "erasure", "quotas", "record", "submit"]
     [written] = shard.sent()
     blobs = written.rows["document_blobs"]
     assert [r["sha256"] for r in blobs] == [

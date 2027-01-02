@@ -6,7 +6,8 @@ leave on the shard the rows the cutover copies of main's result, table by table,
 columns opened. A multi-row call with a moved head, one whose tombstones a hold keeps some
 or all of, and one that takes the org past its documents limit are each refused whole with
 main's error, nothing written, and a bulk commit's retry without the moved head writes the
-rest on both. An unfinished erasure of the namespace refuses as main does, and a user
+rest on both. A call at the limit that adds one document before it deletes another is
+written whole on both. An unfinished erasure of the namespace refuses as main does, and a user
 erasure waiting on a hold of the namespace holds back neither."""
 
 from __future__ import annotations
@@ -637,12 +638,9 @@ async def test_a_call_with_held_tombstones_is_refused_whole_as_main_refuses_it(
     assert await _shard_heads(entry) == read_shard
 
 
-@pytest.mark.parametrize("adding", [1, 2])
-async def test_a_call_past_the_orgs_documents_limit_is_refused_whole_as_main_refuses_it(
-    shards: Shards, adding: int
-) -> None:
-    """The org holds one document, with `adding` new ones in the call and one fewer left:
-    with two, main's commit refuses both, not the second alone."""
+async def _limited(shards: Shards, limit: int) -> tuple[str, str, content_directory.Entry]:
+    """An org for main's write and one for the shard write, each held to `limit` documents,
+    and the shard org's placed namespace."""
     main, shard = unique_org("sw-quota-main"), unique_org("sw-quota-shard")
     entry = await directory_cases.place(shard, NS, shards.pooled[0])
     # Main holds a counted org to its limit (`usage_counts`); the shards count their own.
@@ -653,7 +651,17 @@ async def test_a_call_past_the_orgs_documents_limit_is_refused_whole_as_main_ref
         org_quota.DOCUMENTS,
     )
     for org in (main, shard):
-        org_quota.set_limit(org, org_quota.DOCUMENTS, adding)
+        org_quota.set_limit(org, org_quota.DOCUMENTS, limit)
+    return main, shard, entry
+
+
+@pytest.mark.parametrize("adding", [1, 2])
+async def test_a_call_past_the_orgs_documents_limit_is_refused_whole_as_main_refuses_it(
+    shards: Shards, adding: int
+) -> None:
+    """The org holds one document, with `adding` new ones in the call and one fewer left:
+    with two, main's commit refuses both, not the second alone."""
+    main, shard, entry = await _limited(shards, adding)
     await _written(main, None, URI)
     await _written(shard, entry, URI)
     read_main, read_shard = await _main_rows(main), await _shard_heads(entry)
@@ -671,6 +679,33 @@ async def test_a_call_past_the_orgs_documents_limit_is_refused_whole_as_main_ref
     assert shard_refused.value.status_code == main_refused.value.status_code == 409
     assert await _main_rows(main) == read_main
     assert await _shard_heads(entry) == read_shard
+
+
+async def test_a_call_at_the_orgs_documents_limit_that_adds_one_then_deletes_one_is_written_whole(
+    shards: Shards,
+) -> None:
+    """The org holds two documents, its limit, and the call adds a third before it deletes
+    one: main writes both rows, and so does the shard write, whose writer counts the
+    deletion before the addition."""
+    main, shard, entry = await _limited(shards, 2)
+    await _written(main, None, URI, OTHER)
+    await _written(shard, entry, URI, OTHER)
+    read_main, read_shard = await _main_rows(main), await _shard_heads(entry)
+    new = "doc://kb/new-0"
+
+    await _main_write(
+        [_row(main, new, "one more", time.time_ns()), _tombstone(main, URI)],
+        {URI: read_main[URI][0]},
+    )
+    refused = await _shard_write(
+        [_row(shard, new, "one more", time.time_ns()), _tombstone(shard, URI)],
+        {URI: read_shard[URI][0]},
+    )
+    assert refused == {}
+    on_main = {u: deleted for u, (_, deleted) in (await _main_rows(main)).items()}
+    on_shard = {u: state for u, (_, state) in (await _shard_heads(entry)).items()}
+    assert on_main == {URI: True, OTHER: False, new: False}
+    assert on_shard == {URI: "deleted", OTHER: "live", new: "live"}
 
 
 async def _erasure(org: str, scope_type: str, value: str) -> None:

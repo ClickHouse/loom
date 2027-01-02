@@ -139,20 +139,23 @@ def test_a_statement_tag_lists_its_namespaces() -> None:
 
 def test_the_quota_check_refuses_what_adds_past_a_limit_in_order() -> None:
     """Each refusal names the unit it would pass, each entry checked against the usage plus
-    what the admitted entries before it add."""
+    what the admitted entries before it add, a deletion's given-back document first."""
     limits = cm.Limits(documents=10, stored_bytes=100, written_bytes_per_hour=50)
     usage = cm.Usage(documents=9, stored_bytes=90, written_bytes=30)
     adds = [
-        (1, 5),  # the tenth document, admitted
-        (1, 1),  # the eleventh, refused
+        (1, 5),  # the ninth document once the deletion below gave one back: admitted
+        (1, 1),  # the tenth, admitted
         None,  # refused already
-        (-1, 0),  # a deletion, admitted whatever the org holds
-        (0, 6),  # a new version past the stored bytes
+        (-1, 0),  # a deletion, admitted whatever the org holds, counted first
+        (0, 6),  # a new version past the stored bytes: 90 + 5 + 1 + 6
         (0, 0),  # a metadata change
-        (1, 5),  # the tenth again, once the deletion gave one back: 90 + 5 + 5 bytes
+        (1, 5),  # the eleventh, refused
     ]
     refused = cm.past_quota(usage, limits, adds)
-    assert refused == {1: Refusal.QUOTA_DOCUMENTS, 4: Refusal.QUOTA_STORED_BYTES}
+    assert refused == {4: Refusal.QUOTA_STORED_BYTES, 6: Refusal.QUOTA_DOCUMENTS}
+    # Usage 10 of 11: two additions before the deletion that makes room for one fit.
+    at_limit = cm.Usage(documents=10), cm.Limits(documents=11)
+    assert cm.past_quota(*at_limit, [(1, 0), (1, 0), (-1, 0)]) == {}
     # The hour's written bytes: 30 + 15 fits, 5 more passes 50.
     rate = cm.past_quota(cm.Usage(written_bytes=30), limits, [(0, 15), (0, 6), (0, 5)])
     assert rate == {1: Refusal.QUOTA_WRITTEN_BYTES}
@@ -973,9 +976,11 @@ async def test_a_shard_writes_call_is_refused_whole_by_what_it_adds_in_all(
     quotas: Quotas, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A call that takes the org past its documents limit is refused whole, adding what the
-    whole call adds, as main's commit counts it; a deletion in it gives its document back.
-    One past the stored bytes answers for its first entry that passes them. The check waits
-    for a read that is due, and refuses nothing while none landed."""
+    whole call adds, as main's commit counts it; a deletion in it gives its document back,
+    and the writer's batch, checking the same entries with the deletion last, admits them
+    all. One past the stored bytes answers for its first entry that passes them. The check
+    waits for a read that is due, but for a call that adds nothing, and refuses nothing
+    while none landed."""
     monkeypatch.setattr(settings, "content_org_max_bytes", 1_000)
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 11)
     write = _entry(Op.WRITE, text="x" * 50)
@@ -990,7 +995,10 @@ async def test_a_shard_writes_call_is_refused_whole_by_what_it_adds_in_all(
         2,
     )
     live = {KEY: [_stored(1, "live")]}
-    await content_quotas.refuse_call("acme", [_entry(Op.DELETE, 1), write, write], live)
+    new = [replace(write, source_uri=u) for u in ("doc://b", "doc://c")]
+    delete = _entry(Op.DELETE, 1)
+    await content_quotas.refuse_call("acme", [delete, *new], live)
+    assert content_quotas.refused("acme", [*new, delete], [None] * 3, live) == {}
     await content_quotas.refuse_call("acme", [write], {})
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 100)
     big = _entry(Op.WRITE, text="x" * 500)
@@ -999,6 +1007,9 @@ async def test_a_shard_writes_call_is_refused_whole_by_what_it_adds_in_all(
     assert (stored.value.extra["unit"], stored.value.extra["adding"]) == ("stored_bytes", 500)
     assert quotas.reads == ["acme"]
     content_quotas._orgs.clear()
+    # A bulk delete cannot be refused, so it waits for no read.
+    await content_quotas.refuse_call("acme", [delete], live)
+    assert quotas.reads == ["acme"]
     quotas.failing = True
     await content_quotas.refuse_call("acme", [big] * 3, {})
 

@@ -12,11 +12,11 @@ its writers wrote in the current hour. A process reads an org's usage once every
 `content_quota_read_seconds`, in a task of its own that the writer's bucket start waits for
 and a batch only starts, so no batch sends a statement for it, and an org can pass a limit
 by what other processes write in that time. A shard write checks its whole call against the
-same usage before it sends its batch (`refuse_call`), waiting for a read that is due. The
-read counts under the org's key in the pools' tenant reserve and sends no quota key, as a
-writer's batch sends none: a content shard meters a select with one as that org's search
-CPU. A read that fails is tried again after `content_quota_retry_seconds`, twice that after
-the next failure, up to the read interval.
+same usage before it sends its batch (`refuse_call`), waiting for a read that is due when
+the call adds a document or bytes. The read counts under the org's key in the pools' tenant
+reserve and sends no quota key, as a writer's batch sends none: a content shard meters a
+select with one as that org's search CPU. A read that fails is tried again after
+`content_quota_retry_seconds`, twice that after the next failure, up to the read interval.
 """
 
 from __future__ import annotations
@@ -187,13 +187,17 @@ async def refuse_call(
     limit (`usage_counts.apply`): QuotaExceededError for the documents the call adds in all,
     as main counts them, or the error of the first entry whose bytes the batch would refuse
     (`refused`). Checked against the org's usage as this process read it, read first when
-    its read is due (`prime`); a writer that counts more since refuses by entry."""
+    its read is due (`prime`); a writer that counts more since refuses by entry. A call
+    that adds no document and no bytes, as a bulk delete, is never refused and reads
+    nothing."""
+    adds = [(cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e)) for e in entries]
+    if all(n <= 0 and size <= 0 for n, size in adds):
+        return
     await prime(org)
     usage = _usage_in(_of(org), store.this_hour())
     if usage is None:
         return
     limit = limits(org)
-    adds = [(cm.entry_documents(e, docs.get(e.doc_key, [])), cm.entry_bytes(e)) for e in entries]
     documents = sum(n for n, _ in adds)
     if documents > 0 and limit.documents and usage.documents + documents > limit.documents:
         measured_at = datetime.now(UTC).isoformat()

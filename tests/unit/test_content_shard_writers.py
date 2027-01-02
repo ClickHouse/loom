@@ -4,16 +4,16 @@ one's call sites switch to (docs/architecture/content-writers.md#shard-writes).
 The modules are derived from the source tree by the switch's greps: a statement on a cell table
 the stale-reader guard names (`shard_replaced_tables.GUARDED`), a statement on a Postgres table
 the cutover drops (`content_cutover.DROPPED_PG`), an import of `pg_documents`, a write of
-either kind of table by a statement, a table constant included, and a call of a store write
-of the documents or their chunks (`STORE_WRITES`). Every module found is in the ledger: a
-writer, with the tables it writes and, for each, its shard writes, the reason it has none or
-the family still to add them, or a module that writes none of them (`NOT_WRITERS`). A new
-module the greps find fails here until it is listed, and a module found writing a table must
-list it.
+either kind of table by a statement, a table constant included, and a call of a store write of
+the documents, their chunks or the cursors' members (`STORE_WRITES`). Every module found is in
+the ledger: a writer, with the tables it writes and, for each, its shard writes, the reason it
+has none or the family still to add them, or a module that writes none of them (`NOT_WRITERS`).
+A new module the greps find fails here until it is listed, and a module found writing a table
+must list it.
 
 Two families of writers have no shard writes yet (`PENDING`): move, restore and the mirror and
-source-worker syncs; and the per-document tables the effects write. The change that adds the
-last of them leaves `PENDING` empty.
+source-worker syncs with the sources' sync state; and the per-document tables the effects
+write. The change that adds the last of them leaves `PENDING` empty.
 """
 
 from __future__ import annotations
@@ -64,8 +64,9 @@ _HEADS: Final = ("documents", "knowledge_heads")
 _CHUNKS: Final = ("chunks", "chunk_ivf")
 _RETIRED: Final = ("chunk_supersessions",)
 
-# The store writes of the documents and their chunks, `module:function`, and the replaced
-# tables each writes: a module that calls one writes those tables, whatever it names.
+# The store writes of the documents, their chunks and the cursors' members, `module:function`,
+# and the replaced tables each writes: a module that calls one writes those tables, whatever
+# it names.
 STORE_WRITES: Final[dict[str, tuple[str, ...]]] = {
     "server.knowledge.store.documents:insert_one": _HEADS,
     "server.knowledge.store.documents:insert_many": _HEADS,
@@ -85,9 +86,13 @@ STORE_WRITES: Final[dict[str, tuple[str, ...]]] = {
     "server.knowledge.store.chunks:mark_docs_superseded": _RETIRED,
     "server.knowledge.store.chunks:retire_versions": _RETIRED,
     "server.knowledge.store.chunks:carry_retirements": _RETIRED,
+    "server.core.pg_cursors:put": ("cursor_entries",),
+    "server.core.pg_cursors:copy_page": ("cursor_entries",),
+    "server.core.pg_cursors:delete_namespaces": ("cursor_entries",),
 }
 _STORE_MODULES: Final = frozenset(t.partition(":")[0] for t in STORE_WRITES)
-_STORE_PACKAGES: Final = frozenset(m.rpartition(".")[0] for m in _STORE_MODULES)
+# Each store module's package and name: a module that calls one of its writes names both.
+_STORE_NAMES: Final = frozenset(m.rpartition(".")[::2] for m in _STORE_MODULES)
 # Text a call of a store write needs; a source with none is not parsed for one.
 _STORE_CALLS: Final = tuple(sorted({f"{t.partition(':')[2]}(" for t in STORE_WRITES}))
 
@@ -116,6 +121,11 @@ LABELS: Final = "a document's label head, which a shard serves from its head row
 ERASURE: Final = (
     "an erasure step on main's tables, which erasure reaches until step 9 records its end "
     "(`content_erasure` erases on shards)"
+)
+SWEEP_CURSORS: Final = (
+    "the original sweep's positions, `loom.cursors` heads with no members: its "
+    "`pg_cursors.put` only deletes members it never wrote, and the switch moves or deletes "
+    "the call before step 9 drops that table"
 )
 
 
@@ -171,7 +181,11 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     "server/knowledge/store/restore.py": (
         Writer(("chunk_supersessions", "documents"), pending="moves"),
     ),
+    # A source's sync state: the cursors' store, its turns' writes and the boot copy of a
+    # state ClickHouse kept.
     "server/core/pg_cursors.py": (Writer(("cursor_entries",), pending="moves"),),
+    "server/knowledge/store/sources.py": (Writer(("cursor_entries",), pending="moves"),),
+    "server/knowledge/app/source_states_boot.py": (Writer(("cursor_entries",), pending="moves"),),
     "server/knowledge/store/access_sets.py": (Writer(("chunk_ivf",), pending="moves"),),
     # 3: the per-document tables the effects write.
     "server/knowledge/store/datasets.py": (
@@ -239,6 +253,7 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
     "server/knowledge/store/document_label_heads.py": (
         Writer(("document_label_heads",), reason=LABELS),
     ),
+    "server/knowledge/workers/blob_gc.py": (Writer(("cursor_entries",), reason=SWEEP_CURSORS),),
     "server/erasure/store/steps_held.py": (Writer(("documents", "chunks"), reason=ERASURE),),
     "server/erasure/store/steps_index_vectors.py": (Writer(_VECTORS, reason=ERASURE),),
     "server/erasure/store/steps_labels.py": (Writer(("documents", "chunks"), reason=ERASURE),),
@@ -252,6 +267,7 @@ WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
                 "erased_documents",
                 "knowledge_datasets",
                 "chunk_vector_state",
+                "cursor_entries",
             ),
             reason=ERASURE,
         ),
@@ -325,7 +341,6 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/store/source_candidates.py",
         "server/knowledge/store/source_documents.py",
         "server/knowledge/store/source_governance.py",
-        "server/knowledge/store/sources.py",
         "server/knowledge/store/speaker_matches.py",
         "server/knowledge/store/tune.py",
         "server/knowledge/store/vector_method_watch.py",
@@ -397,7 +412,8 @@ def _by_constant(src: str, tree: ast.AST) -> set[str]:
 
 def _store_calls(tree: ast.AST) -> set[str]:
     """The store writes (`STORE_WRITES`) the module `tree` calls: `module.function(...)`
-    through the module imported under any name, or the function imported from it."""
+    through the module imported under its own name or any other, or the function imported
+    from it."""
     modules: dict[str, str] = {}
     functions: dict[str, str] = {}
     for node in ast.walk(tree):
@@ -408,14 +424,18 @@ def _store_calls(tree: ast.AST) -> set[str]:
                 elif f"{node.module}:{a.name}" in STORE_WRITES:
                     functions[a.asname or a.name] = f"{node.module}:{a.name}"
         elif isinstance(node, ast.Import):
-            modules.update({a.asname: a.name for a in node.names if a.asname in _STORE_MODULES})
+            modules.update(
+                {a.asname: a.name for a in node.names if a.asname and a.name in _STORE_MODULES}
+            )
     found = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         f = node.func
-        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
-            target = f"{modules.get(f.value.id)}:{f.attr}"
+        if isinstance(f, ast.Attribute) and isinstance(f.value, (ast.Name, ast.Attribute)):
+            # A module imported without a name is called by its full one.
+            owner = ast.unparse(f.value)
+            target = f"{modules.get(owner, owner)}:{f.attr}"
         elif isinstance(f, ast.Name):
             target = functions.get(f.id, "")
         else:
@@ -434,7 +454,7 @@ def written(src: str) -> set[str]:
     by_constant = any(w in src for w in _WRITE_WORDS) and bool(_CONSTANT_WRITE.search(src))
     # A call through the module names the function; a function imported under another name
     # is imported from the module's full name.
-    calls = any(p in src for p in _STORE_PACKAGES) and (
+    calls = any(p in src and leaf in src for p, leaf in _STORE_NAMES) and (
         any(c in src for c in _STORE_CALLS) or any(m in src for m in _STORE_MODULES)
     )
     if not (by_constant or calls):
@@ -535,6 +555,10 @@ def test_the_patterns_find_what_they_name() -> None:
         "    await documents.insert_many(rows, admission=a, over={})",
         "from server.knowledge.store.documents import insert_many as put\n"
         "async def f(): await put(rows, admission=a, over={})",
+        "import server.knowledge.store.documents as documents_repo\n"
+        "async def f(): await documents_repo.insert_one(row, admission=a, over=0)",
+        "import server.knowledge.store.documents\n"
+        "async def f(): await server.knowledge.store.documents.insert_many(rows, admission=a)",
     ],
 )
 def test_a_call_of_a_store_write_is_a_write_of_its_tables(src: str) -> None:

@@ -27,7 +27,7 @@ from server.core.errors import (
     LegalHoldError,
 )
 from server.core.shielded import to_its_end
-from server.knowledge.app import content_quotas, content_writer
+from server.knowledge.app import content_holds, content_quotas, content_writer
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal, segments
@@ -37,26 +37,12 @@ from server.knowledge.domain.content_seal import DIRECT, SealingKey, doc_address
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.hidden_text import VISIBLE, ChunkMark, spans_of
-from server.knowledge.domain.legal_holds import (
-    MAX_ACTIVE_HOLDS,
-    PRESERVED,
-    HeldSet,
-    held_set_in,
-    hold_from_row,
-    unreadable_message,
-)
+from server.knowledge.domain.legal_holds import PRESERVED, HeldSet, unreadable_message
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import (
-    erasure_hold,
-    pg_legal_holds,
-    shard_segments,
-    shard_writes,
-    source_keys,
-)
-from server.knowledge.store.legal_holds import hold_owners
+from server.knowledge.store import erasure_hold, shard_segments, shard_writes, source_keys
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 # not a setting: the largest part of an original a `document_blobs` row holds
@@ -182,7 +168,8 @@ async def commit(
         return {}
     if set(originals) - set(texts):
         raise ValueError("a row carries its originals with its new text")
-    entry, entries, _ = await _entries(rows, over, texts, built_from, carried)
+    entry, docs = await _placed(rows, texts, carried)
+    entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
     entries = await _with_originals(entry, entries, rows, originals)
     if sync:
         # Beside the first row, in its batch: after that batch's heads.
@@ -190,28 +177,39 @@ async def commit(
     return await _submit(entry, entries)
 
 
+async def _placed(
+    rows: Sequence[Mapping[str, Any]], texts: Mapping[str, Text], carried: Mapping[str, Carried]
+) -> tuple[content_directory.Entry, dict[bytes, list[StoredHead]]]:
+    """The directory row of the namespace of `rows` and the stored heads of their documents.
+    ValueError unless the rows are one namespace's, one a source, and a row carries
+    per-document rows only with its new text."""
+    org, namespace = str(rows[0]["org"]), str(rows[0]["namespace"])
+    if any((r["org"], r["namespace"]) != (org, namespace) for r in rows):
+        raise ValueError("one commit holds one namespace's rows")
+    uris = [str(r["source_uri"]) for r in rows]
+    if len(set(uris)) != len(uris):
+        raise ValueError("one commit holds one row per source")
+    if set(carried) - set(texts):
+        raise ValueError("a row carries per-document rows with its new text")
+    entry = await _entry(org, namespace)
+    return entry, await _stored(entry, uris)
+
+
 async def _entries(
+    entry: content_directory.Entry,
+    docs: Mapping[bytes, Sequence[StoredHead]],
     rows: Sequence[Mapping[str, Any]],
     over: Mapping[str, int],
     texts: Mapping[str, Text],
     built_from: Sequence[tuple[str, int]],
     carried: Mapping[str, Carried],
-) -> tuple[content_directory.Entry, list[Entry], dict[bytes, list[StoredHead]]]:
-    """The batch entries of `rows` (`commit`), none with its originals yet, with the
-    namespace's directory row and the stored heads of the rows' documents they were built
-    on. HeadMoved for a source whose head is not the version its writer read."""
-    org, namespace = str(rows[0]["org"]), str(rows[0]["namespace"])
-    if any((r["org"], r["namespace"]) != (org, namespace) for r in rows):
-        raise ValueError("one commit holds one namespace's rows")
+) -> list[Entry]:
+    """The batch entries of `rows` (`commit`) of namespace `entry`, built on their
+    documents' stored heads `docs`, none with its originals yet. HeadMoved for a source
+    whose head is not the version its writer read."""
     by_uri = {str(r["source_uri"]): r for r in rows}
-    if len(by_uri) != len(rows):
-        raise ValueError("one commit holds one row per source")
-    if set(carried) - set(texts):
-        raise ValueError("a row carries per-document rows with its new text")
-    entry = await _entry(org, namespace)
-    docs = await _stored(entry, list(by_uri))
     changed = [u for u, r in by_uri.items() if r.get("superseded_at") is None]
-    sources = await cutover_store.sources(org, namespace) if changed else cc.Sources()
+    sources = await cutover_store.sources(entry.org, entry.namespace) if changed else cc.Sources()
     pairs = tuple((doc_address(u), int(v)) for u, v in built_from)
     entries: list[Entry] = []
     for uri, row in by_uri.items():
@@ -252,7 +250,7 @@ async def _entries(
         entries.append(
             Entry(uri, Op.WRITE, segments=tuple(found), contexts=text.contexts, rows=kept, **common)
         )
-    return entry, entries, docs
+    return entries
 
 
 async def _with_originals(
@@ -298,26 +296,33 @@ async def insert_many(
     originals_of: Callable[[Mapping[str, Any]], Awaitable[Sequence[bytes]]] | None = None,
 ) -> dict[str, Exception]:
     """`documents.insert_many` on the rows' content shard. Main's refusals of the whole call
-    come first, before anything is sent: a live row `admission` does not name (503), an
-    unfinished erasure that may reach the namespace (ErasureUnfinished), a head that is not
-    the version its writer read (HeadMoved), a document a legal hold keeps (`_refuse_held`)
-    and a call that takes the org past a quota (`content_quotas.refuse_call`). Then
-    `originals_of` reads the originals each new version serves, a removal's governance
-    records are written (`governance_journal.record_pending`), and `commit`'s batch is sent.
+    come first, in main's order, before anything is sent: a document a legal hold keeps
+    that a tombstone deletes (`_refuse_held`), a live row `admission` does not name (503),
+    an unfinished erasure that may reach the namespace (ErasureUnfinished), a head that is
+    not the version its writer read (HeadMoved), a source tag a hold keeps that a row drops,
+    and a call that takes the org past a quota by what it adds in all
+    (`content_quotas.refuse_call`). Then `originals_of` reads the originals each new version
+    serves, a removal's governance records are written
+    (`governance_journal.record_pending`), and `commit`'s batch is sent.
 
     Main reads the erasure, the heads, the holds and the count in one transaction; here the
     writer checks them again in its batch, so a head, a hold or a quota that changes after
-    these reads refuses its own row alone, and the others are written. The error of each
-    row so refused, by source address."""
+    these reads refuses its own row alone, and the others are written. The writer counts a
+    batch's deletions before its additions, but each writer bucket checks its part of the
+    call at once with the others: at the org's documents limit, a deletion in one bucket
+    frees no room for an addition in another, which is refused alone. The error of each row
+    so refused, by source address."""
     if not rows:
         return {}
+    entry, docs = await _placed(rows, texts, carried)
+    # Main refuses a held tombstone before it checks anything else (`documents._refuse_held`).
+    await _refuse_held(entry, _deletions(rows, docs), docs)
     if any(r.get("superseded_at") is None and not admission.admits(r) for r in rows):
         raise BackendUnavailableError("the document was not checked against the regression suites")
-    org, namespace = str(rows[0]["org"]), str(rows[0]["namespace"])
-    await erasure_hold.hold(org, namespace, what=erasure_hold.DOCUMENT_WRITE)
-    entry, entries, docs = await _entries(rows, over, texts, built_from, carried)
-    await _refuse_held(entry, entries, docs)
-    await content_quotas.refuse_call(org, entries, docs)
+    await erasure_hold.hold(entry.org, entry.namespace, what=erasure_hold.DOCUMENT_WRITE)
+    entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
+    await _refuse_held(entry, [e for e in entries if e.op is not Op.DELETE], docs)
+    await content_quotas.refuse_call(entry.org, entries, docs)
     originals: dict[str, Sequence[bytes]] = {}
     if originals_of is not None:
         for e, row in zip(entries, rows, strict=True):
@@ -354,8 +359,25 @@ async def insert_one(
     )
 
 
+def _deletions(
+    rows: Sequence[Mapping[str, Any]], docs: Mapping[bytes, Sequence[StoredHead]]
+) -> list[Entry]:
+    """The deletion of the head of each document a tombstone of `rows` deletes, as a hold
+    check reads it (`cb.held`), before the rows' heads are checked against the versions
+    their writers read. A tombstone of a document with no head deletes nothing."""
+    found = []
+    for r in rows:
+        uri = str(r["source_uri"])
+        head = cb.current(docs.get(doc_address(uri), []))
+        if r.get("superseded_at") is not None and head is not None:
+            found.append(Entry(uri, Op.DELETE, content_version=head.content_version))
+    return found
+
+
 async def _refuse_held(
-    entry: content_directory.Entry, entries: Sequence[Entry], docs: Mapping[bytes, list[StoredHead]]
+    entry: content_directory.Entry,
+    entries: Sequence[Entry],
+    docs: Mapping[bytes, Sequence[StoredHead]],
 ) -> None:
     """Refuse the whole call when a legal hold keeps a document one of `entries` would
     delete or strip of a source tag, by the rule the writer's batch checks (`cb.held`), as
@@ -373,18 +395,11 @@ async def _refuse_held(
 
 
 async def _holds(entry: content_directory.Entry) -> HeldSet | None:
-    """The namespace's active holds as the writer's batch reads them (`content_writer._keys`):
-    its own, or those of the namespace that owns it. None when they cannot be read, one does
-    not parse or more are active than a build takes: every document is held."""
+    """The namespace's active holds as the writer's batch reads them (`content_holds.read`).
+    None when they cannot be read, one does not parse or more are active than a build
+    takes: every document is held."""
     try:
-        owner = (await hold_owners(entry.org, [entry.namespace])).get(
-            entry.namespace, entry.namespace
-        )
-        async with pg.connection() as conn:
-            rows = (await pg_legal_holds.active_rows_in(conn, entry.org, [owner])).get(owner, [])
-        if len(rows) > MAX_ACTIVE_HOLDS:
-            return None
-        return held_set_in(entry.namespace, [hold_from_row(r) for r in rows])
+        return (await content_holds.read(entry)).held
     except Exception:  # noqa: BLE001 — an unread hold state holds every document, as on main
         return None
 
