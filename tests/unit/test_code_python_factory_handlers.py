@@ -2513,6 +2513,51 @@ async def test_a_caller_can_replace_the_input_before_a_delegated_loop(
 
 
 @pytest.mark.parametrize(
+    ("call", "params", "passes_job"),
+    [
+        ("prepare(self)", "job", True),
+        ("prepare(job=self)", "*, job", True),
+        ("prepare(data, self)", "items, job", True),
+        ("prepare(data, job=self)", "items, *, job", True),
+        ("plan = self; prepare(job=plan)", "job", True),
+        ("prepare(job=data)", "job", False),
+        ("relay(data, self)", "*, job", True),
+        ("relay(data, task=self)", "*, job", True),
+        ("relay(self, task=data)", "*, job", False),
+    ],
+)
+@pytest.mark.parametrize("module", ["api", "setup"])
+@pytest.mark.parametrize("write", [True, False])
+async def test_a_helper_can_change_the_job_input_before_a_delegated_loop(
+    call: str, params: str, passes_job: bool, module: str, write: bool
+) -> None:
+    state, rows = _job_case("pass")
+    if module != "api":
+        rows.append(_unit("api", "", "from cart import setup", 1, "other"))
+        call = call.replace("prepare(", "setup.prepare(").replace("relay(", "setup.relay(")
+    rows[0].body = (
+        f"    def apply_rules(self, data):\n        {call}\n        return list(self.run(data))\n"
+    )
+    rows[0].end_line = 12
+    change = "job.data = {'base': 3}" if write else "job.data.get('base')"
+    rows.append(_unit(module, "prepare", f"def prepare({params}): {change}", 30))
+    if "relay(" in call:
+        rows.append(_unit(module, "relay", "def relay(items, task): prepare(job=task)", 32))
+    rows.append(
+        _unit("api", "Job::run", _loop_entry().body.rstrip().replace("apply_rules", "run"), 19)
+    )
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if passes_job and write:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+
+
+@pytest.mark.parametrize(
     "dispatch",
     [
         "return transform(self, value)",

@@ -196,6 +196,19 @@ class _Dispatch:
     name: str
     # A registration alone does not identify the object passed to a handler.
     owns_job: bool | None = True
+    # A helper can mutate an explicit argument without owning the callback table.
+    job_arg: int | str | None = None
+
+    def job_parameter(self, params: list[ast.arg], receiver: str) -> str:
+        if self.owns_job:
+            return receiver
+        if isinstance(self.job_arg, str):
+            return self.job_arg
+        if self.job_arg is not None:
+            index = self.job_arg + (1 if receiver else 0)
+            if index < len(params):
+                return params[index].arg
+        return ""
 
 
 def _scope_imports(
@@ -274,9 +287,24 @@ def _record_child_types(
     return True
 
 
+def _passed_job(
+    call: ast.Call, parameter: str, resolve: Callable[[ast.expr], ast.expr | None]
+) -> int | str | None:
+    if not parameter:
+        return None
+    for index, arg in enumerate(call.args):
+        if isinstance(value := resolve(arg), ast.Name) and value.id == parameter:
+            return index
+    for keyword in call.keywords:
+        if isinstance(value := resolve(keyword.value), ast.Name) and value.id == parameter:
+            return keyword.arg
+    return None
+
+
 def _dispatch_receiver(
     nodes: list[ast.AST],
     receiver: str,
+    job_parameter: str,
     counts: Counter[str],
     field: str,
     targets: dict[str, _Dispatch],
@@ -302,30 +330,35 @@ def _dispatch_receiver(
         if not isinstance(call, ast.Call):
             continue
         job = current.owns_job if call.args and original(call.args[0]) else False
+        argument = _passed_job(call, job_parameter, resolve)
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
                 return None
             case ast.Name(id=name) if not counts[name] or name in bindings:
                 owner, symbol = bindings.get(name, (module, name))
                 if symbol:
-                    pending.add(_Dispatch(owner, symbol, job))
+                    pending.add(_Dispatch(owner, symbol, job, None if job else argument))
                 continue
             case ast.Attribute(value=obj, attr=name) if original(obj):
                 if current.owns_job is not None:
                     scope = "" if current.owns_job else current.scope
-                    pending.add(_Dispatch(scope, name, current.owns_job))
+                    pending.add(
+                        _Dispatch(
+                            scope, name, current.owns_job, None if current.owns_job else argument
+                        )
+                    )
                 continue
             case ast.Attribute(value=obj, attr=name):
                 child = resolve(obj)
                 if isinstance(child, ast.Attribute) and original(child.value):
                     for owner in children.get(child.attr, ()):
-                        pending.add(_Dispatch(owner, name, False))
+                        pending.add(_Dispatch(owner, name, False, argument))
                 elif isinstance(child, ast.Call) and (
                     owner := _child_type(resolve(child.func), module, bindings, counts)
                 ):
-                    pending.add(_Dispatch(owner, name, False))
+                    pending.add(_Dispatch(owner, name, False, argument))
                 elif (binding := bindings.get(_module_alias(child))) and not binding[1]:
-                    pending.add(_Dispatch(binding[0], name, job))
+                    pending.add(_Dispatch(binding[0], name, job, None if job else argument))
                 continue
             case ast.Subscript(value=mapping, slice=key):
                 pass
@@ -348,7 +381,7 @@ def _dispatch_receiver(
         if job is False:
             same_job = False
             target = targets[index.value]
-            pending.add(_Dispatch(target.scope, target.name, False))
+            pending.add(_Dispatch(target.scope, target.name, False, argument))
         elif job:
             pending.add(targets[index.value])
     return same_job
@@ -396,6 +429,7 @@ def _entry_nodes(
     same_job = _dispatch_receiver(
         nodes,
         receiver,
+        current.job_parameter(params, receiver),
         counts,
         table,
         targets,
@@ -855,8 +889,8 @@ def _callback_sources(
                     complete = complete and recursive
                 else:
                     pending.update(direct)
-            elif current.owns_job:
-                if _competing_exit(
+            elif current.owns_job or current.job_arg is not None:
+                if current.owns_job and _competing_exit(
                     method,
                     body,
                     root.name if current != root else "",
