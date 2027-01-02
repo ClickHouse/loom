@@ -453,6 +453,11 @@ def test_checks_in_a_different_class_cannot_replace_an_option_table() -> None:
         "return { ...options, ...opts }; // write(opts)",
         "log('write(opts)'); return { ...options, ...opts };",
         "audit.write(opts); return { ...options, ...opts };",
+        "const write = audit.log; write(opts); return { ...options, ...opts };",
+        "return { ...options, ...opts, save: () => { write(opts); } };",
+        "return function save() { write(opts); };",
+        "return () => (write(opts));",
+        "return { save() { write(opts); } };",
     ],
 )
 def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -> None:
@@ -468,6 +473,17 @@ def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -
         "I call read with {limit: 3, fast: true}. What does it return?",
     ):
         assert _first_script_hit([table, reader, writer], query).body == table.body
+
+
+def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
+    table, reader, owner, writer = _script_chunks(
+        "export const options = { limit: 1, fast: false, size: 20 };\n"
+        "export const api = { read(opts) { return { ...options, ...opts }; } };\n"
+        "export function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+    )
+    table.score, reader.score, owner.score, writer.score = 0.030, 0.019, 0.002, 0.026
+    query = "What does api.read({limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, owner, writer], query).body == table.body
 
 
 @pytest.mark.parametrize("case", ["split", "gap", "ordinal", "ambiguous", "arrow", "callback"])
@@ -527,6 +543,22 @@ def test_a_named_reader_can_check_options_directly_or_through_its_export() -> No
     wrapper.body = "module.exports = function (opts) { validate(opts); return opts; };\n"
     assert _first_script_hit([table, reader, guard, wrapper], query).body == table.body
     assert _first_script_hit([table, reader, guard], query).body == table.body
+
+
+def test_an_export_can_call_a_worker_in_a_loop_beside_a_callback() -> None:
+    table, guard, reader, wrapper = _script_chunks(
+        "const options = {\n    limit: 1, fast: false\n};\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); return opts; }\n"
+        "function read(opts) { return opts.limit; }\n"
+        "module.exports = function (items, opts) {\n"
+        "    const checked = validate(opts);\n"
+        "    const format = function (item) { return String(item); };\n"
+        "    for (const item of items) { emit(item, read(checked), format); }\n"
+        "};\n"
+    )
+    table.score, guard.score, reader.score, wrapper.score = 0.030, 0.026, 0.019, 0.014
+    query = "What does api.read(items, {limit: 3, fast: true}) return?"
+    assert _first_script_hit([table, reader, guard, wrapper], query).body == guard.body
 
 
 @pytest.mark.parametrize("repetitions", [100, 400])

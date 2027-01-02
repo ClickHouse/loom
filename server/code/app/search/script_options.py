@@ -41,11 +41,12 @@ _MEMBER_WRITE = re.compile(
     r"\.([a-z]\w*)\s*(?:\+\+|--|(?:\?\?|\|\||&&|\*\*|<<|>>>?|[-+*/%&|^])?=(?![=>]))"
     r"|(?:\+\+|--|\bdelete\b)\s*[\w$]+\.([a-z]\w*)"
 )
-_DIRECT_CALL = re.compile(r"(?:^|[;{}(=,:]|\b(?:return|await)\b)\s*([a-zA-Z_$][\w$]*)(?=\s*\()")
-_ARROW_BODY = re.compile(
-    r"^(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?"
-    r"(?:[\w$]+|\([^()]*\))\s*=>\s*([a-zA-Z_$][\w$]*)\s*\("
+_FUNCTION_HEAD = re.compile(
+    r"^(?:export\s+(?:default\s+)?)?(?:(?:(?:const|let|var)\s+[\w$]+|module\.exports)\s*=\s*)?"
+    r"(?:async\s+)?(?:function(?:\s+[\w$]+)?\s*\([^(){}]*\)|(?:[\w$]+|\([^(){}]*\))\s*=>)\s*"
 )
+_INNER_BLOCK = re.compile(r"(\b(?:if|for|while)\s*\([^{}()]*\)\s*)?\{([^{}]*)\}")
+_DIRECT_CALL = re.compile(r"(?:^|[;(=,:]|\b(?:return|await)\b)\s*([a-zA-Z_$][\w$]*)(?=\s*\()")
 _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
 _OPTIONS_TABLE = re.compile(
     r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*"
@@ -104,11 +105,27 @@ def _direct_calls(pieces: list[CodeUnit]) -> set[str]:
             return set()
         first = first.model_copy(update={"body": source, "end_line": rest[-1].end_line})
     code = _code(first)
-    calls = set(_DIRECT_CALL.findall(code))
-    # A returned callback does not run with its enclosing function.
-    if arrow := _ARROW_BODY.match(code):
-        calls.add(arrow[1])
-    return calls
+    if not (head := _FUNCTION_HEAD.match(code)):
+        return set()
+    body = code[head.end() :].removesuffix(";").rstrip()
+    # A parameter or local binding can shadow the file's helper.
+    names = Counter(re.findall(r"[\w$]+", code))
+    if not body.startswith("{"):
+        call = re.match(r"([a-zA-Z_$][\w$]*)\s*\(", body)
+        return {call[1]} if call and names[call[1]] == 1 else set()
+    if not body.endswith("}"):
+        return set()
+    # Only simple branches and loops share the caller's scope. A returned
+    # object or callback can contain calls that run later.
+    body = body[1:-1]
+    for _ in range(8):
+        body, count = _INNER_BLOCK.subn(lambda m: f";{m[2]};" if m[1] else " ", body)
+        if not count:
+            break
+    if "=>" in body or "{" in body or "}" in body:
+        return set()
+    calls = Counter(_DIRECT_CALL.findall(body))
+    return {name for name, count in calls.items() if count == names[name]}
 
 
 def _checks_named_call(
@@ -122,6 +139,8 @@ def _checks_named_call(
             continue
         owner, _, name = unnumbered(other.symbol).rpartition("::")
         if owner != scope:
+            if name in requested:
+                return False
             continue
         if name == check and other.symbol != unit.symbol:
             # The spelling of a call does not distinguish two declarations.
