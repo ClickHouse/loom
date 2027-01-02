@@ -1590,12 +1590,14 @@ A hedge never goes to the writer service.
 
 A search given the query's candidate keys, those main's hybrid search ranks by
 (`exact_keys.leg_keys`), ranks the chunks that hold them as main's exact-key leg does
-(`lexical_leg.keys_page`). A shard keeps a chunk's keys as HMACs under the org's speaker key
-([`chunk_terms`](#postings-and-term-counts)), so the search reads that key from Postgres
-once and hashes the query's keys the same way (`content_seal.speaker_hmacs`); an org with no
-speaker key holds no keyed chunk, and the leg reads nothing more. A search that names no key
-reads no speaker key and sends none of the leg's statements, so its statements are those of
-a search without the leg.
+(`lexical_leg.keys_page`). A shard keeps a chunk's keys as HMACs under a subkey of the org's
+speaker key ([`chunk_terms`](#postings-and-term-counts)), so the search reads that key from
+Postgres once and hashes the query's keys with the writers' helper
+(`content_seal.lookup_key_hmacs`); an org with no speaker key holds no keyed chunk, and the
+leg reads nothing more. The read depends on the org alone, so it starts with the search,
+beside the scope's resolution, the embeds and the candidate statements, and the leg waits
+for it only when it has a shard to read. A search that names no key reads no speaker key and
+sends none of the leg's statements, so its statements are those of a search without the leg.
 
 The leg runs beside rescoring, on each shard whose candidate statement answered, over the
 namespaces it served whose serving model embedded the query. Each such shard gets one
@@ -1615,16 +1617,19 @@ The exact distances come from the chunks' vectors, each read by key and scored a
 scores it (`vector_codes.rescore`), one statement a shard holding a row of the page's ranked
 rows. When the tie group runs past the ranked rows, each shard that may hold more of it, one
 that returned a full window or a row of the group, also gets one tie-group statement
-(`content_search.keys_group_sql`), beside the distances. It scores the int8 vectors of every
-row of the group on the shard, each read by key, so its order is exact and its cost grows
-with the group, and returns the group's nearest rows for the page's places, by score, then
-key. The page is the rows that hold more keys, then the group's nearest, by the keys each
-holds, then distance, then key, each with the query's keys it holds; a row whose vector is
-gone by then leaves it. The leg's page fuses with the vector and lexical legs in its own
-order under the cell's `keys` weight, and a hit it ranked carries the query's keys its chunk
-holds. Each statement answers by the rescoring stage's cut-off or loses its shard's part of
-the leg, and a speaker key not read by then loses the leg, each said in the coverage as for
-the other legs.
+(`content_search.keys_group_sql`), beside the distances. It reads the group's rows alone,
+checks them as the ranking does, scores the int8 vectors of its first passing rows by key,
+each read by key, as many for each row of the leg's page as main's group statement rescores
+(`lexical.KEYS_GROUP_SHORTLIST`), and returns the nearest of them for the page's places, by
+score, then key. Its order is exact for a group no larger. A shard keeps no code it can read
+by chunk key, so of a larger group it orders that first share and reads no more vectors. The
+page is the rows that hold more keys, then the group's nearest, by the keys each holds, then
+distance, then key, each with the query's keys it holds; a row whose vector is gone by then
+leaves it. The leg's page fuses with the vector and lexical legs in its own order under the
+cell's `keys` weight, and a hit it ranked carries the query's keys its chunk holds. Each
+statement answers by the rescoring stage's cut-off or loses its shard's part of the leg, and
+a speaker key not read by then loses the leg, each said in the coverage as for the other
+legs.
 
 ### The glossary leg
 

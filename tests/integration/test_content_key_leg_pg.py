@@ -2,12 +2,13 @@
 shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#the-exact-key-leg): main's documents, one chunk each
 with its keys, are copied to their shard with `cutover_org`, and the leg's page of a search
-naming keys holds main's leg's hits (`lexical_leg.keys_page`) in main's order, with the
-same keys held and the same distances, within the int8 vectors' rounding: for one key held
-by more chunks than the ranking's window, several keys where the count held decides, a key
-no chunk holds, a chunk a user erasure ended, before and after the masking pass, and a
-reader main's label scope narrows. Each chunk's vector lies at its own angle to the query,
-a fiftieth of a cosine from the next, so no order rests on the rounding."""
+naming keys holds main's leg's hits (`lexical_leg.keys_page`) in main's order, with the same
+keys held and the same distances, within the int8 vectors' rounding: for one key held by
+more chunks than the ranking's window, or by more than the page within the window, several
+keys where the count held decides, a key no chunk holds, a chunk a user erasure ended,
+before and after the masking pass, and a reader main's label scope narrows. Each chunk's
+vector lies at its own angle to the query, a fiftieth of a cosine from the next, so no order
+rests on the rounding."""
 
 from __future__ import annotations
 
@@ -195,6 +196,23 @@ async def test_one_key_held_past_the_window_fills_its_places_as_mains_group(
     _same_distances(main, page)
     # The page's passages say which of the query's keys they hold.
     assert answer.hits and all(h.keys_matched == (DAILY,) for h in answer.hits if h.keys_rank)
+
+
+async def test_one_key_held_within_the_window_keeps_its_nearest_as_main(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """30 chunks hold the one key, more than the page's 20 and fewer than the window of 40,
+    so both legs read the whole group with its distances and keep the nearest 20."""
+    org = unique_org("key-rows")
+    for i in range(30):
+        await _doc(org, f"doc://{i:02d}", [DAILY], 0.11 + 0.02 * i)
+    assert await content_cutover.cutover_org(org) == [NS]
+    main = await _main(org, [DAILY])
+    leg = _Leg(monkeypatch)
+    _, page = await leg.search(org, [DAILY])
+    assert len(main) == 20 and [h.source_uri for h in main][:2] == ["doc://29", "doc://28"]
+    assert _of_leg(page) == _of_main(main)
+    _same_distances(main, page)
 
 
 async def test_the_count_of_keys_held_ranks_first_then_distance_as_mains(

@@ -1677,9 +1677,11 @@ def _keyed_shard(shard: SearchShard) -> None:
     )
 
 
-def _key_read(*principals: bytes, **kw: Any) -> store.KeyRead:
+def _key_read(
+    *principals: bytes, check: HeadCheck | None = None, owned: Mapping[int, Any] | None = None
+) -> store.KeyRead:
     return store.KeyRead(
-        {NS: "m"}, [KA, KB], _scope(*principals), kw.pop("check", HeadCheck()), **kw
+        {NS: "m"}, [KA, KB], _scope(*principals), check or HeadCheck(), owned or {}
     )
 
 
@@ -1696,7 +1698,7 @@ async def test_the_key_ranking_keeps_live_readable_embedded_chunks_most_keys_fir
 
     async def ranked(read: store.KeyRead, window: int = 10) -> list[tuple[int, list[str]]]:
         sql, params = store.keys_ranked_sql(ORG, read, window=window)
-        return _ranked_docs(await store.keys(client, sql, params, "q1"))
+        return _ranked_docs(await store.key_rows(client, sql, params, "q1"))
 
     assert await ranked(_key_read(ANA)) == [(1, [KA, KB]), (2, [KA]), (6, [KA])]
     assert shard.sent[-1][0].startswith(store.KEYS)
@@ -1722,11 +1724,11 @@ async def test_the_key_group_orders_its_rows_by_their_vectors_score_then_key(
     client: Any = shard
     query = {"m": vector_codes.leg_query(_axis(6))}
 
-    async def group(places: int, matched_n: int = 1) -> list[tuple[int, float]]:
+    async def group(places: int, matched_n: int = 1, scored: int = 10) -> list[tuple[int, float]]:
         sql, params, run_with = store.keys_group_sql(
-            ORG, _key_read(ANA), query, matched_n=matched_n, places=places
+            ORG, _key_read(ANA), query, matched_n=matched_n, places=places, scored=scored
         )
-        rows = await store.keys(client, sql, params, "q2", run_with)
+        rows = await store.key_rows(client, sql, params, "q2", run_with)
         return [(int(r["doc_key_hex"], 16), round(float(r["score"]), 3)) for r in rows]
 
     # Doc 6 lies along the query; doc 2 across it. Doc 1 holds two keys, not one.
@@ -1735,6 +1737,15 @@ async def test_the_key_group_orders_its_rows_by_their_vectors_score_then_key(
     assert await group(5, matched_n=2) == [(1, 0.0)]
     assert shard.sent[-1][0].startswith(store.KEY_GROUP)
     assert shard.sent[-1][1] == {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT, "query_id": "q2"}
+    # It scores the group's first `scored` passing rows by key alone: of docs 2 to 6, docs
+    # 3, 4 and 5 are refused, so two rows reach doc 6 and one scores doc 2 alone.
+    assert await group(5, scored=2) == [(6, 1.0), (2, 0.0)]
+    assert await group(5, scored=1) == [(2, 0.0)]
+    # Its `chunk_terms` read keeps the group's rows alone, so it reads no other's head or
+    # vector.
+    sql, _, _ = store.keys_group_sql(ORG, _key_read(ANA), query, matched_n=1, places=1, scored=1)
+    read = sql[sql.index("FROM chunk_terms") : sql.index("LIMIT 1 BY")]
+    assert "length(arrayIntersect(keys, {kh:Array(String)})) = {kn:UInt32}" in read
 
 
 # -- C, fusion and the page's walk ----------------------------------------------------------
@@ -3343,7 +3354,7 @@ SPEAKER = content_seal.SpeakerKey(b"s" * 32)
 
 
 def _hmac(key: str) -> str:
-    [found] = content_seal.speaker_hmacs(SPEAKER, [key])
+    [found] = content_seal.lookup_key_hmacs(SPEAKER, [key])
     return found
 
 
@@ -3364,17 +3375,21 @@ def _key_row(doc: int, *keys: str, ns: int = NS, score: float | None = None) -> 
 
 
 class _KeyLeg:
-    """The exact-key leg's stores as fakes beside a `_Search`: the org's speaker key, not
-    read by its cut-off while `speaker_late`, and each shard's statements of the leg, a
-    ranking answering `ranked[shard]` and a tie group `group[shard]`, each recorded with its
-    values and failing when `fakes.fail` names its (kind, shard); and the key page each
-    search fuses."""
+    """The exact-key leg's stores as fakes beside a `_Search`: the org's speaker key, read
+    only once `speaker_ready` is set, with the candidate statements sent when its read
+    started, and each shard's statements of the leg, a ranking
+    answering `ranked[shard]` and a tie group `group[shard]`, each recorded with its values
+    and failing when `fakes.fail` names its (kind, shard); each row rescoring reads scored
+    `scores[doc]` when set; and the key page each search fuses."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, fakes: _Search) -> None:
         self.speaker_reads = 0
-        self.speaker_late = False
+        self.sent_before_read = 0
+        self.speaker_ready = asyncio.Event()
+        self.speaker_ready.set()
         self.ranked: dict[int, list[dict[str, Any]]] = {}
         self.group: dict[int, list[dict[str, Any]]] = {}
+        self.scores: dict[int, float] = {}
         self.sent: list[tuple[str, int, dict[str, Any]]] = []
         self.pages: list[list[domain.Keyed]] = []
 
@@ -3384,17 +3399,24 @@ class _KeyLeg:
 
         async def speaker_key(conn: Any, org: str) -> content_seal.SpeakerKey:
             self.speaker_reads += 1
-            if self.speaker_late:
-                raise TimeoutError
+            self.sent_before_read = len(fakes.sent)
+            await self.speaker_ready.wait()
             return SPEAKER
 
-        async def keys(client: Any, sql: str, params: Any, *args: Any) -> list[dict[str, Any]]:
+        async def key_rows(client: Any, sql: str, params: Any, *args: Any) -> list[dict[str, Any]]:
             shard = _shard_of(client)
             kind = app.KEY_GROUP if sql.startswith(store.KEY_GROUP) else app.KEYS
             self.sent.append((kind, shard, dict(params)))
             if (kind, shard) in fakes.fail:
                 raise BackendUnavailableError(f"the {kind} statement failed")
             return (self.group if kind == app.KEY_GROUP else self.ranked).get(shard, [])
+
+        rescore = vector_codes.rescore
+
+        async def rescored(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> Any:
+            out = await rescore(client, org_id, part, q, **kw)
+            at = [self.scores.get(int.from_bytes(r.candidate.doc_key, "big")) for r in out]
+            return [r if a is None else replace(r, score=a) for r, a in zip(out, at, strict=True)]
 
         fuse = domain.fuse
 
@@ -3404,7 +3426,8 @@ class _KeyLeg:
 
         monkeypatch.setattr(pg, "connection", connection)
         monkeypatch.setattr(source_keys, "speaker_key", speaker_key)
-        monkeypatch.setattr(store, "keys", keys)
+        monkeypatch.setattr(store, "key_rows", key_rows)
+        monkeypatch.setattr(vector_codes, "rescore", rescored)
         monkeypatch.setattr(domain, "fuse", fused)
 
 
@@ -3429,8 +3452,8 @@ async def test_a_search_naming_keys_ranks_each_shard_and_fills_a_group_past_the_
     """The leg of a page of 5 fetches 20 rows from a window of 40 (`fused_rows`): shard 1's
     40 ranked chunks hold one key, a full window, and shard 2's one chunk holds two. The
     group of one key runs past the window, so shard 1 alone, which may hold more of it, is
-    asked for the group's 19 nearest, and shard 2's chunk leads the page at its rescored
-    distance."""
+    asked for the group's 19 nearest of at most 200 rows it scores, and shard 2's chunk
+    leads the page at its rescored distance."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     leg = _KeyLeg(monkeypatch, fakes)
     leg.ranked[1] = [_key_row(n, "orders_daily") for n in range(1, 41)]
@@ -3445,12 +3468,35 @@ async def test_a_search_naming_keys_ranks_each_shard_and_fills_a_group_past_the_
         (app.KEY_GROUP, 1),
     ]
     ranking, group = leg.sent[0][2], leg.sent[2][2]
+    # The query's keys are hashed as the writers hash a chunk's, under the speaker key's
+    # subkey for lookup keys, never as a speaker's.
     assert (ranking["kh"], ranking["window"]) == ([_hmac(k) for k in keys], 40)
-    assert (group["kn"], group["places"]) == (1, 19)
+    assert not set(ranking["kh"]) & set(content_seal.speaker_hmacs(SPEAKER, keys))
+    assert (group["kn"], group["places"], group["scored"]) == (1, 19, 200)
     [page] = leg.pages
     assert _docs_of(page) == [100, *range(42, 61)]
     assert page[0].matched == ("orders_daily", "orders_hourly") and page[0].distance == 0.5
     assert page[1].matched == ("orders_daily",) and page[1].distance == pytest.approx(0.42)
+
+
+async def test_a_group_that_ends_inside_the_window_takes_its_nearest_by_rescored_distance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 1's 30 chunks hold one key, fewer than the window of 40, and shard 2's one
+    chunk two: the page of 20 keeps shard 2's chunk, then the group's 19 nearest, each
+    rescored by key, with no tie-group statement."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(n, "orders_daily") for n in range(1, 31)]
+    leg.ranked[2] = [_key_row(100, "orders_daily", "orders_hourly", ns=NS + 1)]
+    # The later the doc, the nearer: docs 12 to 30 are the group's nearest.
+    leg.scores = {n: n / 100 for n in range(1, 31)} | {100: 0.01}
+    await fakes.search(keys=["orders_daily", "orders_hourly"], limit=5)
+    assert [(kind, shard) for kind, shard, _ in leg.sent] == [(app.KEYS, 1), (app.KEYS, 2)]
+    [page] = leg.pages
+    assert _docs_of(page) == [100, *range(30, 11, -1)]
+    assert [r.distance for r in page[1:3]] == pytest.approx([0.7, 0.71])
+    assert page[-1].matched == ("orders_daily",)
 
 
 async def test_a_key_statement_that_fails_loses_its_shards_part_alone(
@@ -3472,7 +3518,26 @@ async def test_a_speaker_key_not_read_by_the_cut_off_loses_the_leg_and_says_so(
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
     leg = _KeyLeg(monkeypatch, fakes)
     leg.ranked[1] = [_key_row(1, "orders_daily")]
-    leg.speaker_late = True
+    leg.speaker_ready.clear()
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    started = asyncio.get_running_loop().time()
     answer = await fakes.search(keys=["orders_daily"])
+    assert asyncio.get_running_loop().time() - started < 2.0
     assert (leg.speaker_reads, leg.sent, leg.pages) == (1, [], [[]])
     assert _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_the_speaker_key_is_read_beside_the_candidates_and_waited_for_only_with_a_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read starts with the search, so it is in flight before any candidate statement
+    is sent. A namespace with no serving model holds no vector, so the leg reads nothing of
+    it: the search answers without waiting for a read that never ends, and sends none of
+    the leg's statements."""
+    fakes = _Search(monkeypatch, [replace(_entry("docs", NS, 1), models=())])
+    leg = _KeyLeg(monkeypatch, fakes)
+    leg.ranked[1] = [_key_row(1, "orders_daily")]
+    leg.speaker_ready.clear()
+    answer = await fakes.search(keys=["orders_daily"])
+    assert (leg.speaker_reads, leg.sent_before_read, leg.sent, leg.pages) == (1, 0, [], [[]])
+    assert ("deadline", "partial") not in _reasons(answer)

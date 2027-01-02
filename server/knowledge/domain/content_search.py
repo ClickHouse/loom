@@ -208,21 +208,24 @@ def fuse(
         for rank, r in enumerate(rows[:depth], start=1):
             first.setdefault(r.key, r)
             ranks.setdefault(r.key, {})[leg] = rank
-    out = [
-        Fused(
-            r.shard,
-            key,
-            sum(weights.get(leg, 1.0) / (k + rank) for leg, rank in ranks[key].items()),
-            ranks[key].get("semantic"),
-            ranks[key].get("lexical"),
-            r.hidden,
-            r.hidden_passage,
-            key in named and not ranks[key].keys() & {"semantic", "keys"},
-            ranks[key].get("keys"),
-            matched.get(key, ()),
+    out = []
+    for key, r in first.items():
+        legs = ranks[key]
+        glossary_only = key in named and "semantic" not in legs and "keys" not in legs
+        out.append(
+            Fused(
+                shard=r.shard,
+                key=key,
+                score=sum(weights.get(leg, 1.0) / (k + rank) for leg, rank in legs.items()),
+                vector_rank=legs.get("semantic"),
+                lexical_rank=legs.get("lexical"),
+                hidden=r.hidden,
+                hidden_passage=r.hidden_passage,
+                glossary=glossary_only,
+                keys_rank=legs.get("keys"),
+                keys_matched=matched.get(key, ()),
+            )
         )
-        for key, r in first.items()
-    ]
     return sorted(out, key=lambda f: (-f.score, f.key))
 
 
