@@ -76,7 +76,7 @@ def include_parsed_value(
     formatters = [u for u in page if u.unit_id in group and u.symbol.endswith("::fmt")]
     if len(formatters) != 2:
         return placed
-    calls = _ASSOCIATED.findall(_question(query))
+    calls = list(dict.fromkeys(_ASSOCIATED.findall(_question(query))))
     if len(calls) != 2 or calls[0][1] != calls[1][1]:
         return placed
     last = page[-1]

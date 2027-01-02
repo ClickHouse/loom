@@ -89,6 +89,14 @@ async def test_both_formatters_keep_priority_over_supporting_source(k: int, budg
     assert st.result.tokens_returned <= budget
 
 
+async def test_a_repeated_setup_call_does_not_hide_the_parser() -> None:
+    rows, st = _rows(), _state()
+    query = "I start with shop::Ticket::issue and to_string(). " + _PRINT
+    order = await _order(st, rows, query)
+    assert order[4].unit_id == "decode.41"
+    assert st.supporting_ids == ("decode.41",)
+
+
 @pytest.mark.parametrize("binding", ["take", "parsed"])
 async def test_show_the_function_parsing_the_value_that_gets_formatted(binding: str) -> None:
     rows, st = _rows(), _state()
