@@ -595,6 +595,22 @@ def _example_names_path(prefix: str, example: str) -> bool:
     return "/" in prefix or "\\" in prefix
 
 
+def _collection_inputs(inputs: str) -> set[str]:
+    """Plain contents are ambiguous. Require a collection operation on the target."""
+    names: set[str] = set()
+    for call in re.finditer(
+        r"\b(?:(\w+)\.)?(?:add|append|clear|delete|discard|extend|insert|merge|normalize|"
+        r"pop|push|put|remove|reset|reverse|set|sort|store|update)\s*\(([^()]*)\)",
+        inputs,
+        re.I,
+    ):
+        if call[1]:
+            names.add(call[1])
+        else:
+            names.update(re.findall(r"\b\w+\b", call[2]))
+    return names
+
+
 def _collection_result(query: str) -> str:
     """A question about container contents needs an operation and a point in time."""
     from server.code.app.search.script_evidence import _NON_CODE
@@ -627,7 +643,11 @@ def _collection_result(query: str) -> str:
         return ""
     # An arbitrary noun in the setup need not name the affected value.
     inputs = " ".join(s for s in snippets if re.search(r"[(){}=]", s))
-    variables = set(re.findall(r"\b\w+\b(?!\s*\()", inputs))
+    variables = (
+        _collection_inputs(inputs)
+        if request[1].casefold() == "contents"
+        else set(re.findall(r"\b\w+\b(?!\s*\()", inputs))
+    )
     prose = _QUOTED_INPUT.sub(" ", example)
     variables.update(re.findall(r"\bwith (data|items|values|rows|entries)\b", prose))
     if re.search(r"\bfields\b", prose, re.I):
@@ -641,6 +661,7 @@ def _collection_result(query: str) -> str:
         or extract_code_facets(query)[0]
         or _example_names_path(prefix, example)
         or _EVIDENCE.search(prefix.replace("-", " "))
+        or _EVIDENCE.search(inputs)
         or re.search(r"\b(?:\w+[- ]sites?|refs?|listed|shown|located|visible)\b", prefix, re.I)
         or re.search(
             r"\b(?:sub[- ]?)?(?:dirs?|director(?:y|ies)|folders?)\b", prefix + subject, re.I
