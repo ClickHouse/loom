@@ -2800,8 +2800,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     body as today's HTTP transport does and serves each set document's title, and today's on
     `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose calls this process
     relays with their headers. A call reaches the namespaces the op reads for it: the
-    addressed set with `namespace_scope: "this"`; with `all_mine`, the op's default, every
-    set namespace the token reads on today's server too; with a `namespaces` list, the
+    addressed set with `namespace_scope: "this"`; with `all_mine`, the op's default, both
+    sets, which are all the token reads on today's server; with a `namespaces` list, the
     addressed set and those it names. An addressed or named namespace the token does not
     read there is refused with 403, as today's refuses it. The shard path reads the sets a
     call reaches as the addressed set's reader, with the other sets' documents besides, so

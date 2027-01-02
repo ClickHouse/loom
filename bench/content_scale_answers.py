@@ -856,7 +856,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
             raise SystemExit(f"{s.name} was embedded with another model than this process's")
     today = agents.Served(args.today_url.rstrip("/"), os.environ[agents.TOKEN])
     asked = {s.namespace: next(iter(s.queries.values())) for s in sets}
-    reads = await agents.today_probe(today, args.org, asked)
+    await agents.today_probe(today, args.org, asked)
     results = start_results(args.out)
     store = Vectors(args.vectors)
     save = saver(args.out)
@@ -886,7 +886,7 @@ async def run_h1(args: argparse.Namespace, services: suites.Kept) -> dict[str, A
                     row = await self_hosted_row(name, p, p.own, args.training_wait)
                     section.setdefault(ANSWER_SELF_HOSTED, {})[name] = row
                     save(results)
-            await h1_agents(args, entry, placed, today, reads, results, save)
+            await h1_agents(args, entry, placed, today, results, save)
         return section
     finally:
         store.close()
@@ -988,13 +988,13 @@ async def h1_agents(
     entry: content_directory.Entry,
     placed: Mapping[str, H1Set],
     today: agents.Served,
-    reads: Sequence[str],
     results: dict[str, Any],
     save: Callable[[dict[str, Any]], None],
 ) -> None:
-    """The agents' tasks on two tools this process serves: the shard path's, which reads
-    `reads`, the namespaces the agent's token reads on today's server, as today's does
-    (`agents.tool_app`), and a relay of `today`'s knowledge.search (`agents.relay_app`).
+    """The agents' tasks on two tools this process serves: the shard path's, which reads the
+    sets' namespaces, all that today's probe lets the agent's token read on today's server
+    (`agents.today_probe`, `agents.tool_app`), and a relay of `today`'s knowledge.search
+    (`agents.relay_app`).
 
     Each run's model dollars join the results' spend as it ends or is cancelled. No row is
     written when no agent searched the shard path's tool, or when the tasks stopped at the
@@ -1017,6 +1017,7 @@ async def h1_agents(
         held(args.results, services, results)
 
     token = secrets.token_urlsafe(24)
+    reads = [f"{beir.PREFIX}{name}" for name in placed]
     tool = agents.tool_app(shard_tool(entry, placed), token, args.org, reads)
     tasks = agent_tasks([p.s for p in placed.values()], args.seed)
     todays = httpx.AsyncClient(base_url=today.base_url, timeout=args.agent_seconds)

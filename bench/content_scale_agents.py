@@ -462,12 +462,11 @@ async def serving(app: Starlette) -> AsyncIterator[str]:
         sock.close()
 
 
-async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> list[str]:
-    """The namespaces the agent's token reads on today's server: those it claims
-    (`/v1/whoami`) and those its subject's grants add for a flat token
-    (`namespace.list_accessible`). SystemExit when they cannot be read, or when they take in
-    the whole org or a namespace outside `asked`, which an `all_mine` search would reach on
-    today's path alone."""
+async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> None:
+    """The agent's token checked on today's server: the namespaces it claims (`/v1/whoami`)
+    and those its subject's grants add for a flat token (`namespace.list_accessible`).
+    SystemExit when they cannot be read, or when they take in the whole org or a namespace
+    outside `asked`, which an `all_mine` search would reach on today's path alone."""
     try:
         got = await client.post("/v1/namespace.list_accessible", json={"org": org})
         got.raise_for_status()
@@ -501,18 +500,16 @@ async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str])
             f"holds, outside the sets' namespaces, {past}: mint it for a subject with no "
             f"other grants, or scope it to {sets} alone with --namespace-role"
         )
-    return list(dict.fromkeys([*accessible, *claimed]))
 
 
-async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> list[str]:
+async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None:
     """Today's path checked before anything is written: the namespaces the agent's token
     reads there (`token_reads`), then one `knowledge.search` in each set namespace of
-    `asked` for its query, as an agent's tool asks it. Returns the namespaces the token
-    reads, which an `all_mine` search reaches on either path. SystemExit on an error or an
-    empty page."""
+    `asked` for its query, as an agent's tool asks it. Once it passes, the token reads the
+    sets' namespaces and no other. SystemExit on an error or an empty page."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
-        reads = await token_reads(c, org, list(asked))
+        await token_reads(c, org, list(asked))
         for namespace, query in asked.items():
             body = {
                 "org": org,
@@ -534,4 +531,3 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> list
                     f"today's knowledge.search at {today.base_url} found nothing in {namespace} "
                     f"for the agent's token in {TOKEN}"
                 )
-    return reads

@@ -592,13 +592,14 @@ async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_p
         return pages[namespaces[0]]
 
     sets = {"beir-arguana": "a query", "beir-scidocs": "b query"}
-    async with agents.serving(_today_server(search, list(sets))) as url:
+    # The token claims one set's namespace and reads the other's through a grant.
+    app = _today_server(search, list(sets), claimed=["beir-arguana"])
+    async with agents.serving(app) as url:
         today = agents.Served(f"{url}/0", "agent-token")
         with pytest.raises(SystemExit, match="found nothing in beir-scidocs"):
             await agents.today_probe(today, "bench", sets)
         pages["beir-scidocs"] = [{"source_uri": "beir:d2"}]
-        # The sets' namespaces the token reads, which all_mine reaches on either path.
-        assert await agents.today_probe(today, "bench", sets) == list(sets)
+        await agents.today_probe(today, "bench", sets)
         another = agents.Served(f"{url}/0", "another")
         with pytest.raises(SystemExit, match="401"):
             await agents.today_probe(another, "bench", sets)

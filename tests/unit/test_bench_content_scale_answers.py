@@ -726,57 +726,6 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     ]
 
 
-async def test_an_h1_run_hands_the_namespaces_its_probe_found_to_the_agents(
-    monkeypatch, tmp_path
-) -> None:
-    def answering(value: Any) -> Any:
-        async def answered(*args, **kw) -> Any:
-            return value
-
-        return answered
-
-    nothing = answering(None)
-
-    async def page(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
-        return [{"source_uri": "beir:d1"}]
-
-    entry = _placed_entry(3, "ns6", 60)
-    handed: list[list[str]] = []
-
-    async def agents_ran(args, entry, placed, today, reads, results, save) -> None:
-        handed.append(list(reads))
-
-    cell = SimpleNamespace(connect=nothing, disconnect=nothing)
-    placed = {name: answers.H1Set(_h1_set(name), [], [], {}) for name in answers.H1_SETS}
-    monkeypatch.setattr(answers, "read_set", lambda name, report, data_dir: _h1_set(name))
-    monkeypatch.setattr(answers.pg, "enabled", lambda: True)
-    monkeypatch.setattr(answers.pg, "open_pool", nothing)
-    monkeypatch.setattr(answers.pg, "close_pool", nothing)
-    monkeypatch.setattr(answers.ch, "get_client", lambda: cell)
-    monkeypatch.setattr(answers.ch, "disconnect_content_shard_clients", nothing)
-    resolved = SimpleNamespace(placed={answers.hosted.DIRECTORY: entry})
-    monkeypatch.setattr(answers.content_directory, "resolve", answering(resolved))
-    shard = SimpleNamespace(database="ladder")
-    monkeypatch.setattr(answers.content_directory, "get_shard", answering(shard))
-    monkeypatch.setattr(answers.content_embedding, "content_embedder", lambda model: None)
-    monkeypatch.setattr(answers, "h1_sets", answering(placed))
-    monkeypatch.setattr(answers.load, "term_statistics", nothing)
-    monkeypatch.setattr(answers, "readers_of", nothing)
-    monkeypatch.setattr(answers, "distractor_row", answering({}))
-    monkeypatch.setattr(answers, "h1_agents", agents_ran)
-    monkeypatch.setenv(agents.TOKEN, "agent-token")
-    args = answers.parser().parse_args(_h1_argv(tmp_path, "scidocs", "arguana"))
-    args.vectors, args.run = tmp_path / "vectors.sqlite", "r1"
-
-    # The token reads the two sets' namespaces on today's server, by claim and by grant.
-    reads = ["beir-scidocs", "beir-arguana"]
-    async with agents.serving(_today_server(page, reads, claimed=["beir-arguana"])) as url:
-        args.today_url = url + "/0/"
-        await answers.run(args)
-
-    assert handed == [reads]
-
-
 def test_a_rerun_starts_from_the_spend_an_earlier_run_saved(tmp_path) -> None:
     out = tmp_path / "h1-answers.json"
     assert answers.start_results(out) == {"answers": {}, "spend": []}
@@ -1037,7 +986,7 @@ def _agent_args(results: Path, **kw: Any) -> Any:
 
 
 KEPT_PRICES = {"svc-w": 5.0, "svc-s": 4.0}
-# The set namespaces the agent's token reads on today's server, as its probe found them.
+# The set namespace the agent's token reads on today's server, which a tool stands in for.
 READS = ["beir-arguana"]
 
 
@@ -1100,7 +1049,6 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
             entry,
             placed,
             agents.Served(f"{today_url}/0", "today-token"),
-            READS,
             results,
             lambda r: saved.append(json.loads(json.dumps(r))),
         )
@@ -1184,7 +1132,6 @@ async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_
             _placed_entry(3, "ns6", 60),
             placed,
             agents.Served(f"{today_url}/0", "today-token"),
-            both,
             results,
             lambda r: None,
         )
@@ -1219,7 +1166,6 @@ async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_t
             _placed_entry(3, "ns6", 60),
             placed,
             today,
-            READS,
             results,
             saved.append,
         )
@@ -1260,7 +1206,6 @@ async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reach
             _placed_entry(3, "ns6", 60),
             _one_reader_set(),
             today,
-            READS,
             results,
             saved.append,
         )
@@ -1323,7 +1268,6 @@ async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_sav
             _placed_entry(3, "ns6", 60),
             _one_reader_set(),
             today,
-            READS,
             results,
             saved.append,
         )
@@ -1372,7 +1316,6 @@ async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_o
                 _placed_entry(3, "ns6", 60),
                 _one_reader_set(s),
                 served,
-                READS,
                 results,
                 saved.append,
             )
@@ -1414,7 +1357,6 @@ async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
             _placed_entry(3, "ns6", 60),
             _one_reader_set(),
             today,
-            READS,
             results,
             lambda r: None,
         )
@@ -1449,7 +1391,7 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
         today = agents.Served(f"http://127.0.0.1:{gone.getsockname()[1]}", "today-token")
 
     await answers.h1_agents(
-        args, _placed_entry(3, "ns6", 60), placed, today, READS, results, lambda r: None
+        args, _placed_entry(3, "ns6", 60), placed, today, results, lambda r: None
     )
 
     # Today's server is down: each run it left unanswered is broken though its agent
