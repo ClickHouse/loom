@@ -39,6 +39,7 @@ from server.insights.store import compliance as compliance_store
 from server.knowledge.app import removal_audit, speaker_documents
 from server.knowledge.app.removal_audit import RemovedRow
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.served_counts import AuditCounts
 from server.observability import audit
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.test_audit_document_filter import admin as admin  # the fixture
@@ -320,31 +321,34 @@ async def test_the_answer_notes_the_platform_access_of_the_scopes_that_let_its_r
     assert (judged, noted) == ([], [(ORG, HOME)])
 
 
+def _noting(monkeypatch: pytest.MonkeyPatch, *, hides: set[str]) -> None:
+    """As `_scoped`, with a platform grant that admits the caller on each namespace, which a
+    real scope notes each time a read takes it, unless it is taken unnoted
+    (`label_scope.unnoted_scope`, `namespace_labels._note_taken`)."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        access = frozenset((org, target) for target in targets or ())
+        if label_scope.noting():
+            for pair in sorted(access):
+                request_work.note_platform_access(*pair)
+        unheld = {t: (ENTRY,) for t in targets or () if t in hides}
+        return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
 async def test_a_listing_of_one_namespace_notes_its_scope_only_with_the_rows_it_let_in(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A platform grant admits the caller on the namespace, which a real scope notes each
-    time a read takes it, unless it is taken unnoted (`label_scope.unnoted_scope`,
-    `namespace_labels._note_taken`). The listing decides from that scope whether it reads
-    the rows of one document before any row is read. Fails when a listing whose scope
-    leaves a row out, or whose filter admits no row of one document, leaves a
+    """The listing decides from the caller's scope of the namespace whether it reads the
+    rows of one document before any row is read (`_noting`). Fails when a listing whose
+    scope leaves a row out, or whose filter admits no row of one document, leaves a
     `namespace.platform_access` row for that scope, though it serves no row the scope let
     in, or when a listing that serves such rows leaves none."""
     _installed(monkeypatch, await _written(monkeypatch, "hidden"))
 
-    def loader(hides: set[str]) -> Any:
-        async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-            access = frozenset((org, target) for target in targets or ())
-            if label_scope.noting():
-                for pair in sorted(access):
-                    request_work.note_platform_access(*pair)
-            unheld = {t: (ENTRY,) for t in targets or () if t in hides}
-            return LabelScope(targets=targets, unheld=unheld, platform_access=access)
-
-        return load
-
     async def listed(hides: set[str], **filters: Any) -> tuple[list[str], list[Any]]:
-        monkeypatch.setattr(label_scope, "_loader", loader(hides))
+        _noting(monkeypatch, hides=hides)
         request_work.begin()
         try:
             out = await handler.handle_audit_list(
@@ -369,6 +373,30 @@ async def test_the_snapshot_tail_holds_no_document_row_for_a_reader_whose_scope_
     _scoped(monkeypatch, hides={HOME})
     tail = await handler.namespace_tail(ORG, HOME, 3, ch=log)
     assert _events(tail) == [EDIT]
+
+
+async def test_the_snapshot_tail_notes_its_scope_only_with_the_rows_it_let_in(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tail decides as the listing does, from a scope taken unnoted (`_noting`). Fails
+    when the tail of a reader whose scope leaves a row out leaves a
+    `namespace.platform_access` row for that scope, or when a tail that serves the rows of
+    one document leaves none."""
+    log = _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+
+    async def tail(hides: set[str]) -> tuple[list[str], list[Any]]:
+        _noting(monkeypatch, hides=hides)
+        request_work.begin()
+        try:
+            rows = await handler.namespace_tail(ORG, HOME, 3, ch=log)
+            return _events(rows), request_work.take_platform_access()
+        finally:
+            request_work._current.set(None)
+
+    assert await tail({HOME}) == ([EDIT], [])
+    events, noted = await tail(set())
+    assert events[0] == EDIT and set(events[1:]) <= set(DOCUMENT_ROWS)
+    assert noted == [(ORG, HOME)]
 
 
 @pytest.mark.parametrize("copy", ["absent", "hidden"])
@@ -413,6 +441,7 @@ _DAY_FILTERS = {
     "an exclusion": ("knowledge.source.exclude", True),
     "a removal": (removal_audit.REMOVED, True),
     "a source edit": (EDIT, None),
+    "a move": ("knowledge.move", None),
 }
 
 
@@ -431,7 +460,8 @@ async def test_a_cut_day_check_says_rows_were_left_out_where_its_filter_admits_o
     the delete a retirement or a released hold lists its documents in and an exclusion
     among them. Fails when such a check filtered to one of those events answers
     `documents_withheld` null, which reads as no deletion, or when one filtered to an event
-    no check matches says rows were left out."""
+    no check by day matches says rows were left out: a source edit, or a move, which names
+    its document by `source_uri` alone."""
     log = _installed(monkeypatch, await _written(monkeypatch, "hidden"))
     _scoped(monkeypatch, hides={HOME})
     out = await handler.handle_audit_list(
@@ -445,6 +475,49 @@ async def test_a_cut_day_check_says_rows_were_left_out_where_its_filter_admits_o
     )
     assert (out.rows, out.documents_withheld) == ([], withheld)
     assert log.statements == []
+
+
+async def test_a_day_check_notes_its_scope_only_where_it_answers_the_days_hashes(
+    admin: list, viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer of a day check names the day's hashes, which the caller's scope of the
+    namespace let it read (`_noting`). Filtered to a source edit, which no check by day
+    matches, it serves no row, and the listed-delete decision, which takes a scope of its
+    own, answers as it would for this admin without taking one, so only the hashes can note
+    that scope. Fails when an admin whose scope leaves a row out, answered no hash, leaves a
+    `namespace.platform_access` row for it, or when one served every row, answered the
+    hashes, leaves none."""
+    _installed(monkeypatch, await _written(monkeypatch, "hidden"))
+
+    async def listed_shown(org: str, checked: str | None) -> AuditCounts:
+        return AuditCounts(documents=True, erasures=True, labels=None)
+
+    monkeypatch.setattr(handler, "_listed_shown", listed_shown)
+
+    async def checked(hides: set[str]) -> tuple[list[str], list[Any]]:
+        _noting(monkeypatch, hides=hides)
+        request_work.begin()
+        try:
+            out = await handler.handle_audit_list(
+                AuditListInput(
+                    org=ORG,
+                    namespace=HOME,
+                    document_source="notes",
+                    document_day=date(2026, 3, 1),
+                    event_type=EDIT,
+                )
+            )
+            assert out.rows == []
+            return out.document_hmacs, request_work.take_platform_access()
+        finally:
+            request_work._current.set(None)
+
+    assert await checked({HOME}) == ([], [])
+    hmacs, noted = await checked(set())
+    assert sorted(hmacs) == sorted(
+        removal_audit.address_hmac(ORG, HOME, u) for u in (SERVED, HIDDEN)
+    )
+    assert noted == [(ORG, HOME)]
 
 
 async def test_a_day_check_answers_every_document_to_an_admin_served_every_row(

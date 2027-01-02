@@ -72,12 +72,13 @@ async def list_loom_tables(*, ch: _CHClient | None = None) -> list[str]:
 # ----------------------------------------------------------------------
 
 
-# not a setting: bounds the label lists one summary judges; the docs state it. The read
-# answers each org and label list the window's rows carry in the namespaces the caller
-# reads (`_summary_where`), and at most one more than this, which tells that the bound was
-# passed. The count takes every list of those rows, served or not, so a read passes it or
-# not whatever labels the caller is served, and a row of a namespace it does not read counts
-# for nothing.
+# not a setting: bounds the label lists and namespaces of rows of one document one summary
+# judges; the docs state it. The read answers each pair of an org and a label list or
+# namespace the window's rows carry in the namespaces the caller reads (`_summary_where`,
+# `audit_label.COUNTED_KEY_SQL`), and at most one more than this, which tells that the
+# bound was passed. The count takes every list and namespace of those rows, served or not,
+# so a read passes it or not whatever the caller is served, and a row of a namespace it
+# does not read counts for nothing.
 SUMMARY_LABEL_LISTS_MAX: Final = 50_000
 
 

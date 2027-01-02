@@ -472,7 +472,7 @@ async def admin_audit_summary(
     type among those whose org and list or namespace are served. It answers 503 when
     the label state of an org it counts cannot be read, and 422 `SCOPE_TOO_LARGE` when the
     rows it reads carry more than `admin.SUMMARY_LABEL_LISTS_MAX` pairs of an org and a
-    label list, served or not."""
+    label list or namespace, served or not."""
     _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth,
@@ -501,7 +501,8 @@ async def admin_audit_summary(
             narrower += [] if input.namespace else ["a namespace"]
             raise ScopeTooLargeError(
                 "The audit rows this summary counts carry more pairs of an org and a label"
-                f" list than one summary judges ({admin_repo.SUMMARY_LABEL_LISTS_MAX:,})."
+                " list or namespace than one summary judges"
+                f" ({admin_repo.SUMMARY_LABEL_LISTS_MAX:,})."
                 f" Send {', or '.join(narrower)}.",
                 field="since_seconds",
                 ceiling=admin_repo.SUMMARY_LABEL_LISTS_MAX,

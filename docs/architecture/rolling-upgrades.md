@@ -40077,12 +40077,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       failed read until the next poll) every scope leaves rows out, so N serves these rows
       to no reader of the org, platform admins included. N's document check by
       `document_source` and `document_day` reads no hash for such a caller, answers no row
-      and, when its filters admit a row a check matches, `documents_withheld: true`, and
-      N's compliance pack estimate counts none of those rows for any caller. N-1 serves
-      them to every reader of the namespace, counts them in the summary, the last activity
-      and the estimate, and answers the day's hashes. While both serve, one listing or
-      count can answer those rows or not by the replica that serves it, and an N-1
-      dashboard or CLI served by N says no deletion was recorded where N left the rows
+      and, when its filters admit an event it matches by hash (`knowledge.delete`,
+      `knowledge.source.exclude` or a row of one document), `documents_withheld: true`,
+      and N's compliance pack estimate counts none of those rows for any caller. N-1
+      serves them to every reader of the namespace, counts them in the summary, the last
+      activity and the estimate, and answers the day's hashes. While both serve, one
+      listing or count can answer those rows or not by the replica that serves it, and an
+      N-1 dashboard or CLI served by N says no deletion was recorded where N left the rows
       out. Both builds write the same rows, so a rollback needs no step, and no operator
       step is needed. `tests/unit/test_document_rows_labels.py` checks N's side; the
       mixed-version gate does not check this rule.

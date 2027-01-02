@@ -257,23 +257,24 @@ async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[st
         return await ch.query_all(sql, params=params)
 
 
-# not a setting: bounds the label lists one read of the last activity judges; the docs state
-# it. The read answers each label list the actors' rows carry in the namespaces the caller
-# reads (`_activity_scope`), and at most one more than this, which tells that the bound was
-# passed. The count takes every list of those rows, served or not, so a read passes it or not
-# whatever labels the caller is served, and a row of a namespace it does not read counts for
-# nothing.
+# not a setting: bounds the label lists and namespaces of rows of one document one read of
+# the last activity judges; the docs state it. The read answers each label list or
+# namespace the actors' rows carry in the namespaces the caller reads (`_activity_scope`,
+# `audit_label.COUNTED_KEY_SQL`), and at most one more than this, which tells that the
+# bound was passed. The count takes every list and namespace of those rows, served or not,
+# so a read passes it or not whatever the caller is served, and a row of a namespace it
+# does not read counts for nothing.
 ACTIVITY_LABEL_LISTS_MAX: Final = 50_000
 
 
 class ActivityUnjudged(Exception):
     """The audit rows were not judged, so no last activity is answered: they carry more
-    than `ACTIVITY_LABEL_LISTS_MAX` label lists, or the label state cannot be read
-    (`reason`)."""
+    than `ACTIVITY_LABEL_LISTS_MAX` label lists and namespaces of rows of one document, or
+    the label state cannot be read (`reason`)."""
 
     def __init__(self, reason: object) -> None:
         # The reason goes to `degradations`, which summarises an error; the text names none.
-        super().__init__("the label lists of the audit rows were not judged")
+        super().__init__("the label lists and namespaces of the audit rows were not judged")
         self.reason = reason
 
 

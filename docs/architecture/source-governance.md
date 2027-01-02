@@ -1356,7 +1356,8 @@ row is older than its meeting
 Both need a namespace admin, and neither answers a row of one document to an admin whose
 label scope leaves a row of the namespace out: the day check reads no hash for one, and
 each answers `documents_withheld: true` when its filters admit a row it left out (for the
-day check, any row a check matches) and null when they admit none
+day check, a delete, an exclusion or a row of one document, the rows it matches by hash)
+and null when they admit none
 ([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 ## Blocked sources

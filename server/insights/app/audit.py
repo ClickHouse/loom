@@ -587,7 +587,9 @@ def _withheld(
     or a vocabulary `term` admit none, so nothing was left out, and neither does `-`, the
     org's own rows, under which no writer files a row of one document (each files it under
     the document's namespace); its statement still leaves them out. A day check that read
-    no hash for such a caller leaves out every row it matches, DOCUMENT_EVENTS."""
+    no hash for such a caller leaves out every row it matches, HASH_NAMED_EVENTS: a move, a
+    restore or a person's delete names its document by `source_uri` alone, which no day
+    check matches."""
     admitted = (
         input.namespace != "-"
         and (input.event_type is None or input.event_type in events)
@@ -670,7 +672,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             # No document the day names, or none read for a caller not served the rows of
             # one document, when every row the check matches was left out; after the scope
             # gate, which notes the read.
-            withheld = _withheld(per_document, input, ontology_term, audit_repo.DOCUMENT_EVENTS)
+            withheld = _withheld(per_document, input, ontology_term, audit_repo.HASH_NAMED_EVENTS)
             return AuditListOutput(
                 rows=[], next_cursor=None, **matched, documents_withheld=withheld
             )

@@ -111,12 +111,11 @@ DOCUMENT_EVENTS = (
     "knowledge.move",
     "knowledge.restore",
     "knowledge.source.exclude",
-    "knowledge.document.removed",
-    "knowledge.document.deferred",
-    "knowledge.document.purged",
-    "knowledge.document.rewritten",
-    "erasure.hold_wait.finished",
+    *PER_DOCUMENT_EVENTS,
 )
+# The DOCUMENT_EVENTS rows that can name a document by a hash of its address, the only
+# ones a check by day matches: it matches on the day's hashes and on no `source_uri`.
+HASH_NAMED_EVENTS = ("knowledge.delete", "knowledge.source.exclude", *PER_DOCUMENT_EVENTS)
 _DOCUMENT_MATCH = (
     " AND event_type IN {doc_events:Array(String)}"
     " AND (JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}"

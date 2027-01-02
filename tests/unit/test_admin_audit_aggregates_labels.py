@@ -28,7 +28,7 @@ from server.auth import context
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import audit_label, label_scope
+from server.core import audit_label, label_scope, request_work
 from server.core.errors import (
     BackendUnavailableError,
     ScopeTooLargeError,
@@ -247,6 +247,35 @@ def test_the_summary_counts_the_rows_of_one_document_where_the_scope_leaves_no_r
     out = _summary(TestClient(app))
     assert {r["event_type"]: r["count"] for r in out["rows"]} == counted
     assert out["total"] == sum(counted.values())
+
+
+async def test_the_keys_served_note_the_scope_of_a_namespace_they_serve_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A platform grant admits the caller on each namespace, which a real scope notes each
+    time a read takes it, unless it is taken unnoted (`label_scope.unnoted_scope`,
+    `namespace_labels._note_taken`). `served_keys` judges the namespace of rows of one
+    document by the scope alone, taken unnoted, and takes again the scopes of those it
+    serves. Fails when the scope of a namespace whose rows are not counted leaves a
+    `namespace.platform_access` row, or the scope of one whose rows are counted leaves none."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        access = frozenset((org, target) for target in targets or ())
+        if label_scope.noting():
+            for pair in sorted(access):
+                request_work.note_platform_access(*pair)
+        unheld = {t: ("e-1",) for t in targets or () if t == "cut"}
+        return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    whole, cut = audit_label.DOCUMENT_KEY + "whole", audit_label.DOCUMENT_KEY + "cut"
+    request_work.begin()
+    try:
+        shown = await audit_label.served_keys(ORG, ["", whole, cut])
+        noted = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert (shown, noted) == ({"", whole}, [(ORG, "whole")])
 
 
 async def test_the_reads_of_per_item_decisions_fold_into_one_list(summary_ch: KeptCH) -> None:

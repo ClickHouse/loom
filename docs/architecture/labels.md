@@ -7147,7 +7147,9 @@ one, the compliance pack's audit section, an `erasure.export` audit section) lea
 out row by row and say nothing, and the answer takes the scope that let one in again, so
 what it admitted is noted for the run's record. The document check by day reads no hash
 for such a caller, so it matches no row, and answers `documents_withheld: true` when its
-filters admit a row a document check matches; `/v1/admin/audit.summary`, the last activity
+filters admit an event it matches by hash (`knowledge.delete`, `knowledge.source.exclude`
+or a row of one document: a move, a restore or a person's delete names its document by
+`source_uri` alone, which it does not match); `/v1/admin/audit.summary`, the last activity
 of `admin.users` and the evidence pack's `grants` file count none of them for such a
 caller (below), and the compliance pack's size estimate counts none of them for any
 caller, as it counts no labelled row. A scope whose removals are unread (`summary_unread`:
@@ -7336,12 +7338,13 @@ list is served. The summary and the last activity read a row of one document, wh
 carries no label (above), by the namespace it is filed under in place of its labels
 (`audit_label.COUNTED_KEY_SQL`), and count it only where the caller's scope of that
 namespace leaves no row out (`audit_label.served_keys`, `audit_label.whole_namespaces`).
-Both bound the same unit, the label lists of that first read, at 50,000: the summary's
-pairs of an org and a label list in its window, and the last activity's lists of the
-actors it answers for, a page's in `admin.users` and the org's in the evidence pack. Each
-bound counts every list of the rows read, served or not, so a read passes it or not
-whatever labels the caller is served, and a row of a namespace the caller does not read
-counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+Both bound the same unit, the label lists and namespaces of rows of one document of that
+first read, at 50,000: the summary's pairs of an org and a label list or namespace in its
+window, and the last activity's label lists and namespaces of the actors it answers for, a
+page's in `admin.users` and the org's in the evidence pack. Each bound counts every list
+and namespace of the rows read, served or not, so a read passes it or not whatever the
+caller is served, and a row of a namespace the caller does not read counts toward no
+bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
 answers no last activity and no count of active users and names `identity:
 last_active_unread` in `degraded`, and the evidence pack writes each grant's `last_active`
 null with `last_active_withheld` true. A label state that cannot be read answers the
