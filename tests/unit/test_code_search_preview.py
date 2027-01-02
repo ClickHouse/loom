@@ -883,6 +883,9 @@ _FACTORY = "With `plan = Job({'round': 4})`, what does `plan.run(3.14)` return?"
     ("query", "expected"),
     [
         (_CALLS, True),
+        (_CALLS + "  ", True),
+        (_CALLS + " Please explain.", False),
+        (_CALLS.replace("queue.", "queue.sub."), False),
         (_FACTORY, False),
         (_CALLS.replace("queue.", ""), False),
         (_FACTORY.replace("plan.run", "other.run"), False),

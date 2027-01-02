@@ -68,13 +68,18 @@ def _binding(parts: list[str]) -> tuple[int, str, str, ast.Call | None] | None:
 
 def may_read_receiver(query: str) -> bool:
     """Qualified constructors always need their module checked before grouping."""
-    if not (0 < len(query) <= 2048 and "." in query and query.count("`") >= 4):
+    if not (
+        0 < len(query) <= 2048
+        and query.rstrip().endswith("?")
+        and "." in query
+        and query.count("`") >= 4
+    ):
         return False
     try:
         example = _example(" ".join(query.split()))
     except (SyntaxError, ValueError, RecursionError):
         return False
-    return bool(example and example.create and "." in example.owner)
+    return bool(example and example.create and example.owner.count(".") == 1)
 
 
 def _item(node: ast.expr, receiver: str) -> ast.Call | None:
