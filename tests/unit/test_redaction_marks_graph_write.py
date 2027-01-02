@@ -104,11 +104,11 @@ def _target() -> HistoryTarget:
 
 
 @pytest.fixture
-def scrubbed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+def scrubbed(monkeypatch: pytest.MonkeyPatch, marks: _Marks) -> list[int]:
     """A redaction whose every store call answers that nothing is left to scrub, on a key
     with no live head; the versions the rewrite was asked for are kept. The rewrite finds
-    no graph write noted yet: the write is noted once the rewrite ended, so that a walk
-    read while it runs is read again after it."""
+    no graph write noted or recorded yet: the write is noted once the rewrite ended, so
+    that a walk read while it runs is read again after it."""
     import server.code.domain.index.repos as repos
     from server.core import authority_copy
     from server.memory.app import definition_review, link_suggestions, webhooks
@@ -125,6 +125,7 @@ def scrubbed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
     async def rewrite(key: Any, memory_id: str, version: int, **_: Any) -> list[int]:
         assert (ORG, NS) not in gwm._unrecorded
+        assert marks.written == {}
         rewritten.append(version)
         return []
 

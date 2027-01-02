@@ -1505,9 +1505,10 @@ async def _scrub_version(
         )
     finally:
         # A graph read with `as_of` counts no link of a redacted version, and the rewrite
-        # is no insert: the walks remembered before it are dropped here, whatever fails
-        # below. A call that raised is noted too: a mutation ClickHouse registered still
-        # runs on the replicas after the wait for it ended in an error.
+        # is no insert: the graph write is noted here, whatever fails below, so the walks
+        # remembered before it are read again. A call that raised is noted too: a mutation
+        # ClickHouse registered still runs on the replicas after the wait for it ended in
+        # an error.
         graph_write_marks.note_write(org, target.namespace)
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
