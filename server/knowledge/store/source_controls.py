@@ -38,7 +38,8 @@ _CONTROLS_COLUMNS = (
     "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
     "follow_store, recording_links, optout_reaction, secret_policy, secret_allow_patterns, "
     "exclude_authors, bot_threads_exclude, bot_threads_keep_channels, bot_threads_keep_authors, "
-    "backfill_days, unfurl_json, disclosure, mining_json, updated_by, updated_at, version"
+    "bot_threads_keep_channel_prefixes, backfill_days, unfurl_json, disclosure, mining_json, "
+    "updated_by, updated_at, version"
 )
 
 
@@ -102,6 +103,7 @@ def controls_row(
         "bot_threads_exclude": int(controls.bot_threads.exclude),
         "bot_threads_keep_channels": list(controls.bot_threads.keep_channels),
         "bot_threads_keep_authors": list(controls.bot_threads.keep_authors),
+        "bot_threads_keep_channel_prefixes": list(controls.bot_threads.keep_channel_prefixes),
         "backfill_days": controls.backfill_days,
         "unfurl_json": controls.unfurl_json,
         # '' for the default, as a row an older build writes stores it.

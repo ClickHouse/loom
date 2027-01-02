@@ -3398,8 +3398,11 @@ live through admission and insertion. A failed later batch leaves earlier insert
 place; retrying the restore writes the snapshot again.
 An Undo checks before recording its acceptance. Tombstone-only copies remain allowed.
 
-Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head
-at T is the largest version at or before T. The cutoff is computed with integer
+Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head at
+T is the largest version at or before T. Where a version of the key above T, stored under
+the same name, carries an `anonymize` expiry's `redaction_reason`, it is the newest such
+version, since a read of the past withholds every version at or below that one; a key
+that was a delete at T then has no version at T. The cutoff is computed with integer
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
@@ -4976,20 +4979,22 @@ person's own call, writes the memory from it.
   store of its collection records the ask's label there, before the copy and, for an ask
   filed while the copy ran, right after it (`decision_moves._carry_ask_labels`).
 - **One row an asker.** The key is the memory, the change (`fingerprint`: a hash of the
-  action and the text with its spacing normalized) and the asker (`requester`: a hash of the
-  actor and the session or run, or of the actor alone for an ask that names neither, so the
-  actor's next such ask replaces it). Two agents that ask at once insert two rows, so no
-  count is read and written back. Past `MAX_ASKS` (1,000) asks of a change in the caller's
-  read scope, a new session's or run's ask is filed under the actor's own key, unless that
-  session or run holds a row of the change already (`change_requests._filed_as`): a change
-  holds at most 1,000 asks of a read scope and one an actor past them, however many calls
-  ask it. The row keeps the session each ask came from in `asked_session`, which a session's
-  erasure matches. The count behind that choice is never answered, and the answer counts
-  the change's askers only for a caller served every ask of it, the caller alone
-  otherwise, so neither the answer nor the statements sent turn on an ask hidden from the
-  caller. The key does: the count holds asks the caller is not served, so when those are
-  erased later, the caller's asks folded into its actor's row show as one where they would
-  show as several. The decision is a row of the same change with no requester.
+  action and the text with its spacing normalized) and the asker (`requester`: a hash of
+  the actor and the session or run, or of the actor alone for an ask that names neither,
+  so the actor's next such ask replaces it). Two agents that ask at once insert two rows,
+  so no count is read and written back. Past `MAX_ASKS` (1,000) asks of a change in the
+  caller's read scope, a new session's or run's ask is filed under the actor's own key,
+  unless that session or run holds a row of the change already
+  (`change_requests._filed_as`): a change holds at most 1,000 asks of a read scope and one
+  an actor past them, however many calls ask it, or twice that once a decision move
+  carries the asks filed in its two stores into one (`decision_moves._carry_asks`). The
+  row keeps the session each ask came from in `asked_session`, which a session's erasure
+  matches. The count behind that choice is never answered, and the answer counts the
+  change's askers only for a caller served every ask of it, the caller alone otherwise, so
+  neither the answer nor the statements sent turn on an ask hidden from the caller. The
+  key does: the count holds asks the caller is not served, so when those are erased later,
+  the caller's asks folded into its actor's row show as one where they would show as
+  several. The decision is a row of the same change with no requester.
 - **Open or settled.** A change is open when its last ask is later than its decision, and a
   rejected one never is. A read compares each open change with the memory's head and leaves
   out one the memory already shows (`is_settled`), then closes it after the response with a

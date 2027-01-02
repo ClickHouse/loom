@@ -10385,6 +10385,9 @@ fn default_insights_query_output_namespaces_unread_count() -> Option<Integer> {
 fn default_insights_query_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_analysis_column_counts() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_insights_query_output_columns() -> Vec<AnalysisColumn> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -10411,6 +10414,9 @@ fn default_doc_set_report_truncated() -> bool {
 }
 fn default_doc_set_report_cut() -> Option<DocSetCut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_doc_set_report_tested() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_doc_set_report_resolve_ms() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -10603,6 +10609,9 @@ fn default_catalog_card_date_kind() -> String {
 }
 fn default_catalog_card_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_counts_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_catalog_card_facet_prefixes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -14469,6 +14478,9 @@ fn default_knowledge_source_bot_threads_keep_channels() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_bot_threads_keep_authors() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_bot_threads_keep_channel_prefixes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_bot_threads() -> Option<KnowledgeSourceBotThreads> {

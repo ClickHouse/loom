@@ -14,7 +14,7 @@ from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.units import CodeUnit
@@ -204,7 +204,7 @@ async def _serve_page(
             if (
                 st.group_question
                 and ranked[0].path.endswith(".java")
-                and len(group) in (2, 3)
+                and len(group) in (2, 3, _FIRST_PAGE)
                 and (result.budget is None or result.budget.left_ms())
             ):
                 alternative = fit_documentation(ranked[:top_k], group, token_budget)

@@ -341,8 +341,9 @@ _LIGHTWEIGHT_UPDATE_CALLERS = {"server/erasure/workers/retention_restamp.py"}
 # above does not see these, so a new statement to one of their tables goes here too.
 _UNREAD_MUTATIONS = Counter(
     {
-        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables and a
-        # run's claims (`loom.agent_run_claims`), the table each caller passes.
+        # A KeeperMap key drop, never a part: the org deletion's KeeperMap tables, a run's
+        # claims (`loom.agent_run_claims`) and a cell move's removal of the org's decision
+        # move stamps (`loom.control_state`), the table each caller passes.
         ("server/erasure/store/mutations.py", "run_keeper_delete", "DELETE"): 1,
         # ClickHouse-only: a save and an unsave of a turn, on the table its caller passes,
         # one of `SAVED_MESSAGE_TABLES` (`loom.conversations`,
@@ -1236,10 +1237,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
-        # The daily step's delete on each posting table (`content_passes.DAILY_MASKED`), a
-        # dict built from the census: tables of a content shard's database, neither of which
-        # carries a projection.
-        ("server/erasure/app/content_masking.py", "mask_postings", "mask_handed"): 1,
+        # The daily step's delete of a page on each posting table
+        # (`content_passes.DAILY_MASKED`), a dict built from the census: tables of a content
+        # shard's database, neither of which carries a projection.
+        ("server/erasure/app/content_masking.py", "_delete_page", "mask_handed"): 1,
         # The retired-version purge's one delete on each table its caller passes
         # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
         # which carries a projection.
