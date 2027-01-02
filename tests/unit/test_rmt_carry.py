@@ -515,7 +515,11 @@ class _Driver:
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         class _Described:
             column_names = ["name", "type", "default_type"]
-            result_rows = [[c, "String", ""] for c in KNOWN]
+            result_rows = (
+                [["row_hash", "FixedString(64)", "DEFAULT"]]
+                if sql == "DESCRIBE TABLE loom.audit_log"
+                else [[c, "String", ""] for c in KNOWN]
+            )
 
         return _Described()
 
