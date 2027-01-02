@@ -6,11 +6,19 @@ import ast
 import re
 from typing import NamedTuple
 
+from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search.priors import asks_for_implementation, is_generated_file
 from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.ranked_python import production_source, source_lines
-from server.code.app.search.receiver_methods import _method, _outline_class, _outline_source
+from server.code.app.search.receiver_methods import (
+    _Function,
+    _method,
+    _outline_class,
+    _outline_source,
+    _replaced,
+    _unchanged,
+)
 from server.code.app.search.related_methods import _eligible, _outline_declaration, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
@@ -25,6 +33,7 @@ _BINARY = {
     ast.Sub: "__sub__",
     ast.Add: "__add__",
 }
+_LOOKUP = {"__getattribute__", "__getattr__", "__setattr__", "__delattr__"}
 
 
 class _Usage(NamedTuple):
@@ -35,6 +44,12 @@ class _Usage(NamedTuple):
 
 def _asked(text: str, match: re.Match[str]) -> bool:
     """A setup step must bind a result that the question refers to."""
+    # The operation must start with the receiver. An earlier operator
+    # could make a different value the left operand.
+    if re.search(
+        r"(?:[-+*/%&|^~@<>()\[\]{}.:!]|==|\b(?:and|or|not|in|is))\s*$", text[: match.start()]
+    ):
+        return False
     tail = text[match.end() :]
     if re.split(r"(?<=[.?!])\s+", tail, maxsplit=1)[0].endswith("?"):
         return True
@@ -92,6 +107,28 @@ def _method_call(text: str, name: str) -> str:
     return call[1] if isinstance(node, ast.Call) else ""
 
 
+def _example(text: str, name: str, owner: str) -> bool:
+    """Only a whole inline expression or a single assignment can supply a use."""
+    if not re.search(rf"\b{name}\b", text):
+        return True
+    try:
+        body = ast.parse(text.strip()).body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    match body:
+        case [ast.Assign(targets=[ast.Name(id=var)], value=ast.Call(func=ast.Name(id=target)))]:
+            return var == name and target == owner
+        case [ast.Assign(targets=[ast.Name()], value=value)] | [ast.Expr(value=value)]:
+            match value:
+                case (
+                    ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Name(id=receiver)])
+                    | ast.BinOp(left=ast.Name(id=receiver))
+                    | ast.Call(func=ast.Attribute(value=ast.Name(id=receiver)))
+                ):
+                    return receiver == name
+    return False
+
+
 def _usage(query: str, owner: str) -> _Usage | None:
     from server.code.app.search.function_question import _QUOTED_INPUT, asks_for_behavior_source
 
@@ -106,17 +143,20 @@ def _usage(query: str, owner: str) -> _Usage | None:
         return None
     # Preserve inline expressions but remove string contents before
     # counting bindings or looking for calls.
-    text = _QUOTED_INPUT.sub("''", query.replace("\x60", ""))
+    pieces = [_QUOTED_INPUT.sub("''", s) for s in query.split("\x60")]
+    text = "".join(pieces)
     bindings = list(
         re.finditer(
             rf"(?<![\w.])([a-z_]\w*)\s*=\s*{owner}\([^()]*\)"
-            r"(?=[.,;](?:\s|$)| (?:from|with|using|and|then|before) )",
+            r"(?=[.;](?:\s|$)| (?:from|with|using) )",
             text,
         )
     )
     if len(bindings) != 1 or len(re.findall(rf"\b{owner}\b", text)) != 1:
         return None
     name = bindings[0][1]
+    if any(not _example(s, name, owner) for s in pieces[1::2]):
+        return None
     try:
         tree = ast.parse(bindings[0][0])
     except (SyntaxError, ValueError, RecursionError):
@@ -187,7 +227,7 @@ def _allocates_self(unit: CodeUnit) -> bool:
         not isinstance(fn, ast.FunctionDef)
         or fn.name != "__new__"
         or fn.decorator_list
-        or not fn.args.args
+        or not (args := fn.args.posonlyargs or fn.args.args)
     ):
         return False
     match fn.body:
@@ -200,7 +240,7 @@ def _allocates_self(unit: CodeUnit) -> bool:
                 )
             )
         ]:
-            return var == fn.args.args[0].arg
+            return var == args[0].arg
     return False
 
 
@@ -221,6 +261,100 @@ def _target(cls: ast.ClassDef, protocol: str, outline: CodeUnit) -> str:
     return protocol if protocol in seen else ""
 
 
+def _bases(cls: ast.ClassDef, units: list[CodeUnit], before: int) -> bool:
+    """Resolve collection mixins to their imports in the same file."""
+    if cls.keywords or any(not isinstance(b, ast.Name) for b in cls.bases):
+        return False
+    names = {b.id for b in cls.bases if isinstance(b, ast.Name)}
+    if len(names) != len(cls.bases):
+        return False
+    unresolved = names - {"object"}
+    if not unresolved:
+        return True
+    for unit in units:
+        if (
+            unit.kind not in {"file_header", "other"}
+            or unit.start_line >= before
+            or not any(n in unit.body for n in names)
+        ):
+            continue
+        if unit.elided or len(unit.body) > 4096:
+            return False
+        try:
+            nodes = ast.parse(unit.body).body
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        for node in nodes:
+            if (
+                isinstance(node, ast.ImportFrom)
+                and not node.level
+                and node.module == "collections.abc"
+            ):
+                if any(a.asname in names for a in node.names):
+                    return False
+                unresolved.difference_update(a.name for a in node.names if not a.asname)
+            elif names & binding_counts(ast.walk(node)).keys():
+                return False
+    return not unresolved
+
+
+def _consistent(
+    cls: ast.ClassDef,
+    start: int,
+    outline: CodeUnit,
+    units: list[CodeUnit],
+    checked: set[str],
+    names: set[str],
+) -> bool:
+    def header(symbol: str, line: int) -> str:
+        return next(
+            (
+                _outline_source(u).partition("\n")[0].strip()
+                for u in units
+                if u.symbol == symbol and u.start_line == line
+            ),
+            "",
+        )
+
+    declarations = {cls.name: {start: header(outline.symbol, start)}}
+    if not _bases(cls, units, start):
+        # A local base cannot supply the allocator or initializer when
+        # the subclass defines and verifies both. It can still intercept reads.
+        if (
+            len(cls.bases) != 1
+            or not isinstance(cls.bases[0], ast.Name)
+            or cls.bases[0].id == cls.name
+            or not {"__init__", "__new__"} <= checked
+        ):
+            return False
+        scope = outline.symbol.rpartition("::")[0] + "::" + cls.bases[0].id
+        parts = [u for u in units if unnumbered(u.symbol) == scope]
+        if not parts or any(u.symbol != scope or u.end_line >= start for u in parts):
+            return False
+        info = _outline(parts[0], parts[1:])
+        if not info:
+            return False
+        parent, line, _ = info
+        if not _bases(parent, units, line) or _LOOKUP & binding_counts(ast.walk(parent)).keys():
+            return False
+        declarations[parent.name] = {line: header(scope, line)}
+    for u in units:
+        # A list of cross references in the module docstring is prose.
+        if (
+            u.kind == "other"
+            and not u.elided
+            and len(u.body) <= 4096
+            and all(
+                re.fullmatch(r"[*-] :\w+:\x60[\w.]+\x60", line.strip())
+                for line in u.body.splitlines()
+            )
+        ):
+            continue
+        if _replaced(u, declarations, names | _LOOKUP):
+            return False
+    return True
+
+
 def _members(
     ranked: list[CodeUnit], hidden: list[CodeUnit], outline: CodeUnit, usage: _Usage
 ) -> tuple[int, ...]:
@@ -229,7 +363,7 @@ def _members(
         return ()
     cls, start, end = info
     counts = binding_counts(ast.walk(cls))
-    if counts.keys() & {"__getattribute__", "__getattr__", "__setattr__", "__delattr__"}:
+    if counts.keys() & _LOOKUP:
         return ()
     target = _target(cls, usage.protocol, outline)
     if (
@@ -265,12 +399,31 @@ def _members(
         if name == "__new__":
             if not _allocates_self(u):
                 return ()
-        else:
+        elif name == "__init__":
             fn = _method(u)
             if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
                 return ()
     indices = (methods[usage.method], methods[target])
     if any(index >= _POOL_KEEP or ranked[index].via != "both" for index in indices):
+        return ()
+    chain: list[_Function] = []
+    for i in indices:
+        fn = _method(ranked[i])
+        if not isinstance(fn, ast.FunctionDef):
+            return ()
+        chain.append(fn)
+    slots = {k: [v] for k, v in methods.items() if k != "__new__"}
+    if not _unchanged(
+        ranked,
+        slots,
+        chain,
+        hidden,
+        settings=frozenset(names),
+        read_method=lambda unit: _method(unit, class_helper=True),
+    ):
+        return ()
+    units = [u for u in (*ranked, *hidden) if u.path == outline.path]
+    if not _consistent(cls, start, outline, units, checked, names):
         return ()
     return indices
 
@@ -336,14 +489,20 @@ def place_python_protocols(
     ):
         return ranked
     names = set(re.findall(r"\b\w+\b", query))
-    reserved = tuple(
+    named = tuple(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if i == idx or bare_name(unnumbered(u.symbol)) in names
     )
+    reserved = tuple(i for i in named if i not in selected or i < _FIRST_PAGE)
     placed = _place(
         st, ranked, usage.subject, hidden, selected, priority=(idx, *selected), reserved=reserved
     )
-    if placed is not ranked and usage.subject != query:
-        st.group_question = usage.subject
+    if placed is not ranked:
+        if usage.subject != query:
+            st.group_question = usage.subject
+        st.direct_sources = (
+            ranked,
+            frozenset(ranked[i].unit_id for i in named if i < SEARCH_MAX_RESULTS),
+        )
     return placed

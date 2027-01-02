@@ -24,7 +24,7 @@ _OVERRIDES = {"__new__", "__getattribute__", "__setattr__"}
 _HOOKS = _OVERRIDES | {"__init__"}
 
 
-def _method(unit: CodeUnit) -> _Function | None:
+def _method(unit: CodeUnit, *, class_helper: bool = False) -> _Function | None:
     if (
         unit.kind != "function"
         or unit.granularity != "unit"
@@ -43,13 +43,22 @@ def _method(unit: CodeUnit) -> _Function | None:
     if unit.body[: -len(source)].strip() not in source:
         return None
     fn = python_function(source)
-    if not fn or fn.decorator_list or fn.name != unit.symbol.rpartition("::")[2]:
+    if not fn or fn.name != unit.symbol.rpartition("::")[2]:
         return None
+    receiver = "self"
+    if fn.decorator_list:
+        # A class factory called by an instance can still change the class.
+        # Inspect it for writes only. It cannot establish the instance.
+        match fn.decorator_list:
+            case [ast.Name(id="classmethod")] if class_helper:
+                receiver = "cls"
+            case _:
+                return None
     # Both __name and _Owner__name can bind the same private attribute.
     if fn.name.startswith("_") and "__" in fn.name and not fn.name.endswith("__"):
         return None
     args = fn.args.posonlyargs or fn.args.args
-    if not args or args[0].arg != "self" or binding_counts(ast.walk(fn))["self"] != 1:
+    if not args or args[0].arg != receiver or binding_counts(ast.walk(fn))[receiver] != 1:
         return None
     if any(
         namespace_access(n)

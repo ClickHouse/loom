@@ -63,6 +63,12 @@ def _rows(alias: bool = False) -> list[CodeUnit]:
     [
         (_MEMBER, "__contains__"),
         (_MEMBER.replace(" in bag", " not in bag"), "__contains__"),
+        (
+            _MEMBER.replace("bag = Bag(['lime'])", "\x60bag = Bag(['lime'])\x60").replace(
+                "'lime' in bag", "\x60'lime' in bag\x60"
+            ),
+            "__contains__",
+        ),
         (_BINARY, "combine"),
         (_BINARY.replace("bag | [2]", "\x60bag | {2}\x60"), "combine"),
     ],
@@ -148,6 +154,12 @@ def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
         _BINARY.replace("left and right?", "labels?"),
         _BINARY.replace("What", "left = 0. What"),
         _BINARY.replace("Bag([3, 4])", "Bag([3, 4]) or other"),
+        _MEMBER.replace("]).", "]) and other."),
+        _MEMBER.replace("]).", "]), other."),
+        _BINARY.replace("bag | [2]", "other + bag | [2]"),
+        _BINARY.replace("bag | [2]", "\x60other + bag | [2]\x60"),
+        _BINARY.replace("bag | [2]", "\x60unused = left = bag | [2]\x60"),
+        _MEMBER.replace("Is 'lime'", "Is 1 < 'lime'"),
     ],
 )
 def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -> None:
@@ -168,28 +180,19 @@ def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -
         "class write",
         "local replacement",
         "new",
+        "wrong positional",
+        "unknown base",
+        "module write",
+        "hidden class write",
+        "factory writes",
+        "init helper writes",
         "init",
-        "hidden",
-        "gap",
-        "range",
-        "unverified",
-        "namespace",
-        "elided",
-        "method hidden",
-        "declared twice",
-        "no definition",
-        "ambiguous",
-        "prefix",
-        "reranked",
-        "partial",
-        "other pin",
-        "low recall",
     ],
 )
 def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None:
     rows = _rows(True)
     st = _named()
-    decl, peer = rows[:2]
+    decl = rows[0]
     method, alloc, init = rows[-3:]
     hidden = []
     match fault:
@@ -216,8 +219,77 @@ def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None
             method.body = "    def combine(self, other): self.position = noop\n"
         case "new":
             alloc.body = "    def __new__(cls, data): return Other(data)\n"
+        case "wrong positional":
+            alloc.body = "    def __new__(cls, /, kind): return object.__new__(kind)\n"
+        case "unknown base":
+            decl.body = decl.body.replace("class Bag:", "class Bag(Parent):")
+        case "module write" | "hidden class write":
+            target = rows if fault == "module write" else hidden
+            target.append(
+                CodeUnit(
+                    unit_id="patch",
+                    path=decl.path,
+                    symbol="",
+                    kind="other",
+                    start_line=40,
+                    end_line=40,
+                    body="Bag.__or__ = other\n" if target is rows else "Bag = other\n",
+                )
+            )
+        case "factory writes" | "init helper writes":
+            init.body = "    def __init__(self, data): self.reset()\n"
+            factory = fault == "factory writes"
+            reset = (
+                "    @classmethod\n    def reset(cls): cls.position = custom\n"
+                if factory
+                else "    def reset(self): self.position = custom\n"
+            )
+            rows.append(
+                init.model_copy(
+                    update={
+                        "symbol": decl.symbol + "::reset",
+                        "unit_id": "reset",
+                        "start_line": decl.end_line + 1,
+                        "end_line": decl.end_line + 1 + factory,
+                        "body": reset,
+                    }
+                )
+            )
+            decl.body += reset
+            decl.end_line += 1 + factory
         case "init":
             init.body = "    def __init__(self, data): self.position = noop\n"
+    assert place_python_protocols(st, rows, _BINARY, hidden) is rows
+    assert not st.body_group and not st.group_question
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "hidden",
+        "gap",
+        "range",
+        "unverified",
+        "namespace",
+        "elided",
+        "method hidden",
+        "declared twice",
+        "no definition",
+        "ambiguous",
+        "prefix",
+        "reranked",
+        "partial",
+        "other pin",
+        "low recall",
+    ],
+)
+def test_incomplete_or_pinned_results_preserve_order(fault: str) -> None:
+    rows = _rows(True)
+    st = _named()
+    decl, peer = rows[:2]
+    method, _, init = rows[-3:]
+    hidden = []
+    match fault:
         case "hidden":
             hidden = [decl.model_copy(update={"unit_id": "copy"})]
         case "gap":
