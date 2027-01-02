@@ -808,6 +808,9 @@ def _refused(args: argparse.Namespace) -> str | None:
     why = why or gates.refusal(rung)
     if why is None and not rung.hosted:
         why = rig_refusal(args)
+    # Off Linux each loader would fail once its load is written, and again on a resume.
+    if why is None and rung.hosted and sys.platform != "linux":
+        why = f"rung {rung.name} runs on Linux: its loaders read their peak RSS from /proc"
     if why is None and rung.hosted:
         from bench import content_scale_hosted as hosted
 

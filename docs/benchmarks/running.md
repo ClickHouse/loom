@@ -2632,9 +2632,11 @@ leave the run's own running. It also refuses until rung `L` passes: `--rung-l` n
 rung `L`'s results files and `--rung-l-section NAME=FILE` each section read whole, which are
 judged with `--model` as `judge --rung L` judges its `--results` and `--section`. It refuses
 without `--model`, and names each gate that fails with its failing checks and their details.
-A fault rung `L` can find costs nothing there and hosted days here. `run` exits 2 on every
-refusal, at any rung, and when one of its JSON input files is missing or holds no JSON
-object, the refusal names it.
+A fault rung `L` can find costs nothing there and hosted days here. It also refuses to start
+off Linux: each loader reads its peak RSS from `/proc` once its load is written, so
+elsewhere the run would fail after the whole load, and again on each resume. `run` exits 2
+on every refusal, at any rung, and when one of its JSON input files is missing or holds no
+JSON object, the refusal names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
@@ -2924,11 +2926,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   each bucket's documents) and the loaders' CPU seconds a document they wrote afresh
   (`cpu_s_a_document`), and for each loader its writes in flight, the longest its second
   batch held its loop at a time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and
-  its peak RSS (`peak_rss_mb`), read from `/proc`, so a loader runs on Linux only. Once
-  every loader is done, the load's figures are saved whole in the deal folder
-  (`loaded.json`), with the load's window from its deal to its end. A fresh run refuses a
-  `--deal-dir` that holds an earlier run's files: remove it or name another; a deal that
-  fails removes the files it wrote.
+  its peak RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved
+  whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
+  A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
+  another; a deal that fails removes the files it wrote.
 - A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
   process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)

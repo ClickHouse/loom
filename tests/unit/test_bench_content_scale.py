@@ -39,6 +39,7 @@ import inspect
 import json
 import pickle
 import re
+import sys
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -128,6 +129,7 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys, monkeypatc
         (["--rung", "H3", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "generator"),
     ],
 )
+@pytest.mark.usefixtures("on_linux")
 def test_a_hosted_rung_is_refused_before_anything_is_created(
     tmp_path, capsys, monkeypatch, extra, why
 ) -> None:
@@ -531,6 +533,12 @@ def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, mon
     assert cli.main(["judge", *paths]) == 1  # no model: the lines it gives fail
 
 
+@pytest.fixture
+def on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host a hosted run starts on, whatever the test's: elsewhere it is refused."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
 def _cloud_finds(monkeypatch: pytest.MonkeyPatch, found: dict[str, str]) -> list[str]:
     """The Cloud API a run reads its services from, finding those in `found`, each with
     its endpoint's host; the ids it was asked for."""
@@ -549,6 +557,7 @@ def _cloud_finds(monkeypatch: pytest.MonkeyPatch, found: dict[str, str]) -> list
     return read
 
 
+@pytest.mark.usefixtures("on_linux")
 def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_another_service(
     tmp_path, capsys, monkeypatch
 ) -> None:
@@ -587,6 +596,42 @@ def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_anot
     assert not out.exists()
 
 
+def test_a_hosted_run_is_refused_off_linux_before_its_services_or_its_corpus_are_read(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    def no_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(hosted, "refusal", no_run)
+    read = _cloud_finds(monkeypatch, {"svc-w": "w.cloud", "svc-s": "s.cloud"})
+    monkeypatch.setattr(sys, "platform", "darwin")
+    out = tmp_path / "h1.json"
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({**passing_model(), "narrowest_draws": 40}))
+    argv = [
+        *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "svc-w=5", "--service", "svc-s=4"),
+        *("--hourly-usd", "9", "--spend-cap-usd", "500"),
+        *("--texts", _texts(tmp_path), "--model", str(model)),
+        *("--rung-l", _written(tmp_path, "l.json", passing_results())),
+    ]
+
+    # Its loaders would write the whole load, then fail reading /proc, resumed or not.
+    for resume in ([], ["--resume"]):
+        assert cli.main([*argv, *resume]) == 2
+
+        assert capsys.readouterr().err == (
+            "refused: rung H1 runs on Linux: its loaders read their peak RSS from /proc\n"
+        )
+        assert read == []
+        assert not out.exists()
+
+
+@pytest.mark.usefixtures("on_linux")
 def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     tmp_path, monkeypatch, capsys
 ) -> None:

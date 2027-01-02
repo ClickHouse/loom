@@ -716,8 +716,8 @@ def _peaks_while_landing(
     return peaks
 
 
-@LINUX_ONLY
 @pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="the arena cap is glibc's")
+@LINUX_ONLY  # nearest the def, so checked first: off Linux the skip names /proc
 async def test_a_loaders_peak_rss_on_long_text_while_documents_1801_to_2000_land_is_within_a_fifth_of_201_to_400(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
