@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -21,6 +22,8 @@ from server.code.app.search.python_bindings import (
 )
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
 from server.code.app.search.python_handler_registration import (
+    _CallImports,
+    _delegate_imports,
     _exports_match,
     _HandlerImport,
     _imported,
@@ -193,19 +196,17 @@ def _child_types(nodes: list[ast.AST]) -> dict[str, set[str]]:
     return fields
 
 
-def _dispatch_receiver(
-    nodes: list[ast.AST],
-    receiver: str,
-    field: str,
-    targets: dict[str, _Dispatch],
-    children: dict[str, set[str]],
-    choices: set[ast.BoolOp],
-    module: str,
-    owns_job: bool | None,
-    pending: set[_Dispatch],
-) -> bool | None:
-    """An indexed call must use the registered map. Only the original job owns the callback."""
-    counts = binding_counts(nodes)
+def _module_alias(expr: ast.expr | None) -> str:
+    fields = []
+    while isinstance(expr, ast.Attribute):
+        fields.append(expr.attr)
+        expr = expr.value
+    return ".".join([expr.id, *reversed(fields)]) if isinstance(expr, ast.Name) else ""
+
+
+def _alias_resolver(
+    nodes: list[ast.AST], counts: Counter[str]
+) -> Callable[[ast.expr], ast.expr | None]:
     aliases = {
         name.id: node.value
         for node in nodes
@@ -225,10 +226,32 @@ def _dispatch_receiver(
             value = source
         return value
 
+    return resolve
+
+
+def _dispatch_receiver(
+    nodes: list[ast.AST],
+    receiver: str,
+    counts: Counter[str],
+    field: str,
+    targets: dict[str, _Dispatch],
+    children: dict[str, set[str]],
+    choices: set[ast.BoolOp],
+    module: str,
+    imports: _CallImports,
+    owns_job: bool | None,
+    pending: set[_Dispatch],
+) -> bool | None:
+    """An indexed call must use the registered map. Only the original job owns the callback."""
+    resolve = _alias_resolver(nodes, counts)
+
     def original(value: ast.expr) -> bool:
         obj = resolve(value)
         return isinstance(obj, ast.Name) and obj.id == receiver
 
+    bindings = imports.bindings(module, nodes)
+    if bindings is None:
+        return None
     handlers = {target.name: target for target in targets.values()}
     same_job = True
     for call in nodes:
@@ -237,9 +260,11 @@ def _dispatch_receiver(
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
                 return None
-            case ast.Name(id=name) if not counts[name]:
+            case ast.Name(id=name) if not counts[name] or name in bindings:
                 job = owns_job if call.args and original(call.args[0]) else False
-                pending.add(_Dispatch(module, name, job))
+                owner, symbol = bindings.get(name, (module, name))
+                if symbol:
+                    pending.add(_Dispatch(owner, symbol, job))
                 continue
             case ast.Attribute(value=obj, attr=name) if original(obj):
                 if owns_job:
@@ -250,6 +275,9 @@ def _dispatch_receiver(
                 if isinstance(child, ast.Attribute) and original(child.value):
                     for owner in children.get(child.attr, ()):
                         pending.add(_Dispatch(owner, name, False))
+                elif (binding := bindings.get(_module_alias(child))) and not binding[1]:
+                    job = owns_job if call.args and original(call.args[0]) else False
+                    pending.add(_Dispatch(binding[0], name, job))
                 elif target := handlers.get(name):
                     job = owns_job if call.args and original(call.args[0]) else False
                     pending.add(_Dispatch(target.scope, name, job))
@@ -284,6 +312,7 @@ def _entry_nodes(
     targets: dict[str, _Dispatch],
     children: dict[str, set[str]],
     module: str,
+    imports: _CallImports,
     owns_job: bool | None,
     pending: set[_Dispatch],
 ) -> tuple[list[ast.AST], bool] | None:
@@ -315,7 +344,17 @@ def _entry_nodes(
             ) if name == field == table and name in optional and owner == receiver:
                 choices.add(choice)
     same_job = _dispatch_receiver(
-        nodes, receiver, table, targets, children, choices, module, owns_job, pending
+        nodes,
+        receiver,
+        counts,
+        table,
+        targets,
+        children,
+        choices,
+        module,
+        imports,
+        owns_job,
+        pending,
     )
     if same_job is None:
         return None
@@ -400,6 +439,9 @@ def _callback_sources(
     first = plain_function(entry, hidden)
     complete = first is not None and sources.complete
     entry_module = entry.symbol.partition("::")[0]
+    scopes = {module, factory_module, entry_module, factory.job.partition("::")[0]}
+    if not (imports := _delegate_imports(units, scopes)):
+        return None, False
     # The ranked entry can be a protocol whose implementation lives inside the factory.
     definitions = sources.definitions
     for n in factory.nodes:
@@ -443,7 +485,7 @@ def _callback_sources(
                 return None, False
             origin = sources.origins.get(method, current.scope or entry_module)
             checked = _entry_nodes(
-                method, factory.field, targets, children, origin, current.owns_job, pending
+                method, factory.field, targets, children, origin, imports, current.owns_job, pending
             )
             if not checked:
                 return None, False

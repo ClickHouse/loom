@@ -2288,19 +2288,88 @@ def _job_case(setup: str) -> tuple[_SearchState, list[CodeUnit]]:
 
 
 @pytest.mark.parametrize("receiver", ["self", "self.child"])
-@pytest.mark.parametrize("call", ["ops.round_off", "actions.round_off"])
-async def test_a_qualified_handler_call_can_pass_a_child_job(receiver: str, call: str) -> None:
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize(
+    ("binding", "call"),
+    [
+        ("from cart import ops", "ops.round_off"),
+        ("from cart import ops as actions", "actions.round_off"),
+        ("from cart.ops import round_off", "round_off"),
+        ("from .ops import round_off as apply", "apply"),
+    ],
+)
+async def test_an_imported_handler_can_receive_a_child_job(
+    receiver: str, local: bool, binding: str, call: str
+) -> None:
     state, rows = _job_case("self.child = Child()")
-    alias = " as actions" if call.startswith("actions.") else ""
-    rows.append(_unit("api", "", f"from cart import ops{alias}", 1, "other"))
+    if not local:
+        rows.append(_unit("api", "", binding, 1, "other"))
     rows.append(_unit("api", "Child::__init__", "    def __init__(self): self.meter = Fixed()", 14))
+    prelude = binding + "; " if local else ""
     rows[
         0
-    ].body = f"    def apply_rules(self, data): return {call}({receiver}, self.data['round'])\n"
+    ].body = (
+        f"    def apply_rules(self, data): {prelude}return {call}({receiver}, self.data['round'])\n"
+    )
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
     assert order[2].unit_id == "round_off"
     assert ("Meter::add_fee" in state.body_group) is (receiver == "self")
+
+
+@pytest.mark.parametrize("table", ["handlers", "_handlers"])
+@pytest.mark.parametrize(
+    ("binding", "call"),
+    [
+        ("from cart import ops", "ops.dispatch"),
+        ("import cart.ops", "cart.ops.dispatch"),
+        ("import cart.ops as operations", "operations.dispatch"),
+        ("from cart.ops import dispatch", "dispatch"),
+        ("from .ops import dispatch as run", "run"),
+    ],
+)
+async def test_an_imported_delegate_can_use_its_own_table(
+    table: str, binding: str, call: str
+) -> None:
+    state, rows = _job_case("self._handlers = {'round': fixed_round}")
+    rows.append(_unit("api", "", binding, 1, "other"))
+    rows[0].body = f"    def apply_rules(self, data): return {call}(self, data)\n"
+    # Only the continuation of an unrelated import or a type-only block
+    # may survive in the pool. Neither is a complete top-level statement.
+    rows.append(_unit("ops", "", "    tax,\n)\nfrom math import floor", 11, "other"))
+    rows.append(_unit("api", "", "    from cart.ops import Price", 3, "other"))
+    delegate = f"def dispatch(job, data): return job.{table}['round'](job, data['round'])"
+    rows.append(_unit("ops", "dispatch", delegate, 15))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if table == "handlers":
+        assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize("name", ["dispatch", "dispatch#2"])
+async def test_a_second_declaration_makes_a_factory_helper_ambiguous(name: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(rules):\n"
+        "    class Runner(Job):\n"
+        "        handlers = dict(rules)\n"
+        "        def __init__(self, data, meter): self.meter = meter\n"
+        "        def apply_rules(self, data): return dispatch(self, data)\n"
+        "    return Runner",
+        3,
+    )
+    rows[6].body = rows[6].body.replace("handlers=", "rules=")
+    dispatch = "def dispatch(job, data): return job.handlers['round'](job, data)"
+    rows.append(_unit("plans", "dispatch", dispatch, 17))
+    other = _unit("plans", name, dispatch.replace("job.handlers", "job._handlers"), 20)
+    other.unit_id = "competing"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert await place_factory_handlers(state, rows, query, [other]) is rows
 
 
 async def test_a_callback_can_share_the_registered_handler_name() -> None:

@@ -33,7 +33,7 @@ from server.code.app.search.ranked_python import (
 )
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
-from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_python import first_present_candidate, module_scope
 from server.code.domain.extract.py_member_reads import (
     _binding_nodes,
     _child_scopes,
@@ -403,6 +403,73 @@ def _statements(
         except (SyntaxError, ValueError, RecursionError):
             return None
     return pieces
+
+
+def _call_imports(
+    path: str, present: set[str], nodes: list[ast.AST]
+) -> dict[str, tuple[str, str]] | None:
+    """Map a caller's local spellings to visible modules or functions in those modules."""
+    bindings: dict[str, tuple[str, str]] = {}
+    for stmt in nodes:
+        if not isinstance(stmt, (ast.ImportFrom, ast.Import)):
+            continue
+        prefix = "." * stmt.level + (stmt.module or "") if isinstance(stmt, ast.ImportFrom) else ""
+        for part in stmt.names:
+            if part.name == "*":
+                return None
+            local = part.asname or part.name
+            full = prefix + ("." if prefix and not prefix.endswith(".") else "") + part.name
+            if target := first_present_candidate(path, full, present):
+                binding = (module_scope(target), "")
+            elif prefix and (target := first_present_candidate(path, prefix, present)):
+                binding = (module_scope(target), part.name)
+            else:
+                continue
+            if bindings.setdefault(local, binding) != binding:
+                return None
+    return bindings
+
+
+@dataclass(frozen=True, slots=True)
+class _CallImports:
+    paths: dict[str, str]
+    modules: dict[str, dict[str, tuple[str, str]]]
+
+    def bindings(self, module: str, nodes: list[ast.AST]) -> dict[str, tuple[str, str]] | None:
+        if module not in self.paths:
+            return {}
+        local = _call_imports(self.paths[module], set(self.paths.values()), nodes)
+        return None if local is None else self.modules[module] | local
+
+
+def _delegate_imports(units: list[CodeUnit], scopes: set[str]) -> _CallImports | None:
+    paths = {
+        name: u.path
+        for u in units
+        if u.path.endswith(".py") and (name := module_scope(u.path)) in scopes
+    }
+    present = set(paths.values())
+    modules = {}
+    # The candidate pool can start midway through a parenthesized import
+    # or a conditional block. Neither fragment binds a name on its own.
+    headers = [
+        u
+        for u in units
+        if u.path in present
+        and (not u.symbol or u.kind in {"other", "file_header"})
+        and not u.body.lstrip("\r\n").startswith((" ", "\t", ")"))
+        and re.search(r"(?m)^(?:from|import)\s", u.body)
+    ]
+    for name, path in paths.items():
+        pieces = _statements(headers, path, {"import"})
+        if pieces is None:
+            return None
+        nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
+        bindings = _call_imports(path, present, nodes)
+        if bindings is None:
+            return None
+        modules[name] = bindings
+    return _CallImports(paths, modules)
 
 
 def _published_table_intact(units: list[CodeUnit], registration: CodeUnit, field: str) -> bool:
