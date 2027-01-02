@@ -40486,6 +40486,71 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_consolidate_per_item_counts.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1489. **A decision move writes back no record, proposal, search document, chunk or code
+      link suggestion a redaction of a copy in its target removed before the move read
+      it** (no migration, no setting, no wire field, no stored field). On N every move
+      that finds a head in its target reads the versions it holds at the key, with the
+      journal's under Postgres, before it copies, and where a redaction scrubbed one it
+      copies none of the source's records of the scrubbed versions
+      (`redaction_lineage.records_of_versions`, against the versions the target holds: a
+      record written with a memory version that the source stamped below the first version
+      it holds above the newest the target holds of its versions, or at any stamp where it
+      holds none above, is paired at that newest version, as the earlier copy wrote its
+      records, and one stamped at or above that version was written since and is copied; a
+      record with no version of its own, a history record, that the target's versions pair
+      with none no redaction there takes, and it is copied; a record an erasure scrubbed,
+      which states no text, is paired at the newest version up to that newest one holding
+      the text of the version its own stamp falls on; and a record the target still holds
+      where a purge of records deletes it first, one no purge of records there has reached
+      yet, in its records table, and under Postgres, whose purge first deletes the heads
+      of the records it takes and the rows pending sends carry, also as a head or such a
+      row, an active record counting only while it is the key's head, is never left out,
+      so the source's later state of it, such as an erasure's rewrite, is copied over it,
+      while one a purge that stopped partway left only in the later stores, such as the
+      version mirror, goes as the pairing names it), none of the proposals built on them,
+      no search document but a fence and one holding the live head's text once the copy
+      lands, no chunk but one the target holds at the same index and text and a live one
+      of the source head's value where that value is the live head's once the copy lands,
+      and every code link, one the target holds too, with its suggestion and judged hash
+      blanked unless made from a value the target's links hold a suggestion from, of at
+      most `SUGGESTED_MAX` such values read. A redaction that runs after that read is not
+      seen, and the rows it deletes may be written again; nor is one between its scrub and
+      its purge of records, or whose purge stopped after its Postgres step: its records
+      still read as held, so the move writes the source's state of them over them, a
+      tombstone too (under Postgres then the key's head), and the proposals built on them,
+      which a rerun of the redaction removes again. Nor
+      does the pairing count a version written in the target while a copy ran, between its
+      versions and its records; a version written there after its redaction ran, which,
+      repeating a taken record's text after another text, pairs that record with a version
+      no redaction scrubbed, so it is written again; or a record's own copy stamp once a
+      later repeat copied versions the source wrote since that copy: the record is paired
+      at the newest of those, so one a redaction took with an earlier version of a text a
+      later version repeats may be written again. Nor can the pairing tell a record an
+      erasure scrubbed that has no version of its own from a version's record: a history
+      record the earlier copy never wrote, as where that copy stopped before its records
+      or the source wrote it since, before any version it wrote since that copy, is paired
+      as a version's record, so it may be left out, and the source's purge then deletes
+      its one copy, which states no text. A copy that holds no record counts as
+      landed while the source holds a record the earlier copy could have written that the
+      target's versions pair with, the source's versions read with the journal's under
+      Postgres, and each of those belongs to a version the target holds scrubbed, or while
+      the source holds none and, for each text of the versions the target holds up to the
+      newest of the source's, the newest version holding it is scrubbed and comes before
+      the live head's run of copies: a move of its key left `purging` keeps the stamp rule
+      1467 stores and copies the change requests above it alone, and a later call whose
+      source head is gone finishes that purge rather than removing the copy. N-1 copies
+      the source's search documents, chunks, proposals, code links and records whole on
+      every move, so while N-1 serves, a move an N-1 process runs writes back what such a
+      redaction removed, every change request included, and stores no stamp; once the
+      source's head is gone, N-1 reads a copy whose records a redaction took as one
+      stopped before its records and removes it. A stamp N stored stays through an N-1
+      move of the key, so N's next move of it counts the change requests from that older
+      stamp, and a request the N-1 move copied since that a later redaction deleted comes
+      back. Both builds hold the decision's review lease through a move, so no N-1 and N
+      move of one decision overlap; the rows N writes are rows N-1 writes, and a rollback
+      needs no step. `tests/unit/test_decision_moves.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
