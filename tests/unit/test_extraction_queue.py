@@ -1499,7 +1499,10 @@ async def test_an_org_with_no_room_makes_no_extraction_call(
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
     assert (res.skipped, res.failures) == (1, [])
-    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
+    assert written["last_error"].startswith(
+        "held: QUOTA_EXCEEDED: adding 1 more to the 1 this org holds would pass its limit of 1 "
+        "memories"
+    )
 
 
 class _Queue:

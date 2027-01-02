@@ -1017,8 +1017,8 @@ def vector_to_wire(v: Embedded) -> Any:
 
 
 def vector_from_wire(value: Any) -> Embedded:
-    """A vector `vector_to_wire` wrote; ValueError, KeyError or TypeError for one that is
-    not."""
+    """A vector `vector_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     return Embedded(
         doc_key=bytes(d["doc_key"]),
@@ -1045,7 +1045,8 @@ def _known(d: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
 
 
 def entry_from_wire(value: Any) -> Entry:
-    """An entry `entry_to_wire` wrote; ValueError for one that is not."""
+    """An entry `entry_to_wire` wrote; ValueError, KeyError, TypeError or AttributeError
+    for one that is not."""
     d = _value(value)
     g = d["group"]
     return Entry(
