@@ -640,7 +640,10 @@ def _served_sha256(r: HistoryVersion) -> str:
 
 
 # Tags that say what a version's text holds: the note a person wrote about the row, and
-# the labels a write sets from the text.
+# the labels a write sets from the text. A write takes a caller's tag for the label it
+# would set whatever its case and the whitespace around it
+# (`sensitivity.sensitivity_tags`), so a tag is one of these when it holds a prefix
+# anywhere, in lower case.
 _ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
 
 
@@ -650,7 +653,7 @@ def _tags_without_text(r: HistoryVersion, guard: HistoryGuard) -> list[str]:
     `attribute:` labels, which a write sets from the text, and, of a key with a `high`
     version, its people tags, which name the owner and the decision maker as the text
     does."""
-    tags = [t for t in r.tags if not t.startswith(_ABOUT_THE_TEXT)]
+    tags = [t for t in r.tags if not any(p in t.lower() for p in _ABOUT_THE_TEXT)]
     return without_people_tags(tags) if guard.high_key(r) else tags
 
 

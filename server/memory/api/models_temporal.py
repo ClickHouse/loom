@@ -265,8 +265,8 @@ class _MemoryHistoryRow(BaseModel):
     rejection_reason: Annotated[str | None, CONTENT] = None
     conflict_with: list[str] = Field(default_factory=list)
     # The version's tags. One whose text is not returned (as for `rejection_reason`) lists
-    # no `set-aside-note:`, `sensitivity:` or `attribute:` tag and, of a key with a `high`
-    # version, no `decision:owner:` or `decision:maker:` tag.
+    # no tag that holds `set-aside-note:`, `sensitivity:` or `attribute:`, in any case, and,
+    # of a key with a `high` version, no `decision:owner:` or `decision:maker:` tag.
     tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     verified_at: datetime | None = None
     verified_by: str = ""
