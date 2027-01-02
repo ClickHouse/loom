@@ -565,9 +565,12 @@ it as built from a source it erases only when the copy ties them by more than a 
 namespace that matched an upstream id holds each id's kind, `id_sha256` and step, which
 the erasure's receipt lists. One `preview_identified` row per upstream id S10 found, in
 each block that answers it, holds the id's person hash and its kind (`slack_id` for a chat
-member id, `uid` for a user id), never the id. One `preview_person` row and one
-`preview_added` row per row the requester added hold what the
-[identifier search](#rows-added-from-the-identifier-search) found.
+member id, `uid` for a user id), never the id. Under the Postgres authority, one
+`preview_shard_keys` row per block holds the HMACs of the speaker keys of the ids S10 found
+there, while the org has a speaker key ([documents on content
+shards](#documents-on-content-shards)). One `preview_person` row and one `preview_added` row
+per row the requester added hold what the [identifier
+search](#rows-added-from-the-identifier-search) found.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind (`upstream_ids` among them), the documents listed, the preview's hash and
@@ -847,6 +850,62 @@ its versions until its hold is released, and the release judges it as the saga d
 the saga recorded `erased` that names the person by a name alone stays, and the decisions
 mined from the versions below the head are judged before they go
 ([legal holds and release](#legal-holds-and-release)).
+
+### Documents on content shards
+
+Under the Postgres authority `speaker.rewrite` ends with the copies content shards hold of
+the scope's namespaces and the mirrors included, each namespace with a directory row
+([erasure on content shards](content-shards.md#erasure)), read and written by
+`server/knowledge/app/content_speaker.py`. ClickHouse-only and Loom Lite run none of it. The
+steps above keep running on main's copies, which a namespace keeps until its cutover drops
+them.
+
+A shard keeps a turn map's speaker keys as HMACs under the org's speaker key, and a stored
+scope keeps only hashes of the person's identifiers. So the preview records, in each block,
+the HMACs of the speaker keys of the upstream ids S10 found there (`preview_shard_keys`),
+and the confirmation stores those of the blocks of the scope's namespaces beside the HMACs
+of the request's emails, Slack member ids and upstream ids (`shard_keys`). The step reads
+the documents the preview listed that the request erases, then each document any stored
+version of whose turn map carries one of those HMACs, and does to it what the rewrite and
+`speaker.purge_versions` do together, judged by the shard's own versions alone
+(`speaker_saga.shard_plan`):
+
+- a live head that holds the person is written again without them as the document's next
+  version, through its bucket's content writer with its new turn map, and every version read
+  ends with an `erased` head;
+- a live head with nothing to change stays, and the versions below it end;
+- a deleted head ends with every version, unless it names the person by a name alone past
+  the preview, when it stays and the versions below it end;
+- a document with no head ends every version left.
+
+A rewrite is written only over the live head the step loaded, under that head's permission
+list in a mirror, and the org's quotas never refuse it. Of the rows a write derives from a
+document's text, it carries its turn map alone. A head moved, deleted, ended or taken back
+since the load is read and planned again once, and a second change fails the step, which
+runs again. A move that holds the namespace's writers fails the step with
+`MoveHoldsWriters`, and holds that cannot be read with `HOLDS_UNREADABLE`; neither counts
+the attempt. The masking pass and its daily step then delete every row of an ended version
+but its `erased` head ([the masking pass](content-shards.md#the-masking-pass)). The census
+counts each document the step still changes (`content.heads`), which reopens
+`speaker.rewrite`. The preview and the receipt's counts read main's copies.
+
+A document on a shard that an active legal hold names is left, and the step writes the rest,
+so main's later steps run. No shard wait keeps a speaker erasure for the hold's release, so
+the census counts such a document apart (`held:content.heads`), which reopens
+`speaker.rewrite` too. A census that finds nothing else left fails the saga with
+`SpeakerShardsHeld`, which counts no attempt: the recovery worker runs the rewrite again at
+each retry, and the erasure completes once no hold names the document. A restore's replay,
+which runs no census, runs every step and then fails at `speaker.rewrite` with
+`SpeakerShardsHeld`, so it waits for a reconcile after the release. A step that left a held
+document writes no Postgres step mark, so a later replay runs it again.
+
+A scope stored without `shard_keys` is refused `preview_stale` once a namespace of it is on
+a shard, unless a restore replays a completed erasure, which reads the listed documents
+alone. A confirmation stores none for an org with no speaker key (the key is made with the
+org's first placement), or for a preview record a block of which holds no
+`preview_shard_keys` row, one written before that key or by an earlier build. Such a
+confirmation is refused `preview_stale` when a namespace of it is on a shard already, before
+any step runs.
 
 ### One run at a time
 

@@ -18,6 +18,7 @@ import inspect
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from tests.analyzer.cases._common import ORG, label_for, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
@@ -589,6 +590,21 @@ async def _consent_capture(ch: RecordingCH, c: dict[str, Any]) -> None:
     for kind, value in (("namespace", "n"), ("user_id", "alice")):
         for table, projection in refusals._sources():
             await refusals._capture_source(ch, table, projection, ORG, kind, value)
+    # A native erasure's capture of each table at the keys of the user's rows. Its refusal
+    # rows go to Postgres on the page's connection, which a drive does not hold.
+    with patch.object(refusals, "record_with_twin", AsyncMock()):
+        for table, parent, no_user in refusals._NATIVE_DEPENDENTS:
+            await refusals._capture_native_dependents(
+                None,
+                ORG,
+                "alice",
+                [("n", "a", "alice", "k")],
+                [("n", "k")],
+                table,
+                parent,
+                no_user,
+                ch,
+            )
 
 
 _FREE_DOC = {"namespace": "n", "source_uri": "doc://b"}

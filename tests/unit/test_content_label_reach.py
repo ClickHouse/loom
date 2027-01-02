@@ -432,23 +432,21 @@ async def test_a_label_reach_page_after_a_flip_or_a_restore_or_under_a_move_writ
         await ce.end_label_reached_on_shards(TEAM, [7], [], None)
 
 
-async def test_the_namespaces_a_label_reach_reads_leave_a_dropped_one_and_wait_out_a_restore(
+async def test_the_namespaces_an_erasure_step_reads_leave_a_dropped_one_and_wait_out_a_restore(
     shards: _Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dropping = Directory(**{**TEAM.__dict__, "namespace": "gone", "ns_id": 9, "state": "dropping"})
     shards.entries = [TEAM, dropping]
-    assert await ce.label_reach_placed("acme", ["team~derived", "gone", "cell-only"]) == {
-        "team~derived": TEAM
-    }
+    assert await ce.placed("acme", ["team~derived", "gone", "cell-only"]) == [TEAM]
     shards.entries = [Directory(**{**TEAM.__dict__, "state": "restoring"})]
     with pytest.raises(NamespaceRestoring):
-        await ce.label_reach_placed("acme", ["team~derived"])
+        await ce.placed("acme", ["team~derived"])
 
     async def unread(*_a: Any) -> list[Directory]:
         raise AssertionError("no namespace, no read")
 
     monkeypatch.setattr(content_directory, "org_entries", unread)
-    assert await ce.label_reach_placed("acme", []) == {}
+    assert await ce.placed("acme", []) == []
 
 
 async def test_the_outside_count_leaves_what_each_shards_held_documents_waits_end(

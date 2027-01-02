@@ -622,6 +622,7 @@ _A_NAME = "a name the memory key is made of"
 _A_LABEL = "a label the row carries beside its value: a tag, an entity, a type or a relation"
 _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's id"
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
+_A_READER = "a principal the row names as its reader, beside its value"
 _A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
@@ -799,6 +800,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.delete_unreadable": {"memory_id": _A_KEY},
     "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
     "memory.demote": {"memory_key": _A_KEY},
+    "memory.grant": {"memory_key": _A_KEY, "principal": _A_READER, "tag": _A_LABEL},
     "memory.import_curated": {
         "audience": _A_SCOPE,
         "extra_tags": _A_LABEL,
@@ -834,6 +836,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
         "memory_type": _A_LABEL,
+        "readers": _A_READER,
         "source_class": _A_WORD,
         "source_resource_id": _A_ADDRESS,
         "source_trace": _A_ADDRESS,
@@ -862,6 +865,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "memory.reindex": {"cursor": _A_KEY},
     "memory.reject": {"memory_key": _A_KEY},
     "memory.restore": {"if_superseded_by": _A_KEY, "memory_key": _A_KEY},
+    "memory.revoke": {"memory_key": _A_KEY, "principal": _A_READER, "tag": _A_LABEL},
     "memory.set": {
         "audience": _A_SCOPE,
         "derived_from": _A_ADDRESS,
@@ -874,6 +878,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "labels": _A_SCOPE,
         "memory_key": _A_KEY,
         "memory_type": _A_LABEL,
+        "readers": _A_READER,
         "source_class": _A_WORD,
         "source_resource_id": _A_ADDRESS,
         "source_trace": _A_ADDRESS,

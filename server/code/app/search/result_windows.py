@@ -35,8 +35,15 @@ class BuilderWindow(NamedTuple):
     end: int
 
 
+class WorkerWindow(NamedTuple):
+    """An early exit beyond the initial alternatives can use spare space."""
+
+    initial: tuple[int, int] | CompactLines
+    through_exit: tuple[int, int] | CompactLines
+
+
 type _Range = tuple[int, int] | FieldWindow | frozenset[int]
-type ResultWindow = _Range | BuilderWindow
+type ResultWindow = _Range | BuilderWindow | WorkerWindow
 
 
 def _ranges(windows: Mapping[str, ResultWindow]) -> Iterator[tuple[str, _Range]]:
@@ -45,6 +52,8 @@ def _ranges(windows: Mapping[str, ResultWindow]) -> Iterator[tuple[str, _Range]]
         if isinstance(window, BuilderWindow):
             yield key, (window.setup, window.end)
             shorter[key] = window.result, window.end
+        elif isinstance(window, WorkerWindow):
+            yield key, window.initial
         else:
             yield key, window
     yield from shorter.items()

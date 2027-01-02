@@ -132,6 +132,10 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"loom.search_misses": 1, "loom.memory_exposures": 3}, {"speaker.receipts"}),
         ({"loom.entity_records": 1}, {"speaker.entities"}),
         ({"address_alias_owners": 1}, {"speaker.entities"}),
+        # The documents on content shards the rewrite still changes, and those a hold names.
+        ({"content.heads": 1}, {"speaker.rewrite"}),
+        ({"content.discussion_turns": 2}, {"speaker.rewrite"}),
+        ({"held:content.heads": 1}, {"speaker.rewrite"}),
         ({"loom.documents": 0, "versions:loom.chunks": 0}, set()),
     ],
 )

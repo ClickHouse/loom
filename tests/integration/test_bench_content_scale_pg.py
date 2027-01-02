@@ -71,6 +71,7 @@ import math
 import multiprocessing
 import platform
 import queue
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -113,6 +114,10 @@ DOCUMENTS = 60
 LONG_WORDS = 1600  # a real document's words: about 10 windows
 GROUPS = 4
 WIDE_EVERY = 6  # about ten namespace-wide documents, which the term statistics count
+
+LINUX_ONLY = pytest.mark.skipif(
+    sys.platform != "linux", reason="a loader reads its peak RSS from /proc"
+)
 
 
 @pytest.fixture
@@ -466,6 +471,7 @@ def _h1_args(
     return argparse.Namespace(**(args | changes))
 
 
+@LINUX_ONLY
 @pytest.mark.parametrize("generated", [True, False], ids=["generator", "real"])
 async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_load(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, generated: bool
@@ -635,6 +641,7 @@ async def test_a_load_over_four_processes_leaves_the_rows_of_the_one_process_loa
     assert await _table_rows(shard, run.entries) == rows
 
 
+@LINUX_ONLY
 async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that_after_800(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -643,7 +650,6 @@ async def test_a_loaders_peak_rss_after_4000_documents_is_within_a_fifth_of_that
     the documents, as many as the test's ClickHouse holds the rows of."""
     monkeypatch.setattr(load, "ORG", unique_org("ladder-rss"))
     monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
-    monkeypatch.setattr(settings, "ch_pool_maxsize", 16)
     shard = shards.pooled[0]
     peaks = []
     for k, total in enumerate((800, 4000)):
@@ -711,6 +717,7 @@ def _peaks_while_landing(
 
 
 @pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="the arena cap is glibc's")
+@LINUX_ONLY  # nearest the def, so checked first: off Linux the skip names /proc
 async def test_a_loaders_peak_rss_on_long_text_while_documents_1801_to_2000_land_is_within_a_fifth_of_201_to_400(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

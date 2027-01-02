@@ -265,8 +265,10 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
     """Paged one or two rows at a time, each source records the rows one unpaged read
     returns: both `scope` values, evidence sharing an `observed_at`, the arrayJoin rows
     of one chunk or summary, which share a key, and chunks that differ only in hash. So
-    does a native erasure's capture of chunks and search documents by parent key, which
-    writes each page's refusal rows to the twin too."""
+    does a native erasure's capture by the keys of the user's rows, which writes each
+    page's refusal rows to the twin too: the user's chunks and search documents at a key,
+    the chunks there stamped with no user under either spelling, another agent's among
+    them, and the search documents there stamped '-'."""
     import json
     from types import SimpleNamespace
 
@@ -331,6 +333,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             ("n", "u", "s1", 1, "a", "k"),
             ("n", "u", "s2", 0, "a", "j"),
             ("n", "-", "s3", 0, "a", "k"),
+            ("n", "", "s4", 0, "a", "k"),
             ("other", "u", "s1", 0, "a", "k"),
         )
     ]
@@ -356,6 +359,10 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         )
     ]
     embeddings.append({**embeddings[0], "user_id": "-", "content_excerpt": "excerpt k legacy"})
+    # another agent's chunk, which only the parent key names, and a vector row stamped
+    # with an empty user, which the capture must not record
+    chunks.append({**chunks[5], "agent": "b", "session_id": "s5", "content": "chunk s5 0 a"})
+    embeddings.append({**embeddings[0], "user_id": "", "content_excerpt": "excerpt k empty"})
     for table, rows in zip(tables, (summaries, evidence, chunks, embeddings), strict=True):
         await ch.execute(_insert(f"loom.{table}", rows))
 
@@ -403,26 +410,38 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
         assert count == len(recorded) and len(reads) > 1, table
         assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged), table
-    # a native erasure's capture by parent key, and the '-' chunk of a parent the user wrote
-    identities = [("n", "a", "u", "k"), ("n", "a", "-", "k")]
-    for table, parent in (
-        ("loom.memory_chunks", "parent_memory_key"),
-        ("loom.memory_embeddings", "memory_key"),
+    # a native erasure's capture, from the one row the user wrote at `k`
+    monkeypatch.setattr(refusals, "_default_client", lambda: ch)
+    recorded.clear()
+    twinned.clear()
+    reads.clear()
+    await refusals._capture_native_chunk_keys(None, [("o", "n", "a", "u", "k")], "u")
+    at_key = "org = 'o' AND namespace = 'n' AND {parent} = 'k' AND value != '\"\"'"
+    unpaged = []
+    for table, parent, no_user in (
+        ("loom.memory_chunks", "parent_memory_key", "user_id IN ('-', '')"),
+        ("loom.memory_embeddings", "memory_key", "user_id = '-'"),
     ):
-        recorded.clear()
-        twinned.clear()
-        reads.clear()
-        await refusals._capture_native_dependents(
-            None, "o", "u", identities, [("n", "k")], table, parent, ch
+        rows = await query_all(
+            f"SELECT {dict(refusals._sources())[table]} FROM {table} "
+            f"WHERE {at_key.format(parent=parent)} "
+            f"AND ((agent = 'a' AND user_id = 'u') OR {no_user})"
         )
-        unpaged = await query_all(
-            f"SELECT {dict(refusals._sources())[table]} FROM {table} WHERE org = 'o' "
-            f"AND ((namespace, agent, user_id, {parent}) IN {identities} "
-            f"OR (user_id = '-' AND (namespace, {parent}) IN [('n', 'k')])) AND value != '\"\"'"
-        )
-        canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
-        assert len(reads) > 1 and len(unpaged) > page and twinned == recorded, table
-        assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged), table
+        assert len(rows) > page and sum(f"FROM {table}" in sql for sql in reads) > 1, table
+        unpaged.extend(rows)
+    canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
+    assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged)
+    assert twinned == recorded
+    of_chunks = [r for r in recorded if r["memory_key"].startswith("chunk:")]
+    assert {(r["agent"], r["user_id"], r["session_id"]) for r in of_chunks} == {
+        ("a", "u", "s1"),
+        ("a", "-", "s3"),
+        ("a", "", "s4"),
+        ("b", "", "s5"),
+    }
+    of_vectors = [r for r in recorded if r["memory_key"] == "k"]
+    assert {(r["agent"], r["user_id"]) for r in of_vectors} == {("a", "u"), ("a", "-")}
+    assert len(of_chunks) + len(of_vectors) == len(recorded)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -43,6 +43,7 @@ from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
+    content_erasure,
     discussion_reads,
     document_removals,
     legal_holds,
@@ -208,9 +209,11 @@ def stored(
     reach: scopes.DecisionReach = "scope",
     org: str = ORG,
     person_keys: Sequence[str] | None = (),
+    shard_keys: Sequence[str] | None = None,
 ) -> str:
     """The stored form of a request, as `prepare` writes it; `narrowed` names labels, and
-    `person_keys` None stores none, as a build before them did."""
+    `person_keys` None stores none, as a build before them did; `shard_keys` None, as under
+    ClickHouse alone."""
     return scopes.hash_speaker_scope(
         org,
         scopes.parse_speaker_scope(json.dumps(req)),
@@ -221,6 +224,7 @@ def stored(
         },
         decisions_reach=reach,
         person_keys=person_keys,
+        shard_keys=shard_keys,
     )
 
 
@@ -571,6 +575,11 @@ class World:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> World:
         w = self
+
+        async def no_content_namespaces(org: str, namespaces: Sequence[str]) -> list[Any]:
+            return []  # tests/unit/test_speaker_shards.py stands in for content shards
+
+        monkeypatch.setattr(content_erasure, "placed", no_content_namespaces)
 
         async def insert_items(org: str, erasure_id: str, at: Any, rows: Any, **kw: Any) -> None:
             w.calls.append("record")

@@ -39,6 +39,7 @@ import inspect
 import json
 import pickle
 import re
+import sys
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -75,6 +76,13 @@ from tests.unit.test_bench_content_scale_gates import (
     passing_model,
     passing_results,
 )
+
+
+@pytest.fixture(autouse=True)
+def on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs each test as on Linux: a hosted rung is refused elsewhere. The test of that
+    refusal sets its own platform."""
+    monkeypatch.setattr(sys, "platform", "linux")
 
 
 def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys, monkeypatch) -> None:
@@ -585,6 +593,30 @@ def test_a_hosted_run_is_refused_on_an_id_the_cloud_api_does_not_find_or_of_anot
     assert "service svc-p is not --writer w:1's" in capsys.readouterr().err
     assert read == ["svc-w-typo", "svc-p"]
     assert not out.exists()
+
+
+def test_a_hosted_run_is_refused_off_linux_before_its_services_or_its_corpus_are_read(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    def unread(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("refused before the corpus and the services are read")
+
+    monkeypatch.setattr(hosted, "refusal", unread)
+    monkeypatch.setattr(hosted, "service_refusal", unread)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    argv = [
+        *("run", "--rung", "H1", "--out", str(tmp_path / "h1.json")),
+        *("--writer", "w:1", "--search", "s:1", "--approve-spend"),
+        *("--model", _written(tmp_path, "model.json", passing_model())),
+        *("--rung-l", _written(tmp_path, "l.json", passing_results())),
+    ]
+
+    # Its loaders would write the whole load, then fail reading /proc.
+    assert cli.main(argv) == 2
+
+    assert capsys.readouterr().err == (
+        "refused: rung H1 runs on Linux: its loaders read their peak RSS from /proc\n"
+    )
 
 
 def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(

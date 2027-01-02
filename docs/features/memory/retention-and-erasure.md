@@ -671,9 +671,9 @@ user can therefore stay after the erasure deletes the brief
 ([change summary and requirements](../runs.md#change-summary-and-requirements)).
 
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
-stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
-memory they belong to: a `-` chunk can hold the user's text, and the write path retires
-those as the writer's too. Chunks stamped with another user stay.
+stamped with no user (`-`, or an empty `user_id`) under one of the user's `(namespace, key)`
+pairs, whoever's memory they belong to: such a chunk can hold the user's text, and the write
+path retires the `-` ones as the writer's too. Chunks stamped with another user stay.
 
 A `user_id` erasure deletes the read receipts that name the user, and a `namespace`
 erasure those of the namespace's items, in both receipt stores

@@ -2300,11 +2300,12 @@ housekeeping path: no search embeds with the space they remove. A namespace that
 
 ## Erasure
 
-Three steps of the erasure saga reach content shards, under the Postgres authority alone
+Four steps of the erasure saga reach content shards, under the Postgres authority alone
 (`server/knowledge/app/content_erasure.py`, run from `server/erasure/app/saga_steps.py` and
-`server/erasure/app/label_reach.py`): a step finds a namespace's shard only through its
-directory row, and ClickHouse-only and Loom Lite run none. A session erasure has no step
-here, as documents have none in the cell.
+`server/erasure/app/label_reach.py`, and `server/knowledge/app/content_speaker.py`, run from
+`server/erasure/app/speaker_saga.py`): a step finds a namespace's shard only through its
+directory row, and ClickHouse-only and Loom Lite run none of them. A session erasure has no
+step here, as documents have none in the cell.
 
 `content_shards.erase_by_user`, a user erasure's step after `pg_knowledge.delete`, reads on
 each shard, `content_erasure_page_versions` at a time, the versions of the org's namespaces
@@ -2411,6 +2412,12 @@ saga runs it again without counting the attempt. A namespace step that fails aft
 hold read that cannot read the holds, so a hold can be placed while the step waits or after
 the saga stops retrying; but not once step 3 turned the shards' rows `dropping`: from there
 no read serves the namespace, and only the unheld step can finish it.
+
+`speaker.rewrite`, a speaker erasure's step, finds the documents whose turn maps name the
+person by the HMACs of their speaker keys (`discussion_turns.speaker_keys`), writes a head
+without the person as the document's next version through its bucket's writer, and ends the
+versions that held the person's words with `erased` heads, as the user step does ([documents
+on content shards](speaker-erasure.md#documents-on-content-shards)).
 
 ## The masking pass
 
@@ -3269,7 +3276,8 @@ then. Either names the org's usage only where the answering process has read it,
 refusing writer may be another process's. One that adds no document and no bytes (a
 deletion, a metadata change, a new version past the documents limit alone) is admitted
 whatever the org holds. An erasure step (an erasure or a scrub) is never refused and makes
-no room for the other entries of its batch.
+no room for the other entries of its batch, and neither is a speaker erasure's rewrite
+([documents on content shards](speaker-erasure.md#documents-on-content-shards)).
 
 The check reads the org's usage as this process last read it, plus what its batches
 committed since: its live documents, the running count of its content namespaces plus the

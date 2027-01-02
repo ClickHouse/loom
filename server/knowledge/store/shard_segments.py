@@ -110,11 +110,13 @@ async def _rows(
 
 @dataclass(frozen=True)
 class Version:
-    """A version as `versions_at` reads it: its segments, in chunk order, and its newest
-    head row's sealed metadata (only when asked, else empty), whether that row's hidden
-    passages were checked and the passages it shows and the ones it reviewed, by id."""
+    """A version as `versions_at` reads it: its segments, in chunk order, its document key,
+    which opens its other sealed rows, and its newest head row's sealed metadata (only when
+    asked, else empty), whether that row's hidden passages were checked and the passages it
+    shows and the ones it reviewed, by id."""
 
     segments: list[Segment]
+    key: DocumentKey
     sealed: Mapping[str, Any] = field(default_factory=dict)
     hidden_checked: bool = False
     visible: tuple[int, ...] = ()
@@ -191,6 +193,7 @@ async def versions_at(
             continue
         out[uris[doc_key]] = Version(
             found,
+            document_key,
             _head_metadata(entry, rows, document_key, doc_key, version) if sealed else {},
             bool(head["hidden_checked"]),
             tuple(int(p) for p in head["visible"] or ()),

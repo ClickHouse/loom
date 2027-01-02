@@ -514,6 +514,8 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         if f.name != "context"
     )
     assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
+    rewrite = replace(entry, quota_exempt=True)
+    assert cb.entry_from_wire(cb.entry_to_wire(rewrite)) == rewrite
 
 
 def test_a_forwarded_segment_and_span_read_past_a_newer_builds_fields() -> None:

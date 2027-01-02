@@ -580,9 +580,9 @@ def _placed(
     entries = {n: dataclasses.replace(PLACED, namespace=n) for n in names}
     seen |= {"shards": [], "placed": []}
 
-    async def placed(org: str, asked: Any) -> dict[str, content_directory.Entry]:
+    async def placed(org: str, asked: Any) -> list[content_directory.Entry]:
         seen["placed"].append(list(asked))
-        return {n: e for n, e in entries.items() if n in asked}
+        return [e for n, e in entries.items() if n in asked]
 
     async def erase(entry: Any, sets: Any, entries_: Any, admitted: Any, *, saga: str) -> Any:
         seen["shards"].append(("erase", entry.namespace, sets, entries_, admitted))
@@ -598,7 +598,7 @@ def _placed(
         return 4
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(content_erasure, "label_reach_placed", placed)
+    monkeypatch.setattr(content_erasure, "placed", placed)
     monkeypatch.setattr(content_erasure, "end_label_reached_on_shards", erase)
     monkeypatch.setattr(content_erasure, "outside_on_shards", outside)
     monkeypatch.setattr(content_erasure, "left_on_shards", left)
