@@ -28,8 +28,12 @@ from server.code.store.index import CodeRepo
 
 _TYPE_SUBJECT = re.compile(
     r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
-    r"constructors?|construction|initiali[sz](?:ers?|ation)|instantiat(?:e|es|ed|ing|ion)|"
-    r"default (?:arguments?|parameters?)|classes|class|traits?|types?|interfaces?|subclasses)\b",
+    r"constructors?|classes|class|traits?|types?|interfaces?|subclasses)\b",
+    re.I,
+)
+_SETUP_SUBJECT = re.compile(
+    r"\b(?:construction|initiali[sz](?:ers?|ation)|instantiat(?:e|es|ed|ing|ion)|"
+    r"default (?:arguments?|parameters?))\b",
     re.I,
 )
 
@@ -177,11 +181,12 @@ def _subject(query: str, page: list[CodeUnit]) -> bool:
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", page[0].body))
     members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", page[0].body))
     others = members - {target, bare_name(page[0].symbol)}
+    followups = " ".join(part for part in _requests(subject).split("?")[1:] if target not in part)
     return (
         all(p[-1] == target for p in parts)
         and called_names(query) <= {target}
         and not others.intersection(re.findall(r"\b\w+\b", subject))
-        and not _other_member(_properties(subject), page[0], {target})
+        and not (followups and _other_member(_properties(followups), page[0], {target}))
         and group_subject(_requests(subject), page, (method.unit_id,))
     )
 
@@ -269,13 +274,16 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
             not re.search(rf"(?<![\w.:]){obj}(?:\.|::){name} *\(", request) for obj, name in paths
         )
         or _TYPE_SUBJECT.search(query)
+        or _SETUP_SUBJECT.search(query)
         or not asks_for_implementation(request)
         or not asks_for_behavior_source(query)
     ):
         return set()
     receiver = paths[0][0]
     owner = bare_name(outline.symbol)
-    if not owner.isidentifier():
+    if not owner.isidentifier() or re.search(
+        rf"\b{re.escape(owner)}\b(?:\s*(?:\.|::)\s*\w+)?\s*:?=(?!=|>)", query
+    ):
         return set()
     owner_request = request
     # A namesake in another type can also rank on the page. Require the

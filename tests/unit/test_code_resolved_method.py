@@ -287,6 +287,8 @@ async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
     ("parameter", "query"),
     [
         ("items=()", "What does Queue.take_one return when there are no items?"),
+        ("items=()", "What does Queue.take_one return with the default parameters?"),
+        ("items=()", "What is the return value of Queue.take_one if there are no items?"),
         (
             "items=()",
             "What does Queue.take_one return when there are no items? Does it raise an error?",
@@ -578,6 +580,8 @@ async def test_two_calls_share_their_owners_space(python: bool, query: str) -> N
         "I use q = Queue(). q = Stack(). What does q.get() return compared with q.take_one()?",
         "I use q = Queue(). What does q.get(q.take_one()) return?",
         "I use q = Queue(). q.get = stub. What do q.get() and q.take_one() return?",
+        "I use Queue. Queue = Stack. What do Queue.get() and Queue.take_one() return?",
+        "I use Queue. Queue.get = stub. What do Queue.get() and Queue.take_one() return?",
         "I use q = Queue().items(). What do q.get() and q.take_one() return?",
         "I use q = Queue()[0]. What do q.get() and q.take_one() return?",
         "I use q = Queue() if active else Stack(). What do q.get() and q.take_one() return?",
