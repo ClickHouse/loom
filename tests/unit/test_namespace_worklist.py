@@ -588,12 +588,12 @@ def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_change_requests(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace's open change requests, as their store pages them: none."""
+    """The namespace's open change requests, as their store reads them: none."""
 
-    async def page(org: str, namespace: str, **_: Any) -> list[Any]:
-        return []
+    async def page(org: str, namespace: str, **_: Any) -> change_requests_store.Window:
+        return change_requests_store.Window([], None)
 
-    monkeypatch.setattr(change_requests_store, "open_page", page)
+    monkeypatch.setattr(change_requests_store, "open_changes", page)
 
 
 @pytest.fixture(autouse=True)

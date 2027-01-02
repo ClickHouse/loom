@@ -733,6 +733,15 @@ before any row is read, so its pages read none of them past, and answers
 `documents_withheld: true` when it does and its filters admit such a row; a read across
 the org leaves them out row by row, by the namespace each is filed under, and does not say
 so, which would tell that a namespace the caller is cut from holds such rows.
+The aggregates over the trail count only rows `audit.list` would list to their caller:
+`/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
+last activity `admin.users` and an evidence pack's `grants` file answer for each account
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
+reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
+for no caller, so an account whose only activity is such reads shows no last activity.
+Neither counts a row of a restricted namespace the caller may not read, of a namespace
+whose default label the request does not hold or of a collection it cannot read, nor an
+erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or
