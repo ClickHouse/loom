@@ -571,6 +571,54 @@ async def test_a_document_the_label_condition_hides_counts_as_one_not_stored(
     assert await document_state.stored_at(ORG, NS, [at]) == {at}
 
 
+async def test_the_dropped_figures_count_only_the_documents_the_callers_labels_admit(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a label scope that leaves rows of the namespace out, an entry's turns,
+    documents and last drop count only its drops in a document the condition admits, a
+    deleted one too: not the meeting that carries a removal the caller does not hold, nor
+    a meeting no document row holds any more. The change-history comments, in no document,
+    still count, and the statement holds the request's store figures back. Once the caller
+    holds the removal, every drop counts, and the figures are kept."""
+    removal = "vault#1:everyone"
+    unheld = {NS: (removal,)}
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=dict(unheld))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    await kept.insert(
+        "loom.documents",
+        [
+            _document("slack://t/1"),
+            _document("zoom://m/2") | {"reach_removed": [removal]},
+            _document("gdrive://f/9", deleted=True),
+        ],
+    )
+    await kept.insert(
+        "loom.audit_log",
+        [
+            _dropped(ANA_ENTRY, "gdrive://f/9", 1, datetime(2026, 12, 10, 8, 0)),
+            _dropped(ANA_ENTRY, "zoom://m/8", 5, datetime(2026, 12, 11, 8, 0)),
+        ],
+    )
+
+    async def figures() -> tuple[tuple[int, int, int, datetime | None], bool]:
+        with request_work.http_owner({}):
+            request_work.begin()
+            [got] = (await store.dropped_counts(ORG, NS, [ANA_ENTRY])).values()
+            held = request_work.store_parts_withheld()
+        last = got.last.replace(tzinfo=None) if got.last else None
+        return (got.turns, got.comments, got.documents, last), held
+
+    # The thread's 4 and the deleted document's 1; change 7's comments, on Dec 8.
+    assert await figures() == ((5, 3, 2, datetime(2026, 12, 10, 8, 0)), True)
+    [ana] = [e for e in (await _list()).entries if e.entry_id == ANA_ENTRY]
+    assert (ana.turns_dropped, ana.comments_dropped, ana.documents_dropped) == (5, 3, 2)
+    unheld.clear()
+    assert await figures() == ((12, 3, 4, datetime(2026, 12, 11, 8, 0)), False)
+
+
 async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

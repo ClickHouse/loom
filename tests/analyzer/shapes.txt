@@ -5700,6 +5700,7 @@
 8fd3118cfd02	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 8fdd3a6eca41	SELECT toString(memory_id) AS id, version, value_preview, value_len > ? AS cut FROM loom.memory WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND (memory_id, version) IN {pairs:Array(
 8fe6f6303a5e	SELECT toString(memory_id) AS mid, version, substring(value_preview, ?, ?) AS preview, grounding, evidence FROM loom.memory WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND (memory_i
+8fe8311ef388	SELECT e, sum(t) AS turns, sum(c) AS comments, countIf(t > ?) AS documents, max(last) AS last FROM ( SELECT JSONExtractString(subject, ?) AS e, JSONExtractString(subject, ?) AS a, JSONExtractString(su
 8ff4fdff2d2f	SELECT toString(memory_id) AS id, memory_key, agent, user_id, session_id FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND tombstoned_at IS NULL AND status IN {statu
 8ff72edc6da8	SELECT namespace, held, count() AS n FROM (SELECT namespace, source_uri, arraySort(groupUniqArray(stag)) AS held FROM loom.documents FINAL ARRAY JOIN arrayFilter(x -> startsWith(x, ?), tags) AS stag W
 8ffdf2a7f5d9	SELECT DISTINCT toString(memory_id) AS id FROM loom.entity_triple_rows WHERE org = {org:String} AND user_id = {uid:String} AND memory_id NOT IN (SELECT memory_id FROM loom.memory FINAL WHERE org = {or
@@ -6989,6 +6990,7 @@ b0d5cb1d15b8	SELECT memory_id, version, agent, user_id, session_id, memory_key, 
 b0d5e5e047cf	SELECT agent, user_id, session_id, memory_key, content_sha256, embedding_dim, embedding FROM loom.memory_embeddings FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND embedding_model =
 b0d81b8c4421	SELECT m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id, m.memory_key AS memory_key, m.superseded_by AS superseded_by, if(isNull(s.deleted_at), s.memory_key
 b0db244de4a0	SELECT toUnixTimestamp64Milli(ts) AS ts_ms, row_hash, subject FROM loom.audit_log WHERE org = ? AND namespace = ? AND event_type = {et:String} AND ts > fromUnixTimestamp64Milli({since:Int64}, ?)
+b0e5a2f441bb	SELECT e, sum(t) AS turns, sum(c) AS comments, countIf(t > ?) AS documents, max(last) AS last FROM ( SELECT JSONExtractString(subject, ?) AS e, JSONExtractString(subject, ?) AS a, JSONExtractString(su
 b0ec7d1134c7	SELECT toString(memory_id) AS mid, max(at) AS marked_at, count() OVER () AS total FROM loom.decision_reviews WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND action = ? AND (namespac
 b0f13208918f	SELECT ? AS held FROM loom.task_inboxes FINAL WHERE org = {org:String} AND is_deleted = ? AND (has(arrayMap(p -> lower(p), posters), {name:String}) OR lower(created_by) IN (? || {name:String}, ? || {n
 b0f1b4172265	SELECT org, namespace, agent, user_id, session_id, run_id, goal, user_request, expected_outcome, environment, model, consumer, status, started_at, completed_at, duration_ms, final_response, confidence

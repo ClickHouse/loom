@@ -26,7 +26,9 @@ bounds and reduction statements leave out the other's rows
 (`label.kept.memory_repo.past_time`), and so does memory.record.query, whose statement at
 a past time, and where its record history starts, take only the namespace's rows and the
 shadow's records of the set read (`label.kept.record_query`). A source's held list and its
-count keep each held row by its document's newest row (`label.held_rows`). A legal hold's
+count keep each held row by its document's newest row (`label.held_rows`), and the Words
+kept out list counts an entry's drops only in the documents the condition admits
+(`label.suppressions_dropped`). A legal hold's
 page of documents and its counts per source judge a deleted head by the shadow's heads at
 the namespace's deleted addresses too, under a scope that reads one of the shadow's kept
 sets and one that reads none (`label.hold_deleted_heads`). The pinned rows
@@ -585,6 +587,16 @@ async def _open_marks(ch: RecordingCH, c: dict[str, Any]) -> None:
     await document_marks.open_summary(ORG, NS, ch=ch)
 
 
+async def _dropped_counts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the Words kept out list counts of each entry's drops under a scope that leaves
+    rows of the namespace out: the change-history rows and the drops in a document the
+    condition admits (`speaker_suppressions.dropped_counts`)."""
+    from server.erasure.store import speaker_suppressions
+
+    ids = ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"]
+    await speaker_suppressions.dropped_counts(ORG, NS, ids, ch=ch)
+
+
 async def _count_carriers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import label_removals
 
@@ -916,6 +928,14 @@ def cases() -> list[Case]:
             "label.held_rows",
             "server.knowledge.store.held_items",
             _under_forms(_held_rows),
+            {"label": FORMS},
+        )
+    )
+    out.append(
+        Case(
+            "label.suppressions_dropped",
+            "server.erasure.store.speaker_suppressions",
+            _under_forms(_dropped_counts),
             {"label": FORMS},
         )
     )

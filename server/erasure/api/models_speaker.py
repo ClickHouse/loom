@@ -704,7 +704,9 @@ class SuppressionEntryOut(BaseModel):
     # the ledger's 90 days, or when the caller may not read that erasure.
     requester: str = ""
     # Each document counted once, at its largest drop; drops in a mirrored source's copies
-    # are counted for nobody.
+    # are counted for nobody. For a caller whose labels leave rows of the namespace out,
+    # this, `documents_dropped` and `last_dropped_at` count only the drops in a document
+    # its label condition admits.
     turns_dropped: int
     # Change-history rows written without their text: a change's or an issue's own text
     # once, and its review comments, each counted at its largest drop. Not in

@@ -11,7 +11,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import governance_journal
+from server.core import governance_journal, label_scope, request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.repo_base import _CHClient, _default_client
@@ -33,6 +33,25 @@ _EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts, version"
 _LISTED = (
     "entry_id, toString(erasure_id) AS erasure_id, reference, counts, retitle_later,"
     " created_at, length(uid_sha256) AS upstream_ids, added_sha256, limited"
+)
+# The `speaker.suppressed` audit rows of the page's entries, filed under the namespace.
+_DROPS = (
+    " FROM loom.audit_log"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND event_type = 'speaker.suppressed'"
+    " AND JSONExtractString(subject, 'entry_id') IN {ids:Array(String)}"
+)
+# Each entry's figures over the largest drop of each of its documents and kinds of row,
+# up to the outer level, where a WHERE may keep some of those drops before the sums.
+_DROPPED = (
+    "SELECT e, sum(t) AS turns, sum(c) AS comments, countIf(t > 0) AS documents,"
+    " max(last) AS last FROM ("
+    " SELECT JSONExtractString(subject, 'entry_id') AS e,"
+    " JSONExtractString(subject, 'address_sha256') AS a,"
+    " JSONExtractString(subject, 'kind') AS k,"
+    " max(JSONExtractUInt(subject, 'turns')) AS t,"
+    f" max(JSONExtractUInt(subject, 'comments')) AS c, max(ts) AS last{_DROPS}"
+    " GROUP BY e, a, k)"
 )
 
 
@@ -362,30 +381,38 @@ async def dropped_counts(
     change (its own text, its review comments), counted once at its largest drop (a
     thread written again writes a row each time; a change's own text is written by its
     history row and its item row). A drop in a mirrored source's copy is filed under the
-    mirror, so no namespace counts it."""
+    mirror, so no namespace counts it. Where the request's label scope leaves rows of the
+    namespace out, only the drops in a document its condition admits count
+    (`_admitted_documents`), and the request's store figures are held back first: that
+    statement reads documents and audit rows the caller is not served."""
     if not entry_ids:
         return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": list(entry_ids)}
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    judged = ""
+    if scope.leaves_out(namespace):
+        await request_work.withhold_store_parts_under(org, scope)
+        judged = _admitted_documents(scope, params)
     with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
-            "SELECT e, sum(t) AS turns, sum(c) AS comments, countIf(t > 0) AS documents,"
-            " max(last) AS last FROM ("
-            " SELECT JSONExtractString(subject, 'entry_id') AS e,"
-            " JSONExtractString(subject, 'address_sha256') AS a,"
-            " JSONExtractString(subject, 'kind') AS k,"
-            " max(JSONExtractUInt(subject, 'turns')) AS t,"
-            " max(JSONExtractUInt(subject, 'comments')) AS c, max(ts) AS last"
-            " FROM loom.audit_log"
-            " WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND event_type = 'speaker.suppressed'"
-            " AND JSONExtractString(subject, 'entry_id') IN {ids:Array(String)}"
-            " GROUP BY e, a, k"
-            ") GROUP BY e",
-            {"org": org, "ns": namespace, "ids": list(entry_ids)},
-        )
+        rows = await (ch or _default_client()).query_all(f"{_DROPPED}{judged} GROUP BY e", params)
     return {
         str(r["e"]): Dropped(int(r["turns"]), int(r["comments"]), int(r["documents"]), r["last"])
         for r in rows
     }
+
+
+def _admitted_documents(scope: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """' WHERE …' over `_DROPPED`'s drops, keeping the change-history rows, which are in no
+    document, and the drops in a document of the namespace `scope`'s condition admits. An
+    audit row carries no label, so the newest row of its document decides, a deleted one
+    too, read at the addresses the entries' rows name; a purged document leaves no row, so
+    its drops count for no such scope."""
+    admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+    return (
+        " WHERE k != '' OR a IN (SELECT lower(hex(SHA256(source_uri))) FROM loom.documents"
+        f" FINAL WHERE org = {{org:String}} AND {admitted} AND hex(SHA256(source_uri)) IN"
+        f" (SELECT upper(JSONExtractString(subject, 'address_sha256')){_DROPS}))"
+    )
 
 
 async def delete_entries_by_namespace(

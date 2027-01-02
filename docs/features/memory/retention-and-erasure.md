@@ -2704,7 +2704,9 @@ read, and not once its record is past 90 days. Each entry counts, from the names
 each document once at its largest drop, and how many of the person's change-history rows
 it wrote without their text: each merged change or issue once, and each review comment,
 in a GitHub repository the namespace indexes. Drops in a mirrored Drive source's copies
-are not counted. An entry holds the identifiers its erasure's request names; a person
+are not counted. If your labels hide some of the namespace's documents from you, the turns,
+documents and last drop count only the documents you can read, and none that Loom has
+since purged. An entry holds the identifiers its erasure's request names; a person
 erasure writes no upstream account, synced document or form into it, so its
 upstream-account and comment counts read 0. `person_email` lists only the entry of the
 person with that email, matched by the email's hash. An entry that keeps documents out

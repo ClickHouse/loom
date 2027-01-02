@@ -887,6 +887,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/mutations.py": "erasure",
     "server/erasure/store/predicates.py": "erasure",
     "server/erasure/store/org_deletions.py": "erasure",
+    # The Words kept out list reads the label columns of the documents an entry's drops
+    # name, to count only the drops in a document the caller's label condition admits.
+    "server/erasure/store/speaker_suppressions.py": "label term",
     "server/erasure/store/stamped.py": "erasure",
     "server/erasure/store/steps_held.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",

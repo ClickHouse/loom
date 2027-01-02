@@ -322,6 +322,7 @@ NOT_WRITERS: Final = frozenset(
         "server/erasure/store/health.py",
         "server/erasure/store/org_deletions.py",
         "server/erasure/store/predicates.py",
+        "server/erasure/store/speaker_suppressions.py",
         "server/health.py",
         "server/insights/store/mentor.py",
         "server/knowledge/app/bm25.py",

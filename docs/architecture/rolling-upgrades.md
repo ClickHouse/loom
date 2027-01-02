@@ -40966,6 +40966,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
+1501. **An entry of the Words kept out list counts its drops only in the documents the
+      caller's label condition admits, for a caller whose labels leave rows of the
+      namespace out** (no migration, no setting, no stored form, no wire field;
+      `speaker_suppressions.dropped_counts`). A `speaker.suppressed` audit row carries no
+      label. For such a caller, N's `erasure.suppressions_list` counts in `turns_dropped`,
+      `documents_dropped` and `last_dropped_at` only the drops in a document of the
+      namespace whose newest row that condition admits, a deleted one too, beside the
+      change-history rows, which are in no document; the drops of a document since purged
+      count for no such caller. N-1 counts every drop of the namespace for every admin.
+      For a caller whose label scope leaves no row of the namespace out, both builds send
+      the same statement. During the upgrade the figures such a caller reads are those of
+      the build of the replica that serves the page. Both builds read the same rows and the
+      change writes nothing, so a rollback needs no step.
+      `tests/unit/test_erasure_suppressions.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
