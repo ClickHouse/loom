@@ -7,7 +7,7 @@ seo:
 
 # Mem0 alternatives for coding agents
 
-_Updated December 14, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 A coding agent can use another memory tool when Mem0's library, server or platform is the wrong shape for the job. Each entry below uses that project's repository or docs, and says which situation those docs describe. ClickHouse makes ClickHouse Loom.
 
@@ -23,7 +23,7 @@ Do not pick ClickHouse Loom for one developer who does not want a server, which 
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-14",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

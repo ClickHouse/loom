@@ -7,7 +7,7 @@ seo:
 
 # Best ontology tool for AI agents
 
-_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 ## Short answer
 
@@ -54,7 +54,7 @@ On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correc
 
 Your orchestration runs the agents, the tests and the approvals. Offering a tool does not guarantee the model uses it. ClickHouse Loom is not an in-process library for one agent's short-lived memory, and it is not an agent framework. [When it does not fit](../getting-started/overview.md#when-it-does-not-fit).
 
-Do not pick ClickHouse Loom to reason over OWL, to load an `.owl` file, or to catalog a warehouse. Warehouse ontologies are the other column of [Ontology for AI coding agents](ontology-for-ai-coding-agents.md#how-the-tools-compare). Do not pick it when the vocabulary only has to travel inside the checkout: a `GLOSSARY.md` next to `AGENTS.md` does that, and it does not flag a term when a function changes. The package for one machine is not on PyPI yet ([Loom Lite](../use-cases/loom-lite.md)).
+Do not pick ClickHouse Loom to reason over OWL, to load an `.owl` file, or to catalog a warehouse. Warehouse ontologies are the other column of [Ontology for AI coding agents](ontology-for-ai-coding-agents.md#how-the-tools-compare). Do not pick it when the vocabulary only has to travel inside the checkout: a `GLOSSARY.md` next to `AGENTS.md` does that, and it does not flag a term when a function changes. One person runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper ([Loom Lite](../use-cases/loom-lite.md)).
 
 <script type="application/ld+json">
 {

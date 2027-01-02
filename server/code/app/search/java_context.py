@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import chain
 
 from server.code.app.search.java_members import _LITERAL, _POLAR, _request
-from server.code.app.search.java_wrapper import _assignment_types, _source
+from server.code.app.search.java_wrapper import _source
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation, is_generated_file
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP
@@ -70,6 +70,17 @@ def _method(i: int, u: CodeUnit) -> _Method | None:
 def _receiver(receiver: str, owner: str) -> bool:
     # A lower-case receiver can match the last word of a class name.
     return len(receiver) >= 3 and owner.endswith(receiver[0].upper() + receiver[1:])
+
+
+def matches_receiver(text: str, receiver: str, owner: str) -> bool:
+    """A declared receiver type takes precedence over a matching name suffix."""
+    from server.code.app.search.java_documentation import _variable_type
+
+    if not _receiver(receiver, owner):
+        return False
+    # In "Does reader.read()" the word before the call is not a type declaration.
+    declarations = re.sub(rf"\b{receiver}(?= *\. *[a-z]\w* *\()", "", text)
+    return _variable_type(declarations, receiver, implied=owner) == owner
 
 
 def _argument(kind: str, value: str) -> bool:
@@ -167,19 +178,9 @@ def _calls(
         if len(hits) != 1 or ranked[hits[0].index].path not in paths:
             return ()
         hit = hits[0]
-        # A type name in setup can precede a description of the value.
-        # Do not let a suffix on a different owner override that evidence.
-        declared = _assignment_types(text, "", receiver, receiver)
-        possible = {name for name in re.findall(r"\b[A-Z]\w*\b", text) if _receiver(receiver, name)}
-        possible.update(
-            name for name in re.findall(rf"\b([A-Z]\w*) +{receiver}\b", text) if not name.isupper()
-        )
         if (
             bindings.setdefault(receiver, hit.owner) != hit.owner
-            or declared is None
-            or declared - {hit.owner}
-            or possible - {hit.owner}
-            or re.search(rf"\b(?!{hit.owner}\b)[A-Z]\w*(?:<[^<>]*>)? +{receiver}\b *[=):]", text)
+            or not matches_receiver(text, receiver, hit.owner)
             or not _accepts(hit, text, receiver)
         ):
             return ()

@@ -38,6 +38,7 @@ from server.memory.domain.clean_up import GROUPS
 from server.tasks.store.rows import NONE_LEFT_OUT, LeftOut
 from tests.analyzer.cases._common import (
     AGENT,
+    LAPSED,
     MODEL,
     NS,
     ORG,
@@ -546,6 +547,10 @@ _HANDLER_ROWS = rows_by_substring(
                 "is_owner": 0,
             }
         ],
+        # the cuts of a read of open change requests, which counts its rows: none, so one
+        # range holds the namespace's rows; and what one change holds, which one row answers.
+        " AS cuts": [{"cuts": []}],
+        " AS stored": [{"labels": [], "stored": 0, "mine": 0}],
         "count()": [{"n": 1}],
     }
 )
@@ -1964,11 +1969,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
-    one document's purges in a namespace's mirrors, the ids of the sources whose copies
-    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
-    the source rows and the sync states' copies are read from Postgres, which this drive
-    answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, with and
+    without the rows that list their addresses, the page of one document's purges in a
+    namespace's mirrors, the ids of the sources whose copies live in a mirror, and the
+    team ids its Slack links resolve through (in Postgres mode the source rows and the
+    sync states' copies are read from Postgres, which this drive answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1981,6 +1986,12 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
     document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
     await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    # For a reader whose label scope leaves a row out: no retirement row that lists its
+    # addresses.
+    await A.list_page(ORG, **scope, document=document, listed_deletes=False, limit=101, ch=ch)
+    # For a reader served the counts: no retirement row that names a removal entry it does
+    # not hold.
+    await A.list_page(ORG, **scope, document=document, listed_held=["a" * 16], limit=101, ch=ch)
     mirrors = {
         "scope_where": " AND namespace IN {mirrors:Array(String)}",
         "scope_params": {"mirrors": ["acl-" + "a" * 24]},
@@ -2038,10 +2049,13 @@ async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
-    run alone."""
+    run alone; the memories served, and the cut of the namespaces served, to a caller every
+    row is served and to one whose labels may hide a row of a namespace; and the checks of
+    the derived shadows' label sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
+    from server.memory.store.receipt_reads import Judged
     from server.tasks.store import run_state, runs
 
     rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
@@ -2055,7 +2069,14 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await session_cost.ledger_cost(rows, connections, [], ch=ch)
     await session_cost.turn_cost(rows, ch=ch)
     await session_cost.call_facts(rows, ["q1"], ch=ch)
+    hiding = LabelScope(targets=(NS, "n2"), unheld={NS: (LAPSED,)})
     await receipt_reads.session_servings(rows, ch=ch)
+    await receipt_reads.session_servings(rows, Judged(hiding, [NS]), ch=ch)
+    await receipt_reads.served_past_cap(rows, ch=ch)
+    await receipt_reads.served_past_cap(rows, Judged(hiding, [NS]), ch=ch)
+    await reads.memory_shadows_holding_other_sets(
+        ORG, {f"{NS}~derived": frozenset({7}), "n2~derived": frozenset()}, ch=ch
+    )
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
@@ -2064,6 +2085,9 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
+    await receipt_reads.judged_served_counts(
+        ORG, ["s1"], Judged(hiding, [NS]), own_subjects=["ana@x"], since=_DT, ch=ch
+    )
 
 
 async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3955,6 +3979,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pin_edges(ORG, [edge], _UUID, ch=ch)
     await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
+    # The `deleted` edges of an erasure's keep, each at its read version, and what is left.
+    await store.delete_at_read(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, scope=LabelScope(targets=(NS,)), ch=ch)
     # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
@@ -3969,6 +3995,10 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace's name alone left rows.
     await store.shadow_keys(ORG, NS, 2000, after="k0", ch=ch)
     await store.shadow_edges(ORG, NS, ["k1"], ch=ch)
+    # The keys of the page's range whose edges an erasure's keep marked, with the page's
+    # bound and without.
+    await store.erasure_marks(ORG, NS, 2000, after="k0", ch=ch)
+    await store.erasure_marks(ORG, NS, 2000, after="k0", upto="k9", ch=ch)
     await store.content_authors(ORG, NS, [("k1", "a" * 64)], ch=ch)
     await store.document_fingerprints(ORG, [NS, "docs"], ch=ch)
     await store.candidates(ORG, NS, [NS], 2001, rotation=7, ch=ch)

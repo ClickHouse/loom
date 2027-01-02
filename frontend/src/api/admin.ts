@@ -965,7 +965,8 @@ export interface AdminUsersResult {
   users: AdminUserRow[];
   total: number;
   total_pending_elevations: number;
-  total_active_last_7d: number;
+  /** Null where the answer withholds every last activity (`identity: last_active_unread`). */
+  total_active_last_7d: number | null;
   platform_admins_configured: string[];
   /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
    *  Null or absent where the server keeps none or does not say. */
@@ -976,7 +977,9 @@ export interface AdminUsersResult {
   ignored_args?: string[];
   /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
    *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
-   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+   *  `total` 0, no cursor). `identity: last_active_unread`: Loom could not judge which audit
+   *  rows the caller may read, so every `last_active` is null. Any other note: part of the
+   *  listing is left out. */
   degraded?: string[];
 }
 

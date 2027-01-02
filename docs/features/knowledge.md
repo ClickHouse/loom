@@ -1836,7 +1836,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, and `retire` the unreviewed ones.
+  or whose outcome was recorded, and `retire` the unreviewed ones. It is null for a
+  caller whose labels may hide a row of the namespace, since a decision carries the
+  labels of the documents it was mined from.
   `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
   `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
   the save. Once the switch is stored, the unreviewed ones are removed and mined again
@@ -5000,48 +5002,75 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
-The counts go only to an admin whose labels hide no copy in a namespace the consolidation
-counts: one that holds every lapsed removal entry of the survivor's namespace, each
+The counts go only to an admin served every copy they count: the survivor's, each
 retiring registration's and those of the upstream's other registrations kept without a
-reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
-no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
-no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
-`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
-there confirms it. When your labels cannot be read, the dry run shows no counts and the
+reason. While one of those registrations is read per item, each item's list decides who
+reads its copies, so a request with a principal, or one narrowed to an audience, is shown
+no counts (`counts_withheld` and `read_per_item`), and its confirm answers
+`VALIDATION_FAILED` (422, `reason: read_per_item`). Only a request with no principal, as
+on a single-user server, consolidates it; the dialog gives the steps that finish it by
+hand:
+
+1. Grant the readers listed as losing reach first, with the grants the dialog offers.
+2. To keep the duplicate's items, add the entries of its item list the survivor's lacks
+   to the survivor with `knowledge.source.update` and `add_items`, to a survivor that
+   reads an item list. Send only the missing entries: one the survivor names in another
+   form replaces the survivor's.
+3. After the survivor's next complete listing, remove the duplicate with its documents
+   (`knowledge.source.remove` with `delete_documents: true`).
+
+Or keep the duplicate with `knowledge.source.update` and `duplicate_reason`. The
+survivor's items and the duplicate's copies end as a consolidation leaves them, but
+nothing is re-pointed first: where both copies are read per item, rows labelled with the
+duplicate's copy of an item both hold are served to nobody and listed for deletion, where
+a consolidation moves them to the survivor's copy; and where the duplicate is read
+collection-wide, the decisions mined from its copies are judged as for any removed
+source. None of the consolidation's checks runs.
+
+Where neither the survivor nor a retiring registration is read per item, the counts were
+withheld for another registration of the upstream kept without a reason, one the call
+does not name. Finish that one first: remove it as above, or record its `duplicate_reason`
+if it stays. The consolidation then runs for an admin whose labels hide no copy, with its
+checks and re-points. `knowledge.source.list` shows each registration's `access`.
+
+While none of those registrations is read per item, the counts go only to an admin whose
+labels hide no copy in a namespace the consolidation counts: one that holds every lapsed
+removal entry of each of those namespaces. Any other admin's dry run answers
+`counts_withheld: true`, with each count null, no item named, an `outcome` that `extend`
+or `keep_reason` leaves to the counts null, and no `preview_sha256`; its confirm answers
+`VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`). The dialog then says why and
+offers no confirm. When your labels cannot be read, the dry run shows no counts and the
 dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
 clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
 admin is shown the counts: the dialog names the setting, and a confirm answers
 `BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
-`labelled_rows` for a registration read per item is counted only where the org may
-hold no labelled row, since those rows sit in any namespace under labels each item's list
-decides; where it is null and the registration holds items only it holds, the dialog warns
-that rows labelled with them may be served to nobody and listed for deletion. An offered
-grant counts a source's items only where your labels hide no copy in its namespace.
+An offered grant counts a source's items only where your labels hide no copy in its
+namespace.
 
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
 `keep_reason`, which keeps it with that reason as its `duplicate_reason`. Where the
-survivor reads no item list, or its list names every entry already, `extend` adds
-nothing and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
-selection and next listing decide whether it takes those items. A confirm sent again after
-its extension ran finds the survivor's list naming every entry, takes that as the
+survivor reads no item list, or its list names every entry already, `extend` adds nothing
+and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
+selection and next listing decide whether it takes those items. A confirm sent again
+after its extension ran finds the survivor's list naming every entry, takes that as the
 extension in place and adds nothing. Once the survivor's next listing holds the extended
 registration's items, its outcome is `retire` and the old hash answers `preview_changed`:
-the new dry run lists its readers before a confirm retires it. The confirm records each step before it runs, and
-each step is idempotent, so one sent again after a failure repeats none a previous attempt
-finished. It answers `done` per registration, and lists
+the new dry run lists its readers before a confirm retires it. The confirm records each
+step before it runs, and each step is idempotent, so one sent again after a failure
+repeats none a previous attempt finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
-Where both copies are read per item, the confirm moves each labelled or kept row's entry
-for an item both hold to the survivor's copy, whose list then decides who reads the row.
-A label entry names a per-item copy, so a per-item registration whose survivor is read
-collection-wide cannot carry its rows over: while a labelled or kept row carries its copy
-of an item the survivor holds, the dry run and the confirm answer `PRECONDITION_FAILED`
-(409, `reason: labels_not_repointable`). Pick a survivor read per item, or keep the
-registration with a reason. A row that another write moved while the confirm re-pointed
-its label answers `OVERLOADED` (503, `reason: labels_moving`) before the registration is
-retired: send the same confirm again.
+Where both copies are read per item, a confirm with no principal moves each labelled or
+kept row's entry for an item both hold to the survivor's copy, whose list then decides
+who reads the row. A label entry names a per-item copy, so a per-item registration whose
+survivor is read collection-wide cannot carry its rows over: while a labelled or kept row
+carries its copy of an item the survivor holds, the dry run and the confirm of a request
+with no principal answer `PRECONDITION_FAILED` (409, `reason: labels_not_repointable`).
+Pick a survivor read per item, or keep the registration with a reason. A row that another
+write moved while the confirm re-pointed its label answers `OVERLOADED` (503, `reason:
+labels_moving`) before the registration is retired: send the same confirm again.
 
 ```bash
 loom call knowledge.source.consolidate --org acme \
@@ -5862,6 +5891,16 @@ first 8 characters, and the dashboard's source details show them under **Retirem
 retirements (30 days):
   listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
 last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
+```
+
+An inspect answer that withheld its counts over every document of the namespace from
+its caller (`counts_withheld: true`), whichever blocks those were for the caller's role,
+prints one line after the fields, with the cause: `your labels may hide a document of
+this namespace`, or `your labels could not be read` where `degraded` notes
+`knowledge.source.inspect: label_scope_unread`. The mining line gives the same cause:
+
+```text
+counts over every document of the namespace: not shown (your labels may hide a document of this namespace)
 ```
 
 ### Pausing a source

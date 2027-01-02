@@ -532,64 +532,102 @@ async def entity_aliases_by_key(
 # no label set and no removal entry, since a removal can lapse when a grant or setting changes
 # (docs/architecture/labels.md#lapsed-removals).
 _EVERY_READER: Final = "label_set_id = 0 AND empty(reach_removed)"
-# The entity mention addresses of the live links of a namespace's items every reader of it
-# reads (`_EVERY_READER`), each with its newest version up to `upto`, past the position
-# `(version, address)` in that order: the entity suggestion pass's window. One write gives
-# its links one version, so the position names the last address read and not its version
-# alone; the version is bound apart too, so `idx_version` prunes.
-MENTION_FORMS_SINCE: Final = (
-    f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
+
+
+def _served(columns: str, source: str, withheld: str) -> str:
+    """`source`, the `FROM ... WHERE ...` of a link table's rows that select `columns`, less
+    the items the term `withheld` leaves out, over `namespace` and `source_uri` as a
+    document read binds it (`copy_freshness.Withheld.sql`): the owner's address read as
+    `source_uri`. `source` as it is for no term."""
+    if not withheld:
+        return source
+    return f"FROM (SELECT {columns}, namespace, owner_uri AS source_uri {source}) WHERE {withheld}"
+
+
+# The live `mentions` links to entity addresses of a namespace's items every reader of it
+# reads (`_EVERY_READER`), the version bound apart too, so `idx_version` prunes.
+_MENTION_FORMS_ROWS: Final = (
+    f"FROM {LINK_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
     "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
-    f"AND startsWith(to_address, 'entity:') AND {_EVERY_READER} "
-    "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
-    "ORDER BY v, to_address LIMIT {limit:UInt32}"
+    f"AND startsWith(to_address, 'entity:') AND {_EVERY_READER}"
 )
+
+
+def _mention_forms(withheld: str) -> str:
+    """The entity suggestion pass's window: each address `_MENTION_FORMS_ROWS` name, less
+    the items the term `withheld` leaves out, with its newest version up to `upto` and the
+    hash of the address, past the position `(version, hash)` in that order. One write gives
+    its links one version, so the position names the last address read and not its version
+    alone, by a hash, so the stored position names no address."""
+    rows = _served("to_address, version", _MENTION_FORMS_ROWS, withheld)
+    return (
+        f"SELECT to_address, max(version) AS v, cityHash64(to_address) AS h {rows} "
+        "GROUP BY to_address HAVING (v, h) > ({v:UInt64}, {h:UInt64}) "
+        "ORDER BY v, h LIMIT {limit:UInt32}"
+    )
+
+
+MENTION_FORMS_SINCE: Final = _mention_forms("")
 CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
-# The items of a namespace every reader of it reads (`_EVERY_READER`) that mention both
-# ends of each pair, read by `end_key`, the key's prefix after `org`: `ends` holds (pair,
-# side 1 or 2, address key) for every key of every pair, `keys` their distinct set. A pair
-# with no common item is absent.
-CO_MENTIONS: Final = (
-    f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
-    "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides FROM ("
-    f"SELECT owner_uri, end_key FROM {ENDS_TABLE} FINAL "
+# The end rows of the `mentions` links into a set of address keys of a namespace's items
+# every reader of it reads (`_EVERY_READER`), read by `end_key`, the key's prefix after
+# `org`.
+_CO_MENTION_ROWS: Final = (
+    f"FROM {ENDS_TABLE} FINAL "
     "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND relation = 'mentions' "
     "AND direction = 'in' AND namespace = {ns:String} AND removed = 0 "
-    f"AND {_EVERY_READER}) AS l "
-    "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
-    "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
-    "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
-    "GROUP BY p LIMIT {n:UInt32}"
+    f"AND {_EVERY_READER}"
 )
+
+
+def _co_mentions(withheld: str) -> str:
+    """Per pair, the items `_CO_MENTION_ROWS` holds, less those the term `withheld` leaves
+    out, that mention both of its ends, up to CO_MENTIONS_MAX: `ends` holds (pair, side 1
+    or 2, address key) for every key of every pair, `keys` their distinct set. A pair with
+    no common item is absent."""
+    rows = _served("owner_uri, end_key", _CO_MENTION_ROWS, withheld)
+    return (
+        f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
+        "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides "
+        f"FROM (SELECT owner_uri, end_key {rows}) AS l "
+        "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
+        "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
+        "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
+        "GROUP BY p LIMIT {n:UInt32}"
+    )
+
+
+CO_MENTIONS: Final = _co_mentions("")
 
 
 async def mention_forms_since(
     org: str,
     namespace: str,
-    after: tuple[int, str],
+    after: tuple[int, int],
     *,
     upto: int,
     limit: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
-) -> list[tuple[str, int]]:
-    """`(to_address, newest version)` of the live `mentions` links to entity addresses of
-    the namespace's items every reader of it reads (`_EVERY_READER`), the version at most
-    `upto`, past `after`, a `(version, address)` position, by position, at most
+) -> list[tuple[str, int, int]]:
+    """`(to_address, newest version, hash)` of the live `mentions` links to entity
+    addresses of the namespace's items every reader of it reads (`_EVERY_READER`), less the
+    items the term `exclude` binds leaves out (`copy_freshness.Withheld.sql`), the version
+    at most `upto`, past `after`, a `(version, hash)` position, by position, at most
     `limit`."""
-    v, address = after
-    rows = await (ch or _default_client()).query_all(
-        MENTION_FORMS_SINCE,
-        params={
-            "org": org,
-            "ns": namespace,
-            "v": v,
-            "address": address,
-            "upto": upto,
-            "limit": limit,
-        },
-    )
-    return [(str(r["to_address"]), int(r["v"])) for r in rows]
+    v, h = after
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "v": v,
+        "h": h,
+        "upto": upto,
+        "limit": limit,
+    }
+    sql = _mention_forms(exclude(params)) if exclude is not None else MENTION_FORMS_SINCE
+    rows = await (ch or _default_client()).query_all(sql, params=params)
+    return [(str(r["to_address"]), int(r["v"]), int(r["h"])) for r in rows]
 
 
 async def co_mentions(
@@ -598,23 +636,24 @@ async def co_mentions(
     ends: Sequence[tuple[int, int, int]],
     *,
     pairs: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[int, int]:
-    """Pair index -> the namespace's items every reader of it reads (`_EVERY_READER`)
-    mentioning both of its ends, capped at CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds
-    them, for `pairs` pairs."""
+    """Pair index -> the namespace's items every reader of it reads (`_EVERY_READER`),
+    less those `exclude` leaves out as `mention_forms_since` takes it, mentioning both of
+    its ends, capped at CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds them, for `pairs`
+    pairs."""
     if not ends:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        CO_MENTIONS,
-        params={
-            "org": org,
-            "ns": namespace,
-            "keys": sorted({k for _, _, k in ends}),
-            "ends": list(ends),
-            "n": pairs,
-        },
-    )
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted({k for _, _, k in ends}),
+        "ends": list(ends),
+        "n": pairs,
+    }
+    sql = _co_mentions(exclude(params)) if exclude is not None else CO_MENTIONS
+    rows = await (ch or _default_client()).query_all(sql, params=params)
     return {int(r["p"]): int(r["n"]) for r in rows}
 
 

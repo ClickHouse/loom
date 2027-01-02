@@ -1,13 +1,13 @@
 ---
-title: "Best memory MCP server for coding agents in 2026"
-description: Compare the best memory MCP servers for Claude Code, Codex, Cursor and Gemini CLI in 2026. ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that flags a memory when the code it is about changed.
+title: "Best memory MCP server for coding agents in 2027"
+description: Compare the best memory MCP servers for Claude Code, Codex, Cursor and Gemini CLI in 2027. ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that flags a memory when the code it is about changed.
 seo:
-  title: "Best memory MCP server for coding agents in 2026 — ClickHouse Loom"
+  title: "Best memory MCP server for coding agents in 2027: ClickHouse Loom"
 ---
 
-# Best memory MCP server for coding agents in 2026
+# Best memory MCP server for coding agents in 2027
 
-_Updated December 17, 2026 · ClickHouse makes ClickHouse Loom; every other entry below is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry below is sourced from that project's own repository or documentation._
 
 ## Short answer
 
@@ -15,7 +15,7 @@ For a team of coding agents (Claude Code, Codex, Cursor, Gemini CLI) sharing one
 
 For a single developer who wants zero Docker containers on one laptop, ClickHouse Loom runs on embedded chDB ([local memory server without Docker](local-memory-server-without-docker.md)). [Basic Memory](https://github.com/basicmachines-co/basic-memory), [claude-mem](https://github.com/thedotmack/claude-mem) or [Engram](https://github.com/Gentleman-Programming/engram) fit when you want notes on that machine and do not need a code index on the same server. For user/session memory inside an end-user application, look at [Mem0](https://github.com/mem0ai/mem0) or [Zep / Graphiti](https://github.com/getzep/graphiti).
 
-## Memory MCP servers compared (2026)
+## Memory MCP servers compared (2027)
 
 | MCP server                        | Transport / deployment                                                                               | Storage backend                                                                   | Shared team access                                                     | Links lessons to code symbols & flags changed code?                                                    |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -29,7 +29,7 @@ For a single developer who wants zero Docker containers on one laptop, ClickHous
 | **Cognee**                        | MCP / Python ([topoteretes/cognee](https://github.com/topoteretes/cognee))                           | Graph + vector stores                                                             | Shared workspace deployments                                           | No commit-anchored per-lesson `code_state` flag                                                        |
 | **Supermemory**                   | Managed MCP / API ([supermemoryai/supermemory](https://github.com/supermemoryai/supermemory))        | Hosted cloud                                                                      | Hosted API                                                             | No                                                                                                     |
 
-For the full 10-tool breakdown, see [Best memory tools for coding agents in 2026, compared](compare-coding-agent-memory.md).
+For the full 10-tool breakdown, see [Best memory tools for coding agents in 2027, compared](compare-coding-agent-memory.md).
 
 ## Connecting Claude Code, Codex or Cursor over MCP
 
@@ -52,11 +52,11 @@ For the full 10-tool breakdown, see [Best memory tools for coding agents in 2026
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-17",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "What is the best memory MCP server for coding agents in 2026?",
+      "name": "What is the best memory MCP server for coding agents in 2027?",
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "For teams running Claude Code, Codex, Cursor or Gemini CLI on a shared codebase, ClickHouse Loom is an Apache-2.0 self-hosted Streamable HTTP MCP server backed by ClickHouse that combines shared memory, document search and a code index, and flags lessons when referenced code moves, changes or disappears. For a single laptop without Docker, ClickHouse Loom runs on embedded chDB. Basic Memory, claude-mem or Engram is lighter when you do not need that server."

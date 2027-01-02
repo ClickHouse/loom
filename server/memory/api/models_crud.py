@@ -2011,10 +2011,11 @@ class MemoryGetByIdOutput(
         without_unset_code_state(data)
         return without_unset_trust(data, self)
 
-    # False when no live row carries this id in the org, its namespace is soft-deleted or
-    # the caller cannot read it, or the caller can read more than one holding it (a
-    # restored namespace keeps the ids; use memory.get by key). With a time field: true
-    # when a version of the id's key answers (`verdict` is `value` or `redacted`).
+    # False when no live row carries this id in the org, the row is past its
+    # `expires_at`, its namespace is soft-deleted or the caller cannot read it, or the
+    # caller can read more than one holding it (use memory.get by key). A restored
+    # namespace keeps the ids. With a time field: true when a version of the id's key
+    # answers (`verdict` is `value` or `redacted`).
     found: bool
     # What the answer covers: the past-time block with a time field, else the memory read
     # and what the request's audience withheld.
