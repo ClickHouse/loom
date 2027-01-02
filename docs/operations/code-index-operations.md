@@ -3788,51 +3788,51 @@ lands before another upload can take the ID, or not at all. Parts of one batch s
 once are stored one after another, and one that waits five seconds for the others is
 answered `OVERLOADED`, to send again. A part whose insert got no answer, or whose pod
 stopped, keeps the claim for up to a minute, and every part of the batch is answered so
-until then, with the time left as its `retry_after_s`. Loom's own uploaders wait it out.
-A first upload under an ID that holds parts and no record is refused too: a part sent
-late is kept past the record of its upload, and would count as one of the new upload's.
-A part sent again with other bytes makes another batch to the apply: before it applies
-them, it marks stale the files an earlier attempt of the batch wrote. The batch stays
-pending, and no watermark moves, where the record, read again after its parts, names
-another upload, as an ingest pod of the release before can leave it, or where an upload
-replaced a part the apply read. The apply reads the stored parts again once its
-watermark has moved: where one was replaced as the move landed, or the store does not
-answer the read, it puts the watermark back and the batch stays pending, its files stale
-until the parts stored then apply. A reader can see the moved watermark for the length
-of that read, or, where the run is stopped there or the watermark cannot be put back,
-until the tier's next batch. A part replaced after that read is one of an applied batch,
-whose files read as it applied them until the next pass: as the tier's next batch or
-native pass starts to apply, that batch again or another, each file the replaced parts'
-apply wrote is marked stale, with any the tier wrote in the minute before that apply, so
-one the new parts leave out stays stale until a build applies it. A replaced batch that
-fails, its upload stopped halfway, is marked the same way. The watermark's row holds the
-only record of that first apply, and the move of the batch or native pass after it, of
-its commit too, takes it. So that move reads the first batch's stored parts again once
-it has landed, and is put back where one was replaced meanwhile. The tier's `_applying`
-key keeps the record until then, so the next to apply marks the files of both, also
-where the run stopped before that read. The move of a C++ full run stands, as the next
-run would index the whole tree again, and marks the files of the first apply its index
-does not list. Where that run stopped before the read, the files it indexed are marked
-too, and read stale until a delta or the next full run applies them. A part replaced
-once a later move stands marks nothing: a file the new parts leave out reads current as
-the first apply left it. A pass that clears the watermark to index in full keeps the
-record in the cleared row, whose detail then holds the reason as `cleared` and the
-attempt as `over`. So where a part was replaced before the clear or after it, the next
-to apply, that batch or a pass, marks the files of the first apply, also where the run
-stopped as the clear landed. A Go upload is a batch per module, so only its last one to
-apply keeps a record. A batch that no longer holds a part stays pending too, until its
-uploader sends that part again. Parts that are no delta of the commit the record names
-apply nothing: the rest of an upload may follow them, so the batch fails only two
-minutes after its newest part. A batch whose record names no commit fails at once. Once
-a batch is applied or failed, a part that replaces one stored makes it pending again,
-and the next pass applies what is stored then; a part that repeats the one stored, or
-that finds none stored, leaves it as it is. A part replaces one stored while any copy of
-it kept (7 days) holds other bytes, so one whose insert got no answer, sent again, makes
-the batch pending too. Under the Postgres authority a batch that no longer holds a part
-fails, naming it, and is pending again once every part it lacks is sent again. A run
-there does not fail the batch where an upload sent a part since the run took it: the
-batch stays pending, and the three runs it may take count from the last part that
-replaced one.
+until then, with the time left as its `retry_after_s`. Loom's own uploaders wait that
+long, and give up on a part after three sends. A first upload under an ID that holds
+parts and no record is refused too: a part sent late is kept past the record of its
+upload, and would count as one of the new upload's. A part sent again with other bytes
+makes another batch to the apply: before it applies them, it marks stale the files an
+earlier attempt of the batch wrote. The batch stays pending, and no watermark moves,
+where the record, read again after its parts, names another upload, as an ingest pod of
+the release before can leave it, or where an upload replaced a part the apply read. The
+apply reads the stored parts again once its watermark has moved: where one was replaced
+as the move landed, or the store does not answer the read, it puts the watermark back
+and the batch stays pending, its files stale until the parts stored then apply. A reader
+can see the moved watermark for the length of that read, or, where the run is stopped
+there or the watermark cannot be put back, until the tier's next batch. A part replaced
+after that read is one of an applied batch, whose files read as it applied them until
+the next pass: as the tier's next batch or native pass starts to apply, that batch again
+or another, each file the replaced parts' apply wrote is marked stale, with any the tier
+wrote in the minute before that apply, so one the new parts leave out stays stale until
+a build applies it. A replaced batch that fails, its upload stopped halfway, is marked
+the same way. The watermark's row holds the only record of that first apply, and the
+move of the batch or native pass after it, of its commit too, takes it. So that move
+reads the first batch's stored parts again once it has landed, and is put back where one
+was replaced meanwhile. The tier's `_applying` key keeps the record until then, so the
+next to apply marks the files of both, also where the run stopped before that read. The
+move of a C++ full run stands, as the next run would index the whole tree again, and
+marks the files of the first apply its index does not list. Where that run stopped
+before the read, the files it indexed are marked too, and read stale until a delta or
+the next full run applies them. A part replaced once a later move stands marks nothing:
+a file the new parts leave out reads current as the first apply left it. A pass that
+clears the watermark to index in full keeps the record in the cleared row, whose detail
+then holds the reason as `cleared` and the attempt as `over`. So where a part was
+replaced before the clear or after it, the next to apply, that batch or a pass, marks
+the files of the first apply, also where the run stopped as the clear landed. A Go
+upload is a batch per module, so only its last one to apply keeps a record. A batch that
+no longer holds a part stays pending too, until its uploader sends that part again.
+Parts that are no delta of the commit the record names apply nothing: the rest of an
+upload may follow them, so the batch fails only two minutes after its newest part. A
+batch whose record names no commit fails at once. Once a batch is applied or failed, a
+part that replaces one stored makes it pending again, and the next pass applies what is
+stored then; a part that repeats the one stored, or that finds none stored, leaves it as
+it is. A part replaces one stored while any copy of it kept (7 days) holds other bytes,
+so one whose insert got no answer, sent again, makes the batch pending too. Under the
+Postgres authority a batch that no longer holds a part fails, naming it, and is pending
+again once every part it lacks is sent again. A run there does not fail the batch where
+an upload sent a part since the run took it: the batch stays pending, and the three runs
+it may take count from the last part that replaced one.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

@@ -2357,9 +2357,10 @@ def write_delta(stream: DeltaStream, fh) -> dict:
 
 
 def _post_part(client, body: dict):
-    """The answer to one part, sent again where the server fails or its answer is lost: a part
-    sent twice counts once. A part whose insert got no answer keeps its batch to itself for up
-    to a minute, and the next send is told how long in `Retry-After`; the third lands."""
+    """The answer to one part, sent again where the server fails or its answer is lost, up to
+    `_PART_SENDS` times: a part sent twice counts once. A part whose insert got no answer
+    keeps its batch to itself for up to a minute, and a send refused for it is told how long
+    in `Retry-After`; any other failure waits a second."""
     import httpx
 
     for _ in range(_PART_SENDS - 1):

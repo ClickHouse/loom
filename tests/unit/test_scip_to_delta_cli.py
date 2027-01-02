@@ -870,13 +870,14 @@ def test_a_part_the_server_did_not_store_is_sent_again_after_the_wait_it_names(
     converter = _converter_module()
     slept: list[int] = []
     monkeypatch.setattr(converter, "time", SimpleNamespace(sleep=slept.append))
+    monkeypatch.setattr(converter, "_MAX_PART_BYTES", 1)  # two parts, `answers` the first's
     sent: list[dict] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/code.scip_status":
             return httpx.Response(200, json={"status": "applied"})
         sent.append(json.loads(request.content))
-        given = answers[len(sent) - 1]
+        given = answers[len(sent) - 1] if len(sent) <= len(answers) else (200, {})
         if given is None:
             raise httpx.ReadTimeout("no answer", request=request)
         return httpx.Response(given[0], headers=given[1], request=request)
@@ -891,5 +892,6 @@ def test_a_part_the_server_did_not_store_is_sent_again_after_the_wait_it_names(
     if failure is httpx.HTTPStatusError:
         assert failed is not None and failed.value.response.status_code == status
     polls = [5] if status == 200 else []  # for the apply
-    assert (slept, len(sent)) == (waits + polls, len(answers))
+    second = [1] if status == 200 else []
+    assert (slept, [body["seq"] for body in sent]) == (waits + polls, [0] * len(answers) + second)
     assert len({body["batch_id"] for body in sent}) == 1
