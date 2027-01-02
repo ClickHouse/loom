@@ -23,10 +23,10 @@ written into it in an access group of its own (`SET_GROUP`).
   serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, which
   this process relays, paired by task (`bench/content_scale_agents.py`). Each run's model
   dollars join the results' spend as it ends, from its reply or its usage file, and so do
-  those of a run the tasks' stop cancels; a run no usage prices joins it at
-  `--agent-run-usd`, marked estimated. The tasks stop with no row once the guard recorded
-  that the run reached its cap, once the run's spend with theirs reaches it, or once a drop
-  took a service they run on (`held`).
+  those of a run the tasks' stop cancels; a run with no priced usage joins it at
+  `--agent-run-usd`, marked estimated, and a run that cost more stops the tasks. The tasks
+  stop with no row once the guard recorded that the run reached its cap, once the run's
+  spend with theirs reaches it, or once a drop took a service they run on (`held`).
 """
 
 from __future__ import annotations
@@ -571,8 +571,7 @@ def h1_services(args: argparse.Namespace) -> suites.Kept:
     usd = args.agent_run_usd
     if usd is None or not math.isfinite(usd) or usd <= 0:
         raise SystemExit(
-            "the agents' tasks save a run no usage prices at the most one run's model calls "
-            "cost: --agent-run-usd"
+            "--agent-run-usd: a finite number above 0, the most one agent run's model calls cost"
         )
     if not args.today_url:
         raise SystemExit("the agents' tasks search today's answers server too: --today-url")
@@ -1004,21 +1003,22 @@ async def h1_agents(
     (`agents.today_probe`, `agents.tool_app`), and a relay of `today`'s knowledge.search
     (`agents.relay_app`).
 
-    Each run's model dollars join the results' spend as it ends or is cancelled; a run no
-    usage prices is saved at `--agent-run-usd` in a second entry, marked estimated. No row is
-    written when no agent searched the shard path's tool, or when the tasks stopped at the
-    run's spend cap or at a drop of its services (`held`), read before they start, as each
-    run ends and once they end."""
+    Each run's model dollars join the results' spend as it ends or is cancelled; each run
+    with no priced usage is saved at `--agent-run-usd` in a second entry, marked estimated,
+    that counts them, and a run that cost more than `--agent-run-usd` stops the tasks. No
+    row is written when no agent searched the shard path's tool, or when the tasks stopped
+    at the run's spend cap or at a drop of its services (`held`), read before they start, as
+    each run ends and once they end."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
         "dollars": 0.0,
     }
     results["spend"].append(dollars)
-    # Runs no usage prices, each at the bound: an entry of its own, added at the first.
+    # Runs with no priced usage, each at the bound: one entry, added at the first.
     estimate: dict[str, Any] = {
-        "what": f"rung H1's answers, run {args.run}: agent runs no usage prices, at "
-        f"--agent-run-usd ${args.agent_run_usd:.2f} each",
+        "what": f"rung H1's answers, run {args.run}: agent runs with no priced usage, at "
+        f"--agent-run-usd {args.agent_run_usd} each",
         "hours": 0.0,
         "dollars": 0.0,
         "estimated": True,
@@ -1026,18 +1026,19 @@ async def h1_agents(
     }
     services = (json.loads(Path(args.results).read_text()).get("kept") or {}).get("services")
 
-    def record(usd: float, estimated: bool) -> None:
-        if estimated:
-            if not estimate["runs"]:
-                results["spend"].append(estimate)
-            estimate["dollars"] += usd
-            estimate["runs"] += 1
-        else:
-            dollars["dollars"] += usd
+    def record(usd: float) -> None:
+        dollars["dollars"] += usd
+        save(results)
+
+    def estimated() -> None:
+        if not estimate["runs"]:
+            results["spend"].append(estimate)
+        estimate["dollars"] += args.agent_run_usd
+        estimate["runs"] += 1
         save(results)
 
     def spent(usd: float) -> None:
-        record(usd, False)
+        record(usd)
         held(args.results, services, results)
 
     token = secrets.token_urlsafe(24)
@@ -1056,9 +1057,11 @@ async def h1_agents(
             }
             try:
                 held(args.results, services, results)
-                row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent, record)
+                row = await agents.paired_runs(
+                    tasks, args.agent_tasks, served, args, spent, record, estimated
+                )
                 held(args.results, services, results)
-            except (agents.Unpriced, agents.Unread) as e:
+            except (agents.Unpriced, agents.Unread, agents.OverBound) as e:
                 raise SystemExit(str(e)) from e
             except Stopped as e:
                 raise SystemExit(f"the agents' tasks wrote no row: {e}") from e
@@ -1190,8 +1193,8 @@ def parser() -> argparse.ArgumentParser:
     h1.add_argument(
         "--agent-run-usd",
         type=float,
-        help="the most one agent run's model calls cost: a run no usage prices is saved at it, "
-        "marked estimated",
+        help="the most one agent run's model calls cost: a run with no priced usage is saved "
+        "at it, marked estimated, and a run that cost more stops the tasks",
     )
     h1.add_argument("--seed", type=int, default=0, help="the grants' and the tasks' draws")
     return p
