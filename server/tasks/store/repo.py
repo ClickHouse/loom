@@ -787,12 +787,19 @@ async def inbox_counts(
     namespace: str | None = None,
     inbox: str | None = None,
     me: Sequence[str] = (),
+    readers: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[InboxCountRow]:
     """Depth per inbox and status — the bell and the board header. `for_me` splits off the
-    open questions addressed to a person other than `me` (the caller's principal spellings)."""
+    open questions addressed to a person other than `me` (the caller's principal spellings).
+    With `readers` (the caller's identities), each group's `oldest` is that of its rows
+    whose readers name one of `readers` or none and whose line is not labelled (None for a
+    group with no such row): `labelled_counts` answers the oldest labelled line of each
+    item set, for a caller to take those its check admits. `n` counts every row either way."""
     if pg.enabled():
-        return await pg_tasks.inbox_counts(org, namespace=namespace, inbox=inbox, me=me)
+        return await pg_tasks.inbox_counts(
+            org, namespace=namespace, inbox=inbox, me=me, readers=readers
+        )
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "me": list(me)}
@@ -802,12 +809,16 @@ async def inbox_counts(
     if inbox:
         where.append("inbox = {inbox:String}")
         params["inbox"] = inbox
+    oldest = "min(created_at)"
+    if readers is not None:
+        unlabelled = per_item_candidates(LeftOut(every=True, readers=tuple(readers)), params)
+        oldest = f"minIfOrNull(created_at, {unlabelled})"
     return cast(
         "list[InboxCountRow]",
         await ch.query_all(
             "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
             "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"
-            " AS for_me, count() AS n, min(created_at) AS oldest "
+            f" AS for_me, count() AS n, {oldest} AS oldest "
             f"FROM loom.tasks FINAL WHERE {' AND '.join(where)} "
             "GROUP BY inbox, status, blocked_on, for_me",
             params=params,
@@ -830,8 +841,9 @@ async def labelled_counts(
     alone (`item_set_id` 0) and unbounded, as `inbox_counts` reads its groups, since a
     group cut from it would keep its refused lines. With `readers` (the caller's
     identities), also the rows whose readers name none of them, as `hidden` with item set
-    0. A count subtracts the hidden rows and the labelled lines its caller's check refuses,
-    so the statement is a decision's (`ch.decision_settings`)."""
+    0. Each pair has its oldest row's `created_at`. A count subtracts the hidden rows and
+    the labelled lines its caller's check refuses, so the statement is a decision's
+    (`ch.decision_settings`)."""
     if pg.enabled():
         return await pg_tasks.labelled_counts(
             org, namespace=namespace, inbox=inbox, me=me, readers=readers, per_set=per_set
@@ -860,7 +872,8 @@ async def labelled_counts(
     rows = await ch.query_all(
         "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
         "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"
-        f" AS for_me, {by_set} AS set_id, {hidden} AS hidden, count() AS n "
+        f" AS for_me, {by_set} AS set_id, {hidden} AS hidden, count() AS n, "
+        "min(created_at) AS oldest "
         f"FROM loom.tasks FINAL WHERE {' AND '.join(where)} "
         f"GROUP BY inbox, status, blocked_on, for_me, set_id, hidden{limit}",
         params=params,
@@ -875,9 +888,61 @@ async def labelled_counts(
             item_set_id=int(r["set_id"]),
             hidden=int(r["hidden"]),
             n=int(r["n"]),
+            oldest=r["oldest"],
         )
         for r in rows
     ]
+
+
+async def line_sets(org: str, inbox: str, status: str, *, ch: _CHClient | None = None) -> list[int]:
+    """The item sets of the inbox's `status` tasks whose line is labelled, at most
+    `LINE_SETS_MAX` + 1, for the check of a read that takes only the sets it admits
+    (`per_item.admitted_lines`). What it answers decides what a reader is served, so it is
+    a decision's statement (`ch.decision_settings`)."""
+    if pg.enabled():
+        return await pg_tasks.line_sets(org, inbox, status)
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT DISTINCT item_set_id FROM loom.tasks FINAL "
+        "WHERE org = {org:String} AND inbox = {inbox:String} AND is_deleted = 0 "
+        "AND status = {status:String} AND item_set_id != 0 AND kept_person = '' "
+        "LIMIT {lim:UInt32}",
+        params={"org": org, "inbox": inbox, "status": status, "lim": LINE_SETS_MAX + 1},
+        settings=decision_settings(),
+    )
+    return [int(r["item_set_id"]) for r in rows]
+
+
+async def triage_waiting(
+    org: str,
+    inbox: str,
+    *,
+    readers: Sequence[str] | None,
+    admitted: Sequence[int] | None,
+    ch: _CHClient | None = None,
+) -> int:
+    """The inbox's tasks in triage a caller is served, for an empty pull's note: those whose
+    readers name one of `readers` or none (None: every row), and whose line is not labelled
+    or is of an item set among `admitted` (None: every line)."""
+    if pg.enabled():
+        return await pg_tasks.triage_waiting(org, inbox, readers=readers, admitted=admitted)
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "inbox": inbox}
+    left = LeftOut(readers=None if readers is None else tuple(readers))
+    served = per_item_candidates(left, params, prefix=" AND ")
+    if admitted is not None:
+        params["admitted_sets"] = list(admitted)
+        served += (
+            " AND (item_set_id = 0 OR kept_person != '' "
+            "OR has({admitted_sets:Array(UInt64)}, item_set_id))"
+        )
+    rows = await ch.query_all(
+        "SELECT count() AS n FROM loom.tasks FINAL "
+        "WHERE org = {org:String} AND inbox = {inbox:String} AND is_deleted = 0 "
+        f"AND status = 'triage'{served}",
+        params=params,
+    )
+    return int(rows[0]["n"]) if rows else 0
 
 
 # ---------------------------------------------------------------- events

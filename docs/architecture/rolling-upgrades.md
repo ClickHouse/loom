@@ -41097,6 +41097,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1505. **A `task.counts` group's `oldest` is the creation time of the oldest task its
+      caller is served, and an empty pull's note counts only the triage tasks its caller
+      is served** (no migration, no setting, no stored form, no wire field;
+      `per_item.counts`, `per_item.triage_waiting`, `repo.inbox_counts`,
+      `repo.labelled_counts`, `repo.triage_waiting`). N reads a count's groups with each
+      `oldest` over the rows whose readers name the caller or no one less every labelled
+      line, and the labelled lines' oldest per item set, and answers the older of the
+      group's time and those of the sets the caller's check admitted. N-1 answers the
+      oldest of every row of the group, so its `oldest` can be the creation time of a task
+      the count leaves out. Both builds answer the same `n`. The note after an empty
+      `task.pull` says how many tasks wait in triage: N counts the triage tasks whose
+      readers admit the caller and whose labelled line, if any, is of a set its check
+      admitted; N-1 counts every triage task of the inbox. During the upgrade each answer
+      is that of the build of the replica that serves the call, so the same count can
+      answer an older `oldest`, and the same pull a larger triage count, from N-1 than from
+      N. Both builds read the same rows and the change stores nothing, so a rollback needs
+      no step.
+      `tests/unit/test_task_lines.py` and `tests/unit/test_pg_tasks_store.py` check N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

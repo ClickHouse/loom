@@ -9305,15 +9305,23 @@ at most `LINE_SETS_MAX` + 1 (group, item set) pairs; past the bound a second sta
 which reads every group as the count does, subtracts every labelled line of each group. A
 labelled line stored between the two reads lowers the count rather than show in it, but
 one whose status moved between them is counted, for that one answer, in the group it
-left. `task.updates`, `task.watch` and `task.history` drop the events whose labelled line
-the reader's check refuses. The cursor reads of `task.updates` and `task.watch` span many
-tasks, so they also drop every event of a task whose row's labelled line the check
-refuses, a task the reads answer as missing, whatever line the event carries: a page's
-labelled task lines are read by the tasks' keys (`repo.task_line_sets`). A webhook notice,
-whose receiver is checked against no list, drops every labelled event and every event of a
-task whose line is labelled. The cursors of `task.updates`, `task.watch` and the webhook
-delivery move past the events they dropped (`rows.EventPage`), so a long poll or a
-delivery pass never reads them again, and a `task.watch` stream sends an `id` frame with
+left. A group's `oldest` is the older of two times: the count's, over the group's rows
+whose readers name the caller or no one less every labelled line, and the oldest
+labelled line of each item set the check admitted, which the pairs' statement answers
+(none past the bound). Neither takes a row the caller is not served, whatever moves
+between the two reads. An empty pull's note says how many of the inbox's tasks wait in
+triage: it checks the item sets of the inbox's labelled triage lines first, then counts
+the triage rows whose readers name the caller or no one and whose line is not labelled
+or is of an admitted set. `task.updates`, `task.watch` and `task.history` drop the
+events whose labelled line the reader's check refuses. The cursor reads of
+`task.updates` and `task.watch` span many tasks, so they also drop every event of a task
+whose row's labelled line the check refuses, a task the reads answer as missing, whatever
+line the event carries: a page's labelled task lines are read by the tasks' keys
+(`repo.task_line_sets`). A webhook notice, whose receiver is checked against no list,
+drops every labelled event and every event of a task whose line is labelled. The
+cursors of `task.updates`, `task.watch` and the webhook delivery move past the events
+they dropped (`rows.EventPage`), so a long poll or a delivery pass never reads them
+again, and a `task.watch` stream sends an `id` frame with
 no data past them, so a reconnect's `Last-Event-ID` resumes there. A cursor read whose
 item sets cannot be read fails instead (`task.updates` answers 503
 `label_state_unavailable`, and a `task.watch` stream ends), since the events it would drop

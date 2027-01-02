@@ -592,7 +592,7 @@ async def _pull_pg(
     `claimed` before the commit, so a pull cancelled from then on returns them. The
     inbox's labelled todo lines are checked first, and the claim takes only those the
     caller's check admits, and only rows whose readers name the caller."""
-    admitted = await per_item.pull_admitted(input.org, input.inbox)
+    admitted = await per_item.admitted_lines(input.org, input.inbox, "todo")
     async with pg_tasks.writing() as w:
         rows = await pg_tasks.pull(
             w,
@@ -617,13 +617,10 @@ async def _pull_pg(
 
 async def _triage_waiting_note(org: str, inbox: str) -> str:
     """An empty pull that leaves triaged tasks behind says so: pull only takes todo, so a
-    bare "no tasks" would hide the one just posted."""
+    bare "no tasks" would hide the one just posted. It counts only the tasks the caller is
+    served (`per_item.triage_waiting`)."""
     try:
-        if pg.enabled():
-            waiting = await pg_tasks.triage_waiting(org, inbox)
-        else:
-            rows = await repo.inbox_counts(org, inbox=inbox)
-            waiting = sum(int(r.get("n") or 0) for r in rows if r.get("status") == "triage")
+        waiting = await per_item.triage_waiting(org, inbox)
     except Exception:  # noqa: BLE001 — a hint, never a failure
         return ""
     if not waiting:

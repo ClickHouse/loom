@@ -155,10 +155,6 @@ class FakePg:
         todo.sort(key=lambda r: (r["priority"], r["created_at"]))
         return [self._claimed(r, owner, lease_seconds, actor) for r in todo[:limit]]
 
-    async def todo_line_sets(self, org: str, inbox: str) -> list[int]:
-        # No fake task carries a labelled line.
-        return []
-
     def _owned(self, row: dict[str, Any] | None, fence: int, agent: str) -> bool:
         return (
             row is not None
@@ -213,13 +209,6 @@ class FakePg:
             if on_written is not None:
                 await on_written(w, old, new)
         return old, new
-
-    async def triage_waiting(self, org: str, inbox: str) -> int:
-        return sum(
-            1
-            for r in self.fake.tasks.values()
-            if (r["org"], r["inbox"], r["status"]) == (org, inbox, "triage")
-        )
 
     # the sweep
     async def due_leases(self, refused: Any, *, limit: int) -> list[dict[str, Any]]:

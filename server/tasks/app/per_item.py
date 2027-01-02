@@ -27,6 +27,7 @@ import dataclasses
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection, Container, Iterable, Mapping, Sequence
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, cast
 
@@ -49,12 +50,12 @@ from server.tasks.domain.questions import (
     is_question,
 )
 from server.tasks.domain.run_summary import summary_json
-from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import (
     LINE_SETS_MAX,
     NONE_LEFT_OUT,
     InboxCountRow,
+    LabelledCountRow,
     LeftOut,
     OpenCountRow,
     canonical_task_id,
@@ -353,19 +354,28 @@ async def sets_left_out(org: str, line_sets: Callable[[], Awaitable[list[int]]])
     return dataclasses.replace(left, sets=tuple(sorted(refused)))
 
 
-async def pull_admitted(org: str, inbox: str) -> tuple[int, ...] | None:
-    """The item sets whose labelled lines a pull under the Postgres authority may claim for
-    the current request: those of the inbox's labelled todo lines its check admits, none
-    past `LINE_SETS_MAX` sets, and None, every line, when no check runs (auth off).
-    The claim takes no other labelled line, so one that reaches todo after this read (a
-    reopen, the resume sweep) is left out, not claimed unchecked."""
+async def admitted_lines(org: str, inbox: str, status: str) -> tuple[int, ...] | None:
+    """The item sets whose labelled lines of the inbox's `status` tasks a read may take for
+    the current request: those its check admits (`repo.line_sets`), none past
+    `LINE_SETS_MAX` sets, and None, every line, when no check runs (auth off). The read
+    takes no other labelled line, so one that reaches `status` after this read (a reopen,
+    the resume sweep) is left out, not taken unchecked: the Postgres pull's claim of todo
+    lines, and the triage count of an empty pull's note."""
     if not settings.auth_actually_required():
         return None
-    sets = await pg_tasks.todo_line_sets(org, inbox)
+    sets = await repo.line_sets(org, inbox, status)
     if len(sets) > LINE_SETS_MAX:
         return ()
     refused = await refused_sets(org, ({"item_set_id": i} for i in sets))
     return tuple(sorted(set(sets) - refused))
+
+
+async def triage_waiting(org: str, inbox: str) -> int:
+    """How many of the inbox's tasks in triage the current request is served, for an empty
+    pull's note: those whose readers admit it, less the labelled lines of every item set
+    its check did not admit (`admitted_lines`)."""
+    admitted = await admitted_lines(org, inbox, "triage")
+    return await repo.triage_waiting(org, inbox, readers=identities(), admitted=admitted)
 
 
 async def counts(
@@ -379,33 +389,58 @@ async def counts(
     leave it out and the labelled lines its check refuses, a group that holds no other row
     left out. Those rows are read after the count, per group and item set, or, past
     `LINE_SETS_MAX` pairs, by a second read of every labelled line of each group: a line
-    stored between the two reads lowers the count, never shows in it unchecked. A kept
-    line is counted: its state shows. With auth off no check runs, and the count is read
-    alone."""
+    stored between the two reads lowers the count, never shows in it unchecked. A group's
+    `oldest` is the older of the count's, over its rows whose readers admit the request
+    less every labelled line, and that of its labelled lines of each item set the check
+    admitted (none past the bound). Neither takes a row the request is not served,
+    whatever moves between the two reads. A kept line is counted: its state shows. With
+    auth off no check runs, and the count is read alone."""
     scope: dict[str, Any] = {"namespace": namespace, "inbox": inbox, "me": me}
-    rows = await repo.inbox_counts(org, **scope)
     mine = identities()
+    rows = await repo.inbox_counts(org, **scope, readers=mine)
     if not rows or mine is None:
         return rows
-    scope["readers"] = mine
-    pairs = await repo.labelled_counts(org, **scope)
+    pairs = await repo.labelled_counts(org, **scope, readers=mine)
     if not pairs:
         return rows
+    admitted: list[LabelledCountRow] = []
     if len(pairs) > LINE_SETS_MAX:
-        refused_pairs = await repo.labelled_counts(org, **scope, per_set=False)
+        refused_pairs = await repo.labelled_counts(org, **scope, readers=mine, per_set=False)
     else:
         refused = await refused_sets(org, [p for p in pairs if not p["hidden"]])
         refused_pairs = [p for p in pairs if p["hidden"] or p["item_set_id"] in refused]
+        admitted = [p for p in pairs if not (p["hidden"] or p["item_set_id"] in refused)]
     minus: dict[tuple[str, str, str, int], int] = {}
     for p in refused_pairs:
-        group = (p["inbox"], p["status"], p["blocked_on"], int(p["for_me"]))
+        group = _group(p)
         minus[group] = minus.get(group, 0) + int(p["n"])
+    oldest = {_group(r): r.get("oldest") for r in rows}
+    for p in admitted:
+        group = _group(p)
+        oldest[group] = _older(oldest.get(group), p["oldest"])
     out = []
     for r in rows:
-        group = (r["inbox"], str(r["status"]), str(r.get("blocked_on") or ""), int(r["for_me"]))
+        group = _group(r)
         if (n := int(r["n"]) - minus.get(group, 0)) > 0:
-            out.append(InboxCountRow(**{**r, "n": n}))
+            out.append(InboxCountRow(**{**r, "n": n, "oldest": oldest[group]}))
     return out
+
+
+def _older(one: datetime | None, other: datetime | None) -> datetime | None:
+    """The older of two times, either of which may be missing."""
+    if one is None or (other is not None and other < one):
+        return other
+    return one
+
+
+def _group(row: Mapping[str, Any]) -> tuple[str, str, str, int]:
+    """The (inbox, status, blocked_on, for_me) group of a count's row."""
+    return (
+        str(row["inbox"]),
+        str(row["status"]),
+        str(row.get("blocked_on") or ""),
+        int(row["for_me"]),
+    )
 
 
 async def counted_groups(org: str, rows: Sequence[OpenCountRow]) -> list[OpenCountRow]:

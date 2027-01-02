@@ -659,6 +659,72 @@ async def test_a_namespaces_count_finds_the_oldest_task_of_the_namespace(
     assert "namespace" not in inbox
 
 
+async def test_a_counts_oldest_over_the_served_rows_steps_over_the_others(
+    sent: list[tuple[str, tuple[Any, ...]]],
+) -> None:
+    """With `readers`, the probe of each group's oldest and the oldest of the open questions
+    split off take only the rows whose readers name the caller or no one and whose line is
+    not labelled; the labelled lines' oldest, per item set, comes with their counts.
+    Without, the statement reads every row."""
+    await pg_tasks.inbox_counts(ORG, inbox="work", me=["ana"], readers=["sub:ana", "x\x00"])
+    await pg_tasks.inbox_counts(ORG, inbox="work", me=["ana"])
+    await pg_tasks.labelled_counts(ORG, inbox="work", readers=["sub:ana"])
+    (sql, args), (every, every_args), (labelled, _) = sent
+    unlabelled = (
+        "(cardinality(readers) = 0 OR readers && $4::text[]) AND "
+        "(item_set_id = 0 OR kept_person <> '')"
+    )
+    assert f"min(created_at) FILTER (WHERE {unlabelled}) AS oldest" in sql
+    probe = sql.split("LATERAL", 1)[1]
+    assert f"AND {unlabelled} ORDER BY t.created_at LIMIT 1) m ON true" in probe
+    assert args == (ORG, "work", ["ana"], ["sub:ana"])
+    assert "readers" not in every and "FILTER" not in every and every_args == args[:3]
+    assert "count(*) AS n, min(created_at) AS oldest FROM loom.tasks" in labelled
+
+
+async def test_the_triage_count_of_an_empty_pull_counts_only_the_served_rows(
+    sent: list[tuple[str, tuple[Any, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `readers` and `admitted`, the rows whose readers name the caller or no one and
+    whose line is not labelled or is of an admitted set, bound as Postgres stores it;
+    with neither, the counter rows. The line sets of a status are read as the pull reads
+    its todo lines."""
+    counted: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchval(sql: str, *args: Any) -> int:
+        counted.append((sql, args))
+        return 2
+
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    got = await pg_tasks.triage_waiting(ORG, "work", readers=["sub:ana"], admitted=[2**63])
+    assert got == 2
+    assert await pg_tasks.triage_waiting(ORG, "work", readers=None, admitted=None) == 2
+    (served, served_args), (every, every_args) = counted
+    assert served == (
+        "SELECT count(*) FROM loom.tasks WHERE org = $1 AND inbox = $2 AND status = 'triage' "
+        "AND (cardinality(readers) = 0 OR readers && $3::text[]) "
+        "AND (item_set_id = 0 OR kept_person <> '' OR item_set_id = ANY($4::bigint[]))"
+    )
+    assert served_args == (ORG, "work", ["sub:ana"], [-(2**63)])
+    assert "FROM loom.task_counts" in every and every_args == (ORG, "work")
+    await pg_tasks.line_sets(ORG, "work", "triage")
+    [(sets, sets_args)] = sent
+    assert "status = $3 AND item_set_id <> 0 AND kept_person = '' LIMIT $4" in sets
+    assert sets_args == (ORG, "work", "triage", pg_tasks.LINE_SETS_MAX + 1)
+
+
+async def test_a_group_of_questions_for_others_none_served_has_no_oldest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        group = {"inbox": "work", "status": "blocked", "blocked_on": "human"}
+        return [{**group, "n": 0, "oldest": None, "others": 2, "others_oldest": None}]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    got = await pg_tasks.inbox_counts(ORG, inbox="work", readers=["sub:ana"])
+    assert [(c["for_me"], c["n"], c["oldest"]) for c in got] == [(0, 2, None)]
+
+
 async def test_only_the_per_set_read_of_the_labelled_lines_is_bounded(
     sent: list[tuple[str, tuple[Any, ...]]],
 ) -> None:
