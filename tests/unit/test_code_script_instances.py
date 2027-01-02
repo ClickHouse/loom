@@ -401,15 +401,29 @@ async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None
     assert ranked[1].symbol.endswith("::record") is visible
 
 
-@pytest.mark.parametrize("rank,budget", [(2, 2048), (6, 800), (8, 800)])
-async def test_a_constructor_check_keeps_its_position_and_body(rank: int, budget: int) -> None:
-    source = _SOURCE.replace(
-        "this.#source = source", "validateMeterFactor(factor)\n    this.#source = source"
-    )
+@pytest.mark.parametrize(
+    "rank,budget,check",
+    [
+        (2, 2048, "validateMeterFactor(factor)"),
+        (6, 800, "validateMeterFactor(factor)"),
+        (8, 800, "validateMeterFactor(factor)"),
+        (2, 2048, "const guard = validateMeterFactor; guard(factor)"),
+        (2, 2048, "const levels = [factor]; levels.forEach(validateMeterFactor)"),
+        (2, 2048, "this.#validator.validateMeterFactor(factor)"),
+    ],
+)
+async def test_a_constructor_check_keeps_its_position_and_body(
+    rank: int, budget: int, check: str
+) -> None:
+    source = _SOURCE.replace("this.#source = source", f"{check}\n    this.#source = source")
+    if "#validator" in check:
+        source = source.replace(
+            "  #factor: number", "  #factor: number\n  #validator = { validateMeterFactor }"
+        )
     st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",), early_start=rank)
     previous, _ = budget_units([hits[0], *hits[2:9]], budget)
     assert "factor too large" in previous[rank - 1].body
-    assert "validateMeterFactor(factor)" in previous[6].body
+    assert check in previous[6].body
     ranked = await _order(st, hits, _QUERY, k=8)
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
@@ -425,7 +439,7 @@ async def test_a_constructor_check_keeps_its_position_and_body(rank: int, budget
         question=_QUERY,
     )
     assert "factor too large" in st.result.units[rank - 1].body
-    assert "validateMeterFactor(factor)" in st.result.units[6].body
+    assert check in st.result.units[6].body
     if rank > 5:
         assert ranked[1].symbol.endswith("::record")
 
@@ -449,10 +463,11 @@ async def test_an_imported_check_on_the_call_path_stays_visible(
     assert "factor too large" in ranked[1].body
 
 
-async def test_a_comment_does_not_reserve_an_unrelated_check() -> None:
-    source = _SOURCE.replace(
-        "this.#source = source", "// validateMeterFactor(factor)\n    this.#source = source"
-    )
+@pytest.mark.parametrize(
+    "mention", ["// validateMeterFactor(factor)", "type Check = typeof validateMeterFactor"]
+)
+async def test_a_non_runtime_reference_does_not_reserve_an_unrelated_check(mention: str) -> None:
+    source = _SOURCE.replace("this.#source = source", f"{mention}\n    this.#source = source")
     st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",))
     ranked = await _order(st, hits, _QUERY)
     assert ranked[1].symbol.endswith("::record")

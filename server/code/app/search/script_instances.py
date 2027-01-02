@@ -310,22 +310,10 @@ def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False)
     return calls
 
 
-def _helper_names(*methods: _Function) -> set[str]:
-    """A direct call or a namespace import can run a check outside the class."""
-    names = set()
-    for method in methods:
-        for node in named_descendants(method.body):
-            if node.type != "call_expression":
-                continue
-            fn = _unwrap(node.child_by_field_name("function"))
-            if fn.type == "identifier":
-                names.add(fn.text.decode())
-            elif (
-                fn.type == "member_expression"
-                and _unwrap(fn.child_by_field_name("object")).type == "identifier"
-            ):
-                names.add(fn.child_by_field_name("property").text.decode())
-    return names
+def _helper_names(pool: list[CodeUnit], *methods: _Function) -> set[str]:
+    """A check can run through a field, a local alias or a callback."""
+    names = {bare_name(unnumbered(u.symbol)) for u in pool[:_POOL_KEEP] if u.kind == "function"}
+    return {name for method in methods for name in method.reads(names)}
 
 
 def _other_methods(
@@ -488,7 +476,7 @@ def _trace(
         init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
-    return selected, _helper_names(ctor, init, entry.method, body, *others)
+    return selected, _helper_names(pool, ctor, init, entry.method, body, *others)
 
 
 async def installed_methods(
