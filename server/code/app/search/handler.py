@@ -92,6 +92,26 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     return out
 
 
+def _prepare_reader(input: CodeSearchInput, bodies: str, offset: int, org: str, ns: str) -> bool:
+    if bodies == "preview":
+        return True
+    if (
+        bodies != "auto"
+        or offset
+        or input.path_prefix
+        or input.exclude_unit_ids
+        or input.sort_by != "score"
+        or input.min_fan_in
+        or input.report
+        or "=" not in input.query
+    ):
+        return False
+    from server.code.app.search.public_import import module_repository
+    from server.code.app.search.python_bound_operations import may_read_receiver
+
+    return may_read_receiver(input.query) and module_repository(org, ns) is not None
+
+
 async def _single_search(
     input: CodeSearchInput, org: str, ns: str, started: float
 ) -> CodeSearchOutput:
@@ -189,7 +209,7 @@ async def _single_search(
         return hit
 
     async with read.prepare_preview(
-        org, ns, enabled=bodies == "preview" and budget is None
+        org, ns, enabled=budget is None and _prepare_reader(input, bodies, offset, org, ns)
     ) as reader:
         res = await run_search(
             repo,

@@ -862,11 +862,74 @@ async def test_absent_head_is_read_again_only_after_invalidation(monkeypatch, pu
     assert state.await_count == 1 + int(published)
 
 
-async def test_only_an_unbounded_preview_starts_a_local_reader_during_search(ranked, monkeypatch):
+async def test_an_unbounded_preview_starts_a_local_reader_during_search(ranked, monkeypatch):
     start = AsyncMock(return_value=None)
     monkeypatch.setattr(read, "_start_reader", start)
     await handler.handle_code_search(CodeSearchInput(query=QUERY, bodies="paths"))
     await preview(deadline_ms=1000)
     start.assert_not_awaited()
     await preview()
+    start.assert_awaited_once_with("org", "ns")
+
+
+_CALLS = (
+    "I make `bus = queue.Bus(['A', 'B'])`. What does `bus.accepts('a')` return? "
+    "Which `.value` strings come from `bus.complete('b')`?"
+)
+_FACTORY = "With `plan = Job({'round': 4})`, what does `plan.run(3.14)` return?"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (_CALLS, True),
+        (_FACTORY, False),
+        (_CALLS.replace("queue.", ""), False),
+        (_FACTORY.replace("plan.run", "other.run"), False),
+        (_FACTORY.replace("Job(", "Job(("), False),
+        (_CALLS.replace("queue.Bus(", "queue.Bus(("), False),
+        (_FACTORY.replace("{'round': 4}", "{}"), False),
+        (_FACTORY[:-1], False),
+        ("x" * 2048 + _CALLS, False),
+        (QUERY, False),
+    ],
+)
+def test_only_receiver_examples_that_may_need_a_module_start_a_reader(query, expected, monkeypatch):
+    from server.code.app.search import public_import
+
+    cfg = SimpleNamespace(path_prefixes=("",))
+    monkeypatch.setattr(public_import, "repo_for_namespace", lambda *_: cfg)
+    req = CodeSearchInput(query=query)
+    assert handler._prepare_reader(req, "auto", 0, "org", "ns") is expected
+    assert not handler._prepare_reader(req, "none", 0, "org", "ns")
+    assert not handler._prepare_reader(req, "paths", 0, "org", "ns")
+    assert not handler._prepare_reader(req, "auto", 2, "org", "ns")
+    cfg.indexer = "external"
+    assert not handler._prepare_reader(req, "auto", 0, "org", "ns")
+    cfg.indexer, cfg.path_prefixes = "local", ("pkg/",)
+    assert not handler._prepare_reader(req, "auto", 0, "org", "ns")
+
+
+async def test_module_reader_starts_only_on_an_unbounded_unfiltered_search(ranked, monkeypatch):
+    from server.code.app.search import public_import
+
+    monkeypatch.setattr(settings, "code_search_memo_enabled", False)
+    monkeypatch.setattr(settings, "code_risk_annotations", False)
+    cfg = SimpleNamespace(path_prefixes=("",))
+    monkeypatch.setattr(public_import, "repo_for_namespace", lambda *_: cfg)
+    start = AsyncMock(return_value=None)
+    monkeypatch.setattr(read, "_start_reader", start)
+    rank = search.search
+
+    async def consume_reader(*args, **kwargs):
+        # The fixture fills a page in memory without yielding to the reader.
+        if reader := kwargs.get("preview_reader"):
+            await reader
+        return await rank(*args, **kwargs)
+
+    monkeypatch.setattr(search, "search", consume_reader)
+    for options in (dict(deadline_ms=1000), dict(path_prefix="src/"), dict(exclude_unit_ids=["x"])):
+        await handler.handle_code_search(CodeSearchInput(query=_CALLS, bodies="auto", **options))
+    start.assert_not_awaited()
+    await handler.handle_code_search(CodeSearchInput(query=_CALLS, bodies="auto"))
     start.assert_awaited_once_with("org", "ns")
