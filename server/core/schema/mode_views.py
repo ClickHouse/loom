@@ -3,8 +3,11 @@
 Under the Postgres authority a compacted or undone turn's tombstone is a row of
 `loom.conversation_states`, not a stamp on its `loom.conversations` rows, so the SQL
 surface's conversation view reads both tables. The migrations define the ClickHouse-only
-text; under Postgres the migration runner puts the variant here in its place after a file
-that redefines the view and at the end of every run (`migrate.py`).
+text; under Postgres the migration runner sends the variant here in the place of a file's
+statement that creates or replaces the view, so a view whose tables exist is never stored
+with the file's text. A statement that runs before a table the variant reads exists is
+sent as the file wrote it, since no state row exists before its table, and the end of
+every run puts the variant into a view that does not hold it (`migrate.py`).
 """
 
 from __future__ import annotations
@@ -105,31 +108,43 @@ _CHECK = """SELECT
      WHERE database = {db:String} AND name = {name:String})"""
 
 
-def redefined(sql: str) -> list[str]:
-    """The MODE_VIEWS views a migration file's statements create or replace."""
-    return [
-        name
-        for name in MODE_VIEWS
-        if re.search(
-            rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.{name}\b",
-            sql,
-            re.I,
-        )
-    ]
+_DEFINES = re.compile(
+    r"\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)", re.I
+)
+
+
+def defined_by(stmt: str) -> str | None:
+    """The MODE_VIEWS view one migration statement creates or replaces, None for any
+    other statement."""
+    found = _DEFINES.match(stmt)
+    return found.group(1) if found and found.group(1) in MODE_VIEWS else None
+
+
+def _state(ch: Client, name: str) -> tuple[bool, bool]:
+    """Whether every table the variant of `name` reads exists, and whether the stored
+    view is the variant."""
+    view = MODE_VIEWS[name]
+    params = {
+        "db": ch_names.database(),
+        "reads": list(view.reads),
+        "select": ch_names.qualify(view.select),
+        "name": name,
+    }
+    present, same = ch.query(_CHECK, parameters=params).result_rows[0]
+    return present == len(view.reads), bool(same)
+
+
+def tables_exist(ch: Client, name: str) -> bool:
+    """Whether every table the variant of `name` reads exists, so the view can hold it."""
+    return _state(ch, name)[0]
 
 
 def stale(ch: Client) -> list[str]:
     """The MODE_VIEWS views not holding their variant whose tables all exist."""
     out = []
-    for name, view in MODE_VIEWS.items():
-        params = {
-            "db": ch_names.database(),
-            "reads": list(view.reads),
-            "select": ch_names.qualify(view.select),
-            "name": name,
-        }
-        present, same = ch.query(_CHECK, parameters=params).result_rows[0]
-        if present == len(view.reads) and not same:
+    for name in MODE_VIEWS:
+        present, same = _state(ch, name)
+        if present and not same:
             out.append(name)
     return out
 

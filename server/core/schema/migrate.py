@@ -688,11 +688,13 @@ def _apply_file(
     dims: bool = False,
     mutations: FileMutations | None = None,
     replicated: bool = False,
-    unpartitioned: bool = False,
+    postgres: bool = False,
 ) -> None:
     """Run the file's statements in order. With `mutations`, a statement that
-    mutates a loom table is issued and waited on there. With `unpartitioned`, the tables
-    of `partition_layout.UNPARTITIONED` are created with no partition key."""
+    mutates a loom table is issued and waited on there. With `postgres`, a run under the
+    Postgres authority, the tables of `partition_layout.UNPARTITIONED` are created with no
+    partition key and a statement for a `mode_views` view is sent as `_mode_view_variant`
+    gives it."""
     sql = path.read_text()
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
@@ -723,6 +725,7 @@ def _apply_file(
                     settings_for=lambda s: {**_consistency_settings(s), **sync.settings_for(s)},
                 )
             continue
+        stmt = _mode_view_variant(ch, stmt) if postgres else stmt
         codec_settings: dict[str, int] = {}
         if coded:
             from server.core.schema.vector_codec_ddl import rewrite_statement
@@ -738,7 +741,7 @@ def _apply_file(
             width = codec_dim or _configured_vector_width()
             stmt = vector_index_ddl.rewrite_statement(stmt, width, _declared_indexes(ch))
             print(f"    ~ vector index declared for {width}-wide vectors")
-        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims, unpartitioned=unpartitioned)
+        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims, unpartitioned=postgres)
         table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
@@ -753,6 +756,19 @@ def _apply_file(
             mutations.run(i, stmt, table, issue)
         else:
             issue()
+
+
+def _mode_view_variant(ch: Client, stmt: str) -> str:
+    """What a Postgres-authority run sends for `stmt`. For one that creates or replaces a
+    `mode_views` view whose tables all exist, the view's variant, so such a view is never
+    stored with the file's ClickHouse-only text. Any other statement is sent as written,
+    and so is the view's while a table the variant reads does not exist: no state row
+    exists before its table, and the run's end puts the variant in (`_finish_views`)."""
+    name = mode_views.defined_by(stmt)
+    if name is None or not mode_views.tables_exist(ch, name):
+        return stmt
+    print(f"    ~ loom.{name}: the Postgres-mode view, in place of the file's text")
+    return mode_views.statement(name)
 
 
 def _issue(
@@ -893,7 +909,7 @@ def _run_file(
     codec_dim: int = 0,
     codec: CodecSettings = NO_CODEC,
     replicated: bool = False,
-    unpartitioned: bool = False,
+    postgres: bool = False,
 ) -> None:
     """Apply one file; each statement waits for the mutations it started."""
     from server.settings import settings as _s
@@ -916,15 +932,9 @@ def _run_file(
         dims=dims,
         mutations=mutations,
         replicated=replicated,
-        unpartitioned=unpartitioned,
+        postgres=postgres,
     )
     mutations.finish()
-
-
-def _install_views(ch: Client, names: list[str]) -> None:
-    for name in names:
-        print(f"  ↻ loom.{name}: the Postgres-mode view")
-        ch.command(mode_views.statement(name))
 
 
 def _finish_views(ch: Client, report: LedgerReport) -> int:
@@ -938,7 +948,9 @@ def _finish_views(ch: Client, report: LedgerReport) -> int:
     if not pg.enabled() or report.ledger_only:
         return 0
     try:
-        _install_views(ch, mode_views.stale(ch))
+        for name in mode_views.stale(ch):
+            print(f"  ↻ loom.{name}: the Postgres-mode view")
+            ch.command(mode_views.statement(name))
     except Exception as e:  # noqa: BLE001 — report a failed replace and fail the run
         FAILED_MIGRATION = "view:" + ", ".join(mode_views.MODE_VIEWS)
         # Logged: the text can carry the statement, and the log reaches the operator.
@@ -993,8 +1005,8 @@ def _apply_pending(
         print(f"  · {layout}")
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
-    unpartitioned = pg.enabled()
-    if unpartitioned:
+    postgres = pg.enabled()
+    if postgres:
         print(
             "  · a memory or tenant table this run creates gets no partition key"
             " (Postgres authority)"
@@ -1023,12 +1035,8 @@ def _apply_pending(
             codec_dim=codec_dim,
             codec=codec,
             replicated=replicated,
-            unpartitioned=unpartitioned,
+            postgres=postgres,
         )
-        if unpartitioned and (views := mode_views.redefined(f.read_text())):
-            # Under Postgres a view the file redefined takes its variant back before the
-            # file is recorded; its tables may not exist yet, and then the run's end does.
-            _install_views(ch, [name for name in mode_views.stale(ch) if name in views])
         record(f)
         print(f"  ✓ {f.name}")
 
