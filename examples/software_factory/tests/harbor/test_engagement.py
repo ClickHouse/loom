@@ -3,6 +3,7 @@ keys and code paths they named; a Loom attempt whose session shows no loaded plu
 failed treatment, and two in a row end the live run."""
 
 import asyncio
+import csv
 import io
 import json
 import shutil
@@ -139,16 +140,16 @@ class HookContext(TestCase):
                 "- [ns/project/decision/a%20b by=human:x date=2021-01-01] one",
                 "  - [memory:home/project/fact/c] cited",
                 "- [session:s1#4 2021-05-11] a turn",
-                "- [guide:ns/3] a guide",
+                "- [guide:ns/3] another namespace's guide",
+                "- [guide/3 by=human:x] the namespace's guide",
+                "- [knowledge:ns/docs%2Fa.md] a passage",
                 "- [ch-port] no namespace",
                 "- [ ] a checkbox",
                 "text - [ns/not/an/item] inside a line",
                 "- [ns/project/decision/a%20b] again",
             )
         )
-        self.assertEqual(
-            memory_keys(text), ["ns/project/decision/a b", "memory:home/project/fact/c"]
-        )
+        self.assertEqual(memory_keys(text), ["ns/project/decision/a b", "home/project/fact/c"])
 
     def test_code_paths_are_files_with_a_directory_and_an_extension(self):
         text = (
@@ -177,6 +178,7 @@ class HookContext(TestCase):
             (empty, 0, True),
             (empty, 1, False),
             (with_context, 0, False),
+            (with_context, None, False),
             (empty, None, None),
             # With no transcript, a Loom tool call still shows Loom use.
             (self.folder / "no-transcript", 2, False),
@@ -407,7 +409,7 @@ class EngagementAnalysis(TestCase):
         arm = entries[0]["result"]["arm"]
         self.assertEqual(analyze(order, entries, resamples=100)["arms"][arm]["unknown_loom_use"], 1)
 
-    def test_the_summary_counts_a_failed_treatment_and_totals_only_results(self):
+    def test_the_summary_and_attempts_table_count_a_failed_treatment_and_total_results(self):
         records = [
             {
                 "resolved": False,
@@ -432,3 +434,15 @@ class EngagementAnalysis(TestCase):
             (1, 0, 5),
         )
         self.assertEqual((summary["attempts"], summary["resolved"]), (1, 1))
+        schedule = [
+            {"order": n, "task_id": "task", "arm": "loom-scip", "repeat": n} for n in (0, 1)
+        ]
+        entries = [{"order": n, "result": record} for n, record in enumerate(records)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "attempts.csv"
+            study.write_attempts(path, {"schedule": schedule}, entries)
+            rows = list(csv.DictReader(path.read_text().splitlines()))
+        self.assertEqual(
+            [(row["failed_treatment"], row["no_loom_use"], row["loom_hook_chars"]) for row in rows],
+            [("True", "True", "0"), ("False", "False", "5")],
+        )

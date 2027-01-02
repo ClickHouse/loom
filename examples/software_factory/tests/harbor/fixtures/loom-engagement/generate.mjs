@@ -81,7 +81,7 @@ const rows = [
     hookName: "PreToolUse:Edit",
     hookEvent: "PreToolUse",
   }),
-  // A hook's JSON output beside its context, and plain tool-hook output: neither reaches the model.
+  // Plain tool-hook output does not reach the model.
   attachment(
     {
       type: "hook_success",

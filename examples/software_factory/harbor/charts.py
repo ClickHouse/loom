@@ -107,7 +107,7 @@ def chart_data(protocol, entries, views_manifest):
             "url": None,
         }
         if result is not None:
-            # A failed treatment is no result: it is charted as an attempt not graded.
+            # A failed treatment is no result: it is charted as an error, not counted.
             treated = result.get("failed_treatment") is not True
             row.update(
                 state="complete" if result.get("harbor_reward_valid") and treated else "error",

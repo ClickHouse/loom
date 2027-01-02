@@ -378,6 +378,8 @@ class HarborReporting(unittest.TestCase):
                 no_loom_use=result["arm"] != "loom-scip",
                 failed_treatment=loom and entry["order"] == 2,
             )
+        # Attempt 3 left no session transcript.
+        next(e for e in self.entries if e["order"] == 3)["result"]["loom_hook_context"] = None
         report = generate_reports(self.protocol, self.entries)
         arms = report["primary_arms"]
         self.assertEqual(arms["loom-scip"]["loom_hook_chars"], 360)
@@ -387,7 +389,14 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual((memory["no_loom_use"], memory["failed_treatments"]), (8, 1))
         self.assertIsNone(memory["success_rate"])
         self.assertIs(report["complete"], False)
+        self.assertIs(read(self.root / "reporting-manifest.json")["evaluation_complete"], False)
         comparison = (self.root / "reports/COMPARISON.md").read_text()
+        self.assertIn("27/27 attempts observed across 3 distinct scenarios.", comparison)
+        self.assertIn(
+            "1 of them show no loaded Loom plugin: failed treatments, which the arm tables "
+            "do not count as observed.",
+            comparison,
+        )
         self.assertIn("| Loom + SCIP + historical memory | 8 / 9 |", comparison)
         self.assertIn("## Loom engagement", comparison)
         self.assertIn("| Loom + SCIP | 0 | 360 | 0 | 0 |", comparison)
@@ -409,6 +418,10 @@ class HarborReporting(unittest.TestCase):
             "| PostToolUse | 40 | `flask-memory/project/pitfall/a` | `src/flask/app.py` |", page
         )
         self.assertIn("Hook-added Loom context: none.", (pages / "attempt-00.md").read_text())
+        self.assertIn(
+            "Hook-added Loom context: unknown (no session transcript).",
+            (pages / "attempt-03.md").read_text(),
+        )
         self.assertIn("a failed treatment, not a result", (pages / "attempt-02.md").read_text())
         charts = read(self.root / "reports/charts.json")
         self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])

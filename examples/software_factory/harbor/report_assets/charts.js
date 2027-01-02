@@ -204,7 +204,7 @@ function issuesTable(rows, plannedRows) {
         completed.length ? `${completed.filter((x) => x.resolved === true).length} / ${completed.length}` : empty,
         "numeric",
       );
-      if (errors) cell.append(node("small", `${errors} not graded`));
+      if (errors) cell.append(node("small", `${errors} not counted`));
       row.append(cell);
     }
     body.append(row);
@@ -322,10 +322,10 @@ function attemptsTable(rows) {
           : "Completed"
         : row.state === "error"
           ? row.failed_treatment
-            ? "Failed treatment, not graded"
+            ? "Failed treatment, not counted"
             : "Error / not graded"
           : "Not run",
-      row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : "Not graded",
+      row.state === "complete" ? (row.resolved ? "Pass" : "Fail") : row.failed_treatment ? "Not counted" : "Not graded",
       row.comparison_included ? "Matched" : "Awaiting matching arms",
     ])
       item.append(node("td", text));

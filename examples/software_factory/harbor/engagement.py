@@ -21,8 +21,9 @@ HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 # An item line of a recalled Loom section: `- [<label> by=... date=...] text`. The
 # server percent-escapes whitespace and brackets inside a label, so it is one token.
 ITEM_LABEL = re.compile(r"^[ \t]*- \[([^\s\]]+)", re.MULTILINE)
-# Labels of items that are no memory row: conversation turns and guides.
-NOT_MEMORY = ("session:", "guide:")
+# Labels of items that are no memory row: conversation turns, the namespace's guide
+# (`guide/<revision>`) and another's, knowledge passages, documents and skills.
+NOT_MEMORY = ("session:", "guide:", "guide/", "knowledge:", "document:", "skill:")
 # A relative file path with at least one directory and an extension, with an optional
 # `:line`. Neither a URL nor a memory label (`memory:org/key`) starts one.
 CODE_PATH = re.compile(r"(?<![\w./:%-])((?:[\w.-]+/)+[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]*)(?![\w/])")
@@ -47,10 +48,12 @@ def injected_text(row) -> str | None:
 
 
 def memory_keys(text: str) -> list[str]:
-    """The memory rows a recalled section names, by label (`namespace/key`), in order."""
+    """The memory rows a recalled section names, in order, by label as the server writes
+    it (`namespace/key`, or `layer/key` for a line of the memory stack) less any
+    `memory:` citation prefix."""
     keys = []
     for label in ITEM_LABEL.findall(text):
-        label = unquote(label)
+        label = unquote(label).removeprefix("memory:")
         if "/" in label and not label.startswith(NOT_MEMORY) and label not in keys:
             keys.append(label)
     return keys
@@ -96,8 +99,8 @@ def injections(trial: Path) -> list[dict] | None:
 
 def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
     """An attempt's Loom engagement: its Loom tool calls with what the hooks added. An
-    attempt with neither is `no_loom_use`; one Loom tool call is Loom use, and otherwise
-    it is unknown when either count is."""
+    attempt with neither is `no_loom_use`; one Loom tool call or any hook-added text is
+    Loom use, and otherwise it is unknown when either count is."""
     found = injections(trial)
     if found is None:
         return {
@@ -114,6 +117,8 @@ def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
         counts[item["event"]] += 1
         chars[item["event"]] += item["chars"]
     total = sum(chars.values())
+    # Hook-added text is Loom use whatever the tool count; without it the count decides.
+    no_calls = None if loom_tool_calls is None else loom_tool_calls == 0
     return {
         "loom_hook_injections": len(found),
         "loom_hook_chars": total,
@@ -124,5 +129,5 @@ def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
         "loom_hook_memory_keys": sorted({key for item in found for key in item["memory_keys"]}),
         "loom_hook_code_paths": sorted({path for item in found for path in item["code_paths"]}),
         "loom_hook_context": found,
-        "no_loom_use": loom_tool_calls == 0 and total == 0 if loom_tool_calls is not None else None,
+        "no_loom_use": False if total else no_calls,
     }

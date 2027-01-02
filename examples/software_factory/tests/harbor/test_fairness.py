@@ -562,12 +562,17 @@ class LoomAttemptAudit(TestCase):
 
     def test_a_task_other_than_the_attempts_fails_its_row(self):
         env = attempt_env(self.protocol, self.slot)
-        for image, changed, row in (
-            ("loom-image", {**env, "LOOM_SESSION_MEMORY": "on"}, "plugin_env"),
-            ("loom-image", {k: v for k, v in env.items() if k != PLUGIN_SETTINGS}, "plugin_env"),
-            ("pinned-image", env, "expected_agent_image"),
+        for case, image, changed, row in (
+            ("session memory on", "loom-image", {**env, "LOOM_SESSION_MEMORY": "on"}, "plugin_env"),
+            (
+                "no plugin settings",
+                "loom-image",
+                {k: v for k, v in env.items() if k != PLUGIN_SETTINGS},
+                "plugin_env",
+            ),
+            ("another image", "pinned-image", env, "expected_agent_image"),
         ):
-            with self.subTest(image=image, row=row):
+            with self.subTest(case):
                 self.write_task(image, changed)
                 receipt = self.audit()
                 self.assertIs(receipt["attempts"][0][row], False)

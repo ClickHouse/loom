@@ -814,6 +814,11 @@ def _generate(
         "Historical issues and authored experiments are reported separately. "
         "Native Harbor comparison links include all scenarios.\n\n"
     )
+    if failed:
+        text += (
+            f"{failed} of them show no loaded Loom plugin: failed treatments, which the "
+            "arm tables do not count as observed.\n\n"
+        )
     if fairness_verified is False:
         text += "Trial configuration failed the fairness audit.\n\n"
     if loom_source_verified is False:
@@ -831,8 +836,8 @@ def _generate(
     if not report["blind_judge"]:
         text += "The blind judge was off: hidden tests alone grade the attempts.\n\n"
     text += _table(primary) + "\n"
-    text += "## Loom engagement\n\n" + _engagement_table(primary) + "\n"
-    text += " · ".join(f"[{key}]({value})" for key, value in links.items())
+    text += " · ".join(f"[{key}]({value})" for key, value in links.items()) + "\n\n"
+    text += "## Loom engagement\n\n" + _engagement_table(primary).rstrip("\n")
     for family, cohort in cohort_reports.items():
         if family != cohorts["default"]:
             text += "\n\n## " + cohort["label"] + "\n\n"
