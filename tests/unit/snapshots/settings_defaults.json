@@ -602,6 +602,7 @@
  "content_hedge_min_samples": 20,
  "content_hedge_window": 200,
  "content_hold_release_page": 100,
+ "content_label_reach_page_documents": 1000,
  "content_list_min_rows": 32,
  "content_list_rows": 355,
  "content_masking_interval_seconds": 3600,
