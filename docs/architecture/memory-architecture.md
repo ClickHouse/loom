@@ -1456,8 +1456,12 @@ the rows behind each triple, which are the `source_keys` a list returns: the hol
 now, or with `as_of` the rows that stated it. With `as_of` an observation with a
 recorded end needs a row that stated the triple, at any value, that is not deleted,
 rejected, an unaccepted proposal or `high`, and a link of a version
-`loom.memory_versions` holds as redacted counts for nothing: the redacted versions are
-read there by the links' sort keys, at a past time only. Both reads are sequential
+`loom.memory_versions` holds as redacted, or at or below its key's newest version an
+expiry anonymized, counts for nothing. Those versions are read there by the links' sort
+keys, in the namespace itself and at a past time only: first the keys that hold a
+version with a redaction time or reason, each with its newest anonymized version by the
+aggregate the guards of a read at another time use (`ANONYMIZED_THROUGH_SQL`), then, of
+those keys, the versions a link names. `facts.list` and `facts.related` are sequential
 inside the replication window after the namespace's last graph write, as a walk is. A
 labeled `facts.path` reads every open triple.
 

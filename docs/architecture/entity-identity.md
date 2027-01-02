@@ -1016,9 +1016,9 @@ withholds. Its watermark names the last address and key it read and holds no che
 this build reads those two versions again from their first row and starts its check from the first
 suggestion; it reads this build's hashes as an address and a key, so at the version a window
 stopped in it may read a mention again or pass over a record whose key sorts before the hash's
-digits ([rule 1474](rolling-upgrades.md#the-rules)). A build that leaves a held
+digits ([rule 1477](rolling-upgrades.md#the-rules)). A build that leaves a held
 extractor's links on the label columns their owner had leaves them so until this build derives the
-owner again ([rule 1473](rolling-upgrades.md#the-rules)). What an older build does with decisions,
+owner again ([rule 1476](rolling-upgrades.md#the-rules)). What an older build does with decisions,
 and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

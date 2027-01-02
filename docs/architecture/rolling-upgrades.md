@@ -39845,7 +39845,94 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_pg_live_versions_by_ids.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1473. **A derive writes again each held extractor link that carries other label columns
+1473. **A namespace assignment's retirement rows, and a narrowing preview's decisions,
+      name nothing a reader's labels may hide** (no migration, no setting; one optional
+      output field, `audit.list`'s `documents_withheld`, and one subject key,
+      `label_hmacs`, on two audit rows; `failure_reason.caller_audit_subject`,
+      `audit_repo.list_page`, `served_counts.lapsed_labels`, `served_counts.served`,
+      `decision_narrowing.preview`). Both builds write the `knowledge.delete` row of a
+      retirement page, and the one a released legal hold files, with the count and the
+      keyed hash of each document; N's row also names the keyed hash of each lapsed
+      removal entry of the namespace (`label_hmacs`, null where the label state could not
+      be read, where its removals went unread or past `label_removals_max`, and past 1,000
+      entries). N's `audit.list` and erasure export answer a `knowledge.delete` row that
+      lists its addresses (`address_hmacs`, `address_sha256s`) with `documents` null and
+      neither list, `audit.list` with `row_hash` `''`, to a reader not served the counts
+      over the documents of the row's namespace (`served_counts.audit_counts_shown`) and,
+      of a row that names entries, to one that does not hold every entry named or, of a
+      null list, to every reader with a caller; N's document check matches none of those
+      rows, in the same statement, and answers `documents_withheld: true` where it left
+      out every listed row. N judges a row N-1 wrote, which names no entry, by the
+      reader's label state alone, whatever source it names, a native one's included. N
+      also serves a source op's row whose `label_hmacs` is null to no reader with a
+      caller, where N-1 serves its counts to a reader whose scope keeps every row in an
+      org that may hold no labelled row, so while both builds serve the same caller can be
+      answered those counts from N-1 and not from N. A source op a request with no caller
+      sends names the lapsed entries on N (`served_counts.counts_whole` reads them, for
+      the three source ops alone, as a principal that holds none) and a null list on N-1,
+      which N serves to no reader with a caller. A snapshot's audit tail from N answers
+      every caller without the count and hashes. To a caller whose label scope leaves a
+      row of the namespace out, N answers a narrowing preview's `decisions` null. N-1
+      reads a row with the `label_hmacs` key as any other: it answers every row as stored,
+      the key included, in `audit.list`, an erasure export and a snapshot's tail, matches
+      it in a document check and never sends `documents_withheld`, and answers every
+      preview's counts and keys. While both builds serve, the same caller can be answered
+      the rows and a preview's keys from N-1 and none from N, and two snapshots or exports
+      of one namespace, one from each build, can differ in those rows. N's dashboard and
+      CLI read a missing `documents_withheld` as rows not left out, which holds for N-1's
+      answers; an N-1 dashboard or CLI ignores the field and says no deletion was recorded
+      where N left the rows out. A null `decisions` shows the narrowing with no decision
+      line, as a server that sends none. A row N-1 writes after N has started names no
+      entry, and N judges it by the label state alone. Both builds retire, hold and record
+      the same copies, and a rollback needs no step: N-1 reads N's rows with the extra key
+      as above.
+      `tests/unit/test_source_retirement_labels.py`,
+      `tests/unit/test_source_audit_counts.py` and `tests/unit/test_decision_narrowing.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1474. **A hit that a search with a time field serves without its text carries none of the
+      fields a read by key of that version serves only with its text** (no migration, no
+      setting, no wire field; no stored row changes; `_about_the_text` and `_hit` in
+      `server/memory/app/search/past_time.py`). On N a hit with `withheld: "refused"` of
+      `memory.search`, of `memory.ask` and of the memory section of `search.query` carries
+      an empty `temporal_anchor`, `valid_at` and `source_resource_id`, a
+      `temporal_confidence` of 0, `verified: false` and no tag, as the marker a read by
+      key serves for that version carries none of them (`get_output.past_output`). Its
+      `valid_from`, `valid_to` and `valid_basis` stay, as on the marker, and a hit served
+      with its text carries each field as before. A `retrieval_only` answer of
+      `memory.ask` at that time counts no date of such a hit in its
+      `temporal_consistency`, over MCP `loom_search` keeps the hit's `created_at`, and
+      under `kinds_first` `search.query` orders such a hit as a row of no kind. While both
+      builds serve, a call gets the answer of the build that serves it, so those fields,
+      that score and that order can differ between two answers. A rollback needs no step.
+      `tests/unit/test_past_time_search.py` and
+      `tests/integration/test_past_time_search.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1475. **A relation read at a past time counts no link of a version at or below its key's
+      newest version an `anonymize` expiry wrote** (no migration, no setting, no stored
+      form, no wire field; `support_sql` in `server/memory/store/graph_support.py`).
+      With `as_of`, N's `facts.list`, `facts.related` and a `facts.traverse` with
+      `labeled` or `relations` leave out of the support test the links of every version
+      of a key at or below the key's newest version whose `redaction_reason` starts with
+      `expired:anonymize`, beside the links of a redacted version, which both builds
+      leave out: where the test applies, those reads serve at no `as_of` a relation only
+      such versions stated. N reads that version from `loom.memory_versions`, under the
+      namespace the read is made in and not its derived shadow, by the aggregate the
+      guards of a read of memory at another time use
+      (`expire_reasons.ANONYMIZED_THROUGH_SQL`). N-1 leaves out the links of a redacted
+      version alone and serves the wider answer while it serves, so during the upgrade a
+      read's answer is that of the build that serves it. N's statement reads
+      `loom.memory_versions` twice where N-1's reads it once, first for the linked keys
+      that hold a version with a redaction time or reason and then, of those keys, for
+      the versions a link names, and binds one more parameter. A read with no `as_of`
+      sends the statement N-1 sends. Both builds read the same stored rows and the
+      change stores nothing, so a rollback needs no step.
+      `tests/unit/test_graph_support_past_local_ch.py`,
+      `tests/unit/test_fact_relations_sql.py` and `tests/unit/test_facts_handlers.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1476. **A derive writes again each held extractor link that carries other label columns
       than its owner head** (no migration, no setting, no wire field, no stored form;
       `item_links_write.plan`, `Owned.relabelled_held`). An extractor whose scan stopped at
       the item's budget, or one the build does not run, is held, and the derive keeps its
@@ -39855,12 +39942,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes a removal entry or a label set leaves the held links on the old label columns,
       until N derives the owner again. Every served link read judges the owner head, so
       both builds serve the same links; the entity suggestion pass reads a link's own label
-      columns and counts such an item as one every reader reads (rule 1474). N-1 never
+      columns and counts such an item as one every reader reads (rule 1477). N-1 never
       writes a held link back, so the builds do not undo each other, and a rollback needs
       no step. `tests/unit/test_source_profile_extractors.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1474. **The entity suggestion pass leaves out the copies a read of the namespace withholds,
+1477. **The entity suggestion pass leaves out the copies a read of the namespace withholds,
       checks its open suggestions again, and keeps no entity in its watermark** (no
       migration, no setting, no wire field; a stored form: the pass's watermark row;
       `copy_freshness.withheld`, `entity_suggest_pass._recheck`, `entity_pairs.OPEN_AFTER`,
