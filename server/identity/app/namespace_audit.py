@@ -34,6 +34,7 @@ critical finding with every rule that could find one run (`VERDICT_RULES`).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -42,6 +43,7 @@ from typing import Any
 from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.event_source import SERVED_PARAM
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditFinding,
     NamespaceAuditInput,
@@ -64,7 +66,7 @@ from server.memory.domain.namespace_shapes import (
     STRUCTURED_TYPES,
 )
 from server.observability.consumer import INSPECTOR_CONSUMERS
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -620,6 +622,8 @@ class _Audit:
         self.rules = RuleLog()
         # Set by `telemetry_unavailable`: the window's writes left no ledger row.
         self.telemetry_gap = False
+        # Held while the first statement over the ledger reads the labels it binds.
+        self._labels_read = asyncio.Lock()
 
     @property
     def typed_keys(self) -> str:
@@ -648,11 +652,30 @@ class _Audit:
         return population if self.rules.has_run(step) else None
 
     async def rows(self, sql: str) -> list[dict[str, Any]]:
-        return list(await self.ch.query_all(sql, params=self.params))
+        return list(await self.ch.query_all(sql, params=await self._bound(sql)))
 
     async def one(self, sql: str) -> dict[str, Any]:
-        row = await self.ch.query_one(sql, params=self.params)
+        row = await self.ch.query_one(sql, params=await self._bound(sql))
         return dict(row) if row else {}
+
+    async def _bound(self, sql: str) -> dict[str, Any]:
+        """The parameters `sql` binds. A statement over the ledger binds the labels of the
+        window's rows the request is served, read once for the report: a call filed here
+        through a row the caller may not read counts only for a caller that row is served
+        to (`event_reads.served_labels`)."""
+        if f"{{{SERVED_PARAM}:" not in sql:
+            return self.params
+        async with self._labels_read:
+            if SERVED_PARAM not in self.params:
+                self.params.update(
+                    await served_labels(
+                        self.inp.org,
+                        f"{_SCOPE} AND ts >= now() - INTERVAL {{win:UInt32}} SECOND",
+                        self.params,
+                        ch=self.ch,
+                    )
+                )
+        return self.params
 
     def add(
         self,

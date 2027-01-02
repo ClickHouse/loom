@@ -27,6 +27,7 @@ from server.insights.domain.usage_measures import GIB
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.budget_shape import current_budget_shape
+from server.observability.store import event_reads
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.nesting_transports import wire
@@ -68,6 +69,13 @@ class _Reads:
         monkeypatch.setattr(usage_measures, "compute_rows", self.compute)
         monkeypatch.setattr(usage_measures, "compute_from", self.compute_from)
         monkeypatch.setattr(h, "_index_memory", self.index)
+        monkeypatch.setattr(cost_store, "served_labels", self.served_labels)
+
+    async def served_labels(self, *_: Any, **__: Any) -> dict[str, list[str]]:
+        # No ledger row of the window carries labels; the judgement holds the request's
+        # store figures back whatever it finds (`event_reads.judging`).
+        event_reads.judging()
+        return {"ledger_labels": []}
 
     async def summary_rows(self, where: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.calls.append(("rows", kw["dims"]))
@@ -298,9 +306,11 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
     second guard behind the private work its compute read runs as: it answers no `ch`
     part in `Server-Timing`, its ledger row keeps no statement figure, those of its counted
     ledger read included, and the row says it held its store parts back, so a later compute
-    read leaves the summary out. The same summary without compute answers the part and
-    keeps the figures. A summary that reads compute and reports its ledger read's figures,
-    for any caller, fails the second request."""
+    read leaves the summary out. A summary without compute holds them back too, whether it
+    scans the events (filtered by user) or reads the roll-up: each read tests every row of
+    its window for labels, so what it reads grows with a ledger row filed through a row the
+    caller may not read. A summary that reads compute and reports its ledger read's
+    figures, for any caller, fails the second request."""
     rows: list[Any] = []
     op = OPERATIONS_BY_NAME["cost.summary"]
     wired = wire(monkeypatch, [op], rows)
@@ -318,26 +328,31 @@ def test_a_summary_that_reads_compute_holds_its_store_parts_back_over_http(
 
     monkeypatch.setattr(cost_store, "summary_rows", summary_read)
     monkeypatch.setattr(usage_measures, "compute_rows", compute_read)
-    # Of an operation that holds no decision mining row: a viewer's summary that may leave
-    # such rows out holds its store parts back whatever it reads (`cost._mining_cut`).
+    # Of an operation that holds no decision mining row, so the mining cut, which holds the
+    # store parts back itself (`cost._mining_cut`), does not apply: the label judgement does.
     body = {
         "org": "o",
         "namespace": "n",
         "from_date": str(FROM),
         "to_date": str(TO),
         "group_by": [],
+        "user_id": "u",
         "operation": "memory.search",
     }
     plain = wired.post(op, body)
     assert plain.status_code == 200, plain.text
-    assert "ch;" in plain.headers["Server-Timing"]
+    assert "ch;" not in plain.headers["Server-Timing"]
     measured = wired.post(op, {**body, "measures": ["compute"]})
     assert measured.status_code == 200, measured.text
     assert measured.json()["total_compute_cpu_s"] == 6.0
     assert "ch;" not in measured.headers["Server-Timing"]
-    plain_row, measured_row = [r for r in rows if r.operation == "cost.summary"]
-    assert plain_row.args["out_ch_statements"] == "1"
-    assert STORE_PARTS_WITHHELD not in plain_row.args
+    rolled = wired.post(op, {k: v for k, v in body.items() if k != "user_id"})
+    assert rolled.status_code == 200, rolled.text
+    assert "ch;" not in rolled.headers["Server-Timing"]
+    plain_row, measured_row, rolled_row = [r for r in rows if r.operation == "cost.summary"]
+    for row in (plain_row, rolled_row):
+        assert "out_ch_statements" not in row.args
+        assert row.args[STORE_PARTS_WITHHELD] == "true"
     # The share's wait and peak stay on a held row: they do not grow with the statements.
     figures = {
         k: v

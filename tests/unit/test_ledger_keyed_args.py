@@ -621,5 +621,6 @@ async def test_the_ledger_row_of_a_grants_resolve_call_reads_back_whole(
         # No token, no `consumer` argument: the class of no subject, and no traffic class.
         "consumer": "anonymous",
         "traffic_class": "",
+        "row_labels": "",
     }
     assert "ada@example.com" not in json.dumps(row, default=str)

@@ -363,13 +363,21 @@ async def test_wrong_tenant_document_metadata_cannot_authorize(world, monkeypatc
 
 
 @pytest.mark.parametrize("chunks", [False, True])
-async def test_pg_head_metadata_must_match_requested_pair_and_serving_revision(
+async def test_pg_head_must_be_live_and_match_requested_pair_and_serving_revision(
     world, monkeypatch, chunks
 ):
+    """A listing admits with `chunks=False`, and its chunk count checks no head, so
+    admission refuses a deleted head under either value."""
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
-    for change in ({"namespace": "other"}, {"source_uri": "other"}, {"revision": 1}):
+    live, deleted = Serving(False, 0, 0, 10), Serving(True, 0, 0, 10)
+    for change, serving in (
+        ({"namespace": "other"}, live),
+        ({"source_uri": "other"}, live),
+        ({"revision": 1}, live),
+        ({}, deleted),
+    ):
         world["heads"].return_value = {
-            (MIRROR, URI): app.store.ReadHead({**world["doc"], **change}, Serving(False, 0, 0, 10))
+            (MIRROR, URI): app.store.ReadHead({**world["doc"], **change}, serving)
         }
         plan = await app.prepare("acme", ["docs"])
         assert await plan.check([candidate()], chunks=chunks) == []

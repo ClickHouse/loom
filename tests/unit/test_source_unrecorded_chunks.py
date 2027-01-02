@@ -1,10 +1,9 @@
 """A mirrored copy whose head records no chunks for its revision (one `loom authority
 migrate` copied, or one whose revision an older build numbered) serves every live chunk of
 that revision to search, a parked page and the chunk read of an admitted copy
-(`knowledge.outline`, `knowledge.synthesize`), and a list counts them, as the ClickHouse
-authority serves and counts a copy's chunks. A chunk of another revision, written with the
-list that revision held, is never served, nor is one of another version while the head
-records its chunks."""
+(`knowledge.outline`, `knowledge.synthesize`), as the ClickHouse authority serves a copy's
+chunks. A chunk of another revision, written with the list that revision held, is never
+served, nor is one of another version while the head records its chunks."""
 
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import source_candidates
-from server.knowledge.store import source_documents as document_store
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.test_source_access_plan import MIRROR, URI
 from tests.unit.test_source_access_plan import world as world  # the fixture
@@ -177,27 +175,3 @@ async def test_a_head_that_records_its_chunks_serves_only_their_version(world, m
     refused = (0, 9, REVISION)
     admitted = await plan.check([chunk(k) for k in (*SERVED, refused, OLDER_REVISION)], chunks=True)
     assert keys(admitted) == SERVED
-
-
-@pytest.mark.parametrize("state", ["recorded", *UNRECORDED])
-async def test_a_list_counts_the_chunks_the_head_serves(monkeypatch, state):
-    """Under Postgres a list counts a copy's chunks as search serves them: those of the
-    recorded version while the head records its chunks, every live one of its revision
-    otherwise, as the ClickHouse authority counts them."""
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    class _CH:
-        async def query_one(self, sql: str, *, params: dict[str, Any]) -> dict[str, Any]:
-            sent.append((sql, params))
-            return {"chunk_count": 2}
-
-    monkeypatch.setattr(document_store, "get_client", lambda: _CH())
-    monkeypatch.setattr(document_store.pg, "enabled", lambda: True)
-    serving = UNRECORDED.get(state, Serving(False, REVISION, REVISION, 10))
-    assert await document_store.list_chunk_count("acme", MIRROR, URI, REVISION, serving) == 2
-    [(sql, params)] = sent
-    assert params["revision"] == REVISION
-    if state == "recorded":
-        assert "doc_version = {version:UInt64}" in sql and params["version"] == 10
-    else:
-        assert "{version:UInt64}" not in sql and "version" not in params

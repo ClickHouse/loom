@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
-from server.core.event_source import event_source
+from server.core.event_source import ROW_LABELS, event_source, unlabelled_sql
 from server.core.naming import NAMESPACE_MAX_LEN, not_reserved_sql
 from server.core.sql_literal import sql_string
 
@@ -38,7 +38,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 16
+ENTITY_VERSION = 17
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -653,7 +653,10 @@ def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, st
 
 
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
-    """Project signed, masked events without giving the analyst a physical table grant."""
+    """Project signed, masked events without giving the analyst a physical table grant. A
+    row that carries labels (`event_source.ROW_LABELS`: filed through a per-item decision or
+    a labelled row its namespace's readers may not all read) is in neither view: the
+    analyst's statement is the caller's own SQL, which no label judgement can bound."""
     selected = ", ".join(
         f"{DERIVED_EVENT_COLUMNS[c.name]} AS {c.name}"
         if c.name in DERIVED_EVENT_COLUMNS
@@ -668,8 +671,16 @@ def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str
         f"SELECT {selected} FROM (SELECT {event_columns} FROM {source} AS raw {source_filter}) "
         f"WHERE {scope} AND {public_namespace}"
         for view, source, source_filter in (
-            (ORDINARY_EVENTS_VIEW, f"{db}.agent_events", "WHERE raw.mirror_marked = 0"),
-            (EVENTS_VIEW, event_source(db), ""),
+            (
+                ORDINARY_EVENTS_VIEW,
+                f"{db}.agent_events",
+                f"WHERE raw.mirror_marked = 0 AND {unlabelled_sql('raw')}",
+            ),
+            (
+                EVENTS_VIEW,
+                event_source(db, extra=(ROW_LABELS,)),
+                f"WHERE {unlabelled_sql('raw')}",
+            ),
         )
     ]
 
