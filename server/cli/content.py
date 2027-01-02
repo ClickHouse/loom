@@ -6,7 +6,9 @@ writer buckets, to another shard while it serves (`server.knowledge.app.content_
 docs/architecture/content-shards.md#moving-a-namespace); `buckets` changes a namespace's
 writer-bucket count (`server.knowledge.app.content_writer.change_buckets`); `shard add`
 registers a shard, pooled or dedicated to one org, and its warehouse when new
-(`server.knowledge.app.content_shard_add`); `status` prints each shard's load, the orgs past
+(`server.knowledge.app.content_shard_add`); `warehouse set` records the least replicas a
+warehouse's writer service keeps (`server.core.content_directory.set_writer_replicas`),
+which the compaction pass waits for; `status` prints each shard's load, the orgs past
 a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets where no shard
 placement draws from is under its target, the shards placement leaves out as stale and the
 shards that did not answer (`server.knowledge.app.content_capacity`,
@@ -29,6 +31,7 @@ _ADD_PREFIX = "loom content shard add: "
 _STATUS_PREFIX = "loom content status: "
 _MOVE_PREFIX = "loom content move: "
 _BUCKETS_PREFIX = "loom content buckets: "
+_WAREHOUSE_PREFIX = "loom content warehouse set: "
 _NO_SHARDS = "content shards exist only under the Postgres authority"
 
 
@@ -161,6 +164,29 @@ def _add_content_parser(sub: Any) -> None:
     )
     buckets.set_defaults(func=_cmd_buckets)
 
+    _add_shard_parser(csub)
+    _add_warehouse_parser(csub)
+
+    # The first sentence names every list: the CLI reference prints it alone, cut at 200.
+    text = (
+        "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces "
+        "past a shard's chunks, the full sets, the shards placement leaves out as stale and "
+        "the shards that did not answer. A load is as placement reads it: stored bytes "
+        "against the shard's target, bytes written and search CPU of its newest metered "
+        "hour. An org is listed while it holds chunks on pooled shards: it takes dedicated "
+        "shards. A namespace is listed when it holds more chunks on one shard than a shard "
+        "holds: it spreads over shards by a split (loom content move --buckets). A set is "
+        "the pooled shards or an org's dedicated ones, and is full when no shard placement "
+        "draws from is under its target. Placement leaves a shard out as stale for totals "
+        "more than an hour behind the newest in its set. The chunks of a shard that did not "
+        "answer are not counted."
+    )
+    status = csub.add_parser("status", help=text, description=text)
+    status.set_defaults(func=_cmd_status)
+
+
+def _add_shard_parser(csub: Any) -> None:
+    """`loom content shard` and its `add`."""
     text = "Register content shards."
     shard = csub.add_parser("shard", help=text, description=text)
     ssub = shard.add_subparsers(dest="content_shard_cmd", required=True, metavar="COMMAND")
@@ -209,25 +235,40 @@ def _add_content_parser(sub: Any) -> None:
         help="the ClickHouse Cloud service id of the warehouse --writer registers, whose "
         "backups then hold it",
     )
+    add.add_argument(
+        "--shard",
+        type=int,
+        default=0,
+        help="register a shard another cell registered, under the id it gave it: an org "
+        "moves between two cells only over shards both hold under one id",
+    )
     add_apply_flags(add, writes="make the shard's tables and register it")
     add.set_defaults(func=_cmd_shard_add)
 
-    # The first sentence names every list: the CLI reference prints it alone, cut at 200.
+
+def _add_warehouse_parser(csub: Any) -> None:
+    """`loom content warehouse` and its `set`."""
+    text = "Change what the content directory records of a registered warehouse."
+    warehouse = csub.add_parser("warehouse", help=text, description=text)
+    wsub = warehouse.add_subparsers(dest="content_warehouse_cmd", required=True, metavar="COMMAND")
     text = (
-        "Print each shard's load, the orgs past a tenth of a shard's chunks, the namespaces "
-        "past a shard's chunks, the full sets, the shards placement leaves out as stale and "
-        "the shards that did not answer. A load is as placement reads it: stored bytes "
-        "against the shard's target, bytes written and search CPU of its newest metered "
-        "hour. An org is listed while it holds chunks on pooled shards: it takes dedicated "
-        "shards. A namespace is listed when it holds more chunks on one shard than a shard "
-        "holds: it spreads over shards by a split (loom content move --buckets). A set is "
-        "the pooled shards or an org's dedicated ones, and is full when no shard placement "
-        "draws from is under its target. Placement leaves a shard out as stale for totals "
-        "more than an hour behind the newest in its set. The chunks of a shard that did not "
-        "answer are not counted."
+        "Record the least replicas warehouse --warehouse's writer service keeps: while "
+        "fewer answer, the compaction pass starts no rewrite on its shards, up to one "
+        "interval past each shard's compaction bound. Under autoscaling, record its minimum "
+        "replicas; for a single-service warehouse, the least of its search replicas. A "
+        "warehouse is registered with 1, which waits for none. Dry run by default: prints "
+        "the count recorded now and the one --apply records."
     )
-    status = csub.add_parser("status", help=text, description=text)
-    status.set_defaults(func=_cmd_status)
+    set_ = wsub.add_parser("set", help=text, description=text)
+    set_.add_argument("--warehouse", required=True, help="the registered warehouse")
+    set_.add_argument(
+        "--writer-replicas",
+        type=int,
+        required=True,
+        help="the least replicas the warehouse's writer service keeps, 1 or more",
+    )
+    add_apply_flags(set_, writes="record the least replicas the writer service keeps")
+    set_.set_defaults(func=_cmd_warehouse_set)
 
 
 def _refusal(args: argparse.Namespace) -> str:
@@ -384,6 +425,8 @@ def _add_refusal(args: argparse.Namespace) -> str:
         return "--search and --cloud-service describe the warehouse --writer registers"
     if args.target_bytes < 0:
         return "--target-bytes is a size in bytes"
+    if args.shard < 0:
+        return "--shard is the id another cell gave the shard"
     return ""
 
 
@@ -409,6 +452,7 @@ def _cmd_shard_add(args: argparse.Namespace) -> int:
                 writer=args.writer,
                 search=args.search,
                 cloud_service=args.cloud_service,
+                shard_id=args.shard,
             )
             if not args.dry_run:
                 run = await content_shard_add.add(run)
@@ -421,6 +465,45 @@ def _cmd_shard_add(args: argparse.Namespace) -> int:
     if args.org:
         return run_connected(_run, orgs=dry_run_orgs(args), org_free=reads("a dry run reads only"))
     why = "registers a pooled content shard, which any org's namespaces may be placed on"
+    return run_connected(_run, org_free=reads(why) if args.dry_run else writes(why))
+
+
+def _cmd_warehouse_set(args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    if args.writer_replicas < 1:
+        print(_WAREHOUSE_PREFIX + "--writer-replicas is 1 or more", file=sys.stderr)
+        return 2
+    if not pg.enabled():
+        print(_WAREHOUSE_PREFIX + _NO_SHARDS, file=sys.stderr)
+        return 2
+
+    async def _run(_ch: Any) -> int:
+        from server.core import content_directory
+
+        found = (await content_directory.registry()).warehouses.get(args.warehouse)
+        if found is None:
+            why = f"warehouse {args.warehouse} is not registered"
+            print(_WAREHOUSE_PREFIX + why, file=sys.stderr)
+            return 1
+        try:
+            if not args.dry_run:
+                async with content_directory.writing() as w:
+                    await content_directory.set_writer_replicas(
+                        w, args.warehouse, args.writer_replicas
+                    )
+        except content_directory.ShardRefused as e:
+            print(_WAREHOUSE_PREFIX + str(e), file=sys.stderr)
+            return 1
+        out = {
+            "warehouse": args.warehouse,
+            "writer_replicas": args.writer_replicas,
+            "was": found.writer_replicas,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    why = "records a content warehouse's writer replicas, which every org placed on it shares"
     return run_connected(_run, org_free=reads(why) if args.dry_run else writes(why))
 
 

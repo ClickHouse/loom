@@ -249,7 +249,7 @@ def test_no_statement_reads_a_sealed_field() -> None:
         (*PERSON_COLUMNS, *PERSON_COLUMNS.values()),
         (*MEMORY_PRINCIPALS, *MEMORY_ACTS.values()),
         source_access._METADATA,
-        source_documents._TITLE_COLUMNS,
+        source_documents.TITLE_COLUMNS,
         pg_memory._HEAD_FIELDS,
         pg_memory._PAYLOAD_FIELDS,
         (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),
@@ -266,10 +266,12 @@ def test_a_redaction_stores_the_cleared_values_sealed() -> None:
     assert sealed_memory.CONTENT_FIELDS == tuple(SCRUBBED)
     assert open_row(seal_row(SCRUBBED, KEY), KEY) == SCRUBBED
     assert set(seal_row(SCRUBBED, KEY)) == {SEALED, VALUE_LEN}
-    assert pg_memory._SCRUBBED.startswith(
+    sealed, _, stamps = pg_memory._SCRUBBED.partition(" || jsonb_build_object(")
+    assert sealed.startswith(
         "row || (SELECT s.sealed FROM unnest($12::uuid[], $13::jsonb[]) AS s(id, sealed) "
     )
-    assert pg_memory._SCRUBBED.endswith("'redacted_at', $10::text, 'redaction_reason', $11::text)")
+    for stamp in ("'tags', ", "'redacted_at', ", "'redaction_reason', "):
+        assert stamp in stamps, stamp
     for where in (pg_memory._REDACTED_HEADS, pg_memory._REDACTED_PAYLOADS):
         assert f"WHERE {where}" in pg_memory._SCRUBBED_KEYS
 

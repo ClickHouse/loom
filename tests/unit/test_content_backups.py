@@ -630,8 +630,8 @@ class _ShardClient:
         self.sent.append((sql, params))
         return self.newest if "backup_newest" in sql else {"now": NOW.replace(tzinfo=None)}
 
-    async def execute(self, sql: str) -> None:
-        self.sent.append((sql, None))
+    async def execute(self, sql: str, *, settings: Any) -> None:
+        self.sent.append((sql, settings))
 
 
 async def test_the_running_backups_are_named_by_their_path_under_the_destination() -> None:
@@ -668,6 +668,16 @@ async def test_the_newest_backup_reads_its_status_and_error() -> None:
     assert "'BACKUP_FAILED'" in sql and "RESTOR" not in sql and params == {"under": under}
     assert "ORDER BY start_time DESC LIMIT 1" in sql
     assert await store.newest(_ShardClient(), under) is None  # type: ignore[arg-type]
+
+
+async def test_a_backup_is_sent_without_a_time_limit() -> None:
+    """Fails when a backup is held to the client's read deadline, which ClickHouse counts
+    over the whole backup."""
+    c: Any = _ShardClient()
+    await store.start(c, "shard_a", "S3('u/full/')", None, "loom-x")
+    assert c.sent == [
+        (store.backup_sql("shard_a", "S3('u/full/')", None, "loom-x"), {"max_execution_time": 0})
+    ]
 
 
 def test_a_backup_statement_names_its_database_target_id_and_base() -> None:
@@ -870,6 +880,38 @@ async def test_a_replaced_shards_backups_go_at_once_when_loom_does_not_back_up_i
     assert look.deleted == [f"0/3/{full.name}"]
 
 
+async def test_a_cell_reads_its_complete_backups_of_a_shard_started_since_a_time(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an org's move into this cell asks of each shard it backs up: a backup a restore
+    here can start from."""
+    look.listings["0/3"] = [_backup(DAY, full=True), _backup(HOUR, full=False, complete=False)]
+    assert await app.backed_up_since(3, None)
+    assert await app.backed_up_since(3, NOW - 2 * DAY)
+    assert not await app.backed_up_since(3, NOW - DAY)
+    assert not await app.backed_up_since(1, None)
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    assert not await app.backed_up_since(3, None)
+
+
+async def test_the_backups_of_a_cell_a_shard_left_are_deleted_and_read_running(
+    look: _Look,
+) -> None:
+    """At removal of an org from cell 5, its backups of the org's dedicated shard 3, which
+    no process of cell 5 deletes again, and what the shard's service still takes into
+    them."""
+    full, incr = _backup(DAY, full=True), _backup(HOUR, full=False)
+    look.listings["5/3"] = [full, incr]
+    look.listings["0/3"] = [_backup(HOUR, full=True)]
+    assert await app.forget_cell(DEST.url, 5, 3) == 2
+    assert look.deleted == [f"5/3/{full.name}", f"5/3/{incr.name}"]
+    assert not await app.taking("ours-writer:9440", DEST.url, 5, 3)
+    look.running |= {"0/3/x", "5/30/x"}
+    assert not await app.taking("ours-writer:9440", DEST.url, 5, 3)
+    look.running.add(f"5/3/{incr.name}")
+    assert await app.taking("ours-writer:9440", DEST.url, 5, 3)
+
+
 async def test_a_pass_with_only_replaced_shards_and_no_destination_is_idle(
     look: _Look, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -913,6 +955,21 @@ async def test_a_running_backup_holds_the_next_back(look: _Look) -> None:
     await app.run()
     assert [s[0] for s in look.started] == ["shard_3"]
     assert look.deleted == []
+
+
+async def test_a_dropped_shards_backups_go_once_no_look_holds_its_lease(look: _Look) -> None:
+    """Fails when a look at the shard that holds its backup lease, and may start a backup of
+    it, fails an org deletion's step, which counts a round, where a backup the service takes
+    is a wait; or when a backup is deleted while the look holds the lease."""
+    dropped = Shard(1, "dedicated", "acme", "ours", "shard_1", "active", 1 << 40)
+    full = _backup(HOUR, full=True)
+    look.listings["0/1"] = [full]
+    look.busy.add("content-backup:1")
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is False
+    assert look.deleted == []
+    look.busy.clear()
+    assert await app.forget_dropped(dropped, "ours-writer:9440") is True
+    assert look.deleted == [f"0/1/{full.name}"]
 
 
 @pytest.mark.parametrize(

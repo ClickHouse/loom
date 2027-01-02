@@ -33,9 +33,11 @@ import pytest
 from server.core import label_scope
 from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import shadow_of
+from server.core.secrets_at_rest import open_sealed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops, decision_trust
+from server.memory.domain import conflict_page
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -60,10 +62,12 @@ def _row(
     label: int = 0,
     verified_by: str = "",
     version: int = 0,
+    session: str = "-",
 ) -> str:
-    """The conflicted decision `key` of the writer `bot` with the id `_id(n)` at `version`
-    (by default `n`), stored in `namespace` under the label set `label`, holding `value`
-    with the hash `sha`, attested by `verified_by` at that hash when one is named."""
+    """The conflicted decision `key` of the writer `bot` in `session` with the id `_id(n)`
+    at `version` (by default `n`), stored in `namespace` under the label set `label`,
+    holding `value` with the hash `sha`, attested by `verified_by` at that hash when one is
+    named."""
     entries = "['r1#0']" if label else "[]"
     verified = sha if verified_by else ""
     return (
@@ -71,7 +75,7 @@ def _row(
         "memory_id, memory_type, value, version, status, content_sha256, actor, verified_by, "
         "verified_sha256, label_set_id, input_namespaces, source_class, created_at, "
         "updated_at) "
-        f"VALUES ('o', '{namespace}', 'bot', '-', '-', '{key}', '{_id(n)}', 'decision', "
+        f"VALUES ('o', '{namespace}', 'bot', '-', '{session}', '{key}', '{_id(n)}', 'decision', "
         f"'\"{value}\"', {version or n}, 'conflicted', '{sha}', 'agent:bot', '{verified_by}', "
         f"'{verified}', {label}, {entries}, 'asserted', '2026-01-01 00:00:00', "
         "'2026-01-01 00:00:00')"
@@ -218,11 +222,8 @@ class _RecordedCH(KeptCH):
         return rows
 
 
-def _run(
-    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
-) -> tuple[ConflictsListOutput, _RecordedCH]:
-    """`conflicts.list` of `n` over the tables holding `rows`, kept under `path`, with
-    every statement it sent."""
+def _tables(monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str) -> _RecordedCH:
+    """The tables holding `rows`, kept under `path`, as the client every read takes."""
     path.mkdir()
     ch = _RecordedCH(
         path,
@@ -233,8 +234,50 @@ def _run(
         *rows,
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    return ch
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str
+) -> tuple[ConflictsListOutput, _RecordedCH]:
+    """`conflicts.list` of `n` over the tables holding `rows`, kept under `path`, with
+    every statement it sent."""
+    ch = _tables(monkeypatch, path, *rows)
     inp = ConflictsListInput(org="o", namespace="n", limit=10)
     return asyncio.run(conflicts_ops.handle_conflicts_list(inp)), ch
+
+
+def _paged(
+    monkeypatch: pytest.MonkeyPatch, path: Path, *rows: str, start: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], _RecordedCH]:
+    """Every page of `conflicts.list` of `n` over the tables holding `rows`, one row a
+    page, from the cursor fields `start` (unset, the first page), as a client reads them:
+    each answer as its JSON, its row cursor as it opens (each sealing of one position
+    differs), each next page asked with the cursor fields the page before answered. With
+    every statement sent."""
+    ch = _tables(monkeypatch, path, *rows)
+    pages: list[dict[str, Any]] = []
+    cursor: dict[str, Any] = dict(start or {})
+    while len(pages) < 10:
+        inp = ConflictsListInput.model_validate(
+            {"org": "o", "namespace": "n", "limit": 1, **cursor}
+        )
+        page = asyncio.run(conflicts_ops.handle_conflicts_list(inp)).model_dump(mode="json")
+        sealed = page.get("next_row_cursor")
+        opened = sealed and open_sealed(conflict_page.SEAL_PURPOSE, sealed)
+        pages.append({**page, "next_row_cursor": opened})
+        if page["next_before_version"] is None:
+            break
+        cursor = {
+            "before_version": page["next_version_cursor"],
+            "row_cursor": page.get("next_row_cursor"),
+        }
+    return pages, ch
+
+
+def _listed(pages: list[dict[str, Any]]) -> list[tuple[str, Any]]:
+    """Each row the pages served, as its key and value, in the order served."""
+    return [(r["memory_key"], r["value"]) for page in pages for r in page["rows"]]
 
 
 def _served(out: ConflictsListOutput) -> list[tuple[str, Any, str, str, str]]:
@@ -319,3 +362,107 @@ def test_a_kept_version_read_on_its_writer_s_own_rows_folds_the_records_of_its_v
     monkeypatch.setattr(label_scope, "_loader", load)
     out, _ = _run(monkeypatch, tmp_path / "page", *_VISIBLE)
     assert ("d1", "Ship on Monday", "confirmed", _ANA, "Ana Ruiz") in _served(out)
+
+
+def test_a_page_boundary_between_two_rows_of_one_version_lists_each_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rows that share a version: `d4` in two sessions and `d6` at one, the shared `d1`
+    and the caller's kept version of it, which hold one id, at another. Read one row a
+    page, every row is listed exactly once, newest version first and, within a version,
+    by writer, session and key, a key's row in the namespace's own before its shadow's.
+    Fails when the cursor is the version alone, where the page after a boundary inside a
+    version starts below it and never lists the rest of it."""
+    batch = (
+        _row("d4", 5, "Freeze on Monday", _SHARED, version=3),
+        _row("d4", 7, "Freeze on Friday", _SHARED, version=3, session="s2"),
+        _row("d6", 6, "Hire in March", _SHARED, version=3),
+        _row("d1", 1, "Ship on Friday", _SHARED, verified_by=_BEN, version=2),
+        _row("d1", 1, "Ship on Monday", _KEPT, namespace=_SHADOW, label=7, version=2),
+    )
+    pages, _ = _paged(monkeypatch, tmp_path / "pages", *batch)
+    assert _listed(pages) == [
+        ("d4", "Freeze on Monday"),
+        ("d6", "Hire in March"),
+        ("d4", "Freeze on Friday"),
+        ("d1", "Ship on Friday"),
+        ("d1", "Ship on Monday"),
+    ]
+    assert pages[-1]["next_before_version"] is None
+
+
+def test_a_row_the_caller_may_not_read_moves_no_page_boundary_or_cursor(
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust, tmp_path: Path
+) -> None:
+    """Read one row a page, with the hidden rows and without them: the same pages, the
+    same cursors and the same statements with the same parameters. Another person's kept
+    `d4` shares the shared row's id and version, so it would sit at a page boundary inside
+    that version. Fails when a cursor names or is cut at a row the caller may not read."""
+    without, ch_without = _paged(monkeypatch, tmp_path / "without", *_VISIBLE)
+    calls_without = list(trust.calls)
+    trust.calls.clear()
+    held, ch_held = _paged(monkeypatch, tmp_path / "held", *_VISIBLE, *_HIDDEN)
+    assert held == without
+    assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
+    assert trust.calls == calls_without
+    assert sorted(_listed(held)) == [
+        ("d1", "Ship on Friday"),
+        ("d1", "Ship on Monday"),
+        ("d4", "Freeze on Monday"),
+        ("d6", "Hire in March"),
+    ]
+
+
+def _at(key: str, namespace: str) -> dict[str, str]:
+    """Where a page stops at the row of `key` of the writer `bot` with no user or session,
+    stored in `namespace`; with no key, a position of empty texts, which no page answers."""
+    who = {"agent": "bot", "user_id": "-", "session_id": "-"} if key else {}
+    blank = dict.fromkeys(("agent", "user_id", "session_id"), "")
+    return {**blank, **who, "memory_key": key, "namespace": namespace}
+
+
+@pytest.mark.parametrize(
+    ("version", "at", "listed"),
+    [
+        (
+            6,
+            _at("d6", "n"),
+            [("d4", "Freeze on Monday"), ("d1", "Ship on Friday"), ("d1", "Ship on Monday")],
+        ),
+        (5, _at("d4", "n"), [("d1", "Ship on Friday"), ("d1", "Ship on Monday")]),
+        (
+            6,
+            _at("", _SHADOW),
+            [
+                ("d6", "Hire in March"),
+                ("d4", "Freeze on Monday"),
+                ("d1", "Ship on Friday"),
+                ("d1", "Ship on Monday"),
+            ],
+        ),
+    ],
+)
+def test_any_row_position_reads_only_rows_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    trust: _Trust,
+    tmp_path: Path,
+    version: int,
+    at: dict[str, str],
+    listed: list[tuple[str, str]],
+) -> None:
+    """A position just before a row the caller may not read, the shadow row of a key
+    after its row in the namespace's own (the requested `d6` at 6, another person's kept
+    `d4` at 5), and one of empty texts in the shadow, which no page answers: the pages from
+    it list the rows the caller reads after it, and are the same, with the same cursors,
+    statements and trust reads, with the hidden rows and without them. Fails when a
+    position reads past the caller's label scope."""
+    forged = conflict_page.row_cursor({**at, "version": version}, "n")
+    start = {"before_version": version, "row_cursor": forged}
+    without, ch_without = _paged(monkeypatch, tmp_path / "without", *_VISIBLE, start=start)
+    calls_without = list(trust.calls)
+    trust.calls.clear()
+    held, ch_held = _paged(monkeypatch, tmp_path / "held", *_VISIBLE, *_HIDDEN, start=start)
+    assert held == without
+    assert [(s, p) for s, p, _ in ch_held.answers] == [(s, p) for s, p, _ in ch_without.answers]
+    assert trust.calls == calls_without
+    assert _listed(held) == listed

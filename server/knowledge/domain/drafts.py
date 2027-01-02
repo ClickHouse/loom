@@ -22,15 +22,17 @@ version of every document the code drafter (`CODE_DRAFT_AGENT`) writes, whoever 
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 from urllib.parse import urlencode
 
+from server.core import label_scope
 from server.core.ifc import EvidenceClass
 from server.knowledge.domain.marks import Mark, open_parts, section_address
 from server.knowledge.domain.sections import SectionLookup
+from server.knowledge.domain.write_outcome import Head
 
 DRAFT_KEEP_DAYS = 30  # not a setting: decided drafts are kept, listed and purged by it
 AUTHOR_DRAFTS_MAX = 20  # not a setting: waiting drafts per author per namespace
@@ -45,6 +47,12 @@ CODE_DRAFT_AGENT = "loom-code-docs"
 DraftState = Literal["open", "outdated", "published", "rejected"]
 LimitRefusal = Literal["", "author_drafts_max", "namespace_drafts_max"]
 DraftedFrom = Literal["", "code"]
+# What a draft version's label columns hold: the label its author's write computed
+# (`computed`); none, for a write that computes no label (`knowledge.add`, an in-process
+# writer), whose publish keeps the label of the row it builds on (`carried`); or nothing
+# known, for a version a build that records no label wrote (''), whose publish is
+# refused.
+LabelRecorded = Literal["", "computed", "carried"]
 
 
 @dataclass(frozen=True)
@@ -89,12 +97,85 @@ class DraftRow:
     # class is as its write sent it (`drafted_evidence`).
     author_kind: str = ""
     evidence_class: str = ""
+    # What the author's write decided about the address, which the publish decides over in
+    # its place (`writes._publish_under_claim`): the version of the deleted row the write
+    # left under the draft's name when the row there was one the author is not served, and
+    # the version of the live document under the other name, one the author is not served,
+    # that the write would have removed with its row (0 for none in both).
+    unserved_version: int = 0
+    beside_version: int = 0
+    # The label its author's write computed, which its publish stores (`drafted_label`,
+    # `published_label`), in the head columns of `label_scope.HEAD_COLUMNS`, and what they
+    # hold (`LabelRecorded`).
+    input_namespaces: tuple[str, ...] = ()
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+    derived_from_run: str = ""
+    label_recorded: LabelRecorded = ""
 
 
 # A draft's `evidence_class` when its write sent `""`, which its publish sends again to
 # clear the document's class; '' on a draft is a write that sent none, whose publish keeps
 # the document's class over the same text.
 EVIDENCE_CLEARED = "-"
+
+
+def drafted_label(columns: Mapping[str, Any], own: DraftRow | None = None) -> dict[str, Any]:
+    """The label fields a new version of a draft stores (`DraftRow.label_recorded` and the
+    head columns), from the label columns its author's write computed before its claim
+    (`labels.label_columns`; empty for a write that computed none). Over `own`, the
+    author's draft version it builds on, the removals that version records are joined
+    (`joined_label`), as a revision keeps those of the row it replaces: text drawn from a
+    draft keeps the reach that draft's reads removed. A version that records none
+    (`published_label` None, or empty) adds nothing."""
+    built_on = published_label(own) if own is not None else None
+    label = joined_label(columns, built_on or {})
+    if not label:
+        return {"label_recorded": "carried", **_stored(label_scope.head_defaults())}
+    return {"label_recorded": "computed", **_stored(label_scope.carried(label))}
+
+
+def _stored(columns: Mapping[str, Any]) -> dict[str, Any]:
+    """Label columns as a `DraftRow` holds them: lists as tuples."""
+    return {c: tuple(v) if isinstance(v, list) else v for c, v in columns.items()}
+
+
+def published_label(row: DraftRow) -> dict[str, Any] | None:
+    """The label columns the publish of `row` stores, as its author's write computed them
+    (`drafted_label`): empty keeps the label of the row it builds on, as that write does.
+    None for a draft that records no label, whose publish is refused: the label its author
+    held is not known, and the row it lands over may reach readers that label leaves out."""
+    if row.label_recorded == "computed":
+        return label_scope.carried(row)
+    return {} if row.label_recorded == "carried" else None
+
+
+def joined_label(new: Mapping[str, Any], old: Mapping[str, Any]) -> dict[str, Any]:
+    """The label columns `new` with the removals of `old` joined, so a row of them reaches
+    no reader either leaves out; `old`'s columns where `new` holds none (`{}`, a write
+    that computed no label). A draft's label names no namespace (a write whose label names
+    one is stored apart, which no draft is), so its removals are all it adds."""
+    if not old:
+        return dict(new)
+    removed = sorted({*new.get("reach_removed", ()), *old.get("reach_removed", ())})
+    return {**old, **new, "reach_removed": removed}
+
+
+def publish_label(columns: Mapping[str, Any], built_on: Head | None) -> dict[str, Any]:
+    """The label columns the publish of a draft stores on its row, from those the draft
+    records (`published_label`) over `built_on`, the row it builds on as stored (None for
+    none), as its author's own write over that row stores them: the recorded columns, with
+    the removals of a live `built_on` joined (`joined_label`), and for a write that
+    computed none (`{}`) `built_on`'s own, live or deleted. A deleted row adds nothing to
+    a computed label: the write's label is computed over the live rows alone, and its row
+    stores it in place of the deleted row's."""
+    if built_on is None:
+        return dict(columns)
+    if not columns:
+        return label_scope.carried(built_on)
+    if built_on.superseded_at is not None:
+        return dict(columns)
+    return joined_label(columns, label_scope.carried(built_on))
 
 
 def drafted_evidence(sent: EvidenceClass | None) -> str:
@@ -168,20 +249,46 @@ class Live:
     revision: int
 
 
+def holds_base(row: DraftRow, live: Live) -> bool:
+    """Whether the address still holds what `row` was written over, whatever state it is
+    stored in: for a draft of a numbered revision, that revision live; for a draft of a
+    document no write numbered, that document live at revision 0; for a draft at a new
+    address (`creates`), nothing live there."""
+    if row.base_revision > 0:
+        return live.exists and live.revision == row.base_revision
+    if creates(row):
+        return not live.exists
+    return live.exists and live.revision == 0
+
+
 def effective_state(row: DraftRow, live: Live) -> DraftState:
-    """`row.state`, unless it is stored `open` and its base no longer holds: a draft of a
-    numbered revision while that revision is live; a draft of a document no write numbered
-    while that document is live at revision 0; a draft at a new address (`creates`) while
-    nothing is live there. Anything else reads `outdated`."""
+    """`row.state`, unless it is stored `open` and its base no longer holds
+    (`holds_base`): then it reads `outdated`."""
     if row.state != "open":
         return row.state
-    if row.base_revision > 0:
-        holds = live.exists and live.revision == row.base_revision
-    elif creates(row):
-        holds = not live.exists
-    else:
-        holds = live.exists and live.revision == 0
-    return "open" if holds else "outdated"
+    return "open" if holds_base(row, live) else "outdated"
+
+
+def label_served(row: DraftRow, live: Live, scope: label_scope.LabelScope) -> bool:
+    """Whether a reader under `scope` (whose targets hold the draft's namespace), served
+    the address's newest row, is served the draft `row`, read with its head `live`. A
+    draft that records its author's label (`computed`) is judged by that label
+    (`label_scope.admits`), which holds the removals of the row it was written over too
+    (`labels.revised`). One that records none of its own (`carried`, whose publish keeps
+    the label of that row, and '', written by a build that records no label) is judged by
+    the address's row, which the caller judged, while the address still holds what it was
+    written over (`holds_base`); once it no longer does, the row there may lack a removal
+    of the row it was written over, so it is served only to a reader whose scope leaves out
+    no row of its namespace."""
+    if row.label_recorded == "computed":
+        return recorded_served(row, scope)
+    return holds_base(row, live) or not scope.leaves_out(row.namespace)
+
+
+def recorded_served(row: DraftRow, scope: label_scope.LabelScope) -> bool:
+    """Whether the label `row` records, when it records one (`computed`), leaves a reader
+    under `scope` served it: what `label_served` judges without the head."""
+    return row.label_recorded != "computed" or label_scope.admits(row, scope)
 
 
 def outdated_note(live: Live) -> str:
@@ -239,9 +346,13 @@ def same_proposal(
     replaces: Sequence[str],
     derived_from: str,
 ) -> bool:
-    """Whether a write proposes exactly what the draft holds (a retry stores nothing)."""
+    """Whether a write proposes exactly what the draft holds (a retry stores nothing,
+    keeping the label it records, as a write the live revision holds keeps that
+    revision's). A draft that records no label holds none a write proposes, so its
+    author's write of the same text stores a version that records it."""
     return (
-        row.content_sha256 == content_sha256
+        row.label_recorded != ""
+        and row.content_sha256 == content_sha256
         and row.title == title
         and row.description == description
         and list(row.tags) == list(tags)

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch, ch_params
 from server.core.ch_writes import mirrored_insert_settings
@@ -68,9 +68,12 @@ _PLAIN: Final = (
     "reach_removed",
     "derived_from_run",
     "access_checked_at",
+    # The base64 text `content_seal.seal` gives, inserted again as text: an insert whose
+    # rows mix text and bytes in one column fails.
+    "enc",
 )
 _HEX: Final = ("doc_key", "access_group")
-_BASE64: Final = ("wrapped_key", "enc")
+_BASE64: Final = ("wrapped_key",)
 _HEAD_COLUMNS: Final = ", ".join(
     [
         *_PLAIN,
@@ -193,4 +196,10 @@ async def insert(
     settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}
     if token:
         settings["insert_deduplication_token"] = token
-    await c.insert(table, [dict(r) for r in rows], settings=settings or None)
+    # The client changes no row of a shard table, nor the list it is handed, so a list of
+    # dicts goes as it stands: a batch's hundred thousand postings are not copied.
+    if isinstance(rows, list) and all(type(r) is dict for r in rows):
+        sent = cast(list[dict[str, Any]], rows)
+    else:
+        sent = [dict(r) for r in rows]
+    await c.insert(table, sent, settings=settings or None)

@@ -66,6 +66,7 @@ import { displayAgent, hoursSince, listTime, relativeTime, truncate } from "../l
 import { isSessionId } from "../lib/sessionId";
 import { parseChTime } from "../lib/chTime";
 import { fmtDuration } from "../lib/duration";
+import { FIGURES_WITHHELD } from "../lib/curatorWords";
 import { usd } from "../lib/usd";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
@@ -91,8 +92,10 @@ const ReviewBriefDrawer = lazy(() =>
   import("./code/ReviewBriefDrawer").then((m) => ({ default: m.ReviewBriefDrawer })),
 );
 
-// The eleven fields a run row reads of those a run carries; the replay reads the rest
-// (the request, the expected outcome, the response, the confidence) from run.get.
+// The eleven fields a run row asks for of those a run carries; the replay reads the rest
+// (the request, the expected outcome, the response, the confidence) from run.get. The row
+// also reads `counts_withheld`, which run.list sends whatever `fields` names, so it is not
+// named here: a build that does not know it refuses it as a name.
 export const RUNS_FIELDS = [
   "run_id",
   "agent",
@@ -198,6 +201,23 @@ function StatusBadge({ run }: { run: Pick<RunRow, "status" | "metadata" | "grade
   if (run.status === "completed" && run.grade === "pass") return <Badge text="Completed" state="success" size="sm" />;
   const meta = STATUS_META[run.status] || STATUS_META.active;
   return <Badge text={meta.label} state={meta.state} size="sm" />;
+}
+
+/** What a curator pass's row shows for a duration the server withholds. */
+const WITHHELD_DURATION = "withheld";
+
+/** A run's duration in the list, or for a curator pass whose figures the server withholds
+ *  that it is withheld, with the reason: its row's 0 is not counted. */
+function DurationCell({ run }: { run: Pick<RunRow, "duration_ms" | "counts_withheld"> }) {
+  return (
+    <span className={NUMERIC}>
+      {run.counts_withheld ? (
+        <TipTarget tip={FIGURES_WITHHELD}>{WITHHELD_DURATION}</TipTarget>
+      ) : (
+        fmtDuration(run.duration_ms)
+      )}
+    </span>
+  );
 }
 
 /** Who closed the run when Loom did (`metadata.closed_by`: `idle`, `mcp_idle`,
@@ -534,9 +554,38 @@ function GoalButton({ goal, dim, onClick }: { goal: string; dim: boolean; onClic
   );
 }
 
-function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
+/** What a figure of a run's stored lists says when the server answered them unread. */
+export const LISTS_UNREAD_TIP = "Not read for this page: open the run to see the memories it used and wrote.";
+/** The tip of a replay's lists while the run's own read has not answered with them, before it
+ *  answers and after it fails alike. */
+export const REPLAY_UNREAD_TIP =
+  "Not read: the run list did not read these memories, and the run's own read has not shown them.";
+/** What a folded page whose lists the server did not read says over its rows, or beside its
+ *  filtered row. The fold may have left out closed runs that used or wrote
+ *  memories (a failed wait for ClickHouse folds every run as storing none; a judgment cut
+ *  past its time folds by the stored lists), and the page cannot tell which. */
+export const FOLD_UNREAD = "Memory use was not read for this page, so closed runs may not be shown.";
+
+/** `FOLD_UNREAD` with its way out, over the page's rows or beside its filtered row. Its line
+ *  mounts empty and takes its text once it is on the page, so the live region announces it
+ *  each time it mounts. */
+function FoldUnreadNotice({ showHidden }: { showHidden: { label: string; onClick: () => void } }) {
+  const [said, setSaid] = useState(false);
+  useEffect(() => setSaid(true), []);
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+      <span role="status" className="min-w-0 break-words">
+        {said && FOLD_UNREAD}
+      </span>
+      <Button type="secondary" label={showHidden.label} onClick={showHidden.onClick} />
+    </div>
+  );
+}
+
+function runRow(r: RunRow, onOpen: (r: RunRow) => void, listsUnread: boolean): TableRowType {
   const inferred = metaBool(r.metadata, "implicit");
-  const dim = reportedNoMemory(r);
+  // Unread lists say nothing of the run's memory use: the row is not drawn as hollow.
+  const dim = !listsUnread && reportedNoMemory(r);
   return {
     id: r.run_id,
     onClick: () => onOpen(r),
@@ -581,14 +630,16 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
             {/* The run's close names what it used: an open run's list would read 0. */}
             {r.status === "active" ? (
               <TipTarget tip="Named when the run closes">—</TipTarget>
+            ) : listsUnread ? (
+              <TipTarget tip={LISTS_UNREAD_TIP}>—</TipTarget>
             ) : (
               (r.memories_used ?? []).length
             )}
           </span>
         ),
       },
-      { label: <WroteCell run={r} className={NUMERIC} /> },
-      { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
+      { label: <WroteCell run={r} className={NUMERIC} unreadTip={listsUnread ? LISTS_UNREAD_TIP : ""} /> },
+      { label: <DurationCell run={r} /> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
   };
@@ -608,9 +659,22 @@ interface RunListProps {
   hideHeader?: boolean;
   /** The first read: the header over a skeleton. */
   loading?: boolean;
+  /** The server answered the rows' stored key lists unread (`STORED_KEYS_UNREAD`): their
+   *  figures are not drawn, nor is a row dimmed for reporting no memory. */
+  listsUnread?: boolean;
 }
 
-function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = false, loading = false }: RunListProps) {
+function RunTable({
+  label,
+  rows,
+  onOpen,
+  order,
+  onOrder,
+  busy,
+  hideHeader = false,
+  loading = false,
+  listsUnread = false,
+}: RunListProps) {
   // Click UI's sort arrow is named after its icon, so the header would read "Started
   // arrow-down"; `aria-sort` already says it. Click UI draws a new arrow on every sort.
   const table = useRef<HTMLTableElement>(null);
@@ -630,7 +694,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
         // A column not sorted yet starts at its largest (newest, longest, most used).
         onOrder(`${key}_${splitOrder(order)[0] === key ? dir : "desc"}` as RunOrder);
       }}
-      rows={rows.map((r) => runRow(r, onOpen))}
+      rows={rows.map((r) => runRow(r, onOpen, listsUnread))}
       size="sm"
       className={hideHeader ? "table-header-sr-only" : undefined}
     />
@@ -639,7 +703,7 @@ function RunTable({ label, rows, onOpen, order, onOrder, busy, hideHeader = fals
 
 /** Under 769 px: a list row per run. Line 1 the goal and its status; line 2 agent ·
  *  started · took. */
-function RunRows({ label, rows, onOpen, busy }: RunListProps) {
+function RunRows({ label, rows, onOpen, busy, listsUnread = false }: RunListProps) {
   return (
     <ul aria-label={label} aria-busy={busy || undefined} className="space-y-2">
       {rows.map((r) => (
@@ -651,7 +715,7 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                 data-row-open=""
                 onClick={() => onOpen(r)}
                 className={`list-row-open min-w-0 flex-1 truncate text-sm font-medium ${
-                  reportedNoMemory(r) ? "text-text-muted" : "text-text"
+                  !listsUnread && reportedNoMemory(r) ? "text-text-muted" : "text-text"
                 }`}
               >
                 {goalText(r.goal) || "(no goal)"}
@@ -676,8 +740,14 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
               <ListTime time={r.started_at} quiet />
               <span aria-hidden="true">·</span>
               <span className="tabular-nums whitespace-nowrap">
-                <span className="sr-only">took </span>
-                {fmtDuration(r.duration_ms)}
+                {r.counts_withheld ? (
+                  WITHHELD_DURATION
+                ) : (
+                  <>
+                    <span className="sr-only">took </span>
+                    {fmtDuration(r.duration_ms)}
+                  </>
+                )}
               </span>
             </div>
           </ListRow>
@@ -718,6 +788,11 @@ interface Shown {
   /** The count of grades made in a run's panel when the rows were asked for; a read that
    *  failed after them leaves its own count. */
   gradesMade: number;
+  /** The server answered the rows' stored key lists unread. */
+  listsUnread: boolean;
+  /** The rows were read with the memory-activity fold: what the page on screen was read
+   *  with, while a read with the toggle's new state is in flight. */
+  folded: boolean;
 }
 
 /** The run the replay is asked for, in its namespace: the list's row when a row opened it,
@@ -726,6 +801,9 @@ interface Opened {
   id: string;
   namespace: string;
   row: RunRow | null;
+  /** The page that listed the row answered its stored key lists unread: the row's are empty,
+   *  not the run's, so the replay draws them from run.get's answer alone. */
+  listsUnread?: boolean;
 }
 
 /** The run the address names (`?run=`, in `?run_namespace=` when that is not the page's
@@ -765,8 +843,8 @@ function ranAt(run: RunRow): string {
 }
 
 interface RunHistoryProps {
-  /** Opens a row's run over the page. */
-  onOpen: (r: RunRow) => void;
+  /** Opens a row's run over the page, saying whether the page read the row's key lists. */
+  onOpen: (r: RunRow, listsUnread: boolean) => void;
   /** A run is open over the list: the keys are the dialog's. */
   dialogOpen: boolean;
   /** How many grades the open run's panel has made: each one reads the list again. */
@@ -774,7 +852,7 @@ interface RunHistoryProps {
 }
 
 /** The History tab: the runs of the namespace picked, paged, searched and filtered. */
-function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps) {
+function RunHistory({ onOpen, dialogOpen, gradesMade }: RunHistoryProps) {
   const identity = useIdentity();
   const roleHere = useNamespaceRoleRead(identity.namespace).role;
   // Below Tailwind's sm breakpoint the toolbar holds the search alone; below Click UI's
@@ -979,6 +1057,8 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           servedKind,
           coverage: p.coverage ?? null,
           gradesMade,
+          listsUnread: p.listsUnread === true,
+          folded: hideConn,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -1044,8 +1124,11 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
     shown.servedKey === servedKey &&
     shown.servedKind === servedKind &&
     !shown.coverage;
-  // The item's receipts name more runs than the list keeps: the server's sentence says so.
+  // The item's receipts name more runs than the list keeps, or whether you may read the item
+  // was not checked, so none of its receipts was read: the server's sentence says which.
   const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
+  // An item not checked lists no run, whether or not one read it.
+  const unchecked = partial && (shown?.coverage?.gaps ?? []).some((g) => g.reason === "access_unchecked");
   const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;
   const rows = unanswered
     ? []
@@ -1053,16 +1136,20 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
       ? localRows.slice(page * pageSize, (page + 1) * pageSize)
       : (shown?.runs ?? []);
   const busy = loading && shown !== null;
+  const listsUnread = shown?.listsUnread === true;
+  const openRun = (r: RunRow) => onOpen(r, listsUnread);
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
   const current = localRows !== null || shown?.key === readKey;
   const pagerPage = !localRows && shown?.key === readKey ? shown.page : page;
   const searching = q !== "" || filter !== "" || grade !== "" || agent !== "" || servedKey !== "";
-  // The read of what is asked now answered with no rows, on the first page shown.
+  // The read of what is asked now answered with no rows, on the first page shown: not the
+  // page of a search or filter just changed, before its read starts.
   const nothingShown =
     error === null &&
     shown !== null &&
+    current &&
     !loading &&
     !unanswered &&
     rows.length === 0 &&
@@ -1087,6 +1174,19 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
     return () => ctl.abort();
   }, [probeKey, identity.org, identity.namespace]);
   const runsExist = !probeKey ? null : anyRun?.key === probeKey ? anyRun.exists : undefined;
+  // The folded empty page's way out. The button leaves with this state: focus goes to the
+  // toolbar's toggle, else (a phone, where it is in the View menu) to the page's heading.
+  const showHidden = {
+    label: "Show hidden runs",
+    onClick: () => {
+      refilter(setHideConn)(false);
+      focusAfterUnfold();
+    },
+  };
+  // A folded page whose lists were not read says so over its rows and beside its filtered
+  // empty state's actions; its unfiltered empty state says it itself. The fold is the one
+  // the page on screen was read with, not the toggle's while its read is in flight.
+  const foldUnread = error === null && shown !== null && shown.folded && listsUnread && !(nothingShown && !searching);
   // A viewer's agent writes nothing here: no connect, and the words say who can.
   const writes = canWrite(roleHere);
   // Rows read for another search or filter are not counted as this one's matches.
@@ -1316,11 +1416,22 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
         ) : (
           <RunTable label="Runs" rows={[]} onOpen={openRun} order={order} onOrder={() => {}} loading />
         ))}
-      {/* Said only of a read of what is asked now: a new filter's read in flight is not it. */}
+      {foldUnread && (
+        // Keyed by whether rows are on screen: a search that empties the page mounts it again
+        // beside the filtered row, so it is announced again, while a read in flight, which
+        // keeps the page on screen, keeps it as it is.
+        <FoldUnreadNotice key={rows.length > 0 ? "over" : "beside"} showHidden={showHidden} />
+      )}
+      {/* Said only of a read of what is asked now: not of a new search's or filter's page
+          before its read answers. */}
       {nothingShown && searching && (
         <ListState
           kind="filtered"
           things={hideConn ? "runs with reported memory use or writes" : "runs"}
+          // A fold whose lists were not read, or a served item not checked, may have left out
+          // a run that matches: the row says that nothing is shown, not that nothing matches
+          // (`FOLD_UNREAD`).
+          lead={foldUnread || unchecked ? "Nothing shown for" : undefined}
           // The typed words alone; with a status, grade or agent picked too, "the filters in force".
           filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
@@ -1335,29 +1446,30 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
         <ListState
           kind="empty"
           icon="list-numbered"
-          {...(hideConn && runsExist !== false
+          {...(hideConn && runsExist !== false && listsUnread
             ? {
-                title: "No runs with reported memory use or writes",
+                // The server did not read the runs' lists, so its fold may have hidden closed
+                // runs that used or wrote a memory (`FOLD_UNREAD`).
+                title: "Memory use not read for this page",
                 description:
-                  "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
-                action: {
-                  label: "Show hidden runs",
-                  // The button leaves with this state: focus goes to the toolbar's toggle, else
-                  // (a phone, where it is in the View menu) to the page's heading.
-                  onClick: () => {
-                    refilter(setHideConn)(false);
-                    focusAfterUnfold();
-                  },
-                },
-                ...(writes ? { connect: "secondary" as const } : {}),
+                  "The server did not read which runs used or wrote memories, so closed runs may not be shown. Show hidden runs to list every run.",
+                action: showHidden,
               }
-            : {
-                title: "No runs yet",
-                description: writes
-                  ? "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when a connected agent starts one; the coding-agent plugins start one on a session's first prompt."
-                  : "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when someone with writer access connects an agent that starts one.",
-                ...(writes ? { connect: "primary" as const } : {}),
-              })}
+            : hideConn && runsExist !== false
+              ? {
+                  title: "No runs with reported memory use or writes",
+                  description:
+                    "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
+                  action: showHidden,
+                  ...(writes ? { connect: "secondary" as const } : {}),
+                }
+              : {
+                  title: "No runs yet",
+                  description: writes
+                    ? "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when a connected agent starts one; the coding-agent plugins start one on a session's first prompt."
+                    : "A run is one session of an agent's work: what it read and what it wrote. Runs appear here when someone with writer access connects an agent that starts one.",
+                  ...(writes ? { connect: "primary" as const } : {}),
+                })}
         />
       )}
 
@@ -1369,7 +1481,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
 
       {/* A new page scrolls here and takes focus. */}
       <div id={LIST_ID} ref={nav} tabIndex={-1}>
-        {error === null && rows.length > 0 && !groupBy && list({ label: "Runs", rows, busy })}
+        {error === null && rows.length > 0 && !groupBy && list({ label: "Runs", rows, busy, listsUnread })}
 
         {/* Grouped: a heading per session, its runs under it. */}
         {error === null && rows.length > 0 && groupBy && (
@@ -1380,9 +1492,12 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
                   level={2}
                   id={`runs-session-${i}`}
                   label={truncate(g.label, 32)}
-                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${g.used} used · ${g.written} written · ${listTime(g.latest)}`}
+                  caption={`${g.runs.length} run${g.runs.length === 1 ? "" : "s"} · ${
+                    // Unread lists have no sums to give.
+                    listsUnread ? "" : `${g.used} used · ${g.written} written · `
+                  }${listTime(g.latest)}`}
                 />
-                {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0 })}
+                {list({ label: `Runs in session ${g.label}`, rows: g.runs, hideHeader: i > 0, listsUnread })}
               </section>
             ))}
           </div>
@@ -1486,10 +1601,10 @@ export function Runs() {
   const openerRef = useRef<HTMLElement | null>(null);
   // Opening and closing a run writes and drops `?run=` in the entry: not a navigation.
   // A row is a run of the page's namespace.
-  const openRun = (r: RunRow) => {
+  const openRun = (r: RunRow, listsUnread: boolean) => {
     const el = document.activeElement;
     openerRef.current = el instanceof HTMLElement ? el : null;
-    setOpened({ id: r.run_id, namespace: identity.namespace, row: r });
+    setOpened({ id: r.run_id, namespace: identity.namespace, row: r, listsUnread });
     setViewParam("run", r.run_id);
     setViewParam("run_namespace", null);
   };
@@ -1612,8 +1727,12 @@ export function Runs() {
   const replayed = fetched ?? open;
   // A closed run its client closed more than once; 0 otherwise.
   const closes = replayed && replayed.status !== "active" ? clientCloses(replayed.metadata) : 0;
+  // The run whose reported memories the replay draws: run.get's answer, else the list's row
+  // when its page read the row's key lists. A row of a page that did not holds empty lists,
+  // which say nothing of the run's: those are unread until run.get answers.
+  const listed = fetched ?? (opened?.listsUnread ? null : open);
   // The memories written under the run: run.get's live read, else the list row's.
-  const written = fetched?.memories_written ?? open?.memories_written ?? [];
+  const written = fetched?.memories_written ?? listed?.memories_written ?? [];
   const notFound = opened?.row === null && missing === opened.id;
   // The namespace that holds the open run: its reads, its grade and its memories are there.
   const runScope = { org: identity.org, namespace: opened?.namespace ?? identity.namespace };
@@ -1759,6 +1878,8 @@ export function Runs() {
           </div>
         )}
         <div className="space-y-3">
+          {/* A curator pass whose close, duration and metadata the server withholds. */}
+          {replayed?.counts_withheld && <Alert state="neutral" size="small" text={FIGURES_WITHHELD} />}
           {/* Whether the run wrote anything is run.get's live read, where the list row holds
               what its close counted. */}
           {liveRow && !signalled && hasNoMemoryActivity(liveRow) && metaBool(liveRow.metadata, "implicit") && (
@@ -1819,11 +1940,23 @@ export function Runs() {
               />
             </Section>
           )}
-          {replayed && <ReportedMemories run={replayed} namespace={runScope.namespace} />}
+          {listed ? (
+            <ReportedMemories run={listed} namespace={runScope.namespace} />
+          ) : (
+            replayed && (
+              <Section title="Memories the agent used">
+                <TipTarget tip={REPLAY_UNREAD_TIP}>—</TipTarget>
+              </Section>
+            )
+          )}
           <Section title="Memories this run wrote">
-            <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
+            {listed || !replayed ? (
+              <KeyChipButtons keys={written} empty={EMPTY_WHY.written} namespace={runScope.namespace} />
+            ) : (
+              <TipTarget tip={REPLAY_UNREAD_TIP}>—</TipTarget>
+            )}
           </Section>
-          {replayed && <StoreWritesSection run={replayed} written={written.length} />}
+          {replayed && <StoreWritesSection run={replayed} written={listed ? written.length : null} />}
           <Section title="Observations and cost" headingId={FIGURES_HEADING_ID}>
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

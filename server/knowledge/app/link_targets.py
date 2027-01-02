@@ -5,28 +5,34 @@ write's sources and replaced documents before anything is embedded,
 `frontmatter_targets` checks what a document's frontmatter replaces at each parse,
 `judged` adds those to what the review judges a write by, `newly_replaced` lists what a
 draft's publish marks replaced, `readable` decides what a read names and which sources a
-confirm may name, and `readable_rows` which rows a read found it keeps. A list longer
-than its setting (`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused
-before any read. A source that is missing, unreadable, named at a revision above its
-live one, the page itself or named twice is refused with one text, and so is a replaced
-document that is missing, a live source's schema card, in a namespace the writer cannot
-write, deleted where `usable_target` says no, malformed, the document itself or named
-twice: the answer never says which.
+confirm may name, `readable_rows` which rows a read found it keeps, and `reached_rows`
+which of the rows a label check admitted it keeps. A list longer than its setting
+(`knowledge_derived_from_max`, `knowledge_replaces_max`) is refused before any read. A
+source that is missing, unreadable, named at a revision above its live one, the page
+itself or named twice is refused with one text, and so is a replaced document that is
+missing, a live source's schema card, in a namespace the writer cannot write, deleted
+where `usable_target` says no, malformed, the document itself or named twice: the answer
+never says which.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from operator import attrgetter
 
+from server.auth import namespace_labels
 from server.auth.authz import Role, note_admitted, row_reach
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.auth.reach import note_withheld, withheld_held
 from server.code.domain.index.repo_documents import repo_document_of
-from server.core import ch_params, request_work
+from server.core import ch_params, naming, request_work
+from server.core.ch import uncounted_in_request
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import WithheldReason
 from server.knowledge.api.models_anchors import DerivedFromIn
@@ -44,7 +50,7 @@ from server.knowledge.domain.document_links import (
 )
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.store import document_links, document_parses, documents
-from server.knowledge.store.document_links import BOTH_KINDS
+from server.knowledge.store.document_links import BOTH_KINDS, LinkRow
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.observability.invocation import call_transport
 from server.settings import settings
@@ -163,11 +169,36 @@ async def _reach(
     return dict(zip(names, answers, strict=True))
 
 
-async def _not_withheld(org: str, targets: Iterable[Address]) -> set[Address]:
+async def not_withheld(
+    org: str, targets: Iterable[Address], *, scoped: bool = False
+) -> set[Address]:
+    """`targets` without the addresses a read of their namespace leaves out, a withheld
+    copy's or a withheld native source's document (`copy_freshness.served`, one call per
+    namespace). A native source's withhold is judged by the tags of the rows at the
+    address: without `scoped`, of the rows stored under the namespace's own name; with it,
+    of the versions the request's scope of the namespace serves (`documents.judged_scope`),
+    a document stored in the derived shadow included, as a read of the document judges
+    them, for a caller that judges what the scope serves there."""
     out: set[Address] = set()
     for ns, uris in by_namespace(targets).items():
-        out |= {(ns, uri) for uri in await copy_freshness.served(org, ns, uris)}
+        if scoped:
+            scope = await documents.judged_scope(org, ns)
+            kept = await copy_freshness.served(org, ns, uris, scope=scope)
+        else:
+            kept = await copy_freshness.served(org, ns, uris)
+        out |= {(ns, uri) for uri in kept}
     return out
+
+
+async def in_reach(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
+    """The targets in a namespace the current caller reads, a withheld copy's address
+    included: `readable` before it leaves the withheld copies out (`not_withheld`), for a
+    read that judges the rows at the addresses first and leaves the withheld ones out of
+    its answer, so what it sends follows the addresses and never a copy no caller reads.
+    Its checks note what `readable`'s do."""
+    wanted = set(targets)
+    reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
+    return {t for t in wanted if reach[t[0]]}
 
 
 async def readable(org: str, targets: Iterable[Address], *, verified: bool = False) -> set[Address]:
@@ -178,22 +209,77 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     shadow's address is refused, as the gate refuses every caller a shadow: the document
     link reads serve what this keeps with no label check, so a read that judges a
     labelled row by its label scope asks for its target's address instead
-    (`item_links_read.visible`, through `readable_rows`). Each check notes what it
+    (`reached_rows`, through `readable_rows`). Each check notes what it
     admits, as the check of a namespace a caller names does, so an address that holds
     nothing and one that holds a withheld document leave the same notes. The addresses of
     rows a read found take `readable_rows`."""
-    wanted = set(targets)
-    reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
-    return await _not_withheld(org, (t for t in wanted if reach[t[0]]))
+    return await not_withheld(org, await in_reach(org, targets, verified=verified))
 
 
-@dataclass(frozen=True)
+async def replacing(org: str, docs: Iterable[Address], *, judged: bool) -> list[LinkRow]:
+    """The live replaces edges naming one of `docs`, at most `NAMING_MAX`: what decides
+    whether a live document replaces one a write plans marks for or raises a source part
+    on, and whose marks or sources its effects close or observe. With `judged`, for a
+    write's own planning and effects, an edge counts only when the label scope of the
+    request's caller over its declaring document's own namespace admits that document
+    (`namespace_labels.each_scope_apart`), the edges it leaves out judged in the read so
+    they take no place of the limit: a write whose only replacer is hidden from its writer
+    answers and writes as for a document no one replaces. Without `judged` (a leg that
+    writes for no one: the follow leg, the links leg), or with no caller, every live edge
+    counts, whatever its declaring document's label. Inside a request the reads count in
+    none of its work (`uncounted_in_request`) and the scope builds note nothing on it, as
+    rows the caller may not read decide them, but the unverified mark of a build that
+    failed (`namespace_labels.each_scope_apart`)."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return []
+    if not judged or current_auth() is None:
+        with uncounted_in_request():
+            return await document_links.naming(
+                org, wanted, kind="replaces", limit=document_links.NAMING_MAX
+            )
+    with uncounted_in_request():
+        declaring = await document_links.declaring_namespaces(org, wanted, kind="replaces")
+    scopes = await namespace_labels.each_scope_apart(org, {naming.target_of(n) for n in declaring})
+    if not scopes:
+        return []
+    with uncounted_in_request():
+        return await document_links.naming(
+            org,
+            wanted,
+            kind="replaces",
+            limit=document_links.NAMING_MAX,
+            declared_under=list(scopes.values()),
+        )
+
+
+async def replaced(org: str, docs: Iterable[Address], *, judged: bool) -> set[Address]:
+    """Those of `docs` a live replaces edge that counts names (`replacing`)."""
+    edges = await replacing(org, docs, judged=judged)
+    return {(e["target_namespace"], e["target_uri"]) for e in edges}
+
+
+@dataclass(frozen=True, eq=False)
 class _HeldCheck:
     """A viewer check of one namespace and what it noted, held back from the request."""
 
+    org: str
+    namespace: str
     verdict: bool | None
     admissions: set[tuple[str, str]]
     cuts: dict[str, WithheldReason]
+
+    def note(self) -> None:
+        """Give the request what the check noted: the check a repeat asks again
+        (`authz.note_admitted`) where it admitted, the platform grants' admissions for the
+        `namespace.platform_access` audit row, and the audience's cuts
+        (`reach.note_withheld`), which mark the reply's coverage."""
+        if self.verdict:
+            note_admitted(current_auth(), self.org, self.namespace, Role.VIEWER)
+        for pair in sorted(self.admissions):
+            request_work.note_platform_access(*pair)
+        for name, reason in sorted(self.cuts.items()):
+            note_withheld(name, reason)
 
 
 async def _held_check(org: str, namespace: str) -> _HeldCheck:
@@ -208,7 +294,48 @@ async def _held_check(org: str, namespace: str) -> _HeldCheck:
         withheld_held() as cuts,
     ):
         verdict = await row_reach(org, namespace, Role.VIEWER)
-    return _HeldCheck(verdict, admissions, cuts)
+    return _HeldCheck(org, namespace, verdict, admissions, cuts)
+
+
+class HeldNotes:
+    """What `readable_rows` would have noted inside `notes_held`, by each row it served:
+    for a read that reads on past rows the caller may not read, and keeps only the notes
+    of the rows its answer stands on."""
+
+    def __init__(self) -> None:
+        self._by_row: dict[Address, _HeldCheck] = {}
+
+    def hold(self, served: Iterable[Address], checks: Mapping[str, _HeldCheck]) -> None:
+        for t in served:
+            self._by_row.setdefault(t, checks[t[0]])
+
+    def give_back(self, rows: Iterable[Address]) -> None:
+        """Note what the checks noted for each namespace of `rows` that `readable_rows`
+        served one of, as it notes them outside the block; a row it did not serve gives
+        nothing back."""
+        kept = {c for t in set(rows) if (c := self._by_row.get(t)) is not None}
+        for check in sorted(kept, key=attrgetter("org", "namespace")):
+            check.note()
+
+
+_NOTES_HELD: ContextVar[HeldNotes | None] = ContextVar("link_targets_notes_held", default=None)
+
+
+@contextmanager
+def notes_held() -> Iterator[HeldNotes]:
+    """Inside the block, `readable_rows` keeps what its checks noted for the rows it served
+    in the `HeldNotes` it yields, rather than noting it for the request, in this task and
+    the tasks it starts, until `HeldNotes.give_back` names the rows the answer stands on:
+    for a read whose rounds run on past rows the caller may not read, so a check that only
+    such a row made it run notes nothing (`links_read.derived_into`,
+    `resting_documents._known_resting`). A check it could not verify still marks the
+    answer the server's, as outside."""
+    held = HeldNotes()
+    token = _NOTES_HELD.set(held)
+    try:
+        yield held
+    finally:
+        _NOTES_HELD.reset(token)
 
 
 async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
@@ -216,33 +343,48 @@ async def readable_rows(org: str, targets: Iterable[Address]) -> set[Address]:
     notes kept only where such a row stands behind it. Each namespace's check holds its
     notes while it runs (`_held_check`), and the withheld copies are read in each
     namespace the check admitted and in each the request's audience cut, which the caller
-    reads. A namespace with a target that read keeps gets the notes back: the check a
-    repeat asks again (`authz.note_admitted`) where its check admitted, the platform
-    grants' admissions for the `namespace.platform_access` audit row, and the audience's
-    cuts (`reach.note_withheld`), which mark the reply's coverage. A namespace whose every
-    target is withheld leaves none of them. A check that could not be verified reads no
-    withheld copy and gets nothing back, unless it noted an audience cut, which is noted
-    again only for a kept row; where the gate marks the answer the server's for it
-    (`fail_closed.note_answered_unverified`), the mark stays, as a check that cannot
-    decide fails closed."""
+    reads. A namespace with a target that read keeps gets the notes back
+    (`_HeldCheck.note`); inside `notes_held`, those wait for `HeldNotes.give_back` to name
+    the rows. A namespace whose every target is withheld leaves none of them. A check that
+    could not be verified reads no withheld copy and gets nothing back, unless it noted an
+    audience cut, which is noted again only for a kept row; where the gate marks the
+    answer the server's for it (`fail_closed.note_answered_unverified`), the mark stays,
+    as a check that cannot decide fails closed."""
     wanted = set(targets)
     names = sorted({ns for ns, _ in wanted})
     checks = dict(
         zip(names, await asyncio.gather(*(_held_check(org, ns) for ns in names)), strict=True)
     )
-    served = await _not_withheld(
+    served = await not_withheld(
         org, (t for t in wanted if checks[t[0]].verdict or t[0] in checks[t[0]].cuts)
     )
-    auth = current_auth()
-    for ns in sorted({ns for ns, _ in served}):
-        check = checks[ns]
-        if check.verdict:
-            note_admitted(auth, org, ns, Role.VIEWER)
-        for pair in sorted(check.admissions):
-            request_work.note_platform_access(*pair)
-        for name, reason in sorted(check.cuts.items()):
-            note_withheld(name, reason)
+    held = _NOTES_HELD.get()
+    if held is not None:
+        held.hold(served, checks)
+    else:
+        for ns in sorted({ns for ns, _ in served}):
+            checks[ns].note()
     return {t for t in served if checks[t[0]].verdict}
+
+
+def _reach_of(address: Address) -> Address:
+    """The address whose reach decides whether the reader reaches the row at `address`: a
+    derived shadow's row's in its target."""
+    return (naming.target_of(address[0]), address[1])
+
+
+async def reached_rows(org: str, rows: Iterable[Address]) -> set[Address]:
+    """The addresses among `rows`, rows a read found that the reader's label condition
+    admits, whose namespace the reader reaches (`readable_rows`): a derived shadow's row
+    through its target, the namespace a grant names and a reply shows, as the gate refuses
+    every caller a shadow. The check of the target notes the namespace the reply names, for
+    the `namespace.platform_access` audit row and the check the stored answer of an
+    idempotent call records. Only for rows the label condition judged
+    (`item_links_read.visible`, `links_read._replacers`): it alone judges a shadow's row
+    itself."""
+    wanted = set(rows)
+    reach = await readable_rows(org, {_reach_of(a) for a in wanted})
+    return {a for a in wanted if _reach_of(a) in reach}
 
 
 def address(org: str, page_namespace: str, namespace: str | None, source_uri: str) -> Address:
@@ -358,7 +500,7 @@ async def _read(
     reach[namespace] = writes[namespace] = True
     visible = {t for t in sources if reach[t[0]]} | {t for t in replaced if writes[t[0]]}
     served, found, edges = await asyncio.gather(
-        _not_withheld(org, visible),
+        not_withheld(org, visible),
         heads(org, visible),
         document_links.of_documents(org, declaring, kinds=BOTH_KINDS),
     )
@@ -562,7 +704,7 @@ async def frontmatter_targets(
     writes = await _reach(org, others, Role.WRITER) if others and call_transport() else {}
     checkable = {at for key, at in named if at[0] == key[0] or writes.get(at[0])}
     served, held = (
-        await asyncio.gather(_not_withheld(org, checkable), heads(org, checkable))
+        await asyncio.gather(not_withheld(org, checkable), heads(org, checkable))
         if checkable
         else (set(), {})
     )
@@ -614,7 +756,7 @@ async def _usable_targets(
     )
     checkable = {at for key, at in named if at[0] == key[0] or writes[at[0]]}
     served, held, edges = await asyncio.gather(
-        _not_withheld(org, checkable),
+        not_withheld(org, checkable),
         heads(org, checkable),
         document_links.of_documents(org, list(found), kinds=_REPLACES),
     )

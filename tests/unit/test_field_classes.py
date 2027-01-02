@@ -4,6 +4,9 @@ hidden values overlap in a text."""
 
 from __future__ import annotations
 
+import re
+import sys
+import unicodedata
 from collections.abc import Iterator
 from itertools import pairwise
 from pathlib import Path
@@ -34,6 +37,7 @@ from server.core.field_classes import (
     origin_source,
     text_terms,
 )
+from server.core.invisible_chars import INVISIBLE
 from server.knowledge.app import field_masking
 from server.knowledge.domain import citations
 from server.knowledge.domain.citations import compared_text, locate_each, token_start
@@ -50,6 +54,23 @@ NONE = Held(False)
 
 def _terms(*spellings: str, cls: str = "customer_id") -> Terms:
     return Terms.of((cls, s) for v in spellings for s in text_terms("keyword", v))
+
+
+# Letters of a script that writes vowel signs, in alphabet order: two runs of three
+# consonants, a vowel sign, a virama, and a consonant with two marks, a word of its own.
+_L1 = "\u0915\u0916\u0917"
+_L2 = "\u091a\u091b\u091c"
+_SIGN = "\u093e"
+_VIRAMA = "\u094d"
+_NEXT = "\u091a\u0947\u0902"
+# The first six letters of the Mongolian alphabet, in order, as two runs of three.
+_M1 = "\u1820\u1821\u1822"
+_M2 = "\u1823\u1824\u1825"
+# The characters drawn as nothing that are written between the letters of a word, as
+# code points: the soft hyphen, the combining grapheme joiner, the Mongolian free
+# variation selectors with the vowel separator between them, the zero width non-joiner
+# and joiner.
+_IN_A_WORD = (0x00AD, 0x034F, 0x180B, 0x180C, 0x180D, 0x180E, 0x180F, 0x200C, 0x200D)
 
 
 def test_a_read_for_two_parties_shows_only_the_classes_both_read() -> None:
@@ -602,6 +623,46 @@ def test_a_mask_and_a_citation_check_read_one_word_edge(drawn: tuple[str, str]) 
         assert m.cuts[0][0] == token_start(token), (value, text, m)
 
 
+def test_a_quote_and_a_spelling_are_found_at_one_place_beside_a_combining_mark() -> None:
+    """A combining mark is no word character of the edge a quote and a spelling are found
+    by. Fails when a quote that ends before a vowel sign is not found, when a spelling
+    there is not replaced from the place the quote's token names, or when the range ends
+    before the end of the word as written."""
+    text = compared_text(f"Opening words {_L1}{_SIGN}{_L2} closing words")
+    ((token, _),) = locate_each(text, [_L1])
+    assert token and citations.holds(text, token)
+
+    m = Terms.of([("customer_id", _L1)]).mask(text)
+
+    start = token_start(token)
+    assert m.cuts == ((start, start + len(f"{_L1}{_SIGN}{_L2}")),)
+    assert m.text == f"Opening words {MASKED} closing words"
+
+
+@pytest.mark.parametrize(
+    "inside", [chr(p) for p in _IN_A_WORD], ids=[f"U+{p:04X}" for p in _IN_A_WORD]
+)
+def test_a_quote_and_a_spelling_are_found_at_one_place_beside_a_character_written_inside_a_word(
+    inside: str,
+) -> None:
+    """A character drawn as nothing that is written between the letters of a word is no
+    word character of the edge a quote and a spelling are found by. Fails when a quote
+    that ends before one is not found, when a spelling there is not replaced from the
+    place the quote's token names, or when the range ends before the end of the word as
+    written."""
+    word = f"{_L1}{inside}{_L2}"
+    text = compared_text(f"Opening words {word} closing words")
+    assert inside in text
+    ((token, _),) = locate_each(text, [_L1])
+    assert token and citations.holds(text, token)
+
+    m = Terms.of([("customer_id", _L1)]).mask(text)
+
+    start = token_start(token)
+    assert m.cuts == ((start, start + len(word)),)
+    assert m.text == f"Opening words {MASKED} closing words"
+
+
 _PART_CHARS = "ab7-\u00e9\u67b6\u306f"
 
 
@@ -722,6 +783,70 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
     assert (m.text, m.cuts, world.reads) == (text, (), [])
+
+
+@pytest.mark.parametrize(
+    ("stored", "written", "form"),
+    [
+        pytest.param(
+            "Soci\u00e9t\u00e9 Corp", "Socie\u0301te\u0301 Corp", None, id="stored composed"
+        ),
+        pytest.param(
+            "Socie\u0301te\u0301\u00a0Corp",
+            "Soci\u00e9t\u00e9\u00a0Corp",
+            None,
+            id="stored decomposed, its space kept",
+        ),
+        pytest.param(
+            "\uac00\ub098\ub2e4 Corp",
+            "\u1100\u1161\u1102\u1161\u1103\u1161 Corp",
+            None,
+            id="syllables as their jamo",
+        ),
+        pytest.param(
+            "Soci\u00e9t\u00e9\u00a0Corp",
+            "Socie\u0301te\u0301 Corp",
+            "Soci\u00e9t\u00e9 Corp",
+            id="stored composed, its space written as one space",
+        ),
+        pytest.param(
+            "**Soci\u00e9t\u00e9** Corp",
+            "Socie\u0301te\u0301 Corp",
+            "Soci\u00e9t\u00e9 Corp",
+            id="stored composed inside emphasis",
+        ),
+    ],
+)
+async def test_a_read_looks_for_a_value_composed_and_decomposed(
+    monkeypatch: pytest.MonkeyPatch, stored: str, written: str, form: str | None
+) -> None:
+    """Fails when a text that spells a value with its letters composed where the value is
+    stored decomposed, or decomposed where it is stored composed, does not read `masked`
+    there, by whole words and as a text that spells cleaned headings, or is counted more
+    than once; so also when only the stored spelling is composed and decomposed. `form`
+    is the form of the value the text spells that way where that is not the stored
+    spelling: the value with single spaces, or as a heading is cleaned."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    assert written not in (stored, form)
+    composed = unicodedata.normalize("NFC", written)
+    assert composed == unicodedata.normalize("NFC", form or stored)
+    # The text spells the stored spelling, composed or decomposed, exactly where no form
+    # is named.
+    assert (composed == unicodedata.normalize("NFC", stored)) is (form is None)
+    world.value(item[1], stored, ns="a")
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, f"Call {written} now")], "search")
+
+    assert m.text == f"Call {MASKED} now"
+    assert world.counted == [("customer_id", "search", 1)]
+    path = f"Plans > {written} renewal"
+    (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline", cleaned=True)
+    assert m.text == f"Plans > {MASKED} renewal"
+    assert world.counted[1:] == [("customer_id", "outline", 1)]
 
 
 async def test_a_read_finds_a_value_beside_a_character_of_a_script_written_without_spaces(
@@ -921,6 +1046,8 @@ _INSIDE_A_LONGER_WORD = [
         None,
         id="underscore after",
     ),
+    pytest.param("low", "## Re\u0301flow", "masked", None, id="decomposed accent before"),
+    pytest.param(_L1, f"## {_L1}{_SIGN}{_L2}", "masked", "masked", id="vowel sign after"),
 ]
 
 
@@ -937,10 +1064,10 @@ async def test_a_text_of_cleaned_headings_masks_each_word_a_spelling_stands_in(
     """A heading is cleaned of markup that stands between a value and a letter. Fails when
     the path of such a heading, read as a text that spells cleaned headings, does not read
     `masked` in place of each word a spelling of the value stands in, a letter that is not
-    ASCII, a digit or an underscore beside a letter or digit of the spelling included, or
-    is not counted once; or when it reads `masked` in place of a character of a script
-    written without spaces between words beside the spelling, or of a letter beside a sign
-    the spelling ends on."""
+    ASCII, a digit or an underscore beside a letter or digit of the spelling included and
+    a combining mark with the letters written after it, or is not counted once; or when it
+    reads `masked` in place of a character of a script written without spaces between
+    words beside the spelling, or of a letter beside a sign the spelling ends on."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -961,7 +1088,8 @@ async def test_a_text_that_is_no_heading_keeps_whole_words(
     monkeypatch: pytest.MonkeyPatch, stored: str, heading: str, cleaned: str, whole: str | None
 ) -> None:
     """Fails when a text that is not read as one that spells cleaned headings reads
-    `masked` anywhere but at a spelling that stands on whole words."""
+    `masked` anywhere but at a spelling that stands on whole words, or at the rest of a
+    word a combining mark joins such a spelling to."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -1002,15 +1130,136 @@ def test_a_spelling_widened_over_the_word_it_stands_in_keeps_its_class() -> None
     assert (m.text, m.classes) == (f"Plans > {MASKED} of {MASKED}", {"contact", "customer_id"})
 
 
-class _CountedEdge:
-    """The word edge of `server.core.word_edges`, counting the places it is asked about."""
+_SIGN_WORD = f"{_L1}{_SIGN}{_L2}"
+# A value, a text, whether the text spells cleaned headings, its cut side, and its reading.
+_WRITTEN_WORDS = [
+    # A text that spells cleaned headings: an accent, a vowel sign on each side, a virama,
+    # letters past a mark, a mark typed on a blank.
+    ("low", "Plans > Re\u0301flow", True, Cut.NONE, "Plans > masked"),
+    (_L1, f"Plans > {_SIGN_WORD}", True, Cut.NONE, "Plans > masked"),
+    (_L2, f"Plans > {_SIGN_WORD}", True, Cut.NONE, "Plans > masked"),
+    (_L1, f"Plans > {_L1}{_VIRAMA}{_L2} now", True, Cut.NONE, "Plans > masked now"),
+    ("ACME Corp", "Plans > ACME Corp\u0301TM renewal", True, Cut.NONE, "Plans > masked renewal"),
+    ("ACME-7", "a \u0301ACME-7", True, Cut.NONE, "a masked"),
+    # A text read by whole words: the same, a mark that is the spelling's own first or
+    # last character, a second word that stays, and a letter after the value.
+    ("ACME Corp", "Renewal of ACME Corp\u0301 now", False, Cut.NONE, "Renewal of masked now"),
+    ("flow", "The Re\u0301flow plan", False, Cut.NONE, "The masked plan"),
+    ("Socie", "Socie\u0301te\u0301 Corp", False, Cut.NONE, "masked Corp"),
+    (_L1, f"{_SIGN_WORD} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    (_L2, f"{_SIGN_WORD} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    ("ACME-7", "a \u0301ACME-7", False, Cut.NONE, "a masked"),
+    ("ACME Core\u0301", "ACME Core\u0301s", False, Cut.NONE, "masked"),
+    ("\u0301te Corp", "Socie\u0301te Corp now", False, Cut.NONE, "masked now"),
+    (_L1, f"{_L1} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    (_L1, f"{_L1}{_L2} {_NEXT}", False, Cut.NONE, f"{_L1}{_L2} {_NEXT}"),
+    # The part of a value on a cut side, in each read.
+    ("ACME Corp", "Re\u0301ACME Co", False, Cut.END, "masked"),
+    ("ACME Corp", "Plans > Re\u0301xACME Co", True, Cut.END, "Plans > masked"),
+    ("ACME Corp", "ME Corp\u0301x renewal", False, Cut.START, "masked renewal"),
+    ("ACME Corp", "ME Corpx\u0301y renewal", True, Cut.START, "masked renewal"),
+    # A character drawn as nothing that is written between the letters of a word: a soft
+    # hyphen on each side in each read, at the end of a word and after a sign, on each cut
+    # side in each read; a joiner, a non-joiner, a grapheme joiner, a Mongolian selector
+    # and the vowel separator.
+    (
+        "ACME Corp",
+        "Renewal of ACME Corp\u00adoration now",
+        False,
+        Cut.NONE,
+        "Renewal of masked now",
+    ),
+    ("flow", "The Re\u00adflow plan", False, Cut.NONE, "The masked plan"),
+    ("ACME Corp", "Plans > ACME Corp\u00adTM renewal", True, Cut.NONE, "Plans > masked renewal"),
+    ("low", "Plans > Re\u00adflow", True, Cut.NONE, "Plans > masked"),
+    ("ACME Corp", "Renewal of ACME Corp\u00ad now", False, Cut.NONE, "Renewal of masked now"),
+    ("ACME-7", "\u26a0\u00adACME-7 down", False, Cut.NONE, "\u26a0masked down"),
+    ("ACME Corp", "Re\u00adACME Co", False, Cut.END, "masked"),
+    ("ACME Corp", "Plans > Re\u00adxACME Co", True, Cut.END, "Plans > masked"),
+    ("ACME Corp", "ME Corp\u00adx renewal", False, Cut.START, "masked renewal"),
+    ("ACME Corp", "ME Corpx\u00ady renewal", True, Cut.START, "masked renewal"),
+    ("ACME-7", "x\u200dACME-7 down", False, Cut.NONE, "masked down"),
+    ("ACME-7", "x\u200dACME-7 down", True, Cut.NONE, "masked down"),
+    (_L1, f"{_L1}\u200c{_L2} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    (_L2, f"{_L1}\u200d{_L2} {_NEXT}", False, Cut.NONE, f"masked {_NEXT}"),
+    ("ACME Corp", "ACME Corp\u034foration now", False, Cut.NONE, "masked now"),
+    (_M1, f"{_M1}\u180b{_M2} now", False, Cut.NONE, "masked now"),
+    (_M2, f"Plans > {_M1}\u180e{_M2}", True, Cut.NONE, "Plans > masked"),
+    # Two of them in a row, and one of them after a combining mark.
+    (
+        "ACME Corp",
+        "Renewal of ACME Corp\u00ad\u200doration now",
+        False,
+        Cut.NONE,
+        "Renewal of masked now",
+    ),
+    ("ACME Corp", "Renewal of ACME Corp\u0301\u00ad now", False, Cut.NONE, "Renewal of masked now"),
+    # Neither a mark nor such a character: a variation selector, a keycap, a zero width
+    # space, a word joiner, a directional mark, a mark of a script written without spaces,
+    # a tone mark written on an ideograph, an ideograph.
+    ("ACME-7", "\u26a0\ufe0fACME-7 down", False, Cut.NONE, "\u26a0\ufe0fmasked down"),
+    ("ACME-7", "\u26a0\ufe0fACME-7 down", True, Cut.NONE, "\u26a0\ufe0fmasked down"),
+    ("ACME-7", "1\ufe0f\u20e3ACME-7 down", True, Cut.NONE, "1\ufe0f\u20e3masked down"),
+    ("ACME-7", "x\u200bACME-7 down", False, Cut.NONE, "x\u200bmasked down"),
+    ("ACME-7", "x\u2060ACME-7 down", True, Cut.NONE, "x\u2060masked down"),
+    ("ACME-7", "x\u200eACME-7 down", False, Cut.NONE, "x\u200emasked down"),
+    ("ACME-7", "x\ufe0fACME-7 down", True, Cut.NONE, "x\ufe0fmasked down"),
+    ("ACME-7", "\u0e01\u0e34ACME-7", True, Cut.NONE, "\u0e01\u0e34masked"),
+    ("ACME-7", "\u67b6\u302aACME-7", True, Cut.NONE, "\u67b6\u302amasked"),
+    ("ACME-7", "\u67b6ACME-7", True, Cut.NONE, "\u67b6masked"),
+    # A mark or such a character beside an end of a spelling that is a sign.
+    ("ACME-", "ACME-\u0301kg now", False, Cut.NONE, "masked\u0301kg now"),
+    ("ACME-", "Plans > ACME-\u0301kg now", True, Cut.NONE, "Plans > masked\u0301kg now"),
+    ("-70 plan", "ACME\u0301-70 plan", False, Cut.NONE, "ACME\u0301masked"),
+    ("ACME-", "ACME-\u00adkg now", False, Cut.NONE, "masked\u00adkg now"),
+]
 
-    def __init__(self) -> None:
+
+@pytest.mark.parametrize(("value", "text", "cleaned", "cut", "expected"), _WRITTEN_WORDS)
+def test_a_range_is_widened_over_the_word_as_written(
+    value: str, text: str, cleaned: bool, cut: Cut, expected: str
+) -> None:
+    """Fails when a range replaced ends inside a word as written, in a text read by whole
+    words or as one that spells cleaned headings, whole or on a cut side, at a combining
+    mark or at a character drawn as nothing that is written between the letters of a
+    word; or when a variation selector, a keycap, a zero width space, a word joiner, a
+    directional mark, a mark of a script written without spaces or an ideograph beside a
+    spelling, or a mark or such a character beside an end of a spelling that is a sign,
+    reads `masked` with it."""
+    m = _terms(value).mask(text, cut=cut, cleaned=cleaned)
+
+    assert m.text == expected
+    assert m.classes == ({"customer_id"} if MASKED in expected else set())
+
+
+@pytest.mark.parametrize("cleaned", [False, True], ids=["by whole words", "cleaned"])
+@pytest.mark.parametrize(
+    "between", [_SIGN, "\u00ad", "\u200c"], ids=["a vowel sign", "a soft hyphen", "a non-joiner"]
+)
+def test_two_values_in_one_written_word_are_one_range_counted_under_the_first(
+    cleaned: bool, between: str
+) -> None:
+    """Fails when two values of two classes written in one word around a combining mark
+    or a character drawn as nothing that is written between the letters of a word are
+    not one range, or the range is not counted under the class of the first alone."""
+    terms = Terms.of([("customer_id", _L1), ("contact", _L2)])
+
+    m = terms.mask(f"Plans > {_L1}{between}{_L2}", cleaned=cleaned)
+
+    assert (m.text, m.cuts, m.classes) == (f"Plans > {MASKED}", ((8, 15),), {"customer_id"})
+
+
+class _CountedEdge:
+    """A test of a place of `server.core.word_edges`, counting the places it is asked
+    about."""
+
+    def __init__(self, pattern: re.Pattern[str] = word_edges.INSIDE_A_WORD) -> None:
         self.asked = 0
+        self._pattern = pattern
 
     def match(self, text: str, at: int) -> object:
         self.asked += 1
-        return word_edges.INSIDE_A_WORD.match(text, at)
+        return self._pattern.match(text, at)
 
 
 def test_a_word_that_holds_a_spelling_many_times_is_one_range(
@@ -1034,6 +1283,75 @@ def test_a_word_that_holds_a_spelling_many_times_is_one_range(
 
     assert (m.text, m.cuts) == (MASKED, ((0, len(text)),))
     assert 400 <= edge.asked < 2 * len(text)
+
+
+@pytest.mark.parametrize("cleaned", [False, True], ids=["by whole words", "cleaned"])
+def test_a_word_written_with_marks_that_holds_a_spelling_many_times_is_one_range(
+    monkeypatch: pytest.MonkeyPatch, cleaned: bool
+) -> None:
+    """Fails when a word written with combining marks is widened over once for each
+    occurrence of a spelling it holds, in either read."""
+    text = f"x {'a\u0301' * 2500} y"
+    edge = _CountedEdge(word_edges.inside_a_written_word())
+    monkeypatch.setattr(field_classes, "inside_a_written_word", lambda: edge)
+
+    m = Terms.of([("customer_id", "a\u0301a")]).mask(text, cleaned=cleaned)
+
+    assert m.cuts == ((2, 5002),)
+    assert 0 < edge.asked < 2 * len(text)
+
+
+def test_a_cut_text_that_holds_no_part_of_a_spelling_asks_for_no_word_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a text past ASCII that is cut on both sides and holds neither a
+    spelling nor the part of one on a side asks for the test of a place inside a word
+    as written, which the first text to ask builds."""
+    asked: list[re.Pattern[str]] = []
+
+    def counted() -> re.Pattern[str]:
+        asked.append(word_edges.inside_a_written_word())
+        return asked[-1]
+
+    monkeypatch.setattr(field_classes, "inside_a_written_word", counted)
+    text = "Re\u0301sume\u0301 of the renewal call"
+
+    m = _terms("ACME Corp").mask(text, cut=Cut.BOTH)
+
+    assert (m.text, m.cuts) == (text, ())
+    assert asked == []
+
+
+def test_a_word_as_written_reads_every_combining_mark_of_the_interpreter() -> None:
+    """Fails when a place between a letter and a character is inside a word as written
+    for a character that is neither a word character, a combining mark nor a character
+    drawn as nothing that is written between the letters of a word
+    (`server.core.word_edges`), or is not for one that is, over every code point; or
+    when such a character is not drawn as nothing."""
+    assert all(INVISIBLE.match(chr(point)) for point in _IN_A_WORD)
+    inside, word = word_edges.inside_a_written_word(), re.compile(word_edges.WORD)
+    # The marks written on a Han ideograph: four tone marks and two reading marks.
+    on_an_ideograph = {0x302A, 0x302B, 0x302C, 0x302D, 0x16FF0, 0x16FF1}
+
+    def written(char: str) -> bool:
+        return (
+            bool(word.match(char))
+            or ord(char) in _IN_A_WORD
+            or (
+                unicodedata.category(char) in ("Mn", "Mc")
+                and not word_edges.UNSPACED.match(char)
+                and ord(char) not in on_an_ideograph
+                and not INVISIBLE.match(char)
+            )
+        )
+
+    differs = [
+        f"U+{point:04X}"
+        for point in range(sys.maxunicode + 1)
+        if bool(inside.match(f"a{chr(point)}", 1)) != written(chr(point))
+    ]
+
+    assert differs == []
 
 
 _ONE_BRACKET = [
@@ -1156,6 +1474,20 @@ _ONE_BRACKET = [
         "## Renewal for <a href='https://git.example/masked</a>",
         id="end of the attributes of a tag in single quotes",
     ),
+    pytest.param(
+        'acme-70">ACME Corp</h2>',
+        '<h2 id="acme-70">ACME Corp</h2>',
+        "masked",
+        '<h2 id="masked',
+        id="end of the attributes of a heading tag and its closing tag",
+    ),
+    pytest.param(
+        'acme">ACME Corp</a></h2>',
+        '<h2>Renewal for <a href="https://git.example/acme">ACME Corp</a></h2>',
+        "Renewal for masked",
+        '<h2>Renewal for <a href="https://git.example/masked',
+        id="end of the attributes of a tag and the closing heading tag after its own",
+    ),
 ]
 
 
@@ -1166,9 +1498,10 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
     """A heading is cleaned of both brackets of a tag or an autolink. Fails when the path
     of a heading that spells a value stored with one bracket of a pair, with one of each
     tag of a pair, with one `<hN>` tag, with one end of an emphasis pair before a bracket
-    of its own or from inside the attributes of a tag on, read as a text that spells
-    cleaned headings, or the heading line as written, read by whole words, does not read
-    `masked` in place of the value, each counted once."""
+    of its own or from inside the attributes of a tag on, through the closing `<hN>` tag
+    of its line too, read as a text that spells cleaned headings, or the heading line as
+    written, read by whole words, does not read `masked` in place of the value, each
+    counted once."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
@@ -1208,6 +1541,16 @@ async def test_a_read_looks_for_a_value_that_holds_one_bracket_as_a_heading_is_c
             ["rate=5 limit cap", "limit > cap", "limit cap"],
             id="two closing brackets",
         ),
+        pytest.param(
+            "rate=5 > <h2>limit",
+            ["rate=5 h2limit", "<h2>limit", "h2limit", "limit"],
+            id="opening heading tag after the attributes",
+        ),
+        pytest.param(
+            "Home > Plans</h2>",
+            ["Home Plans/h2", "Home > Plans", "Home Plans"],
+            id="closing heading tag after a bracket of the value",
+        ),
     ],
 )
 def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_reads(
@@ -1215,10 +1558,11 @@ def test_a_bracket_a_value_holds_as_written_adds_only_the_forms_the_cleaner_read
 ) -> None:
     """Fails when a value that holds a bracket no heading is cleaned of gains a form
     with a bracket put before or after it that the cleaner does not read, or the text
-    after its `>` where neither `=` nor a quote nor the name of an inline tag stands
-    before that; or loses the form without its brackets, the form that keeps them
-    without the one emphasis or code mark before them, or the text after its `>` where
-    `=` stands before that."""
+    after its `>`, with or without the heading tag it ends with, where neither `=` nor
+    a quote nor the name of an inline tag stands before that; or loses the form without
+    its brackets, the form that keeps them without the one emphasis or code mark before
+    them, or the text after its `>` where `=` stands before that, as it stands and
+    without the heading tag it begins with."""
     assert list(field_masking._forms([stored])) == forms
 
 
@@ -1262,8 +1606,10 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     """Fails when the forms of a spelling that holds markup and neither `<` nor `>` clean
     it with a bracket put beside it: it leaves no bracket open, so each of its heading
     texts is cleaned once; when a spelling that holds a bracket is no longer cleaned with
-    one put before it, after it and both; or when the text after the attributes of a tag
-    a spelling begins inside, which holds no bracket, is not cleaned once more."""
+    one put before it, after it and both; when the text after the attributes of a tag a
+    spelling begins inside, which holds no bracket, is not cleaned once more; or when the
+    text after those attributes that ends with a closing `<hN>` tag is not also cleaned
+    without it, or a spelling is cleaned in more than four heading texts."""
     clean_title = field_masking._clean_title
     cleaned: list[str] = []
 
@@ -1284,6 +1630,39 @@ def test_a_spelling_that_holds_no_bracket_is_cleaned_once_for_each_heading_text(
     cleaned.clear()
     assert list(field_masking._forms(['acme">ACME Corp'])) == ['acme"ACME Corp', "ACME Corp"]
     assert (len(cleaned), cleaned[-1]) == (9, "ACME Corp")
+    cleaned.clear()
+    assert list(field_masking._forms(['a="1">b>c</h2>'])) == [
+        'a="1"bc/h2',
+        'a="1">b>c',
+        'a="1"bc',
+        "b>c</h2>",
+        "bc/h2",
+        "c</h2>",
+        "c/h2",
+        "b>c",
+    ]
+    assert len(cleaned) == 32
+
+
+def test_a_spelling_that_holds_a_character_that_renders_as_nothing_adds_its_escaped_form() -> None:
+    """A line of the file hook writes a character that renders as nothing as `⟨U+XXXX⟩`
+    before a mask reads it. Fails when the forms of a spelling that holds such a
+    character lack the spelling so written, when only the stored spelling is so written
+    and no other form of it, or when a spelling that holds no such character gains a
+    form."""
+    assert list(field_masking._forms(["validate\u200cToken"])) == ["validate⟨U+200C⟩Token"]
+    assert list(field_masking._forms(["ACME  Co\u200crp   east"])) == [
+        "ACME  Co⟨U+200C⟩rp   east",
+        "ACME Co\u200crp east",
+        "ACME Co⟨U+200C⟩rp east",
+    ]
+    # U+00E9 composed, U+0065 U+0301 decomposed, each beside a zero width space.
+    assert list(field_masking._forms(["caf\u00e9\u200bbar"])) == [
+        "caf\u00e9⟨U+200B⟩bar",
+        "cafe\u0301\u200bbar",
+        "cafe\u0301⟨U+200B⟩bar",
+    ]
+    assert list(field_masking._forms(["ACME Corp", "validateToken"])) == []
 
 
 async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(

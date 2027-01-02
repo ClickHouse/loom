@@ -18,7 +18,7 @@ from server.memory.domain import provenance
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
-from server.memory.domain.search_sql import user_session_bounds
+from server.memory.domain.search_sql import run_bound, user_session_bounds
 from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 from server.memory.store.sql import probationary_sql
@@ -94,10 +94,11 @@ async def fetch_derived_aggregate(
     until: datetime | None = None,
     verbs: list[str] | None = None,
     max_items: int = 200,
-    agent: str = "*",
-    user_id: str | None = None,
+    agent: str,
+    user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     rule: PackRule | None = None,
     probation: bool = False,
 ) -> dict[str, Any] | None:
@@ -135,15 +136,17 @@ async def fetch_derived_aggregate(
     `agent` / `user_id` / `session_id` / `session_ids` bound the rows the way
     the fact leg's `_build_where` bounds its own (`user_session_bounds`): `*` / `-`
     read across agents, None reads across users / sessions and an empty set across
-    sessions. The session and the session set are required, so no caller reads
-    every session by leaving them out; a read-scoped caller passes the user too, or
-    the scalar counts and the items it returns span every user of the namespace.
+    sessions. Each is required, so no caller reads every agent, user or session by
+    leaving one out: a read-scoped caller's user keeps the scalar counts and the items
+    inside that user's rows.
 
     An operand counts only while the memory at its key may hold facts
     (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
     operands leave the scalars and the items, and a restored memory's return.
     Nothing is written to loom.derived_facts for either. With a pack's `rule` that memory
-    must also be one the pack would serve.
+    must also be one the pack would serve. An operand stores no run, so `run_id`, the run
+    the read is bounded to (None for every run; required, as the session is), is tested
+    on that memory: under a run only the operands of the run's own memories count.
 
     Returns None on empty match (reader falls back to the vector path); fail-
     open on any error, the liveness test's included: a count that may include
@@ -203,7 +206,7 @@ async def fetch_derived_aggregate(
         params["until"] = until
     matched_sql = " AND ".join(where)
     live_sql, classes_sql = await _live_operands(
-        org, namespace, params, matched_sql, rule, probation=probation
+        org, namespace, params, matched_sql, rule, run_id=run_id, probation=probation
     )
     where_sql = f"{matched_sql} AND {live_sql}"
     # Skip indexes off: this is a primary-key read, and the n-gram index on
@@ -282,12 +285,14 @@ async def _live_operands(
     matched: str,
     rule: PackRule | None,
     *,
+    run_id: str | None,
     probation: bool = False,
 ) -> tuple[str, str]:
     """The liveness test of the operands `matched` selects: the memory at the operand's
     key, judged at its newest version (FINAL) under the namespace condition of the
     request's scope with no requested version (`label_scope.without_requested`,
-    `label_scope.namespaces_sql`), with a pack's `rule` one the pack would serve, and with
+    `label_scope.namespaces_sql`), with a pack's `rule` one the pack would serve, with a
+    `run_id` one written under that run (`run_bound`), and with
     `probation` not one that is `external` and unattested; and the classes of those
     memories, a scalar the aggregate selects, which its items' text is served under. Each
     reads loom.memory at the matched operands' keys alone, which is a range of its sort
@@ -299,11 +304,12 @@ async def _live_operands(
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     served = f" AND {rule.sql(params)}" if rule is not None else ""
     held = f" AND NOT {probationary_sql()}" if probation else ""
+    in_run = "".join(f" AND {term}" for term in run_bound(run_id, params, alias=""))
     live = (
         f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
         "AND (agent, user_id, session_id, memory_key) IN ("
         f"SELECT agent, user_id, session_id, memory_key FROM loom.derived_facts WHERE {matched}) "
-        f"AND {GRAPH_HOLDER_SQL}{served}{held}"
+        f"AND {GRAPH_HOLDER_SQL}{in_run}{served}{held}"
     )
     return (
         "(agent, user_id, session_id, memory_key) IN ("
@@ -441,6 +447,7 @@ async def fetch_current_state_observation(
     user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    run_id: str | None,
     query_vec: list[float],
     embedding_model: str,
     entity_filter: list[str],
@@ -463,7 +470,9 @@ async def fetch_current_state_observation(
     ``tag_filter`` is the search's hard tag filter: the value comes from a row it keeps.
     ``user_id``, ``session_id`` and ``session_ids`` are the read's bounds, which the
     statement takes as the fact leg takes its own (`_row_bounds`): the value comes from
-    a row inside them.
+    a row inside them. ``run_id`` is the run the read is bounded to (None for every
+    run; required, as the session is): under a run the value comes from a row written
+    under it (`run_bound`), so another run's row is never served as the current value.
     """
     ents = [e for e in (entity_filter or []) if e]
     if not ents:
@@ -480,6 +489,7 @@ async def fetch_current_state_observation(
         "org = {org:String}",
         label_scope.namespaces_sql(label, params, table="loom.memory_embeddings"),
         *_row_bounds(user_id, session_id, session_ids, params),
+        *run_bound(run_id, params, alias=""),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",

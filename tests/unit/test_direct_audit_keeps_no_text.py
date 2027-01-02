@@ -17,12 +17,14 @@ import server.observability.budgets as budgets
 import server.transport._common as common
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
 from server.memory.app import copy_ops, triple_projections
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
+from server.memory.domain.copy_rules import LabelBound
 from server.memory.domain.labels import LabelSet
 from server.memory.store import MemoryRow
 from server.operations.base import Role
@@ -158,6 +160,9 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
         origin="copy_rule:shared@2",
         selects=lambda src: True,
         scope=WHOLE_NAMESPACE,
+        source_label=LabelScope(targets=("A",)),
+        label_bound=LabelBound({}, ()),
+        replaces="",
         actor="human:alice",
         audit_actor="sa:scheduler",
         trigger="request",

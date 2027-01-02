@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from server.assistant.domain.feedback import CitedItem
+from tests.integration import _erasure_counts as erasure_counts
 from tests.integration._answer_fixtures import finished_answer, seed_answer, submit_label
 from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on, past_rate_limit, unique_org
@@ -164,7 +165,9 @@ async def test_after_an_erasure_a_label_of_the_run_answers_as_missing_and_credit
     answer = finished_answer(w.org, w.home, read=[w.read], citations=[home_doc, read_doc])
     seed_answer(ch_client, answer, asker=w.asker)
     receipt = await w.erased(w.read)
-    census = receipt["census"]
+    # The receipt withholds its counts from its signed-in caller; the ledger row keeps them.
+    erasure_counts.withheld(receipt)
+    census = erasure_counts.ledger_census(ch_client, receipt["erasure_id"])
     assert (census["loom.citation_credits"], census["loom.answer_feedback"]) == (0, 0), census
     asker = w.person(w.asker, [w.home])
     r = await submit_label(w.client, asker, w.org, answer.run_id, "correct")

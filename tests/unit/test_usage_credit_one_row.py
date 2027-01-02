@@ -7,7 +7,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
-from server.identity.domain.read_scope import ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
 from server.memory.store import usage as mru
 from server.settings import settings
@@ -38,7 +38,17 @@ def test_record_usage_for_keys_groups_by_key(monkeypatch) -> None:
     ch = _CH()
     n = asyncio.run(
         mru.record_usage_for_keys(
-            "o", {"n": ["user_task_update", "user_pr_state"]}, event_type="recall", agent="a", ch=ch
+            "o",
+            {"n": ["user_task_update", "user_pr_state"]},
+            event_type="recall",
+            agent="a",
+            scope=WHOLE_NAMESPACE,
+            read_agent=None,
+            user_id=None,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            ch=ch,
         )
     )
     assert n == 2 and events == [("m1", "recall"), ("m2", "recall")]
@@ -53,20 +63,30 @@ def test_under_postgres_the_newest_row_of_a_key_is_read_from_the_heads(monkeypat
     whose `loom.memory` sorts by key last, would scan the namespace for it."""
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     asked: list[tuple[str, set[tuple[str, str]], ReadFilters, Any]] = []
+    bounds: list[dict[str, Any]] = []
 
     async def _newest(
-        org: str, pairs: Any, *, scope: ReadFilters, label: Any
+        org: str, pairs: Any, *, scope: ReadFilters, label: Any, **bound: Any
     ) -> list[dict[str, Any]]:
         asked.append((org, set(pairs), scope, label))
+        bounds.append(bound)
         return [{"memory_id": "m1", "namespace": "n", "memory_key": "k"}]
 
     monkeypatch.setattr(pg_memory, "newest_live_ids", _newest)
     ch = _CH()
     own = ReadFilters(scope="own_user", user_id="u", session_id=None)
     ns_keys = {"n": ["k", "k", ""], "m": ["j"], "": ["x"]}
-    rows = asyncio.run(mru.newest_key_ids("o", ns_keys, scope=own, ch=ch))
+    read: dict[str, Any] = {
+        "agent": "a",
+        "user_id": "u",
+        "session_id": None,
+        "session_ids": ["s1"],
+        "run_id": "r1",
+    }
+    rows = asyncio.run(mru.newest_key_ids("o", ns_keys, scope=own, ch=ch, **read))
     assert rows == [{"memory_id": "m1", "namespace": "n", "memory_key": "k"}]
     assert asked == [("o", {("n", "k"), ("m", "j")}, own, None)]
+    assert bounds == [read]  # the heads' pick takes the read's bounds as they were given
     assert ch.sql == ""  # no ClickHouse statement
 
 

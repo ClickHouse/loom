@@ -183,9 +183,9 @@ def test_no_row_exits_1(wired: Any, capsys: pytest.CaptureFixture[str]) -> None:
 def test_rows_withheld_with_no_row_exit_2_and_say_so(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a check whose answer left the namespace's rows of single documents out
-    (`documents_withheld`) reads as no deletion recorded: the rows that would answer were
-    not served, by address or by day."""
+    """Fails when a check whose answer left deletion rows out (`documents_withheld`) reads
+    as no deletion recorded: the rows that would answer were not served, by address or by
+    day."""
     withheld = _page([], documents_withheld=True)
     wired(SOURCES, withheld, SOURCES, withheld, SOURCES, withheld)
     code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
@@ -201,8 +201,8 @@ def test_rows_withheld_with_no_row_exit_2_and_say_so(
 def test_rows_withheld_beside_a_verdict_print_both(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a check answered by a row of a whole delete drops the note that the rows
-    of single documents were left out, which may hold a newer deletion."""
+    """Fails when a check answered by another row drops the note that deletion rows were
+    left out, which may hold a newer deletion."""
     wired(SOURCES, _page(_case("deleted by a person"), documents_withheld=True))
     code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
     lines = out.strip().splitlines()
@@ -224,6 +224,19 @@ def test_a_zoom_link_with_no_row_says_to_check_by_day(
     link = "https://acme.zoom.us/rec/share/abc"
     code, out, _ = _run(capsys, link, "--namespace", "legal", "--org", "acme")
     assert out.strip().endswith("--namespace NS --org acme")
+
+
+def test_a_meeting_link_keeps_its_hint_and_exit_when_rows_were_left_out(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when rows left out take the place of the meeting-link hint or turn its exit 1
+    into 2: no row names such a link, so the rows left out could not have answered it."""
+    wired(SOURCES, _page([], documents_withheld=True))
+    code, out, _ = _run(capsys, "https://acme.zoom.us/rec/share/abc", "--namespace", "legal")
+    lines = out.strip().splitlines()
+    assert code == 1
+    assert lines[0].startswith("Zoom links can't be matched to a stored transcript.")
+    assert lines[1:] == ["", cli_audit.WITHHELD]
 
 
 def test_a_server_that_ignores_the_document_exits_2(

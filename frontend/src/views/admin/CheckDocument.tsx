@@ -56,9 +56,9 @@ type Answer =
 
 /** Every matching row, newest first, up to MAX_ROWS, with the hashes the server matched
  *  them on, the sha256 of the address each keyed hash among them names, and whether the
- *  server left the namespace's rows of single documents out (`documents_withheld`); null
- *  when the server ignored the document fields (a release behind), which answers every
- *  row unfiltered. */
+ *  server left out deletion rows that name the namespace's documents
+ *  (`documents_withheld`); null when the server ignored the document fields (a release
+ *  behind), which answers every row unfiltered. */
 async function readRows(
   scope: { org: string; namespace: string },
   filter: { document?: string; document_source?: string; document_day?: string },
@@ -234,12 +234,21 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
   if (answer.kind === "refused") return <Alert state="danger" size="small" text={REFUSED} />;
   if (answer.kind === "failed")
     return <Alert state="danger" size="small" text={humanizeError(answer.error, { read: true })} />;
-  // With the rows of single documents left out, finding no row is not "no deletion".
+  // With deletion rows left out, finding no row is not "no deletion".
   const withheldNote = answer.withheld && <p className="m-0 text-sm">{WITHHELD}</p>;
   if (answer.kind === "address") {
     const verdict = documentVerdict(answer.rows, kinds, answer.known);
-    if (!verdict && withheldNote) return withheldNote;
-    if (!verdict) return isZoomLink(answer.value) ? <ZoomMiss onDay={onDay} /> : <p className="m-0 text-sm">{NONE}</p>;
+    // No row names a meeting link, the rows left out included, so the hint comes first.
+    if (!verdict && isZoomLink(answer.value))
+      return withheldNote ? (
+        <div className="flex flex-col gap-4">
+          <ZoomMiss onDay={onDay} />
+          {withheldNote}
+        </div>
+      ) : (
+        <ZoomMiss onDay={onDay} />
+      );
+    if (!verdict) return withheldNote || <p className="m-0 text-sm">{NONE}</p>;
     return (
       <div className="flex flex-col gap-4">
         <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} known={answer.known} />

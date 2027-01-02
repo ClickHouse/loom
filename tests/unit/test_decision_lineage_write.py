@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
@@ -31,6 +31,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord
+from tests.unit._audit_served import served_with_and_without
 
 T0 = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
 PASSAGE = "We will spill the hash table to disk once it passes the memory limit."
@@ -74,6 +75,8 @@ class _Planes:
         self.forms: list[str] = []  # each edge write's rewrite form
         # (key, record id, said time) of each said time given a version that stored none.
         self.stamped: list[tuple[str, str, datetime]] = []
+        # The decision's row each said time's audit row takes its label from.
+        self.stamped_rows: list[Any] = []
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.folded: list[LineageEdge] = []
         self.pinned: list[tuple[list[LineageEdge], str]] = []
@@ -150,6 +153,7 @@ class _Planes:
                 memory_id=f"id-{key}",
                 pinned=row.pop("pinned", False),
                 status=row.pop("status", "active"),
+                tombstoned_at=row.pop("tombstoned_at", None),
                 reach_removed=row.pop("reach_removed", []),
                 tags=["decision"],
                 files=[],
@@ -263,8 +267,9 @@ class _Planes:
                 # `edge_wanted` replaces it, and else stays with nothing answered.
                 stored = planes.edges.setdefault(edge.key[4], [])
                 at = decision_lineage.stored_at(stored, edge.address)
+                restored = decision_lineage.restore_marked_by(row, stored)
                 if at is not None and not decision_lineage.edge_wanted(
-                    at, row, edge, placed=form == "placed"
+                    at, row, edge, restored=restored, placed=form == "placed"
                 ):
                     continue
                 stored[:] = [e for e in stored if e is not at] + [replace(edge, version=1)]
@@ -297,8 +302,11 @@ class _Planes:
                 raise planes.write_errors.pop(0)
             return f"new-{len(planes.writes)}"
 
-        async def stamp_said(org: str, ns: str, key: str, rid: str, said: datetime) -> datetime:
+        async def stamp_said(
+            org: str, ns: str, key: str, rid: str, said: datetime, *, row: Any = None
+        ) -> datetime:
             planes.stamped.append((key, rid, said))
+            planes.stamped_rows.append(row)
             planes.decisions[key]["said"] = (said - T0).total_seconds() / 3600
             return said
 
@@ -900,23 +908,62 @@ async def test_a_change_from_one_of_its_sources_is_placed_with_no_search_or_call
 
 
 @pytest.mark.parametrize(
-    "stored", [{"cause": "erasure"}, {"state": "refused"}, {"state": "kept", "kept_by": "pinned"}]
+    ("stored", "retry"),
+    [
+        ({"cause": "erasure"}, ""),
+        ({"state": "refused"}, ""),
+        ({"state": "kept", "kept_by": "pinned"}, ""),
+        ({"state": "retired", "cause": "deleted"}, placing._RESTORING),
+    ],
 )
 async def test_a_change_onto_an_edge_the_write_may_not_replace_defers_before_any_write(
-    planes: _Planes, stored: dict[str, str]
+    planes: _Planes, stored: dict[str, str], retry: str
 ) -> None:
     """Fails when a placement writes a version onto a decision whose edge of this document
-    a fresh edge never replaces (erasure-stamped, refused or kept): no edge of the
+    a fresh edge never replaces (erasure-stamped, refused or kept), or is `retired` on the
+    served row as its only own edge, which marks a person's restore: no edge of the
     document would name the version, so its next mining would judge the old statement
     again and write yet another version from a source an erasure stamped or a person
-    kept; or when such a deferral asks for a mining of the same revision, which finds
-    the same edge."""
+    kept or restored. Fails too when a deferral at an edge that stays asks for a mining
+    of the same revision, which finds the same edge, or one at a restore the cascade's
+    next pass keeps on the edges asks for none."""
     planes.add("decision:other", said=1)
     authored = replace(_author_edge("thread.md"), record_ids=("rid-decision:other",))
     planes.edges["decision:other"] = [replace(authored, stance="restates", **stored)]
     row = planes.decisions["decision:other"]["row"]
     placed = await placing.place_change(planes.ctx(), row, _inp("Spill at half"), _quotes(5), None)
-    assert placed == placing.Placed("deferred", "decision:other")
+    assert placed == placing.Placed("deferred", "decision:other", retry)
+    assert planes.writes == [] and planes.inserted == [] and planes.mined == []
+    assert planes.pinned == [] and planes.audits == []
+
+
+@pytest.mark.parametrize(
+    "own",
+    [
+        [{"source_uri": "a.md", "state": "retired", "cause": "deleted"}],
+        [
+            {"source_uri": "a.md", "state": "kept", "cause": "deleted", "kept_by": "restored"},
+            {"source_uri": "thread.md", "state": "retired", "cause": "deleted"},
+        ],
+    ],
+)
+async def test_a_change_onto_a_decision_a_person_restored_waits_for_the_next_pass(
+    planes: _Planes, own: list[dict[str, str]]
+) -> None:
+    """A person restored a decision while a.md is gone, and this document states it too.
+    Fails when the placement writes before the cascade's next pass keeps the restore on
+    the edges: with every own edge `retired` the row reads as unfrozen, so a change writes
+    a version over the text the person restored, and the `live` edge it adds at this
+    document leaves the own edges marking no restore, so a later pass retires or purges
+    the row; this document's own `retired` edge, which the pass turns live, would stay
+    `retired` under the version. Fails too when the deferral asks for no mining of the
+    same revision, which places it once the pass has run."""
+    planes.add("decision:other", said=1)
+    authored = replace(_author_edge(), record_ids=("rid-decision:other",), stance="restates")
+    planes.edges["decision:other"] = [replace(authored, **e) for e in own]
+    row = planes.decisions["decision:other"]["row"]
+    placed = await placing.place_change(planes.ctx(), row, _inp("Spill at half"), _quotes(5), None)
+    assert placed == placing.Placed("deferred", "decision:other", placing._RESTORING)
     assert planes.writes == [] and planes.inserted == [] and planes.mined == []
     assert planes.pinned == [] and planes.audits == []
 
@@ -940,6 +987,32 @@ async def test_a_version_or_a_proposal_leaves_its_audit_row(planes: _Planes) -> 
     assert all(s["address_sha256"] == hashed and s["edge_landed"] for _e, s in planes.audits)
     stored = json.dumps([s for _e, s in planes.audits])
     assert "Spill at half" not in stored and "thread.md" not in stored
+
+
+async def test_a_version_or_a_proposal_on_a_decision_with_a_removal_carries_its_label(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document whose decisions carry a removal entry, placed as a change onto a decision
+    whose row carries it, once as a version and once as a proposal. Fails when either audit
+    row holds no label: it names the decision and the document's namespace and address
+    hash, and with no note of the decision's row in the run (`loom decisions extract`
+    notes none) every reader of the namespace would be served it, a reader the removal
+    hides both from included. A reader that holds the entry is served each."""
+    removal = "h#1:hr"
+    planes.add("decision:other", said=1, reach_removed=[removal])
+    planes.add("decision:pinned", said=1, pinned=True, reach_removed=[removal])
+    for key in ("decision:other", "decision:pinned"):
+        planes.hits = [(key, 0.9)]
+        planes.replies = [_verdict(key, "changes")]
+        ctx = planes.ctx(removals=frozenset({removal}))
+        await _placed(ctx, _inp("Spill at half"), _quotes(5), None)
+    assert [s["action"] for _e, s in planes.audits] == ["version", "proposal"]
+    label = {"namespace": "ns", "input_namespaces": [], "label_set_id": 0}
+    labels = [s[audit_label.FIELD] for _e, s in planes.audits]
+    assert labels == [[{**label, "reach_removed": [removal]}]] * 2
+    for event, subject in planes.audits:
+        served = await served_with_and_without(monkeypatch, event, "o", "ns", subject, removal)
+        assert served == [True, False]
 
 
 @pytest.mark.parametrize(("verdict", "audited"), [("same", []), ("changes", [False])])
@@ -966,13 +1039,15 @@ async def test_a_version_that_stores_no_said_time_takes_its_author_edges_before_
 ) -> None:
     """Fails when a change is placed against the ingest time of a decision mined before
     versions were kept rather than when its document said it: a change said between the
-    two would go to history, and the older version would stay current."""
+    two would go to history, and the older version would stay current. The said time's
+    audit row takes its label from the decision's row the placement read."""
     planes.add("decision:other", said=None, ingested=9)
     planes.edges["decision:other"] = [replace(_author_edge(), said_at=None, item_time=_at(1))]
     planes.replies = [_verdict("decision:other", "changes")]
     placed = await _placed(planes.ctx(), _inp("Spill at half"), _quotes(5), None)
     assert placed == placing.Placed("version", "decision:other")
     assert planes.stamped == [("decision:other", "rid-decision:other", _at(1))]
+    assert [r.memory_key for r in planes.stamped_rows] == ["decision:other"]
     assert planes.writes == [("decision:other", False, _at(5))]
 
 
@@ -1833,14 +1908,15 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     """Fails when the written decision's asks miss the document that is the one source of
     a decision of another scope whose mining may be shown it, so the two stay unlinked;
     reach the document of a decision that mining leaves as it is (one with several
-    sources, a frozen one, one whose author was not read: a comparison made again takes
-    no removal there), of an earlier incarnation of it or no longer live, or the documents
-    of a scope that may not be shown the written decision or refuses its label, or whose
-    search leaves it out, as it carries a removal another namespace holds (no label is
-    derived there); name more than `COMPARE_ASKS` decisions for one written decision,
-    those that may be asked counted first; or when an ask is sent before every live
-    process keeps it, for a written decision that cannot be read, or past a label that
-    cannot be derived yet, which must go up for the run to wait and ask again."""
+    sources, a frozen one, one whose other edge records a restore, one whose author was
+    not read: a comparison made again takes no removal there), of an earlier incarnation
+    of it or no longer live, or the documents of a scope that may not be shown the written
+    decision or refuses its label, or whose search leaves it out, as it carries a removal
+    another namespace holds (no label is derived there); name more than `COMPARE_ASKS`
+    decisions for one written decision, those that may be asked counted first; or when an
+    ask is sent before every live process keeps it, for a written decision that cannot be
+    read, or past a label that cannot be derived yet, which must go up for the run to wait
+    and ask again."""
     from server.core import instances
     from server.core.errors import DerivationPendingError, ValidationError
     from server.knowledge.app import decision_mining
@@ -1874,7 +1950,7 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     monkeypatch.setattr(placing, "decision_label", label)
     monkeypatch.setattr(decision_sources, "content_authors", authors)
     planes.add(_key())
-    hr = ("one", "pinned", "third", "several", "gone", "edited", "unknown")
+    hr = ("one", "pinned", "third", "several", "gone", "edited", "unknown", "restored")
     for name in hr:
         planes.add(f"decision:{name}", namespace="hr", pinned=name == "pinned")
     planes.add("decision:far", namespace="legal")
@@ -1890,6 +1966,12 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
         _scope_edge("hr", "decision:several", u, record_ids=("rid-1",)) for u in "ab"
     ]
     planes.edges["decision:gone"] = [_scope_edge("hr", "decision:gone", "gone.md", state="deleted")]
+    # A person restored it while away.md is gone: its edge there records the restore.
+    planes.edges["decision:restored"].append(
+        _scope_edge(
+            "hr", "decision:restored", "away.md", state="kept", cause="deleted", kept_by="restored"
+        )
+    )
     planes.edges["decision:far"] = [_scope_edge("legal", "decision:far", "far.md")]
     planes.edges["decision:unread"] = [_scope_edge("ops", "decision:unread", "ops.md")]
 
@@ -1904,6 +1986,7 @@ async def test_an_ask_reaches_the_one_source_of_each_decision_that_may_be_shown_
     asked.clear()
     monkeypatch.setattr(placing, "COMPARE_ASKS", 4)
     await placing.ask_compare("o", "ns", {_key(): rows("several", "gone", "edited", "unknown")})
+    await placing.ask_compare("o", "ns", {_key(): rows("restored")})
     with pytest.raises(DerivationPendingError):
         await placing.ask_compare("o", "ns", {_key(): rows("waits", "third")})
     await placing.ask_compare("o", "ns", {"decision:unwritten": rows("one")})

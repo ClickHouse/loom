@@ -20,19 +20,24 @@ links stay live; a frontmatter link an older build's edit dropped that no later 
 ends; a bulk write that claims again a replaced document it holds (in the replacer's wave
 or an earlier one), or leaves its marks open; a write of a document a live document
 replaces (a restore, an older source revision) that opens a source mark on it; a rests_on
-edge built while the decision links gate is closed."""
+edge built while the decision links gate is closed; a write whose counted work or memos
+take anything from the pages built from it or from the close of the marks of a document
+it newly replaces, both of which read documents its caller may not read."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core import ch, governance_journal, label_scope, leases, naming
+from server.auth import context, fail_closed, namespace_labels
+from server.core import ch, governance_journal, label_scope, leases, naming, pg, request_work
 from server.core.ch import sequential_reads_active
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_anchors import MarkRef
@@ -59,6 +64,7 @@ from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import (
     DocIdentity,
@@ -70,6 +76,9 @@ from server.knowledge.store.document_marks import (
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_targets
 from server.memory.app.decision_targets import KeyState, Resolution
+from server.observability import degradations, event_args
+from server.transport.http import server_timing_header
+from tests.unit.principals import acting_as, principal
 from tests.unit.source_claims_fake import FakeLeases
 
 ORG, NS = "acme", "docs"
@@ -594,7 +603,7 @@ async def test_two_effects_on_one_page_compose_into_one_version(
             ObserveEdges(frozenset({"e2"}), {"e2": TargetHead(5, "h5", "-", True)}),
         ]
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     (plan,) = waves.plans
     assert {(r["edge_id"], r["state"]) for r in plan.links} == {
         ("e1", "revised"),
@@ -621,7 +630,7 @@ async def test_effects_past_the_inline_limit_or_kept_by_another_holder_go_to_the
     effects = {
         p: [ObserveEdges(frozenset({f"e{i}"}), {f"e{i}": head})] for i, p in enumerate(pages)
     }
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert [len(w) for w in waves.waves] == [99]
     assert (result.left, result.busy, result.written) == (50, 1, 99)
     assert waves.focused == pages[100:] + [pages[7]]
@@ -636,7 +645,7 @@ async def test_an_observation_of_a_page_that_is_not_live_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and result.written == 0
 
 
@@ -648,7 +657,7 @@ async def test_an_observation_of_a_page_a_live_document_replaces_is_skipped(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert waves.plans[0].links == [] and waves.plans[0].marks.transitions == []
     assert result.written == 0
 
@@ -839,7 +848,7 @@ async def test_effects_insert_once_per_table_per_wave(store: _Store) -> None:
     pages = _pages(250)
     store.edges = [_edge(f"e{i}", A, page) for i, page in enumerate(pages)]
     effects = await link_effects.source_changes(ORG, [_revised()])
-    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR, judged=False)
     assert store.reads.count("naming derived_from") == 1
     (take,) = store.leases.taken()
     assert take == sorted(_claim(p) for p in pages[:100])
@@ -857,7 +866,7 @@ async def test_bulk_add_source_and_its_page(store: _Store) -> None:
     store.edges = [_edge("e1", A)]
     async with source_claims.holding_sources(ORG, NS, [A, PAGE[1]]):
         effects = await link_effects.source_changes(ORG, [_revised()])
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert len(store.leases.takes) == 1  # the route's own
     assert (result.written, result.raised, result.busy) == (1, 1, 0)
     assert store.edge("e1")["state"] == "revised"
@@ -876,7 +885,7 @@ async def test_bulk_delete_pages_built_from_each_other(store: _Store) -> None:
     deleted = [LinkItem(k, _doc(k[1], revision=3, sha="h3"), None, None, *ADA) for k in (one, two)]
     async with source_claims.holding_sources(ORG, NS, [one[1], two[1]]):
         effects = await link_effects.source_changes(ORG, deleted)
-        result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+        result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert sorted(effects) == [live, one, two]
     assert store.leases.taken()[1:] == [[_claim(live)]]
     assert result.written == 1
@@ -950,6 +959,191 @@ async def test_bulk_delete_of_150_with_a_cross_wave_dependant(
     assert store.leases.taken()[1:] == [[_claim(live)]]
     assert (store.edge("e1")["state"], store.edge("e2")["state"]) == ("live", "live")
     assert store.source_parts(live) == [("e3", "deleted")]
+
+
+# A document a caller of `docs` alone cannot read: one stored in the derived shadow under
+# label set 9, which the caller does not hold, and one in a namespace it holds no grant on.
+_HIDDEN = {"shadow": SHADOW_PAGE, "namespace": ("ops", PAGE[1])}
+# Every read and insert of `_Store`, and the reads `_hidden_world` adds: the namespaces
+# that declare a replaces edge, and the label read of a shadow page's head.
+_STORE_CALLS: tuple[tuple[object, str], ...] = (
+    (document_links, "of_documents"),
+    (document_links, "naming"),
+    (document_links, "declaring_namespaces"),
+    (document_links, "insert"),
+    (document_marks, "open_of_documents"),
+    (document_marks, "open_rows_of_documents"),
+    (document_marks, "open_key_versions"),
+    (document_marks, "episode_labels"),
+    (document_marks, "insert"),
+    (document_parses, "records"),
+    (document_parses, "text_stamps"),
+    (document_parses, "insert"),
+    (document_anchors, "insert"),
+    (link_targets, "document_heads"),
+    (link_targets, "heads"),
+    (anchor_reconcile, "focus"),
+    (documents_repo, "mark_label_heads"),
+)
+
+
+def _hidden_world(store: _Store, monkeypatch: pytest.MonkeyPatch, page: tuple[str, str]) -> None:
+    """`store`'s world with no anchoring, the namespaces that declare a live replaces edge
+    read from its edges, which a caller's judged read of the edges takes first
+    (`link_targets.replacing`), `page`'s head of set 9 as a shadow wave's label read finds
+    it, and each of `_STORE_CALLS` noting one statement on the bound work as the client
+    notes its summary (`ch_request_cost.note_result_summary`): the rows it answers, 100
+    bytes a row. An insert handed no rows notes none, as the stores send none for it. The
+    declaring namespaces stay out of `_Store.install`: a world that holds its edges
+    elsewhere takes the `store` fixture and reads the real ones."""
+    _no_anchoring(monkeypatch)
+
+    async def declaring_namespaces(org: str, targets: Any, *, kind: str, **_: Any) -> set[str]:
+        wanted = set(targets)
+        return {
+            e["namespace"]
+            for e in store.edges
+            if e["tombstoned_at"] is None
+            and e["kind"] == kind
+            and (e["target_namespace"], e["target_uri"]) in wanted
+        }
+
+    monkeypatch.setattr(document_links, "declaring_namespaces", declaring_namespaces)
+
+    async def label_heads(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        head: dict[str, Any] = {
+            "version": 2,
+            "superseded_at": None,
+            "content_sha256": "p2",
+            "label_set_id": 9,
+            "reach_removed": [],
+        }
+        return {u: {"source_uri": u, **head} for u in uris if (ns, u) == page}
+
+    monkeypatch.setattr(documents_repo, "mark_label_heads", label_heads)
+    for owner, name in _STORE_CALLS:
+        monkeypatch.setattr(owner, name, _noting(getattr(owner, name), name))
+
+
+def _noting(call: Callable[..., Awaitable[Any]], name: str) -> Callable[..., Awaitable[Any]]:
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        out = await call(*args, **kwargs)
+        if name == "insert" and not args[-1]:
+            return out  # nothing to write: the store sends no statement
+        rows = len(out) if isinstance(out, list | dict | set) else 0
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+        return out
+
+    return noted
+
+
+def _source_write() -> WriteContext:
+    """A person's write of A's revision 4 over its revision 3, which changed its text."""
+    prior, row = _doc(A, revision=3, sha="h3"), _doc(A, revision=4, sha="h4")
+    return WriteContext(ORG, NS, A, "knowledge.upsert", "human:ada", prior, row)
+
+
+async def _in_request(write: WriteContext) -> SimpleNamespace:
+    """`write`'s effects in an HTTP request of a writer of `docs` alone, in a task of its
+    own so the request's notes stay out of the test's context: the write's answer
+    (`out`), and what it left on the request (`left`): the `Server-Timing` of its
+    statements, rows and bytes, the figures of its ledger row, what it noted as served,
+    the platform grants kept for the call, its degradation notes, whether its answer is
+    the server's and whether it read a mirror."""
+
+    async def bound() -> SimpleNamespace:
+        bag = request_work.RequestWork()
+        degradations.begin()
+        with (
+            request_work.http_owner({}),
+            request_work.bind(bag),
+            ch.query_tag("knowledge.upsert req-1"),
+            acting_as(principal("writer", namespaces=(NS,))),
+            request_work.collect_served() as served,
+        ):
+            (out,) = await document_effects.after_publish_many([write])
+            ledger = {
+                k: v
+                for k, v in event_args.request_work_columns(bag).items()
+                if k.startswith(("out_ch_", "out_pg_"))
+            }
+            left = (
+                server_timing_header(5, narrowed=False),
+                ledger,
+                served,
+                request_work.take_platform_access(),
+                degradations.current(),
+                fail_closed.answered_unverified(),
+                bag.mirror_marked,
+            )
+        return SimpleNamespace(out=out, left=left)
+
+    return await asyncio.create_task(bound())
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden", list(_HIDDEN))
+async def test_a_writes_counted_work_is_the_same_whatever_pages_it_cannot_read_are_built_from_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """A writer of `docs` alone writes A's revision 4 in an HTTP request, once with no page
+    built from A and once with a page it cannot read built from A through edge e1
+    (`hidden`), which the write marks (its part `revised`). Both writes answer the same
+    and leave the same on the request: the statements, rows and bytes in its
+    `Server-Timing` and ledger row, and its served, platform-access, degradation,
+    unverified and mirror notes. Fails when the reverse read of the pages built from A,
+    or the claim wave that marks a page, counts on the request."""
+    page = _HIDDEN[hidden]
+    _hidden_world(store, monkeypatch, page)
+    runs: list[SimpleNamespace] = []
+    for built in (False, True):
+        store.edges = [_edge("e1", A, page)] if built else []
+        store.marks = {}
+        runs.append(await _in_request(_source_write()))
+        assert store.source_parts(page) == ([("e1", "revised")] if built else [])
+    assert runs[0].out == runs[1].out
+    assert runs[0].left == runs[1].left
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+async def test_the_effects_on_pages_leave_no_fact_in_the_requests_memos_and_mark_what_they_could_not_verify(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writer of `docs` writes A in an HTTP request, and the effect on the shadow page
+    built from A learns a fact into a memo of the request and into one bound to its
+    principal, and meets a check it could not verify. After the write neither memo holds
+    the fact, so no later read of the request skips a statement for what a page the caller
+    cannot read decided, and the request is marked as answered unverified. Fails when the
+    effects fill the request's memos or its principal's, or hide the unverified check from
+    the request."""
+    _hidden_world(store, monkeypatch, SHADOW_PAGE)
+    store.edges = [_edge("e1", A, SHADOW_PAGE)]
+    document_heads = link_targets.document_heads
+
+    async def learning(org: str, docs: Any, **kwargs: Any) -> Any:
+        request_work.memo("probe")["fact"] = True
+        namespace_labels.principal_memo("probe")["fact"] = True
+        fail_closed.note_answered_unverified()
+        return await document_heads(org, docs, **kwargs)
+
+    monkeypatch.setattr(link_targets, "document_heads", learning)
+    bag = request_work.RequestWork()
+
+    async def write() -> tuple[Any, ...]:
+        # in this task's copy of the context, with the memos a request binds its caller
+        context.set_current_auth(principal("writer", namespaces=(NS,)))
+        (out,) = await document_effects.after_publish_many([_source_write()])
+        return out, request_work.memo("probe"), namespace_labels.principal_memo("probe")
+
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag("knowledge.upsert r"):
+        out, *learned = await asyncio.create_task(write())
+    assert store.source_parts(SHADOW_PAGE) == [("e1", "revised")]
+    assert not out.deferred
+    assert (learned, bag.answered_unverified) == ([{}, {}], True)
 
 
 @pytest.mark.document_anchors
@@ -1111,7 +1305,7 @@ async def test_a_new_replaces_link_closes_every_open_mark_of_its_target_naming_t
     store.edges.append(row)  # the wave's insert
     waves = _Waves()
     waves.install(monkeypatch)
-    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada", judged=True)
     (plan,) = waves.plans
     closed = {t.after.cause: t.after for t in plan.marks.transitions}
     assert sorted(closed) == ["code", "source"]
@@ -1132,8 +1326,56 @@ async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
     waves = _Waves()
     waves.install(monkeypatch)
     effects = {OLD: [link_effects.CloseReplaced("r9", close)]}
-    result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+    result = await link_effects.write_effects(ORG, effects, actor="human:ada", judged=True)
     assert waves.plans[0].marks.transitions == [] and result.closed == 0
+
+
+@pytest.mark.document_anchors
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hidden", list(_HIDDEN))
+async def test_a_writes_counted_work_is_the_same_whatever_hidden_documents_replace_its_target(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """A writer of `docs` alone writes kb/new.md in an HTTP request while kb/old.md holds an
+    open code mark, in three worlds: its `replaces` is sent empty, so it replaces nothing
+    and closes nothing; it names kb/old.md, which no other document replaces; or it names
+    kb/old.md, which a document the writer cannot read (`hidden`) replaces too through
+    edge r9. The two writes that name kb/old.md close its mark, answer the same and leave
+    the same on the request: the statements, rows and bytes in its `Server-Timing` and
+    ledger row, and its served, platform-access, degradation, unverified and mirror notes.
+    They count one statement more than the empty `replaces`, the insert of kb/new.md's own
+    new edge, and leave the rest as it does. The empty `replaces` reads the edges of
+    kb/new.md as the others do, which a write that sends no `replaces` skips. Fails when
+    the claim wave that closes kb/old.md's marks counts on the request: the closes share
+    claim waves with the effects on pages built from the write's documents, which can
+    include pages the writer may not read."""
+    replacer = _HIDDEN[hidden]
+    _hidden_world(store, monkeypatch, replacer)
+    write = WriteContext(
+        ORG, NS, "kb/new.md", "knowledge.upsert", "human:ada", None, _doc("kb/new.md")
+    )
+    # what the write's `replaces` names, and the replaces edges stored before it
+    worlds = {
+        "nothing": ((), []),
+        "alone": ((_replaced(),), []),
+        "beside": ((_replaced(),), [_replaces_edge("r9", replacer, OLD)]),
+    }
+    runs: dict[str, SimpleNamespace] = {}
+    for world, (names, edges) in worlds.items():
+        store.edges = list(edges)
+        store.marks = {OLD: [_code_mark()]}
+        runs[world] = await _in_request(replace(write, links=LinkPlan(None, names)))
+        assert (store.marks[OLD] == []) == bool(names)  # closed `replaced` when named
+    assert runs["alone"].out == runs["beside"].out
+    assert runs["alone"].left == runs["beside"].left
+    # the ledger figures, which `Server-Timing` renders, and the notes, beside the empty
+    # `replaces`: the edge insert is one statement of 1 ms that reads no row
+    named, empty = runs["alone"].left, runs["nothing"].left
+    own_edge = {"out_ch_statements": 1, "out_ch_elapsed_ms": 1}
+    assert {k: float(v) - own_edge.get(k, 0) for k, v in named[1].items()} == {
+        k: float(v) for k, v in empty[1].items()
+    }
+    assert named[2:] == empty[2:]
 
 
 NEW = (NS, "kb/new.md")
@@ -1636,6 +1878,16 @@ def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(documents_repo, "insert_one", insert_one)
 
 
+@contextmanager
+def _one_request() -> Iterator[None]:
+    """An HTTP request of its own (`request_work.http_owner`), as the transport runs every
+    op: inside one, a write's work over a document its caller is not served runs as private
+    work apart from the request (`labels.unserved_apart`); outside one it runs as
+    written."""
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        yield
+
+
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize("postgres", [False, True])
@@ -1699,7 +1951,8 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
             org=ORG, namespace=HIDDEN[0], source_uri=uri, title="Mine", content="# Mine\n"
         )
 
-    out = await writes.handle_knowledge_upsert(body(HIDDEN[1]), scope=unserved)
+    with _one_request():
+        out = await writes.handle_knowledge_upsert(body(HIDDEN[1]), scope=unserved)
     live = [
         e["edge_id"]
         for e in store.edges
@@ -1710,12 +1963,14 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
     assert (live, store.source_parts(HIDDEN), observed) == ([], [], {})
     ended = [e for e in store.edges if e["edge_id"] in {"h1", "h2", "h3"}]
     assert {(e["edge_id"], e["user_id"]) for e in ended} == {(e["edge_id"], "hid") for e in edges}
-    # Ended before the row, as private work under the write's op; the write's own after it.
+    # Ended before the row, as private work under the write's op; the write's own wave
+    # after it, at a shadow address run apart from the request too (`document_effects._wave`).
     before = {(t, private, op) for t, when, private, op in inserted if when == "before"}
     assert (document_links.TABLE, True, True) in before
     assert {private for _, when, private, _ in inserted if when == "before"} == {True}
-    assert {private for _, when, private, _ in inserted if when == "after"} == {False}
-    first = await writes.handle_knowledge_upsert(body("kb/first.md"), scope=unserved)
+    assert {private for _, when, private, _ in inserted if when == "after"} == {True}
+    with _one_request():
+        first = await writes.handle_knowledge_upsert(body("kb/first.md"), scope=unserved)
     differ = {"doc_id", "source_uri", "revision"}
     assert out.model_dump(exclude=differ) == first.model_dump(exclude=differ)
 
@@ -1799,9 +2054,10 @@ async def test_a_bulk_entry_over_a_document_its_writer_is_not_served_inherits_no
         {"source_uri": uri, "title": "Mine", "content": "# Mine\n"}
         for uri in (page[1], "kb/first.md")
     ]
-    out = await writes.handle_knowledge_bulk_add(
-        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
-    )
+    with _one_request():
+        out = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
     live = [
         e["edge_id"]
         for e in store.edges
@@ -1879,9 +2135,10 @@ async def test_a_batch_ends_what_every_hidden_document_left_in_one_wave(
 
     monkeypatch.setattr(store, "_landed", recorded)
     entries = [{"source_uri": uri, "title": "Mine", "content": "# Mine\n"} for _, uri in pages]
-    out = await writes.handle_knowledge_bulk_add(
-        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
-    )
+    with _one_request():
+        out = await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
     assert [(o.outcome, o.revision) for o in out.outcomes or []] == [("published", 3)] * 2
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == []
     assert {(e["edge_id"], e["user_id"]) for e in store.edges} == {("h1", "hid"), ("h2", "hid")}
@@ -1918,7 +2175,7 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
     body = KnowledgeUpsertInput(
         org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
     )
-    with pytest.raises(RuntimeError, match="cut off"):
+    with _one_request(), pytest.raises(RuntimeError, match="cut off"):
         await writes.handle_knowledge_upsert(body, scope=_UNSERVED)
     assert (docs.documents[HIDDEN[1]], docs.chunks) == (hidden, [])
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
@@ -1952,6 +2209,9 @@ def _store_failure(how: str) -> BaseException:
         "not-sent": RuntimeError("the insert was refused before it was sent"),
         "refused-postgres": PostgresUnavailableError("the commit was refused"),
         "sent": RuntimeError("the insert's answer was lost"),
+        "sent-absent": RuntimeError("the insert's answer was lost"),
+        "sent-unread": RuntimeError("the insert's answer was lost"),
+        "cancelled-absent": asyncio.CancelledError(),
         "commit-unanswered": PostgresUnavailableError(
             "the commit's answer was lost", outcome_unknown=True
         ),
@@ -1969,6 +2229,9 @@ def _store_failure(how: str) -> BaseException:
         ("not-sent", False, True),
         ("refused-postgres", True, True),
         ("sent", False, False),
+        ("sent-absent", False, True),
+        ("sent-unread", False, False),
+        ("cancelled-absent", False, True),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("publication-pending", True, False),
@@ -1982,11 +2245,13 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     document's derived_from edges and then stores nothing, and leaves them ended: a
     restore of that document would come back with no sources, though nothing was written
     over it. They come back live under their own identity, a version above the end's, as
-    private work, and a restore observes them. Fails too when they come back after a
-    store that may have landed or did: an insert sent under the ClickHouse authority and
-    answered by a failure, a commit whose answer was lost, a row in that is still to
-    publish or whose older chunks were not retired; or after a moved head, whose version
-    holds the address: the new document would take them."""
+    private work, and a restore observes them; so they do after an insert sent under the
+    ClickHouse authority and answered by a failure, or cut by a cancel the store marks in
+    flight, whose row the read that settles it finds absent. Fails too when they come
+    back after a store that may have landed or did: such an insert whose row that read
+    finds, or that the read failed for, a commit whose answer was lost, a row in that is
+    still to publish or whose older chunks were not retired; or after a moved head, whose
+    version holds the address: the new document would take them."""
     from server.knowledge.store import documents as documents_repo
     from tests.unit.ch_fake import write_attempt
     from tests.unit.document_store_fake import DocumentWrites
@@ -1996,13 +2261,25 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     hidden = _deleted_hidden(docs, store)
     failure = _store_failure(how)
 
+    sent: dict[str, Any] = {}
+
     async def fails(row: Any, **_: Any) -> None:
-        if how == "sent":
+        if how.startswith(("sent", "cancelled")):
+            sent.update(row)
             with write_attempt():
+                if isinstance(failure, asyncio.CancelledError):  # as `insert_many` marks it
+                    pg.mark_commit_in_flight(failure)
                 raise failure
         raise failure
 
+    async def settled(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        """The read that settles a sent insert: it finds the row, finds none, or fails."""
+        if how == "sent-unread":
+            raise RuntimeError("the read was cut off")
+        return {sent["source_uri"]: int(sent["version"])} if how == "sent" else {}
+
     monkeypatch.setattr(documents_repo, "insert_one", fails)
+    monkeypatch.setattr(documents_repo, "live_versions", settled)
     private: list[bool] = []
     landed_rows = store._landed
 
@@ -2012,7 +2289,7 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
         landed_rows(table, rows)
 
     monkeypatch.setattr(store, "_landed", recorded)
-    with pytest.raises(type(failure)):
+    with _one_request(), pytest.raises(type(failure)):
         await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
     assert docs.documents[HIDDEN[1]] == hidden
     live = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
@@ -2036,6 +2313,8 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
         ("not-sent", False, True),
         ("refused-postgres", True, True),
         ("sent", False, False),
+        ("sent-absent", False, True),
+        ("sent-unread", False, False),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("head-moved-elsewhere", True, True),
@@ -2054,7 +2333,10 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
     have landed or did, or after a head moved at that address, whose version holds it,
     the entry guarded and left out of the commit sent again (`guarded-then-refused`) or
     not. A head moved at the other entry's address refuses the whole commit, this entry's
-    row included, so its sources come back."""
+    row included, so its sources come back. Under the ClickHouse authority a commit sent
+    and answered by a failure gives them back once the read that settles it finds none of
+    its rows (`sent-absent`), and leaves them ended when that read finds them (`sent`) or
+    fails (`sent-unread`)."""
     from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
     from server.knowledge.store import documents as documents_repo
     from server.knowledge.store.pg_documents import HeadMoved
@@ -2074,6 +2356,7 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         "guarded-then-refused": RuntimeError("the commit sent again was refused"),
     }.get(how) or _store_failure(how)
     commits: list[int] = []
+    sent: dict[str, int] = {}
 
     async def loader(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
@@ -2087,12 +2370,20 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         commits.append(len(rows))
         if how == "guarded-then-refused" and len(commits) == 1:
             raise HeadMoved(page[1])  # the guarded entry is left out, the rest sent again
-        if how == "sent":
+        if how.startswith("sent"):
+            sent.update({r["source_uri"]: int(r["version"]) for r in rows})
             with write_attempt():
                 raise failure
         raise failure
 
+    async def settled(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        """The read that settles a sent commit: it finds its rows, finds none, or fails."""
+        if how == "sent-unread":
+            raise RuntimeError("the read was cut off")
+        return dict(sent) if how == "sent" else {}
+
     monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(documents_repo, "live_versions", settled)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(documents_repo, "insert_many", fails)
     private: list[bool] = []
@@ -2114,7 +2405,7 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         },
         {"source_uri": first, "title": "Mine", "content": "# Mine\n"},
     ]
-    with pytest.raises(type(failure)):
+    with _one_request(), pytest.raises(type(failure)):
         await writes.handle_knowledge_bulk_add(
             KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
@@ -2186,7 +2477,7 @@ async def test_a_batch_gives_back_the_sources_of_each_hidden_document_but_one_wh
         },
         {"source_uri": other[1], "title": "Mine", "content": "# Mine\n"},
     ]
-    with pytest.raises(HeadMoved if how == "head-moved" else RuntimeError):
+    with _one_request(), pytest.raises(HeadMoved if how == "head-moved" else RuntimeError):
         await writes.handle_knowledge_bulk_add(
             KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
         )
@@ -2221,7 +2512,7 @@ async def test_a_write_refused_after_it_removes_a_hidden_document_ends_none_of_i
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
     monkeypatch.setattr(writes.screening if refusing == "held_write" else writes, refusing, refused)
-    with pytest.raises(RuntimeError, match="cut off"):
+    with _one_request(), pytest.raises(RuntimeError, match="cut off"):
         await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
     assert docs.documents[HIDDEN[1]].superseded_at is not None and docs.chunks == []
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
@@ -2283,7 +2574,7 @@ async def test_a_write_cancelled_again_and_again_holds_its_claim_until_the_sourc
     scopes: list[anyio.CancelScope] = []
 
     async def write() -> None:
-        with anyio.CancelScope() as scope:
+        with _one_request(), anyio.CancelScope() as scope:
             scopes.append(scope)
             await writes.handle_knowledge_upsert(_mine(), scope=_UNSERVED)
 
@@ -2349,7 +2640,8 @@ async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
-    await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
+    with _one_request():
+        await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
     mine, rec = docs.documents[HIDDEN[1]], parses[HIDDEN[1]]
     assert mine.content_sha256 == hidden.content_sha256 and mine.version > hidden.version + 1
     assert (rec["agent"], rec["doc_version"], rec["tombstoned_at"]) == (

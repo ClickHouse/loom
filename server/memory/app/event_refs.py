@@ -34,6 +34,7 @@ from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
+from server.memory.store.code_links import StoredAt
 from server.settings import settings
 
 # The event backfill's pages a pass, each of LOOM_MEMORY_CODE_LINKS_BATCH rows.
@@ -103,7 +104,7 @@ async def extract_memories(
     Postgres the heads of every org go as one page (`extract_page`)."""
     if pg.enabled():
         taken = [h for h in heads if org_registry.takes_work(str(h["org"]), refused)]
-        keys = [(str(h["org"]), str(h["namespace"]), str(h["mid"])) for h in taken]
+        keys = [(str(h["org"]), *link_store.stored_at(h)) for h in taken]
         await extract_page(taken, await store.refs_for_memories_in(keys), result)
         return
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -132,10 +133,8 @@ async def extract_org(org: str, heads: list[dict[str, Any]], result: link_pass.P
     are what the text names now, made from the same inputs under the same cue rules, are
     left alone, and so are refs a newer build wrote."""
     with query_tag(_QUERY_TAG):
-        keys = [(str(h["namespace"]), str(h["mid"])) for h in heads]
-        existing: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for r in await store.refs_for_memories(org, keys):
-            existing[r["memory_id"]].append(r)
+        keys = [link_store.stored_at(h) for h in heads]
+        existing = link_store.by_stored(await store.refs_for_memories(org, keys))
         out, plans, unknown_written = _plan_org(org, heads, existing)
         firsts = await store.first_written(org, unknown_written) if unknown_written else {}
         out += _planned_rows(org, plans, firsts, unknown_written, result)
@@ -148,11 +147,11 @@ async def extract_page(
     """`extract_org` over the heads of many orgs, given their live `refs`: one history read
     and one insert for the page, whatever the number of orgs."""
     with query_tag(_QUERY_TAG):
-        existing: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(
+        existing: dict[str, dict[StoredAt, list[dict[str, Any]]]] = defaultdict(
             lambda: defaultdict(list)
         )
         for r in refs:
-            existing[str(r["org"])][r["memory_id"]].append(r)
+            existing[str(r["org"])][link_store.stored_at(r)].append(r)
         by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for h in heads:
             by_org[str(h["org"])].append(h)
@@ -170,17 +169,18 @@ async def extract_page(
 
 
 def _plan_org(
-    org: str, heads: list[dict[str, Any]], existing: Mapping[str, list[dict[str, Any]]]
+    org: str, heads: list[dict[str, Any]], existing: Mapping[StoredAt, list[dict[str, Any]]]
 ) -> tuple[list[dict[str, Any]], list[_Plan], list[dict[str, Any]]]:
-    """For one org's `heads`, whose live refs `existing` holds by memory id: the
-    tombstones of the refs of memories that lose them, the plans of the memories whose
-    refs change, and the heads whose text's first write the history must date."""
+    """For one org's `heads`, whose live refs `existing` holds by the stored row they were
+    made from (`link_store.stored_at`): the tombstones of the refs of memories that lose them, the
+    plans of the memories whose refs change, and the heads whose text's first write the
+    history must date."""
     out: list[dict[str, Any]] = []
     plans: list[_Plan] = []
     unknown_written: list[dict[str, Any]] = []
     with derived_once():  # each head asks for its trunk
         for h in heads:
-            old = existing.get(str(h["mid"]), [])
+            old = existing.get(link_store.stored_at(h), [])
             if not _reads_text(h):
                 out += store.ref_tombstones(old)
                 continue

@@ -50,7 +50,13 @@ _NO_HEAD_INDEX = (
 _IN_THE_PARTS_STATEMENT = (
     "the count is read in the statement that sums system.parts, which only ClickHouse holds"
 )
+_NAMESPACES_EVERY_REPLICA = (
+    "a count of loom.namespaces on every replica: its partition drop answers before the "
+    "replicas finish, so the head's count would close a deletion while a replica still "
+    "holds rows"
+)
 OWN_REASON = {
+    "server/erasure/store/org_scope.py::count_orgs": _NAMESPACES_EVERY_REPLICA,
     "server/insights/store/ops.py::capacity_class_reading": _IN_THE_PARTS_STATEMENT,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
@@ -134,21 +140,20 @@ SITES = {
     "server/auth/alias_rows.py::released_by_accounts": "ch_only: the head under Postgres",
     "server/auth/pg_alias_rows.py::accounts": "pg: the heads joined",
     "server/auth/pg_alias_rows.py::released": "pg: the head",
-    "server/auth/aliases.py::_account_held": "pg: the heads joined",
+    "server/auth/aliases.py::_account_candidates": "pg: the heads joined",
     "server/auth/aliases.py::_handles_in_postgres": "pg: the head",
     "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres joins the heads under Postgres",
     "server/auth/aliases.py::_ties_in_postgres": "pg: the heads joined",
     "server/auth/aliases.py::account_handles": "ch_only: _handles_in_postgres reads the head under Postgres",
-    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
-    "server/auth/aliases.py::_held_within": "ch_only: _account_held reads the heads under Postgres",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_candidates and _account_candidates read the heads under Postgres",
+    "server/auth/aliases.py::_held_within": "ch_only: _account_candidates reads the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT joins the heads under Postgres",
     "server/auth/delegation.py::_creator_account": "pg: the heads joined (_PG_ACCOUNT)",
     "server/auth/identity_index.py::holds_registry_rows": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/identity_index.py::named": "ch_only: the head's writer or reader under Postgres",
     "server/auth/jit.py::accounts_naming": "ch_only: the head's writer or reader under Postgres",
     "server/auth/jit.py::registry_row": "ch_only: the head's writer or reader under Postgres",
     "server/auth/local_orgs.py::unregistered": "ch_only: none under Postgres (org.list's unregistered)",
@@ -211,6 +216,7 @@ SITES = {
     "server/core/content_directory.py::_read_org": (
         "pg: the head, whether a name with no content directory row was created"
     ),
+    "server/core/embedding_routes.py::opted_in_of": "ch_only: pg_registry.select reads the head under Postgres",
     "server/core/governance_replay.py::version_column": "mention: the version column a replay writes for a table not versioned by `version` (VERSION_COLUMNS)",
     "server/core/grant_cache.py::_pg_read_sql": "pg: the heads joined",
     "server/core/grant_cache.py::_read": "ch_only: _read_in_postgres joins the heads under Postgres",
@@ -245,6 +251,7 @@ SITES = {
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::_drop_partitions": "writer: org deletion's drop of each org's partition, the mirror's under Postgres, where org_delete._pg_batches deletes the head's rows",
     "server/erasure/store/org_scope.py::_one_partition_an_org": "mention: the table's name in a read of system.tables",
+    "server/erasure/store/org_scope.py::count_orgs": f"orgs: the pass runs again, and loom cell retire fails; {_NAMESPACES_EVERY_REPLICA}",
     "server/erasure/store/org_scope.py::delete_orgs": "mention: the table's name, compared to choose the partition drop (its own delete takes the table as an argument)",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
@@ -264,7 +271,7 @@ SITES = {
     "server/identity/app/admin_users.py::_memberships": "builder: _clickhouse_page",
     "server/identity/app/admin_users.py::_pg_memberships": "pg: the heads",
     "server/identity/app/grants.py::_enforce_code_ceiling": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/identity_reindex.py::reconcile_org": "ch_only: _PG_ACCOUNTS joins the heads under Postgres",
+    "server/identity/app/identity_reindex.py::reconcile_org": "pg: the heads",
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_clickhouse_browse": "ch_only: _pg_browse reads the heads under Postgres",
     "server/identity/app/namespace.py::_pg_browse": "pg: the heads, the guide matches bound",
@@ -389,8 +396,8 @@ GRANT_SITES = {
     **GOVERNANCE_SITES,
     **KEYED_HEAD_SITES,
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
-    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
-    "server/auth/aliases.py::_held_within": "ch_only: pg_grants.subject_held reads the head of the namespaces under Postgres",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_candidates reads the head under Postgres",
+    "server/auth/aliases.py::_held_within": "ch_only: pg_grants.subject_candidates reads the head of the namespaces under Postgres",
     "server/auth/aliases.py::_ties_in_clickhouse": "ch_only: _ties_in_postgres reads the granted addresses on the head under Postgres",
     "server/auth/aliases.py::_ties_in_postgres": "pg: the head, the addresses granted on some namespaces",
     "server/auth/authz.py::_read_grant_role": "ch_only: the head under Postgres",
@@ -427,7 +434,8 @@ GRANT_SITES = {
     "server/core/pg_grants.py::page": "copy: the boot copy",
     "server/core/pg_grants.py::person_grants": "pg: the head, one person's grants per spelling, in the reads that call it",
     "server/core/pg_grants.py::put": "pg: the head's own statements",
-    "server/core/pg_grants.py::subject_held": "pg: the head's own statements",
+    "server/core/pg_grants.py::subject_candidates": "pg: the head's own statements",
+    "server/core/pg_grants.py::subjects": "pg: the head's own statements",
     "server/erasure/app/ledger_reads.py::pg_answered_tables": "mention: PG_IN_USE_FROZEN, the legs in_use leaves out under Postgres",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
@@ -446,8 +454,7 @@ GRANT_SITES = {
     "server/identity/app/admin_users.py::_memberships": "builder: _clickhouse_page",
     "server/identity/app/admin_users.py::_pg_memberships": "pg: the head",
     "server/identity/app/claim_release.py::_release": "ch_only: the head under Postgres",
-    "server/identity/app/grants.py::_invitation_gone": "ch_only: the head under Postgres",
-    "server/identity/app/identity_reindex.py::reconcile_org": "ch_only: the head under Postgres",
+    "server/identity/app/identity_reindex.py::reconcile_org": "pg: the head",
     "server/identity/app/me_callers.py::caller_admin_of": "ch_only: the head under Postgres",
     "server/identity/app/me_callers.py::caller_role_on": "ch_only: the head under Postgres",
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head under Postgres",

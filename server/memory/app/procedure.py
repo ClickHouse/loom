@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 
 import pydantic
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
@@ -46,7 +46,7 @@ from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import fact_scope
 from server.memory.domain.pack_rule import PackRule, rule_of
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
-from server.memory.domain.procedure_evidence import two_axis_score
+from server.memory.domain.procedure_evidence import failure_lcb, two_axis_score
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
     MAX_NODES,
@@ -83,22 +83,44 @@ _STATUS_RANK: dict[str, int] = {
 }
 
 
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# a machine-mined candidate needs at least two positive runs to become exercised.
+_MINED_ADMIT_MIN_OK = 2
+# not a setting: fixed by the documented trust rule (Procedures and learnings) —
+# Beta posterior failure lower confidence bound cutoff for mined candidate promotion.
+_MINED_ADMIT_MAX_FAILURE_LCB = 0.25
+
+
 def _procedure_status(value: dict[str, Any]) -> ProcedureStatus:
-    """template > exercised (>=1 recorded run) > authored (registered by a
-    caller, no runs yet) > candidate (machine-mined, no runs yet). Only the
-    candidate tier is demoted: an unvalidated machine-written prior is the
-    one thing the evidence says can make an agent worse than no procedure."""
+    """template > exercised > authored (registered by a caller, no runs yet) >
+    candidate (machine-mined, not yet proven). Only the candidate tier is
+    demoted: an unvalidated machine-written prior is the one thing the evidence
+    says can make an agent worse than no procedure. A mined procedure graduates
+    from candidate to exercised only with positive run evidence (at least
+    `_MINED_ADMIT_MIN_OK` successful runs and `failure_lcb` below
+    `_MINED_ADMIT_MAX_FAILURE_LCB`), counting only bounded integer run counts
+    (`_run_counts`) so guidance paths agree with `procedure.match`. Authored
+    procedures read only `total` and never inspect `ok`."""
     if isinstance(value.get("quarantined"), dict):
         # Struck out: its last runs all failed. Excluded from
         # match unless asked for; a success on record lifts it.
         return "quarantined"
     if bool(value.get("template", False)):
         return "template"
-    total = int((value.get("run_stats") or {}).get("total", 0) or 0)
+    stats = value.get("run_stats") or {}
+    if "mined" in (value.get("tags") or []):
+        counts = _run_counts(stats)
+        mined_total = counts["total"]
+        mined_ok = min(mined_total, counts["ok"])
+        if (
+            mined_ok >= _MINED_ADMIT_MIN_OK
+            and failure_lcb(mined_total, mined_ok) < _MINED_ADMIT_MAX_FAILURE_LCB
+        ):
+            return "exercised"
+        return "candidate"
+    total = int(stats.get("total", 0) or 0)
     if total > 0:
         return "exercised"
-    if "mined" in (value.get("tags") or []):
-        return "candidate"
     return "authored"
 
 
@@ -508,14 +530,19 @@ async def _load_key_embeddings(
     condition and read scope admit, as the search that found the candidates read them: a
     key's vector is its newest such row's, and a row the reader's labels hide, or another
     user's row under a token bound to one user, answers for none. A key whose rows hold
-    no key vector is missing from the result."""
+    no key vector is missing from the result. A key without its writer is no prefix of the
+    sort key past the namespace, so the read scans the namespaces by their names and holds
+    the request's store figures back by its scope
+    (`request_work.withhold_store_parts_under`)."""
     from server.core.ch import get_client
 
     keys = sorted({k for ks in keys_by_ns.values() for k in ks})
     params: dict[str, Any] = {"org": org, "keys": keys}
     # The read scope tests a row's identity, the same for every version of it.
     scoped = scope_and(request_scope(), params)
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, keys_by_ns.keys())
+    await request_work.withhold_store_parts_under(org, label)
+    sql = label_scope.fill(
         f"""
         SELECT namespace, memory_key,
                memory_key_embedding     AS key_embedding,
@@ -529,9 +556,8 @@ async def _load_key_embeddings(
         ORDER BY version DESC
         LIMIT 1 BY namespace, memory_key
         """,
+        label,
         params,
-        org=org,
-        targets=keys_by_ns.keys(),
         table=EMBEDDINGS,
     )
     rows = await get_client().query_all(sql, params)

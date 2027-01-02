@@ -215,28 +215,52 @@ async def insert_removals(
 
 
 # Every table whose rows carry removal entries: the heads, their versions, the rows beside
-# them and the derived rows. `loom reconcile` reads them all, and the label upkeep's count
-# all but those it names (`label_removals.counted_tables`).
+# them, the derived rows, the drafts, whose publish stores theirs on a document, the
+# asked changes and the copy of each document's label columns (its label head). `loom
+# reconcile` reads them all, and the label upkeep's count all but those it names
+# (`label_removals.counted_tables`), so an entry an open draft carries stays live.
 CARRYING_TABLES: Final = frozenset(
     {
         *label_scope.LABELLED_TABLES,
         *label_scope.LABELLED_HISTORY,
         *label_scope.DEPENDENT_TABLES,
         *label_scope.CARRYING_DERIVED,
+        "loom.document_drafts",
+        # A reader is shown an asked change only when its scope admits every ask's label.
+        "loom.memory_change_requests",
+        # The held rows' label term judges a held row by this copy.
+        "loom.document_label_heads",
+        # Held values go with their document at erasure. Each keeps the removals of
+        # the version whose screening decision it records, even after a later write.
+        "loom.knowledge_held_items",
     }
+)
+# The removal entries a decision purge recorded of a purged decision's head, under the
+# name that held it (`decision_sources.purged_label`), by which the cascade counts admit
+# the decision.
+_PURGED_LABELS: Final = (
+    "SELECT org, purged_label.namespace AS label_namespace, "
+    "arrayJoin(purged_label.reach_removed) AS entry FROM loom.decision_sources "
+    "WHERE notEmpty(purged_label.reach_removed)"
 )
 
 
 async def carried_removals() -> list[tuple[str, str, str]]:
     """Each distinct (org, namespace, removal entry) a stored row of any version carries,
-    in every carrying table: what the summary must hold for the rows to be read as they
-    were written. An operator's read of the whole store (`loom reconcile`), and a decision
-    statement: an entry it misses leaves a row it carries readable by every reader its
-    removal leaves out."""
+    in every carrying table, or a purged decision's recorded label (`_PURGED_LABELS`):
+    what the summary must hold for the rows to be read as they were written. An
+    operator's read of the whole store (`loom reconcile`), and a decision statement: an
+    entry it misses leaves a row it carries readable by every reader its removal leaves
+    out."""
     rows = " UNION DISTINCT ".join(
-        f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
-        "WHERE notEmpty(reach_removed)"
-        for t in sorted(CARRYING_TABLES)
+        [
+            *(
+                f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
+                "WHERE notEmpty(reach_removed)"
+                for t in sorted(CARRYING_TABLES)
+            ),
+            _PURGED_LABELS,
+        ]
     )
     with ch.query_tag("labels.carried_removals"), ch.sequential_reads():
         found: Iterable[dict[str, Any]] = await ch.get_client().query_all(

@@ -553,7 +553,8 @@ def test_a_first_pass_refuses_orgs_with_rows_here_in_any_table_it_copies(
         "retained": {"acme": 2},
     }
     with pytest.raises(
-        ia.AbsorbRefused, match=r"holds rows of acme \(memory_events 1, retained 2\), though"
+        ia.AbsorbRefused,
+        match=r"holds rows of org 'acme' \(memory_events 1, retained 2\), though",
     ):
         ia._target_checks(dst, here.database, None, ORGS)
     ia._target_checks(dst, here.database, None, [])
@@ -562,7 +563,7 @@ def test_a_first_pass_refuses_orgs_with_rows_here_in_any_table_it_copies(
     move_ch.connect(here).command(f"TRUNCATE TABLE `{here.database}`.retained")
     ia._target_checks(dst, here.database, there.database, ORGS)
     _insert(there, "sso_links", ("acme", "k1", 1))
-    with pytest.raises(ia.AbsorbRefused, match=rf"acme \({there.database}\.sso_links 1\)"):
+    with pytest.raises(ia.AbsorbRefused, match=rf"org 'acme' \({there.database}\.sso_links 1\)"):
         ia._target_checks(dst, here.database, there.database, ORGS)
 
 

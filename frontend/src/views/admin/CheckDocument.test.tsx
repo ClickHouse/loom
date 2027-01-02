@@ -167,7 +167,10 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(NONE)).toBeInTheDocument();
   });
 
-  it("says the rows of single documents were left out instead of no deletion", async () => {
+  // Fails when a check whose answer left deletion rows out (`documents_withheld`) reads as
+  // no deletion recorded: a retirement's row, which the caller's labels may not admit, can
+  // be the one that answers.
+  it("says deletion rows were left out instead of no deletion", async () => {
     vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
     open();
     await checkAddress("https://drive.google.com/file/d/1AbC/view");
@@ -214,6 +217,17 @@ describe("CheckDocument by address", () => {
     expect(await screen.findByText(/Zoom links can't be matched to a stored transcript\./)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Check by meeting date" }));
     expect(screen.getByLabelText("Meeting date (UTC)")).toBeInTheDocument();
+  });
+
+  // Fails when rows left out take the place of the meeting-link hint: no row names such a
+  // link, so the rows left out could not have answered it.
+  it("keeps the meeting-link hint first when deletion rows were left out", async () => {
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
+    open();
+    await checkAddress("https://acme.zoom.us/rec/share/abc");
+    const hint = await screen.findByText(/Zoom links can't be matched to a stored transcript\./);
+    const note = screen.getByText(WITHHELD);
+    expect(hint.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -273,7 +287,7 @@ describe("CheckDocument by meeting date", () => {
     expect(screen.getByText(/pass p_9f2c41d07a3e\./)).toBeInTheDocument();
   });
 
-  it("says the rows of single documents were left out instead of no deletion that day", async () => {
+  it("says deletion rows were left out instead of no deletion that day", async () => {
     vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [], documents_withheld: true });
     open();
     await userEvent.click(screen.getByRole("button", { name: "Meeting date" }));

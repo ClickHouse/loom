@@ -1242,56 +1242,63 @@ EDGE_ROW_LINKS_MIGRATION = "069_entity_edge_rows.sql"
 def held_pairs_ctes(
     pairs: str = "{pairs:Array(Tuple(String, String))}", *, page: bool = False
 ) -> str:
-    """The CTEs whose `held` lists the pairs of `pairs` (the SQL of the pairs asked
-    about: a parameter, or a subquery) that a live row still names. `page` is the relink
-    pass's form, which reads `held_by_key`: it takes the rows with no edge link of their
-    own among the rows `{rows:Array(UUID)}` alone, and reads every head in two steps by
-    sort key (`heads_sql`). A write reads each head in one (`final_sql`)."""
-    skipped = "(memory_id, content_sha256) IN {skip_versions:Array(Tuple(UUID, String))}"
-    high = f"{skipped} AND sensitivity = 'high'"
+    """The CTEs that list the pairs of `pairs` (the SQL of the pairs asked about: a
+    parameter, or a subquery) that a live row still names: `held` in a write's form, and
+    only those a row holds by its key's link, `held_by_key`, in the relink pass's form
+    (`page`), which has no `held`. That form takes the rows with no edge link of their
+    own among the rows `{rows:Array(UUID)}` alone, tests only those rows' own links and
+    reads only the key links of their keys. It reads every head in two steps by sort key
+    (`heads_sql`). A write reads each head in one (`final_sql`)."""
     keyed = "memory_key IN (SELECT memory_key FROM keyed)"
-    # A live row with no edge link of its own.
+    asked = "memory_id IN {rows:Array(UUID)}"
+    # A live row with no edge link of its own. A page keeps its own rows alone, so only
+    # their links are tested.
+    own = asked if page else "memory_id IN (SELECT memory_id FROM keyed_rows)"
     unlinked = f"""{GRAPH_HOLDER_SQL}
           AND (memory_id, content_sha256) NOT IN (
               SELECT memory_id, content_sha256 FROM loom.entity_edge_rows
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND memory_id IN (SELECT memory_id FROM keyed_rows))"""
-    linked = "memory_id IN (SELECT memory_id FROM rowed)"
-    holding = f"{linked} AND {EDGE_HOLDER_SQL}"
+                AND {own})"""
     if page:
-        asked = "memory_id IN {rows:Array(UUID)}"
-        high_heads = heads_sql("memory_id, content_sha256", skipped, high)
+        # The pass drops no value, and reads only the key links of the page's keys: the
+        # key links and rows of another key would only drop out at the joins on the key.
+        not_dropped = ""
+        of_page_keys = f"""
+          AND memory_key IN (
+              SELECT memory_key FROM loom.memory
+              WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {asked})"""
         unlinked_heads = heads_sql(
             "memory_id, memory_key, content_sha256",
             f"{keyed} AND {asked}",
             f"{asked} AND {unlinked}",
         )
-        holding_heads = heads_sql("memory_id, content_sha256", linked, holding)
     else:
-        high_heads = final_sql("memory_id, content_sha256", high)
+        skipped = "(memory_id, content_sha256) IN {skip_versions:Array(Tuple(UUID, String))}"
+        high_heads = final_sql("memory_id, content_sha256", f"{skipped} AND sensitivity = 'high'")
+        not_dropped = f"""
+          -- The values a drop is about to delete hold nothing, while their row is 'high'.
+          AND (memory_id, content_sha256) NOT IN ({high_heads})"""
+        of_page_keys = ""
         unlinked_heads = final_sql(
             "memory_id, memory_key, content_sha256", f"{keyed} AND {unlinked}"
         )
-        holding_heads = final_sql("memory_id, content_sha256", holding)
-    return f"""
+    ctes = f"""
     rowed AS (
         SELECT memory_id, content_sha256, entity_a, entity_b FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND (entity_a, entity_b) IN {pairs}
-          -- The values a drop is about to delete hold nothing, while their row is 'high'.
-          AND (memory_id, content_sha256) NOT IN ({high_heads})
+          AND (entity_a, entity_b) IN {pairs}{not_dropped}
     ),
     keyed AS (
         SELECT memory_key, entity_a, entity_b, max(seen_at) AS seen_at
         FROM loom.entity_edge_memories
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND (entity_a, entity_b) IN {pairs}
+          AND (entity_a, entity_b) IN {pairs}{of_page_keys}
         GROUP BY memory_key, entity_a, entity_b
     ),
     keyed_rows AS (
         SELECT DISTINCT memory_id, memory_key FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN (SELECT memory_key FROM keyed)
+          AND {keyed}
     ),
     unlinked AS ({unlinked_heads}
     ),
@@ -1324,7 +1331,13 @@ def held_pairs_ctes(
            OR (k.seen_at >= f.at
                AND (k.memory_key, k.entity_a, k.entity_b) NOT IN (
                    SELECT memory_key, entity_a, entity_b FROM linked))
-    ),
+    )"""
+    if page:
+        # The relink pass selects `held_by_key` alone.
+        return ctes
+    holding = f"memory_id IN (SELECT memory_id FROM rowed) AND {EDGE_HOLDER_SQL}"
+    holding_heads = final_sql("memory_id, content_sha256", holding)
+    return f"""{ctes},
     held AS (
         SELECT entity_a, entity_b FROM rowed
         WHERE (memory_id, content_sha256) IN ({holding_heads})
@@ -1348,7 +1361,8 @@ async def pairs_held_by_key(
 ) -> set[tuple[str, str, str]]:
     """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
     no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b). The relink
-    pass's read: the heads of those rows alone, in two steps by sort key."""
+    pass's read: the heads of those rows alone, in two steps by sort key, their own links
+    and the key links of their keys."""
     found = await query_all_sliced(
         ch,
         f"""
@@ -1362,8 +1376,6 @@ async def pairs_held_by_key(
             "ns": namespace,
             "pairs": sorted(set(pairs)),
             "rows": rows,
-            "skip_versions": [],
-            "dropped_versions": [],
             "edge_links": EDGE_ROW_LINKS_MIGRATION,
         },
         "pairs",

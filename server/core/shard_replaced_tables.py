@@ -34,6 +34,7 @@ _NAMES: Final = (
     "document_anchors",
     "document_facet_items",
     "document_facets",
+    "document_label_heads",
     "document_link_targets",
     "document_links",
     "document_mark_events",

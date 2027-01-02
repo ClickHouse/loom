@@ -1819,14 +1819,23 @@ async def test_an_add_whose_profile_fails_after_the_store_answers_the_source(
 async def test_an_update_previews_or_applies_the_profile_alone(
     profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A preview answers the source's name and the preview, reads no registration and
+    holds every other field at its default, of a source that holds an item and a
+    repository; an apply reads the registration before it stores a row and answers it
+    beside the profile."""
+    read: list[Any] = []
+    item = {"type": "project", "id": "p1"}
+    held = replace(SOURCE, items=[{"type": "project", "id": "p0"}], repo="org-a/notes")
+
     async def preview(src: Any, sent: SourceProfile) -> ProfilePreview:
         return ProfilePreview(sampled=0, items=[], totals={})
 
     async def registration(src: Any) -> dict[str, Any]:
-        return {}
+        read.append((src, len(profile_world.rows)))
+        return {"items": [item], "repo": "org-a/plans"}
 
     async def source(input: Any) -> Any:
-        return SOURCE
+        return held
 
     monkeypatch.setattr(source_profile, "preview", preview)
     monkeypatch.setattr(sources, "card_update_registration", registration)
@@ -1835,9 +1844,14 @@ async def test_an_update_previews_or_applies_the_profile_alone(
     dry = await update(_update(profile={"links": [FIXED_BY]}, dry_run=True))
     assert dry.preview is not None and dry.profile is None and profile_world.rows == []
     assert "profile" not in dry.model_dump() and dry.model_dump()["preview"]["sampled"] == 0
+    assert read == []
+    alone = KnowledgeSourceUpdateOutput(name=SOURCE.name, preview=dry.preview)
+    assert dry.model_dump() == alone.model_dump()
     applied = await update(_update(profile={"links": [FIXED_BY]}))
     assert applied.profile is not None and applied.profile.changed and applied.preview is None
     assert "preview" not in applied.model_dump()
+    assert read == [(held, 0)] and profile_world.rows  # read before the apply stored a row
+    assert (applied.items, applied.repo) == ([item], "org-a/plans")
 
 
 async def test_a_preview_counts_the_items_its_apply_would_re_derive(

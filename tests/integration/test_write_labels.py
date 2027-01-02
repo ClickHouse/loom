@@ -39,6 +39,7 @@ EXPERIMENTAL = SimpleNamespace(
     input_model=KnowledgeUpsertInput,
     stores_content=False,
     per_item_only=False,
+    ingest=False,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 

@@ -41,7 +41,7 @@ async def refingerprint(org: str, cns: str, files: RepoReads, result: link_pass.
                 if a["qualified_name"]:
                     fields = await _rehashed(a, files)
                 else:
-                    fields = await _file_rehashed(a, cited.get(a["memory_id"], []), files)
+                    fields = await _file_rehashed(a, cited.get(store.stored_at(a), []), files)
             except code.ParseFailed as e:
                 failed.add(e.path)
                 continue

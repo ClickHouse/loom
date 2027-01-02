@@ -9,7 +9,7 @@ the vector-search SQL lives in the search service.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, pairwise
@@ -19,7 +19,7 @@ from uuid import UUID
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
-from server.core import ch_params, label_scope, rmt_carry
+from server.core import ch_params, label_scope, request_work, rmt_carry
 from server.core.ch import (
     class_timeout_s,
     decision_settings,
@@ -259,6 +259,13 @@ def _unfurl_meta(section: UnfurlMark | None) -> dict[str, object]:
     if section is None:
         return {}
     return {"unfurl": {"url": section.url, "fetched_at": time_text(section.fetched_at)}}
+
+
+def noise_flags(title: str, chunks: Sequence[Chunk | StructuralChunk], metadata: str) -> list[bool]:
+    """Whether each chunk's section is noise, as its `chunk_metadata` labels it, for a
+    document of `title` and `metadata` (JSON)."""
+    labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
+    return [bool(label) for label in labels]
 
 
 def _noise_labels(
@@ -1061,7 +1068,7 @@ async def live_inputs(
     rows = await ch.query_all(
         _LIVE_INPUTS_SQL,
         params={**params, "n": len(source_uris)},
-        external_data=ExternalData(**column_file("listed", "source_uri", source_uris)),
+        external_data=ExternalData(**ch_params.column_file("listed", "source_uri", source_uris)),
     )
     return {str(r["source_uri"]): [str(d) for d in r["inputs"]] for r in rows}
 
@@ -1224,11 +1231,14 @@ async def find_doc_duplicate_clusters(
     has more than one distinct `source_uri`. Excludes empty hashes.
     Ordered by cluster size desc. `exclude` sets its values in the statement's
     parameters and returns a term over `namespace` and `source_uri` for the rows the
-    scan leaves out; '' leaves out none.
+    scan leaves out; '' leaves out none. The scan reads the namespace by its names, so it
+    holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     rows = await ch.query_all(
         f"""
         SELECT
@@ -1262,10 +1272,12 @@ async def find_chunk_duplicate_clusters(
     more than one `source_uri` — the boilerplate-overlap signal. Higher
     cardinality than doc clustering, so callers opt in. `exclude` is
     `find_doc_duplicate_clusters`'s. The retirements are read in every namespace the label
-    condition reads (`label_scope.read_names`).
+    condition reads (`label_scope.read_names`). The scan reads the namespace by its names,
+    so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     ch = ch or _default_client()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
         "nss": label_scope.read_names(scope),
@@ -1309,13 +1321,16 @@ async def find_doc_by_content_sha256(
 
     Excludes the current upsert's own source_uri (no self-match) and
     empty `content_sha256` (a row without a hash must not match a non-empty
-    hash). Returns first match by ingested_at DESC, or None.
+    hash). Returns first match by ingested_at DESC, or None. The read scans the namespace
+    by its names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     if not content_sha256:
         return None
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sha": content_sha256, "ex": excluding_source_uri}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await request_work.decided_scope(org, [namespace])
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         f"""
         SELECT source_uri, doc_id, title, ingested_at
@@ -1347,13 +1362,15 @@ async def count_matching_chunk_hashes(
     the boilerplate-overlap signal. Pure metadata; storage stays
     per-document. Only the chunks the request's label condition admits count, as
     `find_doc_by_content_sha256` finds a document, with the retirements of every name the
-    condition reads (`label_scope.read_names`).
+    condition reads (`label_scope.read_names`). The count scans the namespace by its
+    names, so it holds the request's store figures back by its scope
+    (`request_work.decided_scope`).
     """
     non_empty = [h for h in chunk_hashes if h]
     if not non_empty:
         return 0
     ch = ch or _default_client()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await request_work.decided_scope(org, [namespace])
     params: dict[str, Any] = {
         "org": org,
         "nss": label_scope.read_names(scope),
@@ -1395,14 +1412,3 @@ async def insert_chunks(
         settings=mirrored_insert_settings(),
     )
     return len(rows)
-
-
-def column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
-    """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
-    lines, so a value of any bytes travels whole."""
-    return {
-        "file_name": name,
-        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
-        "fmt": "JSONEachRow",
-        "structure": [f"{column} String"],
-    }

@@ -412,8 +412,8 @@ describe("what a preview and a run say", () => {
     expect(full.lines).toEqual([
       "2 memories would be proposed to team's reviewers.",
       "1 is already in team.",
-      // The bound counts proposals this caller may not see; `pending` is the ones it sees.
-      "3 wait: a rule holds at most 25 undecided proposals, counting any that some readers do not see, and you see 23 undecided now.",
+      // The bound counts the proposals every reader sees; `pending` is the ones this caller sees.
+      "3 wait: a rule holds at most 25 undecided proposals that every reader here sees, and you see 23 undecided now.",
       "8 are held back.",
     ]);
     // In the order the table words them; codes this dashboard does not know are one line.
@@ -431,7 +431,7 @@ describe("what a preview and a run say", () => {
     expect(one.lines).toEqual([
       "1 memory would be proposed to team's reviewers.",
       "2 are already in team.",
-      "1 waits: a rule holds at most 25 undecided proposals, counting any that some readers do not see.",
+      "1 waits: a rule holds at most 25 undecided proposals that every reader here sees.",
       "1 is held back.",
     ]);
   });
@@ -541,7 +541,7 @@ describe("runWords", () => {
     // The sentences, each under its outcome and code.
     expect(runWords("ran", "")).toBeNull();
     const waiting =
-      "Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more.";
+      "Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit. Decide some and the next run proposes more.";
     expect(runWords("waiting", "deferred")).toBe(waiting);
     // A viewer whose reason is withheld still reads why the run proposed nothing.
     expect(runWords("waiting", null)).toBe(waiting);
@@ -556,7 +556,7 @@ describe("runWords", () => {
     };
     for (const [reason, sentence] of Object.entries(stopped)) expect(runWords("refused", reason)).toBe(sentence);
     expect(runWords("failed", "standing_unverified")).toBe(
-      "Failed: the owner's access could not be checked. It is tried again within the hour.",
+      "Failed: the owner's access, or the labels that decide what the run reads, could not be checked. It is tried again within the hour.",
     );
     expect(runWords("failed", "error")).toBe("Failed. It is tried again within the hour.");
     expect(runWords("failed", "usage_unavailable")).toBe("Failed. It is tried again within the hour.");
@@ -697,9 +697,9 @@ describe("a rule's schedule in words", () => {
     );
     expect(lastRunCounts({ applied: 0, failed: 0 })).toBe("proposed 0 that every reader here sees");
     expect(undecidedWords({ pending: 23 })).toBe("Undecided proposals every reader here sees: 23");
-    // A run that waited, with fewer than the limit counted on the line above it.
+    // A run that waited names the count the line above it shows.
     expect(runWords("waiting", "deferred")).toMatch(
-      /^Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see\./,
+      /^Waiting: the rule holds 25 undecided proposals that every reader here sees, its limit\./,
     );
   });
 
@@ -795,8 +795,9 @@ describe("pastRun", () => {
     expect(pastRun({ ...subject, dry_run: false, applied: undefined })).toBeNull();
   });
 
-  // Fails when a record without its source counts is dropped as unreadable, or a run's
-  // proposals, which were written into this namespace, are withheld with them.
+  // Fails when a record without its source counts is dropped as unreadable, a run's
+  // proposals, which were written into this namespace, are withheld with them, or its
+  // failed writes, which are the source's, are read.
   it("a run whose source counts are withheld still shows its rule, revision and proposed count", () => {
     const run = pastRun({ ...scoped, dry_run: false, applied: 4, failed: 1, applied_rows: [] });
     expect(run).toEqual({
@@ -805,7 +806,7 @@ describe("pastRun", () => {
       run: true,
       proposed: 4,
       held: null,
-      failed: 1,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,
@@ -827,7 +828,7 @@ describe("pastRun", () => {
       run: false,
       proposed: null,
       held: null,
-      failed: 0,
+      failed: null,
       withheld: true,
       trigger: null,
       authorizedBy: null,

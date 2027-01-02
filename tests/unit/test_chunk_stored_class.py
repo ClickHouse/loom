@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.memory.app import chunk_projection, projection_failures
+from server.memory.app import chunk_projection, labels, projection_failures
 from server.memory.app.chunk_links import chunk_link_id
 from server.memory.domain import probation
 from server.memory.store import lookups
@@ -57,17 +57,21 @@ class _CH:
 
 @pytest.fixture
 def writer(monkeypatch: pytest.MonkeyPatch) -> _CH:
-    """The chunk writer over a recording client, with one fixed vector per chunk and a
-    fixed write time."""
+    """The chunk writer over a recording client, with one fixed vector per chunk, a fixed
+    write time and every label set current (`labels.set_erased_since`)."""
 
     async def embedded(text: str, ranges: Any, chunks: list[str], embed: Any) -> list[Any]:
         return [SimpleNamespace(written=True, vector=[1.0, 0.0]) for _ in chunks]
+
+    async def current(org: str, shadow: str, columns: Any) -> bool:
+        return False
 
     ch = _CH()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
     monkeypatch.setattr(chunk_projection, "embed_chunks_of", embedded)
     monkeypatch.setattr(chunk_projection, "naive_utc_now", lambda: _NOW)
+    monkeypatch.setattr(labels, "set_erased_since", current)
     return ch
 
 
@@ -436,7 +440,15 @@ async def test_a_parentless_chunk_that_stores_external_is_held_with_no_link_read
     ]
     with probation.holding_out(True):
         rows = await memory_repo.with_parent_classes(
-            chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            chunks,
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     assert [r["parent_unattested_external"] for r in rows] == [True, False]
     assert ch.answers == []
@@ -488,7 +500,15 @@ async def test_a_chunk_that_stores_extracted_is_kept_though_a_link_names_an_exte
     ]
     with probation.holding_out(True):
         rows = await memory_repo.with_parent_classes(
-            chunks, org="o", namespace="n", ch=ch, session_id=None, session_ids=[]
+            chunks,
+            org="o",
+            namespace="n",
+            ch=ch,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     assert [r["parent_unattested_external"] for r in rows] == [False, True]
 
@@ -648,6 +668,9 @@ async def test_a_written_chunk_is_read_back_with_its_class_and_held_by_it(
         ch=kept,
         session_id=None,
         session_ids=[],
+        run_id=None,
+        agent="*",
+        user_id=None,
     )
     assert read["memory_key"] == "chunk:s:0"
     assert (read["agent"], read["user_id"]) == ("a", "u")
@@ -655,7 +678,15 @@ async def test_a_written_chunk_is_read_back_with_its_class_and_held_by_it(
     assert read["content_excerpt"] == written["content"]
     with probation.holding_out(True):
         (judged,) = await memory_repo.with_parent_classes(
-            [read], org="o", namespace="n", ch=kept, session_id=None, session_ids=[]
+            [read],
+            org="o",
+            namespace="n",
+            ch=kept,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            agent="*",
+            user_id=None,
         )
     assert judged["parent_unattested_external"] is held
 

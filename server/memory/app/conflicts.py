@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import label_scope, pg, request_work
+from server.core import audit_label, label_scope, pg, request_work
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -58,6 +58,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.app.retrieval import memory_vector_leg
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
@@ -476,9 +477,11 @@ async def _pinned_past(
 
 async def _peer_label(params: Mapping[str, Any], label_set_id: int) -> label_scope.LabelScope:
     """The label scope a write's peers are read under: the request's over the write's
-    namespace, narrowed to the rows a write of `label_set_id` is judged beside
-    (`label_scope.beside_write`)."""
-    scope = await label_scope.scope(params["org"], [params["ns"]])
+    namespace, that of no principal for a write with no caller that binds it
+    (`label_scope.peers_judged_as`), narrowed to the rows a write of `label_set_id` is
+    judged beside (`label_scope.beside_write`)."""
+    with label_scope.judging_peers():
+        scope = await label_scope.scope(params["org"], [params["ns"]])
     return label_scope.beside_write(scope, label_set_id)
 
 
@@ -498,21 +501,28 @@ async def _peer_heads(
     """Stage B from the Postgres heads: each candidate's head of the write's type that is
     live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), that
     `label` admits and, for a check made once its own row is in, written before it
-    (`head_written_before`), as `peer_row` shapes it. The heads are read whatever `label`
-    admits, so it decides the request's store figures first
-    (`request_work.withhold_store_parts_under`)."""
+    (`head_written_before`), as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    await request_work.withhold_store_parts_under(params["org"], label)
     heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
         if h.get("memory_type") == params["mt"]
         and _live_peer(h)
-        and label_scope.admits(h, label, table="loom.memory")
+        and admits_peer(h, label)
         and head_written_before(h, params)
     ]
+
+
+def admits_peer(row: Mapping[str, Any], label: label_scope.LabelScope) -> bool:
+    """Whether `label`, the scope a write's peers are read under (`_peer_label`), keeps
+    `row`, a head or a journal revision of the authority, as the peer statements render it
+    on `loom.memory`: the writer's own rows of a set the request reads on its own rows alone
+    (`LabelScope.own_only`), and under `own` its own rows of a set that carries items, are
+    told by the row's `actor`. Stage B's heads (`_peer_heads`) and the revisions a commit's
+    gap holds (`pg_admission`) are judged by it alike."""
+    return label_scope.admits(row, label, table="loom.memory")
 
 
 def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
@@ -533,6 +543,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "valid_at": r.get("valid_at"),
         "source_class": str(r.get("source_class") or ""),
         "undecided": memory_stage.row_stage(r) == "undecided",
+        "reach_removed": list(r.get("reach_removed") or ()),
         **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }
 
@@ -574,12 +585,16 @@ async def _foreign_pinned_rows(
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
     `row_in_read_scope` test the same user and session), so no row appears in both.
-    Named `PEER_STEP` in the query log, as the scoped read is."""
+    Named `PEER_STEP` in the query log, as the scoped read is. Its label condition is
+    applied to the rows the names prune to, so `label` decides the request's store figures
+    before it reads (`request_work.withhold_store_parts_under`), as the scoped read's
+    first stage does (`peer_candidates`)."""
     if scope is not None and not scope.narrowed:
         return []
     params = {**params, **fact_scope.peer_params(write_scope)}
     with query_step_tag(PEER_STEP):
         label = await _peer_label(params, label_set_id)
+        await request_work.withhold_store_parts_under(params["org"], label)
         sql = fill_pinned_peers(pinned_peers_sql(not_renamed_key(params, "m")), label, params)
         pinned = await ch.query_all(sql, params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
@@ -782,6 +797,7 @@ async def check_on_commit(
     label_set_id: int = 0,
     inserted: tuple[int, int] | None = None,
     per_item: Rows | None = None,
+    unlabelled_verdict: bool = False,
 ) -> ConflictResult:
     """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
     applies merge/conflict flags on insert; one judging after its answer flags the row
@@ -804,7 +820,8 @@ async def check_on_commit(
     reads no peer.
     `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
     whose readers are the write's are peers: the namespace's own rows, and for a labelled
-    write the shadow rows of its own set (`label_scope.beside_write`).
+    write the shadow rows of its own set, less every row that carries a lapsed removal
+    entry, held by the writer or not (`label_scope.beside_write`).
 
     `resolved_duplicate_threshold` / `resolved_policy` / `allowlisted_keys`: the
     namespace reads a caller already made (a point write's `prefetch_write_config`, a
@@ -841,7 +858,12 @@ async def check_on_commit(
     pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
-    verdict was reached on."""
+    verdict was reached on. `unlabelled_verdict` (a batch's check, whose audit row names
+    what it reads): when one of those rows carries a removal entry
+    (`audit_label.label_of`), `unlabelled` holds the verdict the rows read that carry
+    none reach alone, under the same policy, allowlist and duplicate threshold, each read
+    once for both; a duplicate threshold that read cannot read is read where each verdict
+    needs it, so the verdict returned is the one the check reaches without `unlabelled`."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -877,8 +899,33 @@ async def check_on_commit(
             )
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
-        result = await _verdict_on(
-            rows,
+        plain = [r for r in rows if audit_label.label_of(r) is None]
+        carries_removal = unlabelled_verdict and len(plain) < len(rows)
+        if carries_removal:
+            # Both verdicts below judge under the same policy, allowlist and duplicate
+            # threshold, each read once here. A policy the gate could not read is read
+            # again as `_substitution_verdict` would; one still unreadable keeps the
+            # cosine path in both. A duplicate threshold this read cannot read is left
+            # unread, and each verdict reads it only where its duplicate step needs it,
+            # as the check of a point write does.
+            if resolved_policy is None:
+                try:
+                    resolved_policy = await namespace_conflict_policy(
+                        org, namespace, ch=get_client()
+                    )
+                except Exception:  # noqa: BLE001 — unknown policy keeps the cosine path
+                    resolved_policy = ""
+            if allowlisted_keys is None:
+                allowlisted_keys = await _allowlisted_keys(org, namespace, memory_key)
+            if resolved_duplicate_threshold is None:
+                try:
+                    resolved_duplicate_threshold = await _resolve_duplicate_threshold(
+                        org, namespace
+                    )
+                except Exception:  # noqa: BLE001 — each verdict reads it where it needs it
+                    resolved_duplicate_threshold = None
+        verdict_on = functools.partial(
+            _verdict_on,
             org=org,
             namespace=namespace,
             memory_type=memory_type,
@@ -894,7 +941,12 @@ async def check_on_commit(
             write_tags=write_tags,
             undecided=undecided,
         )
-        return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
+        result = await verdict_on(rows)
+        return dataclasses.replace(
+            result,
+            read_ids=frozenset(str(r["memory_id"]) for r in rows),
+            unlabelled=await verdict_on(plain) if carries_removal else None,
+        )
 
 
 async def _verdict_on(
@@ -1207,11 +1259,17 @@ async def apply_refines(
 
     # A proposal (a fact on trial) retires nothing, whichever path reached this verdict.
     # Sequential: the row was just written, and a replica behind it would answer an earlier
-    # version of its key.
+    # version of its key. The writer's own rows are read whatever label sets its caller
+    # reads: a labelled write finds its row in the shadow it is stored in.
     try:
         with sequential_reads():
             new_row = await get_by_id(
-                new_memory_id, org=org, namespace=namespace, ch=ch, scope=WHOLE_NAMESPACE
+                new_memory_id,
+                org=org,
+                namespace=namespace,
+                ch=ch,
+                scope=WHOLE_NAMESPACE,
+                own_actor=writer_actor(),
             )
     except Exception:  # unreadable: an inline verdict applies, a late one fails its step
         if expected_sha256:

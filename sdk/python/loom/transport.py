@@ -280,6 +280,9 @@ _CALL: contextvars.ContextVar[_Call | None] = contextvars.ContextVar("loom_call"
 
 # A Transport's timeout while its caller set none.
 _DEFAULT_TIMEOUT_S = 60.0
+# Below the 5 seconds a server keeps an idle connection unless `LOOM_KEEP_ALIVE_S` says
+# otherwise: a call sent on one as it closes fails.
+_POOL_IDLE_TIMEOUT_S = 4.0
 # The streamed body `Transport.stream` asks for unless told another.
 EVENT_STREAM = "text/event-stream"
 #: The assistant's chat route: OpenAI's chat request, answered by the Loom assistant.
@@ -796,7 +799,11 @@ class Transport:
             base_url=self._base_url,
             timeout=self._timeout_s,
             http2=True,
-            limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=50,
+                keepalive_expiry=_POOL_IDLE_TIMEOUT_S,
+            ),
             headers=defaults,
             auth=auth,
             event_hooks={"request": [self._before_dispatch], "response": [self._before_response]},

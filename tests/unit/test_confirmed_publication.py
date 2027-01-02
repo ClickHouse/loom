@@ -673,6 +673,58 @@ _STATEMENTS: list[Any] = [
         for marked in (False, True)
         for name, scope in (("shadow", _SHADOW_READ), ("removals-unread", _REMOVALS_UNREAD))
     ),
+    *(
+        pytest.param(
+            lambda parked=parked: pg_memory.unpublished(
+                "o",
+                ["n", "n~derived"],
+                pg_memory.SEARCHED,
+                marked=True,
+                scope=_REMOVALS_UNREAD,
+                parked=parked,
+            ),
+            id=f"unpublished-parked-{parked}",
+        )
+        for parked in ("heads", "history")
+    ),
+    *(
+        pytest.param(
+            lambda marked=marked: pg_memory.unpublished_any(
+                "o", ["n", "n~derived"], pg_memory.SEARCHED, marked=marked, parked=marked
+            ),
+            id=f"unpublished-any-{marked}",
+        )
+        for marked in (False, True)
+    ),
+    *(
+        pytest.param(
+            lambda kind=kind: pg_memory.parked_among("o", "n", [4, 5], pg_memory.SEARCHED, kind),
+            id=f"parked-among-{kind}",
+        )
+        for kind in ("heads", "history")
+    ),
+    *(
+        pytest.param(
+            lambda marked=marked, parked=parked: pg_memory.own_unpublished(
+                "o", ["n~derived"], pg_memory.SEARCHED, actor="me", marked=marked, parked=parked
+            ),
+            id=f"own-unpublished-{'marked' if marked else 'owed'}-parked-{parked}",
+        )
+        for marked in (False, True)
+        for parked in (None, "heads", "history")
+    ),
+    *(
+        pytest.param(
+            lambda tables=tables: pg_memory.other_sets_unpublished(
+                "o", "n~derived", {1, 2}, tables
+            ),
+            id=f"other-sets-unpublished-{name}",
+        )
+        for name, tables in (
+            ("key", {"loom.memory"}),
+            ("chunk", {"loom.memory", "loom.memory_chunks"}),
+        )
+    ),
 ]
 
 
@@ -690,7 +742,12 @@ async def test_a_marker_or_wait_statement_names_every_value_it_binds_and_no_othe
         sent.append((sql, args))
         return []
 
+    async def fetchval(sql: str, *args: Any) -> bool:
+        sent.append((sql, args))
+        return False
+
     monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
     monkeypatch.setattr(pg, "unstorable", lambda *_a: False)
     await call()
     assert sent
@@ -758,6 +815,29 @@ async def test_the_listing_names_the_cluster_a_confirm_asks(
     assert found.partitions["memory"] is None and found.partitions["memory_chunks"] is not None
     shared = await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", two[:1]))
     assert isinstance(shared, unconfirmed.Listing) and shared.shared
+
+
+@pytest.mark.parametrize(
+    ("cluster", "hosts", "why"),
+    [
+        ("", [], "unset"),
+        ("c", [], "lists no replica"),
+        ("c", [(1, "a"), (2, "b")], "holds 2 shards"),
+    ],
+    ids=["unset", "no host", "shards"],
+)
+async def test_a_shared_loom_memory_whose_cluster_lists_no_one_shard_is_refused(
+    monkeypatch: pytest.MonkeyPatch, cluster: str, hosts: list[tuple[int, str]], why: str
+) -> None:
+    """Fails when a SharedMergeTree `loom.memory` reads as listed while `LOOM_CH_CLUSTER`
+    is unset or lists no host: a failed knowledge write's settle would then wait on the
+    running queries of the one server each statement reaches, miss an insert still running
+    on another replica, and drop the chunks of a document that then lands. A cluster of
+    more than one shard is refused too, as the Postgres authority's confirm refuses it."""
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    with pytest.raises(unconfirmed.ListingMissing, match=why) as refused:
+        await unconfirmed.read_listing(_Tables("SharedReplacingMergeTree", hosts))
+    assert "LOOM_CH_CLUSTER" in str(refused.value) and "every replica" in str(refused.value)
 
 
 async def test_a_listing_read_before_loom_memory_exists_is_read_again(

@@ -1414,7 +1414,8 @@
         "columns": [
           {
             "name": "x",
-            "type": "x"
+            "type": "x",
+            "counts": true
           }
         ],
         "rows": [
@@ -1434,6 +1435,7 @@
             "cut": {
               "reason": "cap"
             },
+            "tested": true,
             "resolve_ms": 1
           }
         ],
@@ -1885,6 +1887,7 @@
               "actor": "x",
               "written_at": "2001-02-03T04:05:06Z"
             },
+            "note": "x",
             "refused": {
               "code": "x",
               "reason": "x",
@@ -2188,6 +2191,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],
@@ -2591,6 +2595,7 @@
             ],
             "date_kind": "x",
             "documents": 1,
+            "counts_withheld": true,
             "facet_prefixes": [
               "x"
             ],

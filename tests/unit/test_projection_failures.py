@@ -1264,3 +1264,37 @@ async def test_a_retry_that_raises_reports_the_kind_only(monkeypatch) -> None:
     )
     assert result.retried is True and result.resolved is False
     assert result.error == "RuntimeError"
+
+
+async def test_under_postgres_a_turn_is_held_only_for_the_rows_its_retry_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The jobs of two failures of rows stored apart: one names turns e1 and e2 and rows A
+    and B, and records that it links A to e1 alone and B to nothing; the other names e3
+    and row C and records no links. Fails when a turn is held for a row whose retry never
+    links it (A for e2), or not held for a row the retry links to every turn of its
+    failure (B, and C)."""
+    from server.core import pg
+    from server.memory.app import projection_failures as pf
+
+    a, b, c = (f"00000000-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+    links = {a: {"support_type": "extracted_from", "refs": [["e1", 0, 4]]}}
+    apart = pf.BELIEF_SOURCES_APART
+    rows = [
+        {"eid": "e1", "projection": apart, "ids": [a, b], "links": links},
+        {"eid": "e2", "projection": apart, "ids": [a, b], "links": links},
+        {"eid": "e3", "projection": apart, "ids": [c], "links": None},
+        {"eid": "e4", "projection": "memory_belief_sources", "ids": [], "links": None},
+    ]
+
+    async def held_turns(org: str, held: Any) -> list[dict[str, Any]]:
+        return rows
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pf.pg_repairs, "held_turns", held_turns)
+    assert await pf.held_link_turns("o", "n~derived") == {
+        "e1": frozenset({a, b}),
+        "e2": frozenset({b}),
+        "e3": frozenset({c}),
+        "e4": None,
+    }

@@ -18,8 +18,9 @@ import pytest
 from server.auth import authz, context, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, label_scope, request_work
+from server.core import grant_cache, label_scope, naming, request_work
 from server.core.label_scope import LabelScope, Primitives, Removal, SummaryEntry
+from server.core.per_item_scope import Rows
 from server.memory.app import run_reads
 from server.operations.base import Role
 from server.settings import settings
@@ -750,13 +751,128 @@ async def test_a_request_with_no_caller_reads_the_plain_filter(
     assert loads == []
 
 
+# The label sets of `t`'s shadow a caller reads: one that carries no items, one whose items
+# admit the caller, and one read on the caller's own rows alone.
+PLAIN_SET, ITEM_SET, OWN_SET, OTHER_SET = 21, 22, 23, 24
+ANA = "human:ana"
+
+
+def _shadow_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every name the loader reads label state under: the names the grant facts are read
+    for, and the targets whose shadows' sets it reads (`_with_shadows`), which here lets
+    in `PLAIN_SET`, `ITEM_SET` under `admitted` and `OWN_SET` on Ana's own rows for each
+    target's shadow, as the real one does for a namespace and never for a reserved name."""
+    names: list[str] = []
+
+    async def primitives(org: str, asked: Any) -> Primitives:
+        names.extend(asked)
+        return Primitives(incarnations={"r": 5}, default_label={"t": ("q",)})
+
+    async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+        names.extend(scope.targets or ())
+        shadows = [
+            naming.shadow_of(t) for t in scope.targets or () if not naming.is_reserved_name(t)
+        ]
+        return dataclasses.replace(
+            scope,
+            org=org,
+            shadows={s: (PLAIN_SET, ITEM_SET) for s in shadows},
+            per_item={s: frozenset({ITEM_SET}) for s in shadows},
+            own_only={s: frozenset({OWN_SET}) for s in shadows},
+            own_actor=ANA,
+        )
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    return names
+
+
+def _kept(scope: LabelScope, **row: Any) -> bool:
+    """Whether a read of loom.memory under `scope` keeps `row` (`label_scope.admits`)."""
+    return label_scope.admits({"reach_removed": [], **row}, scope, table="loom.memory")
+
+
+async def test_a_callers_scope_over_a_derived_shadow_reads_the_rows_of_it_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's scope over a derived shadow's own name is its target's, narrowed to the
+    shadow: it keeps the shadow's rows of the sets the caller reads (one carrying no items,
+    one whose items admit the caller, under `admitted` alone, and one read on the caller's
+    own rows alone), none of another set and none of the target itself, under the target's
+    removals, and reads no label state under the shadow's name. Fails when the scope is
+    built for the shadow's name, which holds no set and keeps every row of the shadow."""
+    _removals(monkeypatch, LAPSED)
+    _reach(monkeypatch, {})
+    names = _shadow_reads(monkeypatch)
+    shadow = naming.shadow_of("t")
+    scope = await namespace_labels.request_scope(ORG, (shadow,))
+    assert names and not any(naming.is_reserved_name(n) for n in names)
+    assert (scope.targets, scope.unheld) == (("t",), {"t": (LAPSED.entry,)})
+    keys: dict[str, Any] = {}
+    label_scope.key_sql(scope, keys, table="loom.memory")
+    assert keys["lk_n"] == [shadow]
+    assert not _kept(scope, namespace="t")
+    assert _kept(scope, namespace=shadow, label_set_id=PLAIN_SET)
+    assert not _kept(scope, namespace=shadow, label_set_id=OTHER_SET)
+    assert not _kept(scope, namespace=shadow, label_set_id=PLAIN_SET, reach_removed=[LAPSED.entry])
+    assert _kept(scope, namespace=shadow, label_set_id=ITEM_SET)
+    none = {"reach_removed": [], "namespace": shadow, "label_set_id": ITEM_SET}
+    assert not label_scope.admits(none, scope, table="loom.memory", per_item=Rows.NONE)
+    assert _kept(scope, namespace=shadow, label_set_id=OWN_SET, actor=ANA)
+    assert not _kept(scope, namespace=shadow, label_set_id=OWN_SET, actor="human:ben")
+    # The shadow's scope is built as the target's and kept in the request's memo for it.
+    read = list(names)
+    target = await namespace_labels.request_scope(ORG, ("t",))
+    assert names == read
+    assert label_scope.shadows_alone(target) == scope and _kept(target, namespace="t")
+
+
+async def test_a_scope_over_a_shadow_and_another_namespace_reads_each_as_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller's scope over `q` and `t`'s shadow reads `q` with its readable shadow and
+    `t`'s shadow alone; one over a shadow and its target reads the target's whole scope;
+    and one over a shadow's shadow, which no row is stored under, reads no row. No label
+    state is read under a reserved name. Fails when a target's own rows are read where only
+    its shadow was asked, a shadow's rows where only their target's sets admit them, or a
+    shadow's name reaches the build as a target."""
+    _removals(monkeypatch, LAPSED)
+    _reach(monkeypatch, {})
+    names = _shadow_reads(monkeypatch)
+    shadow = naming.shadow_of("t")
+    mixed = await namespace_labels.request_scope(ORG, ("q", shadow))
+    assert (mixed.targets, mixed.shadows_only) == (("q", "t"), frozenset({"t"}))
+    assert _kept(mixed, namespace="q") and not _kept(mixed, namespace="t")
+    assert _kept(mixed, namespace=naming.shadow_of("q"), label_set_id=PLAIN_SET)
+    assert _kept(mixed, namespace=shadow, label_set_id=PLAIN_SET)
+    whole = await namespace_labels.request_scope(ORG, ("t", shadow))
+    assert whole == await namespace_labels.request_scope(ORG, ("t",))
+    deeper = await namespace_labels.request_scope(ORG, (naming.shadow_of(shadow),))
+    assert deeper.targets == () and label_scope.namespaces_sql(deeper, {}) == "(0)"
+    assert not _kept(deeper, namespace=shadow, label_set_id=PLAIN_SET)
+    assert not _kept(deeper, namespace=naming.shadow_of(shadow), label_set_id=PLAIN_SET)
+    assert names and not any(naming.is_reserved_name(n) for n in names)
+
+
+async def test_a_request_with_no_caller_reads_a_shadow_target_plain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worker or an auth-off request is refused a shadow target: it has no
+    reader to hide a row from and reads the plain filter."""
+    loads = _removals(monkeypatch, LAPSED)
+    set_current_auth(None)
+    shadow = naming.shadow_of("t")
+    assert await namespace_labels.request_scope(ORG, (shadow,)) == LabelScope(targets=(shadow,))
+    assert loads == []
+
+
 async def test_boot_installs_the_loader(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the installed loader is not `request_scope`, so a served read would
     take the plain filter."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {})
     namespace_labels.install(bot_of=run_reads.bot_family)
-    assert label_scope.installed() and label_scope.readiness_check().ok
+    assert label_scope.scoped() and label_scope.readiness_check().ok
     params: dict[str, Any] = {}
     sql = await label_scope.where(params, org=ORG, targets=["t"])
     assert "hasAny(reach_removed" in sql and params["ls_u0"] == [LAPSED.entry]

@@ -30,8 +30,8 @@ import { oneOf } from "../../lib/oneOf";
 import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { sharedHealth } from "../../lib/sharedReads";
-import { canSeeReads } from "../../lib/namespaceUpdate";
-import { hasOrgAdminClaim } from "../../lib/role";
+import { canSeeReads, readsOrgWhole } from "../../lib/namespaceUpdate";
+import { administersOrgOf } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason, roleReason } from "../../lib/callReason";
 import { parseChTime } from "../../lib/chTime";
@@ -524,9 +524,8 @@ export function Audit() {
   // Reads is an admin's, of any namespace of the org: the server answers each admin the
   // receipts of what it administers.
   const seesReads = canSeeReads(whoami, mine);
-  // The evidence pack is an org admin's: a namespace admin's claim is no org authority, nor
-  // is the operations role (`compliance.export` needs ORG_ADMIN).
-  const seesEvidence = hasOrgAdminClaim(whoami);
+  // compliance.export and the pack route take ORG_ADMIN on a token of this org.
+  const seesEvidence = administersOrgOf(whoami, identity.org);
   const shownTab: ActivityTab =
     (tab === "reads" && !seesReads) || (tab === "evidence" && !seesEvidence) ? "events" : tab;
   const [rows, setRows] = useState<AuditEntry[] | null>(null);
@@ -587,10 +586,14 @@ export function Audit() {
   }, []);
   const noticeShows = useProblemsNoticeShows(AUDIT_WRITES_DROPPED);
 
-  // Org-wide for an org admin, who wants the full audit trail without per-tab navigation;
-  // per-namespace for everyone else, a platform admin included, since platform_admin reads
-  // no org whole. namespace=undefined → the handler self-scopes via resolve_org_scope.
-  const orgWide = hasOrgAdminClaim(whoami);
+  // Org-wide for a reader the server reads the org whole for (`reads_every_namespace`), who
+  // wants the full audit trail without per-tab navigation; per-namespace for everyone else,
+  // a platform admin included. namespace=undefined → the handler self-scopes via
+  // resolve_org_scope.
+  const orgWide = readsOrgWhole(whoami, identity.org);
+  // With no namespace picked anyone else reads nothing and says so, as Usage does: the
+  // server would narrow the org's read to the namespaces it reads.
+  const readsEvents = orgWide || !!identity.namespace;
   // Exposure is this namespace's, so it shows for every role: a role that cannot read it sees
   // what it needs in the tab, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -643,6 +646,7 @@ export function Audit() {
       olderCtl.current?.abort();
       focusAfterLoad.current = null;
       setLoadingOlder(false);
+      if (!readsEvents) return;
       const sent: SentFilters = {
         // A term's history is read whole: a term last changed months ago would land on an
         // empty page under a period.
@@ -1044,7 +1048,8 @@ export function Audit() {
               kinds={kinds}
             />
           )}
-          {!error && rows === null && (
+          {!readsEvents && <p className="m-0 text-sm text-text-muted">{NO_NAMESPACE_PICKED}</p>}
+          {!error && rows === null && readsEvents && (
             <EventsTable
               items={[]}
               kinds={kinds}

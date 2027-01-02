@@ -447,9 +447,9 @@ operation.
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
-  **Held values…** in a mirrored source's row menu) lists each held value masked and
-  releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
-  namespace admin lets a credential back in ([held values](#held-values)).
+  **Held values…** in the row menu of a source with no count) lists each held value
+  masked and releases or purges it; `loom sources held` (the SDK CLI). Not served over
+  MCP: only a namespace admin lets a credential back in ([held values](#held-values)).
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
@@ -677,12 +677,18 @@ operation.
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
-  carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
+  carries its audit's `serving` alone; the admin's own counts are `knowledge.links.audit`'s
+  ([extractor audits](../architecture/links.md#extractor-audits)). A namespace
   admin's `unresolved` adds each source's report of unresolved references, the links whose
   target no namespace the admin reads holds, by relation, scheme and container: in the
   dashboard, a source's details → Coverage → **Unresolved references**;
   `loom knowledge source list --unresolved` ([unresolved references](#unresolved-references),
-  [the link check](../architecture/links.md#coverage-unresolved-references)).
+  [the link check](../architecture/links.md#coverage-unresolved-references)). On a request
+  not narrowed to an audience, the list checks the caller's admin grant on the namespace
+  first, whatever the namespace holds. A grant that cannot be verified shows the caller
+  none of what only a namespace admin is shown, as to any reader, and the request counts
+  as the server's failure in its ledger row, as `live.source.list` counts it. A narrowed
+  request reads no admin grant, is shown no admin field and is not counted so.
 - `knowledge.source.consolidate` ([reference](../reference/operations/knowledge.md#knowledgesourceconsolidate)):
   in the dashboard, Health → Sources → Duplicates → **Consolidate…**, for an org admin;
   `loom call knowledge.source.consolidate`, a dry run, then the same call with
@@ -702,7 +708,12 @@ operation.
   no item text, takes any namespace admin's token ([link profiles](#link-profiles)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
-  assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
+  assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`. On a
+  request not narrowed to an audience, inspect checks the caller's admin grant on the
+  namespace once it finds the source, whatever the source holds, and counts a grant that
+  cannot be verified as the list does: the caller is shown none of what only a namespace
+  admin is shown, and the request counts as the server's failure in its ledger row. A
+  missing source answers 404 before the admin grant is read.
 - A Slack source's channels as `knowledge.source.list`, `inspect` and `update` show them to
   each caller ([channels per viewer](#channels-per-viewer)): in the dashboard, a source's
   details → Coverage, the source's access list state in words, then each channel with the
@@ -970,18 +981,20 @@ it ended and when a refresh was requested; a `live` registration takes no turn, 
 row says nothing of one while none is recorded. Any other reader sees "Sync state is not
 shown for worker sources".
 
-Pause, Resume, Sync now and Retire each ask first, then say what the server answered of
-the stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause,
-with "They are not served while it is paused."), "Its copies are withheld after … and
-deleted on … unless it is resumed and verified." with the answer's two times, "Its stored
-copies will be removed." or "Nothing is stored for this source." Retire of an assigned
-source that held copies says how many are still being removed, or that they are removed,
-from the answer's `documents_pending`. An answer without the word says nothing of the
-copies after a pause, a resume or a sync request; Retire then keeps the sentence the
-source's access gives. The pause of an assigned source shows the two times of its list
-entry before the person confirms. Retire offers no choice for a worker source, whose
-copies always go: a registration's are read only by its owner, and an assigned source's
-by every reader of the namespace.
+Pause, Resume, Sync now and Retire each ask first, then say what the server answered of the
+stored copies, from the answer's `copies`: "Stored copies are kept." (after a pause, with
+"They are not served while it is paused."), "Its copies are withheld after … and deleted on
+… unless it is resumed and verified." with the answer's two times, "Its stored copies will
+be removed." or "No copy you can read is stored for this source." Retire of a source
+assigned with namespace access says how many copies are still being removed, or that they
+are removed, from the answer's `documents_pending`, and that its copies are being removed
+where the answer withholds that count; Retire of a mirrored assignment, whose copies are
+only queued for the mirror, says "Its stored copies will be removed." An answer without the
+word says nothing of the copies after a pause, a resume or a sync request; Retire then
+keeps the sentence the source's access gives. The pause of an assigned source shows the two
+times of its list entry before the person confirms. Retire offers no choice for a worker
+source, whose copies always go: a registration's are read only by its owner, and an
+assigned source's by every reader of the namespace.
 
 On the Documents page, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or
@@ -1072,7 +1085,12 @@ selected resources are read.
 | [`knowledge.source.set_rules`](../reference/operations/knowledge.md#knowledgesourceset_rules)     | admin  | Add, preview, remove or cancel the source's exclusion rules; a rule deletes the stored items it matches for good ([below](#exclusion-rules)).                 |
 
 From a terminal, `loom knowledge source check --namespace <ns> --name <source>` runs the
-probe of `knowledge.source.check` and exits 0 only when the source was reached.
+probe of `knowledge.source.check` and exits 0 only when the source was reached. Under an
+audience that narrows the request, `knowledge.source.add`, `knowledge.source.check` and
+`knowledge.source.rotate` are refused 403 `audience_unsupported` ([reading for an
+audience](../architecture/sharing.md#reading-for-an-audience)): call them without one,
+which a token bound to an audience, or a bot registered with `require_audience` that
+reads as no person, cannot do.
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` projects and `notion`, whose turns read
@@ -1211,33 +1229,36 @@ the value read, and reseals the rows left in ClickHouse as above. An owner's del
 a restore's cleanup list the owner's rows in both stores, so a row the copy left in
 ClickHouse alone, such as an older binding of a name, is deleted with the rest.
 
-A removed source's row stays, inactive and with its credential cleared.
-`delete_documents` removes every copy of the source's documents for good: none can be
-restored. Before the retired row, the call writes a change of the source (cause
-`source_removed`) that records its `reason` (`privacy`, the default, `legal`, `quality`
-or `other`), its `requester` (an email address or a principal, the caller by default) and
-the copies it found. It removes copies for up to 20 seconds, then answers
-`documents_pending`, the copies left, `documents_on_hold` and `change_id`. A mirrored
-source's copies are removed from the namespace's mirror, and its count is withheld
-(`documents_withheld`). The namespace's admins are emailed which source lost how many
-documents and why, never a title, an address or who asked. The row also carries the
-request for the sync worker, even when no document is counted yet (a sync turn running at
-that moment may still write one); the worker removes what is left the same way and clears
-the request once none is left. A request whose change cannot be read waits: the worker
-never retires those documents restorably instead. The call waits for every live server to
-run the release that records the removal (`OVERLOADED`, reason `rollout_incomplete`), and
-MCP refuses `delete_documents`. A worker source's owner, with the writer role, or the
-namespace's administrator removes it the same way; it keeps its stored registration, and
-its copies are queued for retirement either way, uncounted, as for any mirrored source,
-restorably without `delete_documents`. A source assigned to a worker subject is removed only by the
-subject that assigned it or an org admin of the org, and its answer counts the copies still
-to retire ([removing an assigned source](#removing-an-assigned-source)). Removing a
-repository (`code.repo.remove`) retires the sources registered on its namespace the same way
-and names them in `sources_deactivated`; the purge of the repository's code index that
-follows deletes their sync state (it lives in `loom.code_index_state`) and the namespace's
-documents, and leaves the inactive source rows. An `add` that probed while the repository
-was being removed answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is
-deleted, is retired with it.
+A removed source's row stays, inactive and with its credential cleared. `delete_documents`
+removes every copy of the source's documents for good: none can be restored. Before the
+retired row, the call writes a change of the source (cause `source_removed`) that records
+its `reason` (`privacy`, the default, `legal`, `quality` or `other`), its `requester` (an
+email address or a principal, the caller by default) and the copies it found. It removes
+copies for up to 20 seconds, then answers `documents_pending`, the copies left,
+`documents_on_hold` and `change_id`. A mirrored source's copies are removed from the
+namespace's mirror, and its counts are withheld: null, with `documents_withheld: true`. So
+are they for a caller whose labels may hide a document of the namespace, since the removal
+deletes those copies too ([labels](../architecture/labels.md#counts-over-every-document)).
+The namespace's admins are emailed which source lost how many documents and why, never a
+title, an address or who asked; in an org that may hold labelled rows the email gives no
+count. The row also carries the request for the sync worker, even when no document is
+counted yet (a sync turn running at that moment may still write one); the worker removes
+what is left the same way and clears the request once none is left. A request whose change
+cannot be read waits: the worker never retires those documents restorably instead. The call
+waits for every live server to run the release that records the removal (`OVERLOADED`,
+reason `rollout_incomplete`), and MCP refuses `delete_documents`. A worker source's owner,
+with the writer role, or the namespace's administrator removes it the same way; it keeps its
+stored registration, and its copies are queued for retirement either way, uncounted, as for
+any mirrored source, restorably without `delete_documents`. A source assigned to a worker
+subject is removed only by the subject that assigned it or an org admin of the org, and its
+answer counts the copies still to retire ([removing an assigned
+source](#removing-an-assigned-source)). Removing a repository (`code.repo.remove`) retires
+the sources registered on its namespace the same way and names them in
+`sources_deactivated`; the purge of the repository's code index that follows deletes their
+sync state (it lives in `loom.code_index_state`) and the namespace's documents, and leaves
+the inactive source rows. An `add` that probed while the repository was being removed
+answers `NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired
+with it.
 
 A source ends with its namespace: `namespace.delete`, `collection.delete` and a
 namespace erasure (`knowledge_sources.retire`, before any step that deletes a document;
@@ -1815,7 +1836,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, and `retire` the unreviewed ones.
+  or whose outcome was recorded, and `retire` the unreviewed ones. It is null for a
+  caller whose labels may hide a row of the namespace, since a decision carries the
+  labels of the documents it was mined from.
   `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
   `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
   the save. Once the switch is stored, the unreviewed ones are removed and mined again
@@ -1840,29 +1863,32 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   its copy's key holds another decision or the extractor holds no record of its
   versions, does not hold the copies: the answer's `decisions_left` note names it, by
   reason (`edited: <key>; unread: <key>`), when the namespace's own rows leave it. It
-  names no decision whose copy's key in the mirror holds another decision, nor one left
-  waiting on a record at that key, which a rerun splits once the record lands, and
-  neither does any later answer: which decisions those are turns on rows of the mirror
-  the admin may not read, so the note reads for them as for a decision the store was
-  busy for. A bare `decisions_left` can therefore mean a decision that stays readable to
-  the whole collection until the mirror's row changes or the source is switched back,
-  which no answer names. Once nothing a rerun may split is left, or after a day, the
-  copies go. A split still owed then is run again by the worker that retires copies until
-  it leaves nothing, once an hour while all it leaves waits for a person, and a decision
-  left for a person stays readable to the whole collection until a run splits it: that
-  worker's status counts those its passes leave (`narrowed_for_a_person` in the `counts`
-  of `GET /v1/admin/workers.status`, which `loom workers status` and the dashboard's
-  Health page show), and counts apart those left waiting on a row of the mirror whose
-  record has not landed (`narrowed_unrecorded`). Most such waits end once a pending record
-  send or the mirror's next mining lands. Some never do: a mining whose record never
-  lands, a row of a copy that is not whole stating none of the decision's versions, and
-  the first copy, whose record write failed, of a decision a widening moved into the
-  collection. Such a decision stays readable to the whole collection until a mining of the
-  mirror records a decision at its key. Switching the source back to be read by the whole
-  collection ends the split and its count, but leaves the row standing in the mirror, so a
-  later narrowing of the source waits on it again. The Review queue lists a decision whose
-  kept version was stated again as `returned` until a person confirms it, naming who had
-  confirmed that version
+  names no decision whose copy's key in the mirror holds another decision or a record
+  past its earlier copy, nor one left waiting on a record at that key, which a rerun
+  splits once the copy's own record lands and leaves for a person (`refused`) once
+  another writer's record lands there, nor one a widening moved into the namespace
+  whose edit would be lost while only texts and times tell its earlier copy in the mirror from a decision mined
+  there, and neither does any later answer: which decisions those are turns on rows of
+  the mirror the admin may not read, so the note reads for them as for a decision the
+  store was busy for. A bare `decisions_left` can therefore mean a decision that stays
+  readable to the whole collection until the mirror's row changes or the source is
+  switched back, which no answer names. Once nothing a rerun may split is left, or after
+  a day, the copies go. A split still owed then is run again by the worker that retires
+  copies until it leaves nothing, once an hour while all it leaves waits for a person,
+  and a decision left for a person stays readable to the whole collection until a run
+  splits it: that worker's status counts those its passes leave (`narrowed_for_a_person`
+  in the `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show), and counts apart those left waiting on a row of the
+  mirror whose record has not landed (`narrowed_unrecorded`). Most such waits end once a
+  pending record send or the mirror's next mining lands. Some never do: a mining whose
+  record never lands, a row of a copy that is not whole stating none of the decision's
+  versions, and the first copy, whose record write failed, of a decision a widening
+  moved into the collection. Such a decision stays readable to the whole collection
+  until a mining of the mirror records a decision at its key. Switching the source back
+  to be read by the whole collection ends the split and its count, but leaves the row
+  standing in the mirror, so a later narrowing of the source waits on it again. The
+  Review queue lists a decision whose kept version was stated again as `returned` until
+  a person confirms it, naming who had confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
   `loom knowledge source assign --access mirrored` previews first: when the switch would
   move or state again versions of kept decisions it lists them, changes nothing and exits
@@ -1914,7 +1940,11 @@ switch does, and a widening is saved with Confirm.
 ### Access counts
 
 To a namespace admin, `knowledge.source.list` and `inspect` answer three counts for each
-assigned source. Every other caller gets none of the three keys:
+assigned source, but for one whose copies live in the namespace where the admin's labels
+may hide a document of the namespace, or could not be read: the turn counted every document
+once
+([labels](../architecture/labels.md#reading-labelled-rows)). Every other caller gets none
+of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
@@ -1956,11 +1986,14 @@ notes: paused. Its copies are withheld after 2030-01-02T00:00:00+00:00 and delet
 ```
 
 Nothing verifies a paused source, so its copies stop being served at the first time and
-are deleted at the second; a source that holds no copy answers "Nothing is stored for
-this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
-the namespace, as assigning the source does, where a pause needs writer. A paused source
-refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
+are deleted at the second; a source that holds no copy you can read answers "No copy you
+can read is stored for this source." Where your labels may hide a document of the
+namespace, or could not be read, a pause answers `expiring` with the two times and
+`counts_withheld` true, whether or not the source holds a copy you can read. `--resume`
+answers "Stored copies are kept."; it needs the admin
+role on the namespace, as assigning the source does, where a pause needs writer. A paused
+source refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command
+that resumes it. A pause and a resume answer `OVERLOADED` (503, `rollout_incomplete`,
 `retry_after_s` 30) while a live server runs a build that does not store the
 assignment's worker subject, or no heartbeat has been read
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 81).
@@ -2119,7 +2152,10 @@ completed and listed at least one document, so a listing that failed or came bac
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
 source once its last commit is recorded, the observed ones among them, so legal holds
 that cannot be read delay neither the commit nor its `revoked` status.
-`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`.
+`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`; of
+a source with namespace access it answers 0, with `counts_withheld: true`, to a caller
+whose labels may hide a document of the namespace, as the turn counted every copy it
+retired.
 
 A full turn that would retire more than a share of the source holds the retirement. When
 the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
@@ -2398,8 +2434,11 @@ default and never under one hour. Past it the retirement worker
 (`knowledge_source_retire`) retires the copies the source wrote, and only those: a
 document a member of the namespace wrote is never retired, whatever its address or tags.
 The source stays in the namespace with its name and status, and `sync.copies_expired_at`
-says when its copies went. The dashboard's row says "Copies removed" with how long the
-connection went unchecked, until a turn ends after it.
+says when its copies went, to a reader shown the source's turn counts: the pass runs only
+where the source holds a copy, so a mirrored assignment's, and a namespace assignment's to
+a reader whose labels may hide a document of the namespace, is empty. The dashboard's row
+says "Copies removed" with how long the connection went unchecked, until a turn ends after
+it.
 
 Loom stops serving the copies earlier, and deletes nothing: after
 `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`, 36 hours (129,600 seconds) at the
@@ -2430,8 +2469,8 @@ The source list says what follows from the last verification. For each assigned 
 - `copies_withheld_at`: when its copies stop being served unless the worker verifies the
   connection first.
 - `copies_delete_at`: when they are deleted unless it does.
-- `copies_withheld`: how many of its copies are withheld now, present only between those
-  two times, and 0 when the source holds no copy.
+- `copies_withheld`: how many of its copies you may read are withheld now, present only
+  between those two times, and 0 when there is none.
 - `verified_gap_seconds` and `outside_bound`: the seconds between its last two verified
   turns, and `withhold` or `delete` when that is longer than the bound past which its
   copies are withheld or deleted, so the source loses them between every two turns.
@@ -2504,7 +2543,8 @@ and `knowledge.source.inspect` is true while an assigned source is not paused, i
 turn ended `ok` or `importing`, and nobody verified it for more than a day: its copies
 are still served. The list's `copy_counts` holds `silent_sources`, how many of the
 namespace's assigned sources are silent, and `expired_sources_week`, how many lost their
-copies to the bound within the last seven days.
+copies to the bound within the last seven days, of those whose `sync.copies_expired_at` it
+shows.
 
 #### Removing an assigned source
 
@@ -2520,7 +2560,10 @@ loom knowledge source remove --namespace fleet-scout --name notes --confirm note
 `--confirm` is the source's name typed again; without it nothing is sent. The call
 stops the source, then retires its copies for up to 20 seconds and answers
 `{name, documents_pending}`, where `documents_pending` is the number of copies still
-live. What is removed, and when:
+live. Where your labels may hide a document of the namespace, it is null with
+`documents_withheld`
+([counts over every document](../architecture/labels.md#counts-over-every-document)). What
+is removed, and when:
 
 - The copies the source wrote, and only those: a document a member of the namespace
   wrote is never retired, whatever its address or tags. They always go: restorably
@@ -2614,7 +2657,14 @@ deletes first.
 A change that deletes nothing (a longer retention, or none) is in force at once. One that
 deletes stored documents is previewed, confirmed with the source's name and the
 preview's hash, and waits one hour as a pending change, which a namespace admin cancels
-with `cancel_pending`:
+with `cancel_pending`. An admin whose labels may hide a document of the namespace is
+answered a preview with no count (`counts_withheld: true`), since the change deletes
+those documents too. For that admin, a change that may delete, as its values alone tell
+(a retention where none was, a shorter one, one over more item types, or following the
+store), always takes the confirm and waits its hour, and the answers carry the pending
+change and the store check without their counts. In an org that may hold a labelled
+document, every admin's change that may delete waits its hour, whatever it finds, since
+every reader of the namespace sees a pending change:
 
 ```bash
 loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -3012,12 +3062,14 @@ least `viewer`.
 
 When a full listing of a source shown to every reader of its namespace completes, Loom
 reads the fields its copies carry, the copies that listing left, without holding up the
-listing. A field an example relies on that none of them carries is missing and flags the
-card. An incremental turn reads only what changed, so it changes no verdict, and a field
-only a few copies carry is not missing. A `github` source lists each repository whole at
-its own times, so its fields are read after a turn that ends one of those listings, once
-every repository has had one. A mirrored source's fields are not read, since they would
-come from its mirror.
+listing. Every reader of the namespace is shown the same fields, so a copy under a
+removal entry, which a reader who lacks the entry is not served, adds none. A field an
+example relies on that none of them carries is missing and flags the card. An incremental
+turn reads only what changed, so it changes no verdict, and a field only a few copies
+carry is not missing. A `github` source lists each repository whole at its own times, so
+its fields are read after a turn that ends one of those listings, once every repository
+has had one. A mirrored source's fields are not read, since they would come from its
+mirror.
 
 `knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
 `probe` (`ran_at`, `failing`, `hit_at_1`, and each example's `outcome`, `card_rank` and
@@ -3139,6 +3191,21 @@ it to choose where to search.
   whose budget store or ledger did not answer; the answer's `degraded` list then names
   `rate_unread` or `cost_unread`. A word's `reason`, why it is unproven, is shown to a
   namespace admin and is `''` for any other reader.
+- A source whose copies live in the namespace (a source with a shared connection, a source
+  worker's registration, or a source assigned to a worker subject with namespace access)
+  has its copies counted whole, a copy under a removal entry included, and its spend books
+  every copy's writes. To a caller whose labels may hide a document of the namespace, or
+  could not be read, its card answers `documents` and `cost_30d` null, each item's
+  `documents`, `oldest_at` and `newest_at` null, `progress` with no figure, and
+  `mode_advice` with no `signals` and no `demote_live` move, which reads the spend and the
+  reads of the copies, and says so with `counts_withheld: true`. The flag is set only when
+  the request fills a part that reads such a figure (`items` or `mode_advice`, both filled
+  by default, `progress`, or `cost_30d` to a namespace admin) and left out otherwise
+  ([counts over every document](../architecture/labels.md#counts-over-every-document)).
+  The Catalogue shows such a card's documents as "Withheld: your labels may hide
+  documents of this namespace, or could not be read.", and `loom sources catalog` prints
+  `documents withheld`, in place of the dash of a source whose copies were not counted
+  yet.
 - `mode_advice` holds the moves of a data set's mode that its reads, live legs and spend
   over a window advise, computed once a day
   ([mode advice](../architecture/source-contract.md#mode-advice)), with `computed_at` the
@@ -3147,10 +3214,11 @@ it to choose where to search.
   codes. A namespace admin applies a move with `knowledge.source.update`, sending `to`
   unchanged as the data set's `modes` value, or, on a rolling Drive source, which refuses
   `modes`, sending `to.days` as `kind_options.rolling_days`
-  ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either
-  call clears the move, and nothing moves a mode on its own. Only a namespace or platform
-  admin reads a move's figures (`signals`, which include spend), and `applicable` is true
-  for a caller who may set the mode. It is null when no move applies now.
+  ([the admin's choice](../architecture/source-contract.md#the-admins-choice)). Either call
+  clears the move, and nothing moves a mode on its own. Only a namespace admin reads a
+  move's figures (`signals`, which include spend), and none where the card's counts are
+  withheld (`counts_withheld`), and `applicable` is true for a caller who may set the mode.
+  It is null when no move applies now.
 - An item answers its key, name, follow state, confirmation, listing state, description
   and tags, its copies' count and date range, and `content_state` (`behind` past the
   content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
@@ -3995,7 +4063,11 @@ call retired. An email thread written in parts is one document: the address of a
 its parts lists the thread at its first part's address and retires every part. An
 address in `add` that is neither a live copy of this
 source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
-which names it, and nothing is written.
+which names it, and nothing is written. A copy your labels do not let you read answers
+the same way, as an address that holds nothing. The parts of an email thread they do not
+let you read are neither retired nor named in `retired`, and when they hide its first
+part the call retires only the parts you named; the source's next turn retires the rest
+([labels](../architecture/labels.md)).
 
 - **Which sources.** A source whose copies live in the namespace itself (one assigned to
   a worker subject, and one added with a shared credential), and a mirrored source,
@@ -4023,13 +4095,17 @@ which names it, and nothing is written.
   carries `document_id`, the upstream's id. A mirrored source's entry keeps the address
   alone, and `inspect` shows no entry of a mirrored source: every reader of the namespace
   reads `inspect`, and a mirrored copy's title, upstream id and address are only for the
-  readers its access admits.
+  readers its access admits. A copy that carries a label, which some reader of the
+  namespace may not read, is listed by its address alone too.
 - **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it
   answers a turn, which removes one an upload in flight wrote while the document was
-  being listed. The claim names the listed documents to the worker, which reads none
-  of them: a listed document costs no fetch and takes none of the turn's uploads.
+  being listed. The claim names the upstream id of each listed document whose entry
+  keeps one, and the worker reads none of those: such a document costs no fetch and
+  takes none of the turn's uploads. An entry listed by its address alone names no
+  upstream id, so the worker fetches and uploads that document each turn and is
+  answered `unchanged`.
 - **A source added with a shared credential.** The copy is retired, and the sync
   worker's turns store no document at a listed address: one is counted among the
   turn's skipped documents and is not fetched.
@@ -4074,7 +4150,8 @@ the source never fetches an item it matches. A rule matches by kind:
 - `thread`: one Slack thread by its link, or by `channel_id` and `thread_ts`.
 - `document`: one stored copy by its address, or a Drive or Slack link the server
   resolves to it (`unknown_document` when no document of the namespace has that address
-  or link, `not_a_copy` when the document it names is not a live copy of this source).
+  or link, a copy your labels do not let you read included, `not_a_copy` when the
+  document it names is not a live copy of this source).
   It records why (`reason`: `privacy`, the default, `legal`, `quality` or `other`) and who
   asked (`requester`: an email address or a principal, the caller by default, refused
   otherwise with `requester_invalid`); the preview hash binds both, and any other kind
@@ -4096,9 +4173,14 @@ loom sources rules add --namespace legal --name board-calls --title-contains "[p
 ```
 
 The dry run answers what the rule matches among the stored items, with up to 20 samples,
-the items it cannot be decided on and why, and the hash. A rule that matches stored items
-deletes them for good, with the decisions mined only from them, one hour after the
-confirm (`--confirm` with the source's name and `--preview-sha256`); until then the
+the items it cannot be decided on and why, and the hash. An admin whose labels may hide a
+stored item of the namespace is answered no count or sample (`counts_withheld: true`).
+Every rule that admin adds takes the confirm, and each one except a `document` rule opens
+a pending change, as it does for every admin in an org that may hold a labelled
+document. The answer then leaves out the change's count, the rules' tallies and, for a
+removal, how many items come back. A rule that matches stored items deletes them
+for good, with the decisions mined only from them, one hour after the confirm
+(`--confirm` with the source's name and `--preview-sha256`); until then the
 pending change's cancel (`loom sources rules cancel --cancel-pending <id>`, or the
 source row's **Cancel**) removes the rule and deletes nothing. A `document` rule deletes
 its copy at once, or when the legal hold that covers it is released. Removing a rule
@@ -4110,7 +4192,11 @@ matches in `matches`, and those it would only shorten in `partial`.
 Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
 credential, and a `document` rule to a mirrored or observed source too. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
-rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
+rule kind), and a namespace admin `rules` with their values and notes. A reader whose
+labels may hide a document of the namespace, or whose labels could not be read, reads
+`excluded_items` as `{}`, the rules' tallies, the pending changes' counts and the store
+check's counts and times as null, and the retention counts as 0, with
+`counts_withheld: true`. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
 meetings out; a user erasure blanks the user where they asked for a removal and writes
 `<erased>` where they added, confirmed or removed a rule. The design is in
@@ -4916,6 +5002,24 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
   new dry run (`preview_changed`).
 
+The counts go only to an admin whose labels hide no copy in a namespace the consolidation
+counts: one that holds every lapsed removal entry of the survivor's namespace, each
+retiring registration's and those of the upstream's other registrations kept without a
+reason. Any other admin's dry run answers `counts_withheld: true`, with each count null,
+no item named, an `outcome` that `extend` or `keep_reason` leaves to the counts null, and
+no `preview_sha256`; its confirm answers `VALIDATION_FAILED` (422,
+`reason: labels_leave_rows_out`), and the dialog says an admin whose labels hide no copy
+there confirms it. When your labels cannot be read, the dry run shows no counts and the
+dialog says to retry; a confirm then answers `BACKEND_UNAVAILABLE` (503), which a retry
+clears. When the org holds more label removal entries than `LOOM_LABEL_REMOVALS_MAX`, no
+admin is shown the counts: the dialog names the setting, and a confirm answers
+`BACKEND_UNAVAILABLE` (503) until the org holds fewer entries or an operator raises it.
+`labelled_rows` for a registration read per item is counted only where the org may
+hold no labelled row, since those rows sit in any namespace under labels each item's list
+decides; where it is null and the registration holds items only it holds, the dialog warns
+that rows labelled with them may be served to nobody and listed for deletion. An offered
+grant counts a source's items only where your labels hide no copy in its namespace.
+
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
 and leaves it until a later consolidation finds the survivor holding them, or
@@ -5223,7 +5327,10 @@ Health → Sources shows **Retry failed** on a source with failed items to a nam
 admin, one entry per class. A mirrored source keeps its
 failed items under its mirror, and its `sync` shows no counts (`failed_counts` is null),
 so its row has no **Retry failed**: `sync_now` with `retry` re-queues its items, and the
-answer's `requeued` is null, as its counts would describe what the mirror holds.
+answer's `requeued` is null, as its counts would describe what the mirror holds. For a
+source with a shared connection `requeued` is null too, with the request recorded, to an
+administrator whose labels may hide a document of the namespace: the failed items count
+every document the turns tried.
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
 are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
@@ -5236,8 +5343,8 @@ copies takes the request from its owner or a namespace administrator: its next t
 the sync worker's pass reads every selected resource once. `loom knowledge source
 update --pause` pauses a registration ("Stored copies are kept and are not served while
 it is paused.") and `--resume` resumes it; `loom knowledge source remove` prints "Its
-stored copies will be removed." or "Nothing is stored for this source." on standard
-error, beside its JSON answer
+stored copies will be removed." or "No copy you can read is stored for this source." on
+standard error, beside its JSON answer
 ([pause, resume and refresh on request](../architecture/mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request)).
 
 | `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
@@ -5689,22 +5796,25 @@ turn; a second refusal stops the pass as a failure does.
 A pass spends one search request for each 100 pages the search returns. The rate check
 counts one lookup for each 100 pages the source stores (a pass looks up as many as 4 for
 each 100), and two passes a bound must fit in a quarter of the source's rate budget: its
-declared `default` rate, else the store's published one (about 2.9 requests a second).
-The search returns every page the integration shares, so a source whose items are a few
-pages or databases of a large workspace lists far more pages than it stores; the last
-pass's count of them is what the budget is checked against. A pass due
-runs in the source's next sync turn, which can end `knowledge_source_sync_interval_seconds`
-plus twice `knowledge_source_sync_max_pass_seconds` after the turn before it started: one
-turn may start its sync pass and the next end its own. So no bound below twice that holds:
-4,200 seconds (70 minutes) at the defaults. An add or update that sets a bound below the
+declared `default` rate, else the store's published one (about 2.9 requests a second). The
+search returns every page the integration shares, so a source whose items are a few pages
+or databases of a large workspace lists far more pages than it stores; the last pass's
+count of them is what the budget is checked against. A pass due runs in the source's next
+sync turn, which can end `knowledge_source_sync_interval_seconds` plus twice
+`knowledge_source_sync_max_pass_seconds` after the turn before it started: one turn may
+start its sync pass and the next end its own. So no bound below twice that holds: 4,200
+seconds (70 minutes) at the defaults. An add or update that sets a bound below the
 smallest the source holds is refused with 422 `VALIDATION_FAILED`, reason
 `cadence_unmeetable`, whose `detail.smallest_s` is that smallest bound, rounded up to a
 minute: 5,340 seconds for 100,000 pages at 3 requests a second, and whose `detail.binds`
 says what sets it, `turns` or `rate`. A source that grows past its bound after it is set
-keeps its bound, and its passes run as often as the turns and the budget let them. An add
-or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
-`retry_after_s` 30) until every Loom process runs the build that holds the bound
-([rolling upgrades](../architecture/rolling-upgrades.md)).
+keeps its bound, and its passes run as often as the turns and the budget let them. So an
+update by an administrator whose labels may hide a document of the namespace, or could
+not be read, is refused only a bound below the turns' floor, with `binds` `turns`, and any
+larger bound is accepted, since the smallest bound the rate sets counts every page the
+source stores. An add or update that sends the option answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
+build that holds the bound ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `knowledge.source.list` and `.inspect` answer the pass as `sync.unshare`: the `bound_s`,
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
@@ -5744,9 +5854,11 @@ legal hold keeps back, as `listing` with no count or digest.
 the last 30 days, counted by mechanism and cause, each with its newest time, and its
 newest listing decision (when, the pass, the listing's item count and digest, the profile
 digest, how many documents it retired). For a source whose copies live in a mirror, no
-caller is answered them. `loom knowledge source inspect` prints them as a
-block, each digest cut to its first 8 characters, and the dashboard's source details show
-them under **Retirements**:
+caller is answered them, and for any other source, whatever its kind, no administrator
+whose labels may hide a document of the namespace, or could not be read, who is answered
+`counts_withheld: true` instead: each counts every document the source's turns retired or
+listed. `loom knowledge source inspect` prints them as a block, each digest cut to its
+first 8 characters, and the dashboard's source details show them under **Retirements**:
 
 ```text
 retirements (30 days):
@@ -5885,7 +5997,7 @@ not end `ok` leaves the listing as it was. `knowledge.source.list` and
 | Field                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `engine`                                     | How the source is read, as a record names it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                                                                                                        |
+| `scope`                                      | `all` for a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, unless your labels may hide a document of the namespace, or could not be read; otherwise `admitted`, with every other figure null                                                                                                                                                                                                                                                                                         |
 | `pages_listed`                               | Pages a worker's listing committed; null for a listing the server's own sync reads, which counts no pages, and once a pass of the listing came from a worker that counts none                                                                                                                                                                                                                                                                                                                                                                           |
 | `documents_done`, `documents_total_estimate` | Documents the listing read, and the upstream's estimate of its total, null when it gives none; a worker turn that runs adds to a listing that runs as if it ended now                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rate_per_hour`                              | Documents the source's passes wrote in the last hour; null with no record in it                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -5902,7 +6014,9 @@ as `first_full_at`, `last_full_at`, `progress` and `last_good_pass`, with the fi
 source's `knowledge.source.list` entry answers the caller ([every source's
 health](#every-sources-health)). `knowledge.catalog` answers `progress` on each card when
 `fields` names `progress`, with the card's own `engine` word, and for a mirrored source
-the documents the caller may read.
+the documents the caller may read; for an assigned source whose copies live in the
+namespace, where the caller's labels may hide a document of the namespace, or could not be
+read, it answers no figure.
 `loom knowledge source list --progress` prints one row a source:
 
 ```text
@@ -5954,8 +6068,12 @@ never a record that reads as nothing missed. A Slack listing, a `notion` workspa
 and a `github` source's repository listings span many turns, and their counts of items kept
 out one by one (`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn
 that ended the listing kept out; when that Slack turn could not list every channel of the
-follow item, `excluded` is in `uncounted`. A summary that could not be read answers `null`
-and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
+follow item, `excluded` is in `uncounted`. Of a source assigned with namespace access, an
+admin whose labels may hide a document of the namespace, or could not be read, gets the
+listing's id and time with no count or item and every reason in `uncounted`, which the CLI
+prints as `unknown` and the dashboard shows as not known, never as nothing missed
+([labels](../architecture/labels.md#reading-labelled-rows)). A summary that could not be
+read answers `null` and names `unread_failed` in `degraded`. `loom knowledge source list --unread` prints one
 row a source:
 
 ```text
@@ -6132,15 +6250,21 @@ such pass (`pending_extract`, `extracted`, `unextracted`, `extract_error`,
 `last_extracted_at`). Nothing is mined before every live process runs the build that
 holds `loom.decision_mining`.
 
-A decision carries the removals its document's label passes on, and a document whose
-label names a namespace is not mined
-([labels](tasks-and-decisions.md#extract-decisions-from-a-document)): it fails as an
-extraction that cannot run. One whose label cannot be stored yet (a live build that does
-not keep a decision's removals) or read waits, with no try counted. When the document
-carries no label of its own, every document of the namespace waits with it, so the
-source's other chosen documents wait for the next pass; otherwise the pass goes on to
-them. A document written again while the run read it waits the same way, alone: a later
-pass mines the new revision under its own label.
+A decision carries the removals its document's label passes on
+([labels](tasks-and-decisions.md#extract-decisions-from-a-document)). A document whose own
+label names a namespace or a person, or carries items, is stored in the namespace's
+derived shadow and is never mined: the scan and the backfills read each shadow beside its
+namespace and give such a document no mining state. Each pass's outcome in
+`loom.worker_status` counts, in `stored_apart`, the documents of its sources it found
+there with no live document at their address in the namespace, and names none of them
+([documents stored apart](../architecture/labels.md#mined-decisions)). Each pass counts
+the ones it reads, so a document written in the two minutes before a scan, which the next
+scan reads again, or written again later, counts in more than one pass. A document whose
+label cannot be stored yet (a live build that does not keep a decision's removals) or read
+waits, with no try counted. When the document carries no label of its own, every document
+of the namespace waits with it, so the source's other chosen documents wait for the next
+pass; otherwise the pass goes on to them. A document written again while the run read it
+waits the same way, alone: a later pass mines the new revision under its own label.
 
 A source's switch is `mine_decisions`. A new source takes the default for the kind of
 documents it holds unless its add sends one
@@ -6404,25 +6528,28 @@ whose sync block the caller is shown, and null to every other caller: its switch
 whether it is rolling (`rolling`, left out when it is not), the containers it mines
 (`select`, each value with the name the source's items show for it), its exclusions, its
 daily budget and whether that is the deployment's, its quiet period and, while its switch
-is on, what it spent in the current UTC day, the documents queued for
-the next day's budget and pending, and whether its stored documents are still being
-found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. A Slack source that mines also answers `pending_notice` while some of its
-read channels wait for a notice that says a language model reads them: how many
-(`count`), their ids (`channels`, each listed in the source's `channels` with status
-`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
-each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
-waits. Of those sources, one whose documents are never mined answers `not_mined`, the
-sentence that says why: a client reads it first, since the view's other fields are left
-at their zero values. A failed read of the spend or of the discovery state leaves its
-figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
-cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
-empty, since its card's shape decides its origin, and names `mining_unread`, or
-`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
-worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
-stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
-its reason. A native source's switch lives apart from its mining options, so an update of
-it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
+is on, what it spent in the current UTC day, the documents queued for the next day's
+budget and pending, and whether its stored documents are still being found
+(`discovering`); a source whose switch is off answers 0 and false for them, and costs no
+read, and so does a source with a shared connection or assigned to a worker subject with
+namespace access to a caller whose labels may hide a row of its namespace, whose `sync`
+shows no mining counts either, with `counts_withheld: true`. A Slack source that mines
+also answers `pending_notice` while some of its read channels wait for a notice that says
+a language model reads them: how many (`count`), their ids (`channels`, each listed in the
+source's `channels` with status `mining_pending_notice`) and the SHA-256 of the source's
+`notice`, the one to post in each, which a confirmation sends as `expected_notice_sha256`;
+it is left out when none waits. Of those sources, one whose documents are never mined
+answers `not_mined`, the sentence that says why: a client reads it first, since the view's
+other fields are left at their zero values. A failed read of the spend or of the discovery
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
+the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to a
+worker subject empty, since its card's shape decides its origin, and names
+`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to a
+source assigned to a worker subject, by `knowledge.source.update` or a later
+`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source holds
+already writes nothing and keeps its reason. A native source's switch lives apart from its
+mining options, so an update of it stores no reason: a default whose value the switch no
+longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
@@ -6434,6 +6561,11 @@ Daily budget: $25 (deployment default)
 Spent today (UTC): $3.10
 Quiet period: 6 h (deployment default)
 ```
+
+Where the source's counts were withheld (`counts_withheld`), the day's spend and the
+queue, which read 0, are left out, and while its switch is on one line takes the place of
+the documents waiting: "Mining counts and today's spend are not shown: your labels may
+hide documents of this namespace."
 
 The source card (Library → Sources → a source's details → **Content** → **Decision
 mining**, which the place's administrator sees) shows the same lines. A namespace
@@ -6626,7 +6758,13 @@ out of time after a late start gets the most of that pass's read time. A documen
 started with less than a minute of read time left. A document retired, or held by
 another writer since, is not mined.
 
-A source's `sync` in `list` and `inspect` shows what its last turn did:
+A source's `sync` in `list` and `inspect` shows what its last turn did. A source with a
+shared connection counts over every document it lists, a document under a label's removal
+entry included, so to a caller whose labels may hide a row of its namespace its `sync`
+answers every count 0 or null, `error` empty and no held file, block issue or container,
+with `counts_withheld: true`. When it was asked for and synced, its status and why, its
+probe, health, holds, pause and revocation stay: they tell whether a turn failed, not what
+it counted ([counts over every document](../architecture/labels.md#counts-over-every-document)):
 
 | Field                              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -6673,6 +6811,15 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+Of a source assigned to a worker subject whose copies live in the namespace, a caller whose
+labels may hide a document of the namespace, or could not be read, is shown none of the
+turn's counts, no held file, no `profile_changed` and neither `copies_expired_at` nor
+`last_full_at`, as for a mirrored assignment, and its entry says `counts_withheld`: a turn
+counts every copy once, for every reader, and the age pass writes those two times only
+where the source holds a copy ([labels](../architecture/labels.md#reading-labelled-rows)).
+The source's Content section then says its held files are not shown, as it does for any
+mirrored source, whose held files the server shows no reader.
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -6958,7 +7105,9 @@ A document source's row holds:
   this list shows as a state: coverage never reads the budget, and the card shows the
   pause only in its `rate`.
 - `detail`: its last turn's error as the namespace's readers are shown it, empty for a
-  source whose details they are not shown.
+  source whose details they are not shown, and for a source with a shared connection
+  where the caller's labels may hide a row of its namespace, whose `failed_counts`,
+  `progress` counts and `lagging_container` are left out too.
 - `rate`: its upstream budget, as [a source's upstream rate](#a-sources-upstream-rate)
   describes it, shown only where the caller administers the namespace: elsewhere it is
   null, as `knowledge.source.list` shows a namespace's readers no rate. A connected
@@ -7114,7 +7263,9 @@ people, not of named meetings. Every recording option goes in `config`, none in
 - **Who sees the people.** `knowledge.source.list` and `inspect` answer `users`,
   `exclude_users` and `audience_groups` only to an administrator of the namespace; every
   other reader gets the rest of the config, and the number of people read as
-  `users_total` in the sync block.
+  `users_total` in the sync block. A `knowledge.source.update` narrowed to an audience
+  answers them only where the call sent `config`
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
@@ -7301,22 +7452,37 @@ every scope:
   its transcript: a privacy removal, a rule or retention takes both, and a summary whose
   transcript is gone, such as one a person deleted, is retired by the next full turn of a
   source that holds a summary, or within an hour by another turn of a source with
-  summaries on. A new summary takes room under the source's document bound and the org's
-  documents limit as a new transcript does, and waits unread past either. Judging a
-  meeting's summary costs one document of the sync pass's bound: a stored transcript's
-  summary waits for a later turn once the pass is spent. A meeting whose summary the
-  store does not have or the secret policy refuses, or that is withheld (below), is
-  judged once in each full listing, and again when its transcript or the summaries
-  listing's change time for it moves. The credential needs `meeting:read:summary:admin`,
-  and a source read by scope also `meeting:read:list_summaries:admin` (or the scopes
-  without `:admin`); without them no summary is asked for. With them a scope's walk lists
-  each person's summaries beside their recordings, one more request for each person's
-  window, and a meeting only the summaries name is read from its meeting transcript when
-  `transcripts` is `all` and the credential holds its scope; a person's recordings
-  listing that names the same meeting later in the turn reads it again from its cloud
-  transcript. A summaries listing the store refuses leaves the turn incomplete and keeps
-  the person's recordings. Turning summaries on for a source read by scope needs a new
-  notice. `false` (the default) asks the store for no summary.
+  summaries on. A summary stored without that `derived_from` link, because the link failed
+  after the text was committed, is linked by the same look, up to 100 of them a look and
+  each costing one document of the pass: its text is not written, embedded or asked for
+  again. A summary with no link left is linked this way only while its text was stored in
+  the last six days; one still linked at an earlier transcript revision is linked at any
+  age. A link that fails is tried again at most once an hour; after 24 tries at one
+  transcript revision it is given up and logged, until the summary is built from another
+  revision. The look leaves the sources someone else chose for a summary: a link they
+  confirmed at a later transcript revision, a list they sent in `derived_from`, and a list
+  they ended with `[]`. A link they sent to an earlier transcript revision can be
+  moved to the revision the summary was built from. The sync replaces such a list when
+  it writes the summary again, because the meeting store changed the summary or the
+  transcript has another revision. If the link of that write fails, the look does not
+  repair it while the list someone chose, or the record of the link they ended, is
+  stored. A new summary takes room
+  under the source's document bound and the org's documents limit as a new transcript
+  does, and waits unread past either. Judging a meeting's summary costs one document of
+  the sync pass's bound: a stored transcript's summary waits for a later turn once the
+  pass is spent. A meeting whose summary the store does not have or the secret policy
+  refuses, or that is withheld (below), is judged once in each full listing, and again
+  when its transcript or the summaries listing's change time for it moves. The credential
+  needs `meeting:read:summary:admin`, and a source read by scope also
+  `meeting:read:list_summaries:admin` (or the scopes without `:admin`); without them no
+  summary is asked for. With them a scope's walk lists each person's summaries beside
+  their recordings, one more request for each person's window, and a meeting only the
+  summaries name is read from its meeting transcript when `transcripts` is `all` and the
+  credential holds its scope; a person's recordings listing that names the same meeting
+  later in the turn reads it again from its cloud transcript. A summaries listing the
+  store refuses leaves the turn incomplete and keeps the person's recordings. Turning
+  summaries on for a source read by scope needs a new notice. `false` (the default) asks
+  the store for no summary.
 - `transcribe`: `true` transcribes a meeting that has no transcript two days after it
   from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
   speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
@@ -7551,7 +7717,8 @@ Google. `knowledge.source.inspect` answers the progress in `time_precision_count
 (`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
 listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
 prints them, and the source's details in the dashboard show a **Turn times** line. A
-mirrored source answers no counts.
+mirrored source answers no counts, and a caller whose labels may hide a document of the
+namespace reads `{}` with `counts_withheld: true`, since the counts take every document.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
@@ -8156,7 +8323,9 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   were read, to its members, by its name and state to a namespace admin. The audit row
   of an add or an update names each team item of a source with members access only by
   its type, as it does the team items an update removes from a source it leaves with
-  projects alone.
+  projects alone. An update narrowed to an audience answers no team item and an empty
+  probe of a source with members access, and its audit row names none
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
@@ -8494,7 +8663,8 @@ benchmarks](../benchmarks/running.md#document-search)).
   read, `degraded` names `knowledge: links_unread`. When the replacing documents
   cannot be read, the answer looks as usual and has no `degraded` entry, since
   a replacer no read judged may be one a label hides; only the request's ledger
-  row counts it as a server failure. Either way no document counts as replaced.
+  row counts it as a server failure, a search whose plan binds a mirror included.
+  Either way no document counts as replaced.
 - `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
   three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
 
@@ -10811,7 +10981,8 @@ to where the document goes; a held value whose placeholder the text no longer ho
 deleted with its sealed copy and preview, under a
 [legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
 text and keeps no sealed copy apart from it.
-The held rows of a write whose document row does not land are taken back with it.
+The held rows of a write whose document row is known not to have landed are taken back
+with its chunks ([concurrent edits](#concurrent-edits)).
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
 every write that names no source. A namespace admin sets one source's policy with
@@ -10852,8 +11023,9 @@ the sealing root, so with none set a write that would hold a value answers 422
 A namespace admin lists the values a source's documents hold, and releases or purges each
 one, with `knowledge.source.held`: in **Documents → Sources**, from a
 source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
-above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
-<source>`. Over HTTP only; MCP does not serve it.
+above 0, "Held (200+)" past 200), from **Held values…** in the row menu of a source whose
+`held_now` is null (a mirrored source, or one whose count was not read), or with `loom
+sources held --namespace <ns> --name <source>`. Over HTTP only; MCP does not serve it.
 
 - `action: "list"` (the default) answers up to 200 `items` and a `next_cursor` for the
   next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
@@ -10862,9 +11034,14 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   masked. Only the values of each document's live revision are listed. One call reads at
   most five pages of stored rows, so a source whose rows are mostly left out can answer
   fewer items, or none, with a `next_cursor`; the cursor's position is sealed and names
-  no document. On a mirrored source the list holds what the admin may read when it is
-  sent, and a list that held a document's values, sent again with the same idempotency
-  key, reads again.
+  no document. Those pages hold no value of a document whose
+  [labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, so
+  such values change neither the items nor the cursor. Under the Postgres memory
+  authority a document is judged by its row in ClickHouse until its newer head is
+  published: one the newer head hides still fills the list's pages, though none of its
+  values is listed, and one the newer head makes readable lists none of its values. On a
+  mirrored source the list holds what the admin may read when it is sent, and a list
+  that held a document's values, sent again with the same idempotency key, reads again.
 - `action: "release"` with `item_id` stores the decision, then rewrites the document's
   head with the value where each placeholder stood. The new revision is cut and embedded
   as any other, so a search finds its words, and a later copy of the same value in the
@@ -10900,7 +11077,11 @@ or on a document that carries a removal the writer lacks, leaves the value to th
 as if none was made: the answer, the stored text, and the statements the screen and the
 carry send are those of an address that holds no such row. A placeholder of such a row in
 the writer's text stays text: the row is not carried to the new version, so a later
-release never writes its value there. A write that decides over the document at the
+release never writes its value there. A write that lands over a document at the address
+that its writer is not served carries none of that document's rows, whatever label they
+carry, and once its row is in, that document's held rows go but those of the values its
+own screen held: `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry.
+A write that decides over the document at the
 address as read reads every row: a sync, an upload's job, a source worker's put or batch,
 a draft's publish and an internal rewrite. A relabel in place or a move gives its new
 label to the held rows at the address that carry the document's label set and no removal
@@ -10957,15 +11138,24 @@ decision, whichever writer stores it: a sync, a push or an upload.
 A repeated release or purge stores no new decision and finishes what an interrupted one
 left: the rewrite, and for a purge the deletion of older versions. A release of a purged
 value, or a purge of a released one, is refused (422, `reason` `held_item_purged` or
-`held_item_released`). An unknown id, and on
-a mirrored source a value of a document the admin may not read, answer 404 alike; a
-mirrored source's list leaves out such values with no count, and `held_now` is null for
-it. A value that cannot be opened, because the secret it was sealed under is not set,
-answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
-false` and no retry hint; nothing is written. Until every replica screens, the op answers
-503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
-every replica runs the build whose purge of older versions keeps a decision: an older
-build's purge deletes it.
+`held_item_released`). An unknown id, a value of a document whose
+[labels](../architecture/labels.md#reading-labelled-rows) hide it from the admin, a
+deleted one included, and on a mirrored source a value of a document the admin may not
+read, answer 404 alike, before the confirm and the legal holds are checked. The list leaves
+out such values with no count. `knowledge.source.list` counts `held_now` only for a
+namespace admin, who alone may list the values, in a request no audience narrows. Any
+other caller gets null with no note in `degraded`, and its list sends no count and
+loads no label scope for it. `held_now` is null for a mirrored source, and on a namespace
+source it counts no value of a document the admin's labels hide, judged as the list's
+pages are; a count that could not be read leaves it null, and `degraded` names
+`held_counts_unread`. Where labels can hide a document of the namespace, the call's
+`Server-Timing` carries no `ch` or `pg` part, and neither does that of an admin's
+`knowledge.source.list`. A value that cannot be opened, because the secret it was sealed
+under is not set, answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`,
+`retryable: false` and no retry hint; nothing is written. Until every replica screens,
+the op answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge
+waits longer, until every replica runs the build whose purge of older versions keeps a
+decision: an older build's purge deletes it.
 Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
 hidden from the request, the list and a release or a purge without its `confirm` are
 refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent
@@ -12310,7 +12500,13 @@ default 20) bounds the listed documents and every finding's samples.
   where a search keeps the state for 30 s and the two counts for as long as its corpus
   statistics (`LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S`), so a search can follow the block by
   that long. The block is null, and the check skipped, when its read failed or the
-  server has no embedding model.
+  server has no embedding model. It is null too, with the check skipped and a `skipped`
+  line that names no count, for a caller whose labels may hide a row of the namespace (a
+  removal it does not hold, removals that could not be read, or a set of the derived
+  shadow it does not read, such as the one a document was moved into): its counts are of
+  every chunk of the namespace, those below the moved document's tombstone included,
+  where `chunks` counts only those the caller reads. A label state the server cannot
+  read fails the report with a 503.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another
@@ -12411,7 +12607,9 @@ default 20) bounds the listed documents and every finding's samples.
   write no job row, so that job no longer says what search serves. A metadata edit,
   with or without `reindex`, and a write of the text the document holds with no new
   original keep the row's `ingested_at` and replace nothing. A draft's publish stores
-  the time of the publish, whatever its text, and counts as a text write.
+  the time of the publish, whatever its text, and counts as a text write. The document
+  row is the one the caller is served at the address, so a source counts once in these
+  figures where the caller reads a person's kept version beside the shared document.
 - **`ingest_findings`**: one per check, in the same shape, each sample a `source_uri`
   with its job's id in `ingestion_ids`, and `without_document` counting the sources with
   no live document. A source is judged by its current job, and a `replaced` one by none
@@ -12454,7 +12652,12 @@ default 20) bounds the listed documents and every finding's samples.
   `section: reason`; an unread section's fields are null or empty, not zero. Under the
   Postgres authority it also says what a section that was read may miss (storage authority:
   [documents](../architecture/storage-authority.md#knowledge-documents),
-  [jobs](../architecture/storage-authority.md#ingestion-jobs)).
+  [jobs](../architecture/storage-authority.md#ingestion-jobs)). There, in an org that may
+  hold labelled rows, a section that judges a moved document's tombstone (`documents`,
+  `documents.retired_versions`, `chunks`, the ingestion sections, the listed jobs and
+  longer addresses, and the one document's report) gives the reason `ShadowOwedTooMany`
+  when more than 1,000 heads of the namespace's derived shadow wait on their publication
+  to ClickHouse, and the Postgres error's class when Postgres did not answer.
 
 Documents and their jobs are the namespace's under any read scope, as every `knowledge.*`
 read serves them (`knowledge.ingest_status` answers any job of the namespace by id).
@@ -12583,6 +12786,64 @@ A write that waits more than 10 seconds for the claim stores nothing and answers
 op is idempotent, so sending it again is safe. A write whose claim cannot be read
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
+A text write whose store fails retires the chunks it inserted and takes back the held
+rows it put in when its document row is known not to have landed. These writes, which put
+rows in before their document row too, clean up the same way (`writes.cleanup_unlanded`):
+a `knowledge.update_metadata` edit retires the chunks it re-flagged for `hidden_visible`
+and forgets the tables of an ingested document it carried to its new version, a
+declassification that keeps a label retires the chunks it relabelled, a source card's
+retag retires the chunks it copied with the new tags, and `knowledge.move` takes back
+its copy where it goes ([moving documents](#moving-documents)). That is so when no
+commit may have and no attempt of its insert may have written (`ch.write_attempts`): one
+its own checks stopped before the send, one ClickHouse refused before the statement ran
+or was too busy to admit, one the insert's guard refused, or one with no connection
+opened to send it on. Under the ClickHouse authority a row that may have landed is
+settled first, a row whose insert a cancel cut (a client gone) included. The write waits
+until the insert's sends the server left unanswered can no longer run: none of them is in
+any replica's `system.processes` once their start deadline (15 s) has passed, or their
+bound has (`rmt_carry.unanswered_over`). A send answered with code 319
+(`UNKNOWN_STATUS_OF_INSERT`) counts as unanswered. The write then reads the row at its
+version, and cleans up when no server holds it:
+
+- On a single server or on SharedMergeTree, one read with sequential consistency, which
+  sees every insert acknowledged before it. On SharedMergeTree the wait before it asks
+  every replica, so `LOOM_CH_CLUSTER` must name a cluster of one shard listing every
+  replica (ClickHouse Cloud's default, `default`, does). With a name the server does not
+  know, `''` or one of more than one shard, the write keeps its chunks with a warning.
+- On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
+  lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
+  row another replica acknowledged. A replica that does not answer fails the read, and
+  so does a `LOOM_CH_CLUSTER` (default `default`) that is `''` or one the server does not
+  know, one of more than one shard, or one that lists fewer replicas than Loom's tables
+  have.
+
+That verdict must come by the latest a send under the claim can start, less one
+statement's bound for the read and the cleanup's first sends: the cleanup's own inserts
+are sent under the claim, and their guard refuses one that starts later. That latest
+start is the claim's end plus the 15 s start allowance, less 5 s for the error of the
+server clock's reading. With the source claim's 24 s block and 9 s statement bound, the
+verdict is due 1 s after the block's end, so a write whose send got no answer is settled
+only when its store fails at least 14 s before the block ends. A move's verdict is due
+one bound earlier still, 8 s before the block's end, for its read of the erasure ledger
+(below) before the take-back: a copy whose send got no answer is settled only when its
+insert fails in the block's first second. A row whose verdict cannot come by then keeps
+what its write put in, logged as soon as that is known. The cleanup and the settle run
+to their end, the claim held, however often the request is cancelled, and a cancelled or
+timed-out request answers only once they end.
+
+A row that is in, or may be, keeps what its write put in: one the read finds on any
+server, a commit whose answer was lost under the Postgres authority, a row still to
+publish, or a row in whose older chunks were not retired. An edit whose row the read
+finds serves its re-flagged, relabelled or retagged chunks and its tables, and a move's
+copy found where it goes stays there whole, with the source live too, as after a move cut
+off at its delete, unless the erasure ledger, read again, says an erasure may reach the
+document: that copy is taken back. A row that may not have landed keeps what its write
+put in too when the settle cannot read, or cannot have its verdict within the claim:
+search can then serve its chunks until the source is written again. So can a row whose
+insert was answered with code 319 and whose part the read found, when ClickHouse later
+removes that part because Keeper never recorded it: the chunks are kept for a document
+that is gone. Sending the write again stores a new version and retires the older chunks.
+
 Every answer says what the call did:
 
 | Op                                  | `outcome`                                                                                                                                                                                                                                        | `revision`                                                | `written`              |
@@ -12638,6 +12899,18 @@ Read the document again and make the change on what it holds now. A write that f
 conflict before it embeds spends no embedding call. In `knowledge.bulk_add` a conflicting
 entry answers `conflict`, with its `current`, in `outcomes`, and the other entries are
 written.
+
+Under the Postgres authority, after a ClickHouse restore, a newer version that no read
+serves can sit above the revision a read answers until an operator's reconcile publishes
+it. A guarded `knowledge.add` or `knowledge.upsert` that names the revision a read serves,
+a guarded `knowledge.update_metadata` that names it and would store a new row, a
+`knowledge.bulk_add` entry that names it, and a guarded `knowledge.delete` that names it
+or, below a newer version the caller would be served, finds no document served, then
+answer `conflict` naming the revision a read serves (0 for none), with a `note` saying
+that reading again and sending the call again change nothing until then. A guarded
+`knowledge.update_metadata` that asks `reindex` alone is refused 409 with
+`detail.reason: "head_unpublished"`, as the same call without `expected_revision` is
+([storage authority](../architecture/storage-authority.md#knowledge-documents)).
 
 A guarded write whose title, text, description, tags, metadata and original equal the live
 document's, character for character, answers `outcome: "unchanged"` with the live revision
@@ -12868,15 +13141,34 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
-purges a deleted transcript that held the person, `credential_revoked`, as a Slack
-source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote, or one no person wrote in under
-its bot thread rule), `purged_at` when it
-was purged (when it was removed, while the purge is still to run), and `doc_id` the
-removed document. Restore answers it whether or not the purge has run yet, and before
-`not_found` when no row is left, or none the caller may read. A removal a legal hold
-deferred answers nothing: the document restores as any deleted one
+purges a deleted transcript that held the person, `credential_revoked`, as a Slack source
+whose token stayed revoked purges its copies, or `excluded_author`, as a chat source
+removes a thread only authors it leaves out wrote, or one no person wrote in under its
+bot thread rule), `purged_at` when it was purged (when it was removed, while the purge is
+still to run), and `doc_id` the removed document. Restore answers it whether or not the
+purge has run yet (a document stored in the derived shadow, only until its purge runs,
+below), and before `not_found` when no row is left, or none the caller may read. A
+removal a legal hold deferred answers nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
+
+A document a labelled write stored is restored with its label, for a caller the label
+admits, and its audit row carries the label, so only the label's readers list it. One
+stored in the namespace's derived shadow and removed for privacy answers `purged` until
+its purge runs: its privacy record is filed with it there, where restore reads only
+beside a row the caller may read, so once the purge has run the address answers
+`not_found`, or as the tombstone a labelled write left under the namespace answers. A
+document whose label leaves the caller out answers as an empty address and takes nothing
+from its row: `not_found`, or `purged` with the cause, time and `doc_id` of the address's
+newest privacy record filed under the namespace; the records filed under the derived
+shadow are not read for it. The address holds one document whatever its label: a deleted
+version is not restored while another version is live there, which answers `live`, or as
+an empty address when its label leaves the caller out, and a version deleted after it,
+whose label leaves the caller out, keeps an earlier deleted one from coming back
+([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). Another
+person's kept version of the document is no such version: the shared document is restored
+beside it and answered as at an address with no kept version, and the person who keeps it
+is answered `live` with it ([kept
+versions](../architecture/labels.md#kept-versions-and-sharing)).
 
 Under the Postgres authority a delete that a restore of ClickHouse older than the restore
 horizon brought back has no text left in either store, so it answers `not_restorable`
@@ -12917,16 +13209,24 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 A restore also brings back the decisions mined from the document that the decision
 cascade retired when it was deleted, within 14 days of their retirement, after the
-document is live again: `decisions_restored` counts them in the namespaces the caller
-may read, and `decisions_not_restored` counts those that stay retired: `replaced` (a
-newer row or another writer's took the key, a person deleted, blacklisted or redacted
-its text since, or its row carries a
-[removal entry](../architecture/labels.md#reading-labelled-rows) you do not hold, which
-counts as a decision with no row and is revived by the `decision_cascade` worker within
-the 14 days) and `expired` (retired more than 14 days ago). A decision whose
-restore failed counts in neither: the answer notes the degradation `decisions_deferred`,
-and the `decision_cascade` worker restores it within the 14 days. A decision purged
-after a privacy removal never comes back.
+document is live again. It restores those whose row the caller is served (in a
+namespace it may read, and not left out by its label) and leaves the others retired.
+`decisions_restored` counts those it brought back, and `decisions_not_restored` those
+whose row the caller is served that stay retired: `replaced` (a newer row or another
+writer's took the key, or a person deleted, blacklisted or redacted its text since) and
+`expired` (retired more than 14 days ago). A decision whose restore failed counts in
+neither, and the answer notes the degradation `decisions_deferred`. A decision a person
+already restored with `memory.restore` is left as it is and counts in neither; one a
+restore of another of its documents brought back counts as restored. The
+`decision_cascade` worker's next pass restores a decision the restore left retired, one
+the caller is not served or whose restore failed, only if the pass runs within 14 days
+of the decision's retirement and `decision_cascade_enabled` is on: a restore in the
+window's last pass interval, or one made while the cascade is off, can leave it retired.
+Such a decision is not deleted, and a writer of its namespace whose label scope admits
+its row can restore it with `memory.restore` within 14 days of its retirement. A
+decision purged after a privacy removal never comes back. A document whose label names a
+namespace brings back none: no decision is mined from it
+([mined decisions](../architecture/labels.md#mined-decisions)).
 
 Before a delete, `knowledge.inspect` with `decisions_of` (up to 50 addresses) answers,
 per address, the decisions a removal would retire or purge (`decisions_unfrozen`) and
@@ -12939,16 +13239,37 @@ counts as no document when it carries a removal entry you do not hold.
 
 `knowledge.list` with `deleted_only: true` lists the namespace's deleted documents a
 restore can still bring back, newest deletion first, with `uri_prefix` and `cursor`; a
-document removed for privacy is not listed. It combines with no filter, order or
-delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason `filter_combination`). Each row
-carries `deleted_at`; `deleted_by`, the person whose delete, move, exclusion or source
-removal deleted it, answered to the namespace's writers ('' for other callers and for a
-sync's own delete); `deleted_source`; `moved_to`, for a moved document the namespace it
-went to when the caller reads it; `decisions_retired`, the decisions the cascade
-retired for it; of those and the ones it has not retired yet, `decisions_restorable`,
-the ones a restore now brings back, with `decisions_restorable_until` and
-`decisions_restorable_ids` (at most 50), each over the decisions the caller can read as
-`decisions_of` counts them; and `deleted_reason`, the first that holds:
+document removed for privacy is not listed, one stored in the namespace's derived shadow
+included, whose privacy record is filed under the shadow's name. An address is listed
+once, by its newest deleted document, and not at all while a live document stands there,
+labelled or not, or when the newest deleted document there is one whose
+[label](../architecture/labels.md#reading-labelled-rows) leaves the caller out: such an
+address lists as one that holds nothing. So does the address of a document a labelled
+write moved out of the caller's reach while, under the Postgres memory authority, the
+moved copy waits on its publication to ClickHouse; in an org that may hold labelled rows
+the list answers 503 while Postgres does not answer, and 503 `BACKEND_UNAVAILABLE` with
+`reason: "shadow_owed_too_many"` while more than 1,000 of the shadow's documents wait on
+that publication, parked ones included
+([errors](../reference/errors.md#common-errors-and-what-to-do)). Another person's own
+kept version of a shared document, live or deleted, counts only for that person, so the
+shared document's deletion is listed to every other reader. `deleted_only` combines with
+no filter, order or delimiter but `uri_prefix` (`VALIDATION_FAILED`, reason
+`filter_combination`). A page reads on past the documents removed for privacy until it
+holds `limit` rows or the list ends, and its `next_cursor` stands at the last row it
+shows, so neither a short page nor the cursor tells of one left out. The page holds its
+store figures back: neither `Server-Timing` nor the ledger row counts its statements or
+the bytes they read. Only its time grows with the reads past those documents, and with
+it `latency_ms` and `cost.summary`. A page that finds no row after its last one within
+50,000 rows read refuses with 503. Each row carries `deleted_at`; `deleted_by`, the
+person whose delete, move, exclusion or source removal deleted it, answered to the
+namespace's writers ('' for other callers and for a sync's own delete);
+`deleted_source`; `moved_to`, for a moved document the namespace it went to when the
+caller reads it; `decisions_retired`, the decisions the cascade retired for it; of those
+and the ones it has not retired yet, `decisions_restorable`, the ones a restore now
+brings back, with `decisions_restorable_until` and `decisions_restorable_ids` (at most
+50), each over the decisions the caller can read as `decisions_of` counts them, and none
+for a document deleted in its namespace's derived shadow, from which no decision is
+mined; and `deleted_reason`, the first that holds:
 
 | `deleted_reason` | Meaning                                                  | Restore                                                                                          |
 | ---------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -12959,6 +13280,17 @@ the ones a restore now brings back, with `decisions_restorable_until` and
 | `store_retired`  | Its source no longer lists it, or its sync deleted it.   | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `copy_expired`   | Its source's connection expired or lost access.          | `knowledge.restore`; the source's next sync may delete it again.                                 |
 | `""`             | Nothing read says why.                                   | `knowledge.restore`.                                                                             |
+
+The listed document takes the delete or move found from its own deletion, whichever of
+the namespace and its derived shadow it is stored in: a move counts only for the document
+that left that name, and a delete of the address for either, as one delete removes both.
+A delete whose audit row `audit.list` would withhold from the caller, for the label of a
+document it removed there or at another address, says nothing of the document: it reads
+as if that delete had not happened, so with no other delete or move it has no
+`deleted_by`, and its `deleted_reason` is what else the page reads for it, `""` for a
+document of no source. A document also reads as if no delete or move had happened when
+those that could count for it carry more than eight distinct label lists between them,
+served to the caller or not; those with no label count as one list.
 
 `loom docs deleted [PREFIX]` prints the list, one line per document with why it was
 deleted and what a restore brings back, then the `loom call knowledge.restore` command
@@ -13691,7 +14023,10 @@ the `type` its values are held as, what the extractor `inferred`, and `stored`),
 of them and why, `complete` (false unless the extraction kept every value of the table:
 [datasets](../architecture/document-extraction.md#datasets)), the `snapshot_id` serving it
 and, with `sample_rows` (up to 50), its first rows: those of the first 20 datasets of the
-source, so a workbook of more sheets reads the others by `dataset_id`.
+source, so a workbook of more sheets reads the others by `dataset_id`. Over MCP a dataset
+that holds no sample row, in this answer or in `knowledge.dataset_approve`'s, keeps its
+empty `rows` and has each column's `name` fenced as a query result's is
+([copied text](provenance.md#copied-text-reaching-a-model)).
 
 | `schema_state`        | Means                                                               |
 | --------------------- | ------------------------------------------------------------------- |
@@ -13718,9 +14053,13 @@ the rest a double.
 `snapshot_id` the caller reviewed (`409 PRECONDITION_FAILED` once another serves) and, in
 `columns`, the types to change (`{"amount": "number"}`); a retype types the rows again
 from the stored extraction under a new snapshot, rejecting the values that do not fit, and
-answers `retyped: true`. An approval answers every clarification but `past_capacity`. The
-next revision of the source keeps the approval when its columns are the same names in the
-same order, and is inferred again otherwise. A text write over the source, or
+answers `retyped: true`. An approval answers every clarification but `past_capacity`. A
+document the caller's labels do not let it read answers `found: false` from both ops, as
+an address that holds nothing does, and an approval of it changes no dataset. The audit
+row of an approval of a document the caller reads carries that document's label, so only
+its readers are served the row ([labels](../architecture/labels.md#reading-labelled-rows)).
+The next revision of the source keeps the approval when its columns are the same names in
+the same order, and is inferred again otherwise. A text write over the source, or
 `knowledge.delete`, stops serving its datasets; `knowledge.update_metadata` keeps them
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source
@@ -13749,6 +14088,16 @@ false, with `incomplete` saying why, when a dataset left rows out. A dataset tha
 clarification answers `422` until it is approved, and one replaced (by an ingest or a
 retyping approval) while the query ran answers `409 PRECONDITION_FAILED`: run it again
 ([queries](../architecture/document-extraction.md#queries)).
+
+Over MCP, in the text block and in the `structuredContent` sent to a client whose model
+reads it, and in the tool results the assistant reads, each column's name and every
+non-blank string of `rows` are fenced as data, whatever the column: the rows are stored
+text of every class, and the result names no class of them
+([copied text](provenance.md#copied-text-reaching-a-model)). A name is fenced exactly as
+written but for text shaped like a fence marker, since a caller names the column by it in
+its next plan. A column's other fields, numbers, booleans and nulls are served as written,
+and an HTTP reply holds no fence. A date, a time and a number the answer writes as text (an
+integer past 2^53, a fraction a double cannot hold) are string cells, fenced as any other.
 
 ## Where originals are stored
 
@@ -14098,9 +14447,10 @@ which takes the viewer role: `remove_what` `item` keeps the meeting, thread or p
 Loom, and `my_words` removes the requester's words from it. Those are the documents a
 person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
 a decision's memory id, read as the caller reads it; one they cannot read answers as not
-found. The request is a report of kind `remove`, and it reaches the admins with the
-requester's name and verified email. Asking again returns the same request, and a
-declined one opens again with the new note.
+found, and a Slack message link whose thread they cannot read names its channel-day, as
+one with no thread stored does. The request is a report of kind `remove`, and it reaches
+the admins with the requester's name and verified email. Asking again returns the same
+request, and a declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's

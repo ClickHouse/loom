@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.domain import document_review as dr
 from server.knowledge.domain import drafts
 from server.knowledge.domain.drafts import DraftRow, Live
@@ -21,6 +23,8 @@ AGENT, PERSON = "process:ci-bot", "human:dana"
 STAMP = {"actor": AGENT, "session_id": "s1"}
 AT = datetime(2026, 3, 4, 5, 6, 7)
 DRAFTS_ON = dr.ReviewRules(document_review="agent_drafts")
+# The request's label scope of the namespace a get of its drafts reads under: the plain filter.
+PLAIN = LabelScope(targets=("ns",))
 
 
 def _row(**over: Any) -> DraftRow:
@@ -58,6 +62,7 @@ def _row(**over: Any) -> DraftRow:
         "updated_at": AT,
         "version": 1,
         "bytes": 4,
+        "label_recorded": "carried",  # the write computed no label
     }
     return DraftRow(**(base | over))
 
@@ -159,6 +164,45 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
     assert not drafts.same_proposal(row, **(same | {"content_sha256": "b" * 64}))
     assert not drafts.same_proposal(row, **(same | {"replaces": []}))
     assert not drafts.same_proposal(row, **(same | {"derived_from": ""}))
+    # A draft a build that records no label wrote holds none a write proposes.
+    assert not drafts.same_proposal(dataclasses.replace(row, label_recorded=""), **same)
+
+
+def test_a_draft_records_its_authors_label_joined_with_the_draft_it_builds_on() -> None:
+    """A draft records the label its write computed, joined with the removals of the
+    author's draft version it builds on, in the head columns; its publish stores it as the
+    author's own write over the row it builds on would: joined with the removals of a live
+    row, alone over a deleted one, and that row's own label for a write that computed
+    none. A draft that records none has no label to publish."""
+    mine = {
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": ["hr#3:x"],
+        "derived_from_run": "run-1",
+    }
+    plain = label_scope.head_defaults()
+    labelled = _row(**drafts.drafted_label(mine))
+    assert (labelled.label_recorded, labelled.reach_removed) == ("computed", ("hr#3:x",))
+    assert drafts.published_label(labelled) == mine
+    carried = _row(**drafts.drafted_label({}))
+    assert (carried.label_recorded, drafts.published_label(carried)) == ("carried", {})
+    assert drafts.published_label(_row(label_recorded="")) is None
+    # A new version keeps the removals of the version it builds on, with its own run.
+    again = _row(**drafts.drafted_label(plain, labelled))
+    assert drafts.published_label(again) == mine | {"derived_from_run": ""}
+    assert drafts.published_label(_row(**drafts.drafted_label({}, labelled))) == mine
+    assert (
+        drafts.published_label(_row(**drafts.drafted_label(plain, _row(label_recorded=""))))
+        == plain
+    )
+    live = _head("a.md").model_copy(update={"reach_removed": ["fin#0:y"], "derived_from_run": "r"})
+    gone = live.model_copy(update={"superseded_at": AT})
+    assert drafts.publish_label(mine, live)["reach_removed"] == ["fin#0:y", "hr#3:x"]
+    assert drafts.publish_label(mine, gone) == mine
+    for row in (live, gone):
+        kept = drafts.publish_label({}, row)
+        assert (kept["reach_removed"], kept["derived_from_run"]) == (["fin#0:y"], "r")
+    assert drafts.publish_label(mine, None) == mine
 
 
 @pytest.mark.parametrize(
@@ -733,9 +777,9 @@ def _install_entry_unheld(unheld: bool = True) -> None:
 @pytest.mark.document_drafts
 async def test_a_drafts_hold_is_judged_on_every_head_and_a_reader_skips_hidden_addresses() -> None:
     """Every count judges a draft's hold against every head; a reader's count also leaves
-    out the addresses the label condition hides, and the count a write charges its limits
-    with reads no label column. A reader the condition leaves nothing out of sends no
-    label term."""
+    out the addresses the label condition hides and the drafts whose recorded label it
+    hides, and the count a write charges its limits with reads no label column. A reader
+    the condition leaves nothing out of sends no label term."""
     from server.knowledge.store import document_drafts as store
     from tests.unit.ch_fake import RecordingCH
 
@@ -746,8 +790,12 @@ async def test_a_drafts_hold_is_judged_on_every_head_and_a_reader_skips_hidden_a
     _install_entry_unheld(unheld=False)
     await store.open_counts("o", ["ns"], ch=ch)
     read, charged, plain = (call.sql for call in ch.calls)
-    heads, hidden = read.split(") AS h ON")
+    before, hidden = read.split(") AS h ON")
+    drafts_read, heads = before.split(") AS o\n")
     assert "reach_removed" not in heads and "NOT IN" in hidden
+    assert (
+        "(label_recorded != 'computed' OR" in drafts_read and "hasAny(reach_removed" in drafts_read
+    )
     assert "NOT hasAny(reach_removed" in hidden
     assert "reach_removed" not in charged and "reach_removed" not in plain
     assert plain == charged
@@ -868,14 +916,14 @@ async def test_the_authors_own_draft_text_is_read_with_its_drafts_sequentially(
     monkeypatch.setattr(store, "full_rows", full)
     monkeypatch.setattr(app.authz, "row_reach", AsyncMock(return_value=False))
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
-    reads = await app.get_reads("o", "ns", "a.md", mine=True, draft_id=None)
+    reads = await app.get_reads("o", "ns", "a.md", mine=True, draft_id=None, scope=PLAIN)
     head = _head("a.md").model_copy(update={"revision": 3})
     served = await reads.served("o", head)
     full.assert_awaited_once_with("o", [("ns", "a.md", own)])
     assert served.draft is not None and served.draft.content == "# A\n\nNewest.\n"
     assert served.your_draft is not None and served.your_draft.draft_id == own
     assert served.drafts is None
-    unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None)
+    unasked = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=None, scope=PLAIN)
     assert (await unasked.served("o", head)).draft is None
 
 
@@ -914,7 +962,7 @@ async def test_a_get_is_the_servers_when_an_unread_writer_check_alone_withholds_
     monkeypatch.setattr(app.document_parses, "sections_of_many", AsyncMock(return_value={}))
     monkeypatch.setattr(app.links_read.document_links, "of_documents", AsyncMock(return_value=[]))
     request_work.begin()
-    reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id)
+    reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=named.draft_id, scope=PLAIN)
     served = await reads.served("o", _head("a.md").model_copy(update={"revision": 3}))
     assert (served.draft is not None) is (bool(verdict) or author == AGENT)
     assert fail_closed.answered_unverified() is marked
@@ -943,7 +991,7 @@ async def test_a_get_that_names_no_draft_is_not_the_servers_on_an_unread_writer_
     unknown = "00000000-0000-4000-8000-000000000009"
     head = _head("a.md").model_copy(update={"revision": 3})
     for draft_id in (None, unknown):
-        reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id)
+        reads = await app.get_reads("o", "ns", "a.md", mine=False, draft_id=draft_id, scope=PLAIN)
         served = await reads.served("o", head)
         assert (served.draft, served.drafts) == (None, None)
     assert fail_closed.answered_unverified() is False
@@ -1279,7 +1327,9 @@ async def _served(
     monkeypatch.setattr(app.repo_scope, "trunk_namespace_of", trunk_of)
     monkeypatch.setattr(app.document_rules, "review_actor", lambda: AGENT)
     request_work.begin()
-    reads = await app.get_reads("o", "ns", named.source_uri, mine=False, draft_id=named.draft_id)
+    reads = await app.get_reads(
+        "o", "ns", named.source_uri, mine=False, draft_id=named.draft_id, scope=PLAIN
+    )
     return await reads.served("o", None)
 
 
@@ -1356,7 +1406,7 @@ async def test_a_decisions_audit_row_keeps_the_notes_length_and_no_hash_of_it(
         decision="reject",
         note=note,
     )
-    await drafts_app._record(sent, _row(), PERSON, "http")
+    await drafts_app._record(sent, _row(), PERSON, "http", {})
     [row] = emitted
     assert (row["event_type"], row["subject"]["note_chars"]) == (
         "knowledge.draft_decide",

@@ -60,7 +60,15 @@ from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import background, ch, ch_request_cost, content_directory, content_placement, pg
+from server.core import (
+    background,
+    ch,
+    ch_request_cost,
+    content_directory,
+    content_placement,
+    pg,
+    request_work,
+)
 from server.core.background import TaskSet
 from server.core.content_directory import Entry
 from server.core.content_placement import Verdict
@@ -91,7 +99,14 @@ from server.knowledge.domain import content_postings, content_seal, segments
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
 from server.knowledge.domain.content_glossary import Synonyms
-from server.knowledge.domain.content_postings import Hit, LexicalPlan, ScopeStats, Summed
+from server.knowledge.domain.content_postings import (
+    Hit,
+    LexicalPlan,
+    QueryPair,
+    ScopeStats,
+    Summed,
+    TermRead,
+)
 from server.knowledge.domain.content_search import (
     HEDGE_AT,
     SET_ASIDE_AT,
@@ -127,10 +142,10 @@ SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
-# org's embedding cap, searched by their words alone.
+# org's embedding cap, searched by their words alone (not at all by a vector-only search).
 UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
-_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
+_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), (), (), {}, {})
 
 
 class Stage(StrEnum):
@@ -148,8 +163,9 @@ class Stage(StrEnum):
 @dataclass(frozen=True)
 class ContentHit:
     """One passage of the page: its document's namespace, address, title and tags, its
-    content version, chunk and window text, its fused score, its rank in each leg and, for
-    one only the glossary leg's names found, the name its text holds."""
+    content version, chunk and window text, its fused score, its rank in each leg, for one
+    only the glossary leg's names found, the name its text holds, its head's stored class
+    and revision, and whether its segment's section is noise."""
 
     namespace: str
     source_uri: str
@@ -162,6 +178,9 @@ class ContentHit:
     vector_rank: int | None
     lexical_rank: int | None
     glossary_name: str | None = None
+    source_class: str = ""
+    revision: int = 0
+    noise: bool = False
 
 
 @dataclass(frozen=True)
@@ -590,7 +609,12 @@ def _served(
     return keep
 
 
-def _send(
+# A shard's candidate statement: its text, its values and the settings it runs with beside
+# the candidate settings (`store.candidate_sql`).
+_Built = tuple[str, dict[str, Any], dict[str, Any]]
+
+
+def _statement(
     s: _Shard,
     org_id: int,
     scope: AccessScope,
@@ -600,16 +624,15 @@ def _send(
     keep: int,
     lexical: int,
     shown: frozenset[UUID],
-    kind: str = CANDIDATES,
     after: Candidate | None = None,
     synonyms: Synonyms | None = None,
     room: int = 0,
-) -> Awaitable[ShardAnswer]:
-    """`s`'s candidate statement, hedged as `kind`: a follow-up (`after`) is timed apart, as
-    it reads the vector leg alone. The glossary leg's `synonyms` join its lexical leg, which
-    returns at most `room` passages the names alone found. Of a namespace spread over
-    shards, it reads the documents whose buckets `s` holds."""
-    sql, params, run_with = store.candidate_sql(
+) -> _Built:
+    """`s`'s candidate statement of `plan`: a follow-up (`after`) reads the vector leg
+    alone. The glossary leg's `synonyms` join its lexical leg, which returns at most `room`
+    passages the names alone found. Of a namespace spread over shards, it reads the
+    documents whose buckets `s` holds."""
+    return store.candidate_sql(
         org_id,
         [e.ns_id for e in s.entries],
         s.planned.slices,
@@ -627,16 +650,173 @@ def _send(
         room=room,
         org_lists=s.planned.org_lists,
         owned=content_directory.owned_keys(s.entries, s.shard),
+        pair_reads=plan.pair_reads,
+        rarer_idfs=plan.rarer_idfs,
+        n=plan.summed.n,
+        pair_chunks=plan.pair_chunks.get(s.shard, {}),
     )
 
+
+def _run_settings(run_with: Mapping[str, Any], query_id: str) -> dict[str, Any]:
+    """The settings a candidate statement runs with as `query_id`: the candidate settings
+    and the statement's own (`run_with`)."""
+    out = store.candidate_settings(
+        threads=settings.content_candidate_threads,
+        min_rows=int(settings.vector_scan_concurrent_read_min_rows),
+        query_id=query_id,
+    )
+    out.update(run_with)
+    return out
+
+
+def _sizes(statement: _Built) -> store.Sizes:
+    """The sizes ClickHouse limits of `statement` (`store.statement_sizes`)."""
+    sql, params, run_with = statement
+    # "-" stands for the query id each hedge sends, so that its field is counted.
+    return store.statement_sizes(sql, params, _run_settings(run_with, "-"))
+
+
+def _fitted(
+    plan: LexicalPlan,
+    held: Mapping[int, Sequence[int]],
+    build: Callable[[int, LexicalPlan], _Built],
+    replan: Callable[[Collection[int]], LexicalPlan],
+    synonyms: Synonyms | None,
+) -> tuple[LexicalPlan, dict[int, _Built]]:
+    """`plan` and the candidate statement `build` makes of it for each shard of `held` (its
+    namespaces, by shard), by shard, within the limits ClickHouse enforces on what it is
+    sent (`store.Sizes`), with the glossary leg's `synonyms`. While a statement passes one,
+    the words the statements hold with no pair read are counted (`_fit`), and `replan` makes
+    the plan again with the others dropped as words past the cap are; its pair reads stay
+    when they fit beside them, as they take what the words leave. A shard whose statement
+    passes a limit with no word read, or whose vector leg alone the plan found past its
+    syntax budget (`LexicalPlan.lost`), is sent none and has no statement here, and so is
+    one that cannot hold the lexical leg with no word read, once the others read words."""
+    sent = [s for s in sorted(held) if s not in plan.lost]
+    built = {s: build(s, plan) for s in sent}
+    sized = {s: _sizes(st) for s, st in built.items()}
+    over = {s: limit for s, size in sized.items() if (limit := size.passed())}
+    if not over:
+        return plan, built
+    if not plan.kept:
+        return plan, {s: st for s, st in built.items() if s not in over}
+    # The statements of every word with no pair read: those built, when the plan has none.
+    words = content_postings.unpaired(plan, plan.kept) if plan.pair_reads else plan
+    full = {s: built[s] if words is plan else build(s, words) for s in over}
+    measured = {s: sized[s] if words is plan else _sizes(full[s]) for s in over}
+    kept, crowded, limit = _fit(plan, held, full, measured, synonyms, others=len(sent) > len(over))
+    known: dict[int, tuple[_Built, store.Sizes]] = {}
+    if len(kept) < len(plan.kept):
+        fitted = dataclasses.replace(replan(kept), bound=plan.bound or limit)
+    elif crowded == over.keys():
+        # Only the shards that hold no lexical leg pass: the others hold the plan.
+        fitted = plan
+        known = {s: (built[s], sized[s]) for s in sent}
+    else:
+        # Only the pair reads passed a limit.
+        fitted = words
+        known = {s: (full[s], measured[s]) for s in over}
+    if fitted.reads:
+        sent = [s for s in sent if s not in crowded]
+    statements, passing = _built(fitted, sent, build, known)
+    if passing and fitted.pair_reads:
+        fitted = content_postings.unpaired(fitted, fitted.kept)
+        statements, passing = _built(fitted, sent, build, {})
+    # `_fit` counts no word at less than it adds, but for the parts of a statement it does
+    # not count, which it holds at their size with every word: should one still grow past a
+    # limit, the commonest word kept is dropped until none passes.
+    while passing and fitted.kept:
+        fewer = content_postings.unpaired(fitted, fitted.kept[:-1])
+        fitted = dataclasses.replace(fewer, bound=fitted.bound or next(iter(passing.values())))
+        statements, passing = _built(fitted, sent, build, {})
+    return fitted, {s: st for s, st in statements.items() if s not in passing}
+
+
+def _built(
+    plan: LexicalPlan,
+    shards: Iterable[int],
+    build: Callable[[int, LexicalPlan], _Built],
+    known: Mapping[int, tuple[_Built, store.Sizes]],
+) -> tuple[dict[int, _Built], dict[int, str]]:
+    """The statement `build` makes of `plan` for each of `shards`, those of `known` as built
+    and measured already, and the limit each that passes one passes first."""
+    statements: dict[int, _Built] = {}
+    passing: dict[int, str] = {}
+    for s in shards:
+        if s in known:
+            statement, size = known[s]
+        else:
+            statement = build(s, plan)
+            size = _sizes(statement)
+        statements[s] = statement
+        if limit := size.passed():
+            passing[s] = limit
+    return statements, passing
+
+
+def _fit(
+    plan: LexicalPlan,
+    held: Mapping[int, Sequence[int]],
+    full: Mapping[int, _Built],
+    measured: Mapping[int, store.Sizes],
+    synonyms: Synonyms | None,
+    *,
+    others: bool,
+) -> tuple[list[int], set[int], str]:
+    """The words of `plan`, rarest first, that the statement of each shard of `full` holds
+    with no pair read within the limits ClickHouse enforces, the shards of `full` that
+    cannot hold the lexical leg with no word read, and the limit that left out a word first.
+    `full` is each one's statement of every word, whose sizes are `measured`, and `held` its
+    namespaces, by shard. A word's part of a statement is counted from its reads
+    (`store.WordSizes`), the rest is the measured statement's less its words' part
+    (`store.words_part`), so no statement is built a word. As the plan admits them, a word
+    that does not fit is dropped and the commoner ones are still tried. With no shard that
+    holds the lexical leg, and none besides them (`others`), it keeps no word."""
+    shards: dict[int, list[int]] = {}
+    for s in full:
+        for ns in held[s]:
+            shards.setdefault(ns, []).append(s)
+    reads: dict[int, dict[int, list[TermRead]]] = {s: {} for s in full}
+    for r in plan.word_reads:
+        for s in shards.get(r.ns_id, ()):
+            reads[s].setdefault(r.term, []).append(r)
+    rest: dict[int, store.Sizes] = {}
+    sizes: dict[int, store.WordSizes] = {}
+    counts: dict[int, store.WordCounts] = {}
+    crowded: dict[int, str] = {}
+    for s, (_, params, _) in full.items():
+        rest[s] = measured[s].less(store.words_part(held[s], params, measured[s]))
+        sizes[s] = store.WordSizes(held[s], plan.summed.idfs, synonyms)
+        counts[s] = sizes[s].bare()
+        if limit := rest[s].plus(sizes[s].sizes(counts[s])).passed():
+            crowded[s] = limit
+    fits = [s for s in full if s not in crowded]
+    if not fits and not others:
+        return [], set(crowded), next(iter(crowded.values()))
+    parts = {s: {w: sizes[s].part(reads[s].get(w, ())) for w in plan.kept} for s in fits}
+    kept: list[int] = []
+    first = ""
+    for w in plan.kept:
+        grown = {s: sizes[s].grown(counts[s], parts[s][w]) for s in fits}
+        limits = [rest[s].plus(sizes[s].sizes(g)).passed() for s, g in grown.items()]
+        if not any(limits):
+            kept.append(w)
+            counts.update(grown)
+        elif not first:
+            first = next(limit for limit in limits if limit)
+    return kept, set(crowded), first
+
+
+def _send(
+    s: _Shard, org_id: int, statement: _Built, *, kind: str = CANDIDATES
+) -> Awaitable[ShardAnswer]:
+    """`s`'s candidate `statement`, hedged as `kind`: a follow-up is timed apart, as it
+    reads the vector leg alone."""
+    sql, params, run_with = statement
+
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
-        statement_settings = store.candidate_settings(
-            threads=settings.content_candidate_threads,
-            min_rows=int(settings.vector_scan_concurrent_read_min_rows),
-            query_id=query_id,
-        )
-        statement_settings.update(run_with)
-        return store.candidates(client, s.shard, org_id, sql, params, statement_settings)
+        sent = _run_settings(run_with, query_id)
+        return store.candidates(client, s.shard, org_id, sql, params, sent)
 
     return hedged(s.shard, kind, run, [e.ns_id for e in s.entries])
 
@@ -654,6 +834,24 @@ class _Scope:
     shape: str
     deadline: float
     synonyms: Synonyms | None = None
+
+
+def _follow_up(
+    s: _Shard,
+    org_id: int,
+    scope: _Scope,
+    vectors: Mapping[str, LegQuery],
+    after: Candidate | None,
+    *,
+    keep: int,
+    shown: frozenset[UUID],
+) -> Awaitable[ShardAnswer]:
+    """`s`'s follow-up statement of `scope`, of the vector leg alone past `after`, hedged
+    as a follow-up."""
+    statement = _statement(
+        s, org_id, scope.access, vectors, scope.plan, keep=keep, lexical=0, shown=shown, after=after
+    )
+    return _send(s, org_id, statement, kind=FOLLOW_UP)
 
 
 async def _resolve(
@@ -764,21 +962,54 @@ async def _statistics(
         return None, stats
     if stats is None:
         return leg, more
-    return leg, ScopeStats(
-        stats.chunks, stats.length, {**more.terms, **stats.terms}, stats.namespaces
-    )
+    return leg, dataclasses.replace(stats, terms={**more.terms, **stats.terms})
 
 
 def _lexical_plan(
-    stats: ScopeStats, terms: Sequence[int], leg: Synonyms | None, shares: Mapping[int, float]
+    stats: ScopeStats,
+    terms: Sequence[int],
+    pairs: Sequence[QueryPair],
+    leg: Synonyms | None,
+    shares: Mapping[int, float],
+    access: AccessScope,
+    only: Collection[int] | None = None,
 ) -> LexicalPlan:
-    """The lexical leg's plan from the scope's term statistics, for a reader of `shares[ns]`
-    of each namespace: with the glossary leg's names, each term it reads is read as a query
-    term is, and the terms it scores take the leg's IDFs (`content_glossary.summed`)."""
+    """The lexical leg's plan from the scope's term statistics and the query's `pairs`, for
+    a reader of `shares[ns]` of each namespace, within each shard's syntax budget with the
+    bitmaps of `access`, reading only the terms of `only` when given: with the glossary
+    leg's names, each term it reads is read as a query term is, and the terms it scores
+    take the leg's IDFs (`content_glossary.summed`)."""
+    withholding = {ns for ns in stats.namespaces if access.withheld_sources(ns)}
+    words = terms if leg is None else leg.terms()
+    plan = content_bm25.lexical_plan(
+        stats, words, shares, pairs, withholding=withholding, only=only
+    )
     if leg is None:
-        return content_bm25.lexical_plan(stats, terms, shares)
-    plan = content_bm25.lexical_plan(stats, leg.terms(), shares)
-    return LexicalPlan(glossary_domain.summed(plan.summed, stats, leg), plan.reads)
+        return plan
+    return dataclasses.replace(plan, summed=glossary_domain.summed(plan.summed, stats, leg))
+
+
+def _unplanned(only: Collection[int] | None) -> LexicalPlan:
+    """The lexical plan of a search that read no term statistics: it reads no word."""
+    return _NO_LEXICAL
+
+
+def _planner(
+    stats: ScopeStats | None,
+    terms: Sequence[int],
+    query: str,
+    leg: Synonyms | None,
+    plans: Mapping[int, Mapping[int, SliceStats]],
+    access: AccessScope,
+) -> Callable[[Collection[int] | None], LexicalPlan]:
+    """What makes the lexical leg's plan of `query` from the scope's term statistics and
+    its shards' slice `plans`, reading only the terms given unless None (`_lexical_plan`),
+    or one reading no word when the search read no statistics."""
+    if stats is None:
+        return _unplanned
+    shares = _readable_shares(plans.values())
+    pairs = content_bm25.query_pairs(query)
+    return functools.partial(_lexical_plan, stats, terms, pairs, leg, shares, access)
 
 
 def completion_count(entries: Collection[Entry]) -> int:
@@ -796,6 +1027,19 @@ def fusion_depth(limit: int) -> int:
     most what it holds: the vector leg its rescored candidates, at most
     `content_rescore_limit`, and the lexical leg its C completed ones."""
     return max(settings.knowledge_content_fusion_depth, fused_rows(limit))
+
+
+def _candidates_cut(shape: str, deadline: float, shards: Collection[int], *, early: bool) -> float:
+    """When the candidate stage stops waiting for `shards`: at its cut-off (`_cut_off`), or
+    for an early page once every shard passed its own p95."""
+    cut = _cut_off(shape, deadline, (Stage.RESCORING, Stage.PAGE))
+    if not early:
+        return cut
+    waits = [w for shard in shards if (w := _percentile(shard, CANDIDATES, HEDGE_AT)) is not None]
+    # A shard not timed yet is waited for until the cut-off, which times it.
+    if waits and len(waits) == len(shards):
+        return min(cut, time.monotonic() + max(waits))
+    return cut
 
 
 async def _candidates(
@@ -820,10 +1064,11 @@ async def _candidates(
     its term statistics and plan each shard's statement by their cut-off, and send the
     statements, one to each shard planned, all at once, waiting until every one answered or
     the cut-off (`_cut_off`), or for an early page once every shard passed its own p95. A
-    shard whose plan failed or was not read by its cut-off is sent none. `vectors` keeps the
-    query's vector under each model for a second pass. The glossary leg's `match` settles
-    beside the embeds (`_statistics`), and its names join each statement's lexical leg, at
-    most `room` passages they alone found a shard."""
+    shard whose plan failed or was not read by its cut-off is sent none, and so is one whose
+    statement passes a limit with no word read (`_fitted`). `vectors` keeps the query's
+    vector under each model for a second pass. The glossary leg's `match` settles beside the
+    embeds (`_statistics`), and its names join each statement's lexical leg, at most `room`
+    passages they alone found a shard."""
     entries, access, left_out = await _resolve(
         org, namespaces, principals, audience=audience, strict=strict
     )
@@ -860,44 +1105,44 @@ async def _candidates(
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
         found.unembedded |= {ns for ns, st in read.items() if st.unembedded > 0}
-    plan = _NO_LEXICAL
-    if stats is not None:
-        # Off the event loop: a whole org's plan takes tens of milliseconds, a read a
-        # (namespace, term).
-        shares = _readable_shares(plans.values())
-        plan = await asyncio.to_thread(_lexical_plan, stats, terms, leg, shares)
+    make_plan = _planner(stats, terms, query, leg, plans, access)
+    # Off the event loop: a whole org's plan takes tens of milliseconds, a read a (namespace,
+    # term).
+    plan = await asyncio.to_thread(make_plan, None)
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
     if whole_org:
         await _org_arm(org_id, shards, vectors, ready)
     keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
-    stage_started = time.monotonic()
-    sends = {
-        shard: _send(
+
+    def statement(shard: int, planned: LexicalPlan) -> _Built:
+        return _statement(
             shards[shard],
             org_id,
             access,
             vectors,
-            plan,
+            planned,
             keep=keep,
             lexical=lexical,
             shown=shown,
             synonyms=leg,
             room=room,
         )
-        for shard in sorted(plans)
-    }
-    cut = _cut_off(shape, deadline, (Stage.RESCORING, Stage.PAGE))
-    if early:
-        waits = [
-            w for shard in sends if (w := _percentile(shard, CANDIDATES, HEDGE_AT)) is not None
-        ]
-        # A shard not timed yet is waited for until the cut-off, which times it.
-        if waits and len(waits) == len(sends):
-            cut = min(cut, time.monotonic() + max(waits))
+
+    # Off the event loop too: a statement past a limit is built again with fewer words.
+    held = {shard: [e.ns_id for e in shards[shard].entries] for shard in plans}
+    plan, statements = await asyncio.to_thread(_fitted, plan, held, statement, make_plan, leg)
+    if stats is not None:
+        request_work.note_lexical_words_dropped(plan.dropped, plan.bound)
+    stage_started = time.monotonic()
+    sends = {shard: _send(shards[shard], org_id, st) for shard, st in statements.items()}
+    cut = _candidates_cut(shape, deadline, sends.keys(), early=early)
     sent = bool(sends) and time.monotonic() < cut
-    answers, found.late, failed = await _gather(sends, cut)
+    answers, late, failed = await _gather(sends, cut)
+    # A shard sent no statement, as it passes a limit with no word read, is lost as one the
+    # cut-off left unanswered.
+    found.late = late | (plans.keys() - statements.keys())
     _timed(shape, Stage.CANDIDATES, stage_started, sent=sent)
     found.failed = plan_failed | failed
     for shard, a in answers.items():
@@ -1163,9 +1408,9 @@ async def _held_keys(
 ) -> dict[tuple[int, bytes, int], content_seal.DocumentKey]:
     """The document keys `held_keys` rows keep, by (ns_id, doc_key, content_version), for
     each candidate of `page` whose head in `checked` holds a key whose source key was not
-    read: a version a document hold keeps once its source key is gone. One read a
-    (namespace, shard), each by the deadline: a read cut or failed opens none of its
-    versions, and says so in `lost`."""
+    read: a version a document hold keeps once its source key is gone.
+    `shard_holds.held_document_keys` runs once a (namespace, shard) with such a version, by
+    the deadline: a run cut or failed opens none of its versions, and says so in `lost`."""
     missing: dict[tuple[int, int], set[tuple[bytes, int]]] = {}
     for f in page:
         head = checked[f.key].head
@@ -1273,6 +1518,9 @@ async def _hits(
             vector_rank=f.vector_rank,
             lexical_rank=f.lexical_rank,
             glossary_name=name,
+            source_class=str(c.head["source_class"]),
+            revision=int(c.head["revision"]),
+            noise=opened[0].noise,
         )
     return out, unnamed
 
@@ -1294,12 +1542,12 @@ def _coverage(
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
     a vector, or are outside their org's embedding cap (`waiting`), searched by their words
-    alone; then one knowledge entry for the first that holds of: the deadline cut an embed,
-    the term statistics, a shard's plan or statement, a stage, or the glossary leg's match;
-    the term statistics, a shard's plan or statement failed, or a namespace's vector leg was
-    lost (named); an early page left a shard unanswered; the page is short after its last
-    refill round; the lexical leg's read of a term stopped at a namespace's boundary (`cut`,
-    named), which also marks the entry's `lexical` as capped."""
+    alone, if at all; then one knowledge entry for the first that holds of: the deadline cut
+    an embed, the term statistics, a shard's plan or statement, a stage, or the glossary
+    leg's match; the term statistics, a shard's plan or statement failed, or a namespace's
+    vector leg was lost (named); an early page left a shard unanswered; the page is short
+    after its last refill round; the lexical leg's read of a term stopped at a namespace's
+    boundary (`cut`, named), which also marks the entry's `lexical` as capped."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
@@ -1403,6 +1651,7 @@ async def search(
     principals: frozenset[bytes],
     *,
     limit: int,
+    lexical_weight: float,
     whole_org: bool = False,
     early: bool = False,
     include_hidden: bool = False,
@@ -1411,9 +1660,9 @@ async def search(
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
     mirrors: Mapping[str, ReadPlan] | None = None,
-    lexical_weight: float = 1.0,
     glossary: bool | None = None,
     glossary_namespaces: Sequence[str] = (),
+    vector_only: bool = False,
 ) -> ContentAnswer:
     """Search `namespaces` of `org`, the token's org, each one the caller reads (all the
     org's with `whole_org`), for `query`, as a caller of `principals`, for a page of `limit`
@@ -1422,15 +1671,21 @@ async def search(
     read unless a person asks over HTTP. `strict`: refuse a caller whose withhold state was
     not read (`StampsUnread`). `labels`: main's label scope of the read. `mirrors`: the
     mirror leg's plan of each mirror namespace read; a mirrored copy of one without a plan
-    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does.
-    `glossary`: run the glossary leg (None: as `content_search_glossary` says) over the
-    definitions of `glossary_namespaces`, or of the first of `namespaces`, each checked as a
-    read before anything is read (`content_glossary`)."""
+    is not served. `lexical_weight` scales the lexical leg's fusion weight as main's does;
+    it has no default, so each caller passes the weight it serves. `glossary`: run the
+    glossary leg (None: as `content_search_glossary` says) over the definitions of
+    `glossary_namespaces`, or of the first of `namespaces`, each checked as a read before
+    anything is read (`content_glossary`). `vector_only`: no term is read and no glossary leg
+    runs, so the vector leg alone ranks, as a semantic read does."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     started = time.monotonic()
     async with content_glossary.matching(
-        org, namespaces, query, glossary=glossary, glossary_namespaces=glossary_namespaces
+        org,
+        namespaces,
+        query,
+        glossary=False if vector_only else glossary,
+        glossary_namespaces=glossary_namespaces,
     ) as match:
         plans = mirrors or {}
         shown = frozenset(
@@ -1438,7 +1693,7 @@ async def search(
             for name, plan in plans.items()
             for source in access_scope.shown_sources(plan, name)
         )
-        terms = content_bm25.query_terms(query)
+        terms = [] if vector_only else content_bm25.query_terms(query)
         vectors: dict[str, LegQuery] = {}
         room = glossary_search.glossary_room(limit)
         for attempt in range(2):
@@ -1486,8 +1741,7 @@ async def search(
             return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
         org_id = scope.entries[0].org_id
         keep = vector_leg.keep(len(scope.shards))
-        # A namespace with no serving model has no vectors yet: its lexical leg is all it
-        # has.
+        # A namespace with no serving model has no vectors yet: only its words can find it.
         unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
         # Rescoring, its follow-ups and completion end by their cut-off, leaving the page
         # its p99.
@@ -1496,18 +1750,7 @@ async def search(
 
         async def more(c: ShardCandidates) -> ShardCandidates:
             s = scope.shards[c.shard]
-            sent = _send(
-                s,
-                org_id,
-                scope.access,
-                vectors,
-                scope.plan,
-                keep=keep,
-                lexical=0,
-                shown=shown,
-                kind=FOLLOW_UP,
-                after=c.last,
-            )
+            sent = _follow_up(s, org_id, scope, vectors, c.last, keep=keep, shown=shown)
             answer = (await lost.wait({c.shard: sent}, until)).get(c.shard)
             if answer is None:
                 return ShardCandidates(c.shard, [], None)

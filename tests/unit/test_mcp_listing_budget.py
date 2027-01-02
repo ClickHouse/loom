@@ -793,6 +793,7 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
+GRAPH_CEILING = 370
 CORE_CEILING = 5_708
 CORE_CODE_CEILING = 9_172
 
@@ -1074,14 +1075,14 @@ def test_the_write_tool_says_what_proposed_and_namespace_do():
 
 
 def test_the_listing_of_code_tools_alone_stays_within_its_budget():
-    """A `coding` connection bound to a repository whose URL asks for the compact
-    profile: its listing, and the routing its startup instructions and primer carry."""
+    """The compact and graph listings for a bound repository and the compact startup text."""
     from server.transport.mcp_primer import _coding_instructions
 
     defaults = {"org": "acme", "namespace": "home", "agent": "a"}
     bound = set_code_scope("acme/code-repo")
     try:
         assert _tok({"tools": _listing("coding", False, "compact")}) <= COMPACT_CEILING
+        assert _tok({"tools": _listing("coding", False, "graph")}) <= GRAPH_CEILING
         routing = _coding_instructions("coding", defaults, schema_profile="compact")
         assert len(routing) // 4 <= 210
     finally:
@@ -1729,7 +1730,28 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "omit that tag for unrelated facts" in description
 
 
+def test_behavior_help_and_plugin_listings_show_how_to_request_source() -> None:
+    matches = {row["op"]: row for row in mcp_op.catalog("behavior")["ops"]}
+    search = matches["code.search"]
+    assert "query" in search["required"]
+    assert {"bodies", "token_budget"} <= set(search["optional"])
+    purpose = search["purpose"]
+    assert "full behavior question" in purpose and "source" in purpose
+    assert mcp_op.catalog("behavior source")["ops"][0]["op"] == "code.search"
+    assert "`bodies: 'auto'`" in purpose and "`token_budget: 2400`" in purpose
+    for profile in ("plugin", "plugin-code", "compact", "standard"):
+        tool = listed_tools("coding", profile)["loom_code_search"]
+        assert purpose in tool["description"]
+        assert "Omit `bodies` for matching lines" in tool["description"]
+        assert "`coding` may default to source" in tool["description"]
+        assert "MCP defaults to places" not in tool["inputSchema"]["properties"]["bodies"].get(
+            "description", ""
+        )
+        assert {"query", "bodies", "token_budget"} <= tool["inputSchema"]["properties"].keys()
+
+
 def test_bound_graph_profile_reuses_the_operation_router() -> None:
+    from server.code.api.models_search import CodeSearchInput
     from server.transport.mcp_op import DESCRIPTOR
     from server.transport.mcp_primer import _coding_instructions
     from server.transport.mcp_schemas import resolve_schema_profile
@@ -1748,6 +1770,31 @@ def test_bound_graph_profile_reuses_the_operation_router() -> None:
         assert tool["annotations"] == DESCRIPTOR["annotations"]
         assert "code.context_pack" in tool["description"]
         assert "code.read" in tool["description"]
+        assert "ranges" in tool["description"]
+        assert "verbatim" in tool["description"]
+        # The graph listing has no individual search tool or field descriptions.
+        examples = [
+            json.loads(line) for line in tool["description"].splitlines() if line.startswith("{")
+        ]
+        assert examples[0] == {"op": "code.context_pack", "arguments": {}}
+        search = next(example for example in examples if example["op"] == "code.search")
+        assert "locations" in tool["description"]
+        assert "behavior" in tool["description"]
+        routed, refusal = mcp_op.route(
+            {"method": "tools/call", "params": {"name": tool["name"], "arguments": search}},
+            toolset="coding",
+            schema_profile="graph",
+            auth=None,
+        )
+        assert refusal is None
+        assert routed["params"]["name"] == "loom_code_search"
+        request = OPS["code.search"].input_model.model_validate(
+            {"org": "acme", "namespace": "code-repo", **routed["params"]["arguments"]}
+        )
+        assert isinstance(request, CodeSearchInput)
+        assert request.bodies == "auto"
+        assert request.token_budget == 2_400
+        assert request.query
         assert "loom_op" in _coding_instructions("coding", schema_profile="graph")
         assert len(_listing("coding", False, "compact")) > 1
         assert _listing("assistant", False, "graph") == _listing("assistant", False, "compact")

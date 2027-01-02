@@ -859,3 +859,45 @@ def test_a_plan_a_replica_of_an_older_build_decided_says_so(
     assert "made the decision instead of judging it" in captured.err
     assert "nothing was decided" not in captured.out
     assert _acts(server) == [("save", 1), ("publish", 1)]
+
+
+def test_publish_restores_superseded_revision_with_note_and_shows_in_history(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom skill publish --revision N --sha256 H --note ...` plans and restores an
+    earlier published revision, and `loom skill show --history` prints it as `restore`."""
+    sha1 = _saved(server, folder, "Good v1.", 0)
+    assert (
+        cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha1, "--apply"]) == 0
+    )
+    sha2 = _saved(server, folder, "Bad v2.", 1)
+    assert (
+        cli.main(["skill", "publish", SKILL, "--revision", "2", "--sha256", sha2, "--apply"]) == 0
+    )
+    capsys.readouterr()
+
+    # Without --note, the plan reports the server's refusal and exits 1.
+    assert cli.main(["skill", "publish", SKILL, "--revision", "1", "--sha256", sha1]) == 1
+    out = capsys.readouterr().out
+    assert "state now       superseded" in out
+    assert "restoring an earlier revision needs `note`" in out
+
+    # With --note, the plan previews the restore and prints the --apply command.
+    reason = "Rev 2 broke deploy step."
+    cmd = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha1, "--note", reason]
+    assert cli.main(cmd) == 0
+    plan = capsys.readouterr().out
+    assert "state now       superseded" in plan
+    assert "state after     published" in plan
+    assert "nothing was decided. To restore:" in plan
+    assert "--apply" in plan and "--note" in plan
+
+    # With --apply, revision 1 is restored and shown in history as `restore`.
+    assert cli.main([*cmd, "--apply"]) == 0
+    assert capsys.readouterr().out == (
+        f"restored {SKILL} revision 1; the skill is published: revision 1 is served\n"
+    )
+    assert cli.main(["skill", "show", SKILL, "--history"]) == 0
+    shown = capsys.readouterr().out
+    assert "Good v1." in shown
+    assert f"restore  revision 1  human:bob@example.com  {reason}" in shown

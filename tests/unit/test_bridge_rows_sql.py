@@ -28,7 +28,17 @@ def _local_ch(*rows: str) -> LocalCH:
 
 
 def _ask(**kw: Any) -> Any:
-    return SimpleNamespace(org="o", namespace="n", agent="a", user_id="u", session_id=None, **kw)
+    return SimpleNamespace(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        user_id="u",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        **kw,
+    )
 
 
 @pytest.mark.parametrize(
@@ -80,6 +90,42 @@ async def test_the_read_keeps_tagged_rows_and_caps_rows_per_key(monkeypatch) -> 
         ("odile_varnet_citizen_of", "s3"),
     ]
     assert all(h._row_tags == ("project:x",) for h in hits)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "withheld"),
+    [
+        ({"tags": ["decision:owner:ka"]}, True),
+        ({"tags": ["project:x", "Decision:Maker:kb"], "tags_every": True}, True),
+        ({"exclude_tags": ["decision:owner:ka"]}, True),
+        # Soft tags rank and do not filter: the statement carries no tag term.
+        ({"tags": ["decision:owner:ka"], "tags_soft": True}, False),
+        ({"tags": ["project:x"]}, False),
+        ({}, False),
+    ],
+)
+async def test_a_read_whose_hard_tags_name_a_person_withholds_its_store_parts(
+    monkeypatch, asked: dict[str, Any], withheld: bool
+) -> None:
+    """Under hard tags that name a people tag the read reports no store figures. Fails
+    when such a read answers the statements counted or the bytes read in `Server-Timing`,
+    when a read that names no person withholds them, or when the `high` row is served."""
+    from server.core.request_work import RequestWork, bind
+
+    tags = "['project:x', 'decision:owner:ka']"
+    ch = _local_ch(
+        _row("s1", "odile_varnet_citizen_of", "France", tags),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, status, tags, sensitivity) VALUES ('o', 'n', 'a', 'u',"
+        f" 's1', 'odile_varnet_net_worth', 'semantic', 'a lot', 1, 'active', {tags}, 'high')",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    bag = RequestWork()
+    with bind(bag):
+        hits = await bridge_rows_by_key(_ask(**asked), "Odile Varnet")
+    assert bag.store_parts_withheld is withheld
+    assert "odile_varnet_net_worth" not in {h.memory_key for h in hits}
 
 
 @pytest.mark.asyncio

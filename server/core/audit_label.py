@@ -6,23 +6,26 @@ of `memory.lineage`). A row stored in a derived shadow, or carrying a removal, i
 only to a reader the label scope admits (docs/architecture/labels.md), so the audit row of
 a write, removal or read of such a row carries the row's label in its subject under
 `FIELD`: the namespace the row is stored under and its label columns, one entry for each
-labelled row the audit row names. A reader is served the audit row only when its label
-scope admits every label there (`served`), and never the labels themselves
+labelled row the audit row names or counts. A reader is served the audit row only when its
+label scope admits every label there (`served`), and never the labels themselves
 (`without_labels`). An audit row that names or counts a namespace's documents but carries
 no label is served only where the scope leaves no row of its namespace out
 (`whole_namespaces`).
 
-A receipt that names its rows sets the field itself (`subject_field`), empty when none is
-labelled, and an empty field is not stored. Any other audit row of a request or worker pass
-takes the labels of the labelled rows the request noted (`note`, `stored_subject`) that its
-own subject names: a row of its org and target whose key, id, URI or content hash is a value
-of the subject. The row builders note the rows a request writes, and the reads that serve a
-request its rows note the rows they serve, so the audit row of an op that writes nothing
-carries the label of the row it read. So a label rides only an audit row that would name
-its row, and an audit row that names no labelled row is served to every reader of its
-namespace. The rows a write or delete leaves behind without serving them to its caller,
-versions under the other name or hidden from it, are written `unnoted`: no audit row of the
-request names them.
+A receipt that names or counts its rows sets the field itself (`subject_field`), empty when
+none is labelled, and an empty field is not stored. Any other audit row of a request or
+worker pass takes the labels of the labelled rows the request noted (`note`,
+`stored_subject`) that its own subject names: a row of its org and target whose key, id,
+URI or content hash is a value of the subject. The row builders note the rows a request
+writes, and the reads that serve a request its rows note the rows they serve, so the audit
+row of an op that writes nothing carries the label of the row it read. So a label rides
+only an audit row that would name its row, and an audit row that names no labelled row is
+served to every reader of its namespace. An audit row that names a row the request may not
+have noted, such as a decision an act of the cascade wrote nothing to, or one
+`loom decisions extract` changed outside any request, takes that row's entry beside the
+noted ones (`with_labels`). The rows a write or delete leaves behind without serving them
+to its caller, versions under the other name or hidden from it, are written `unnoted`: no
+audit row of the request names them.
 
 A note also marks the request as one that touched a labelled row
 (`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
@@ -31,7 +34,7 @@ block, which no audit row names, too): its ledger row keeps no payload.
 A per-item decision is stored in a collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
 (docs/architecture/decision-lineage.md, Per-item decisions), while the audit row of its
-read is filed under the collection. So that row carries, beside the decision's own label,
+read or review is filed under the collection. So that row carries, beside the decision's own label,
 the entry of that item (`item_entry`, `per_item_field`): an entry of the collection's
 shadow with no label set, and the item under `ITEMS` by its mirror and a keyed hash of its
 address there (`decision_mirror.item_hmac`). An address can hold an upstream title's
@@ -49,7 +52,9 @@ rows are known, as is one that serves a row whose label set its label scope read
 items: a row the check admits that the answer reads past and leaves out marks nothing. The
 item rides a label entry so that a build that does not read `ITEMS` judges it by its
 columns, which no label scope admits, serves the row to nobody, and serves no reader the
-entry (`without_labels`).
+entry (`without_labels`). The row of a review of such a decision that names what let the
+caller review it (`PER_ITEM_REVIEW`) and carries no item entry, as a build that wrote none
+stored it, cannot be judged against the item's list, so it too is served to nobody.
 
 A subject keeps no `source_resource_id` that cites a document (`knowledge:`), which may
 name a per-item item by its address (`stored_subject`). The `derived_from` references of a
@@ -88,13 +93,22 @@ FIELD: Final = "row_labels"
 # The key of a label entry that holds the items a per-item decision is read through
 # (`item_entry`): each item's mirror and the keyed hash of its address there.
 ITEMS: Final = "items"
+# The subject key that only the audit row of a `decision.review` of a per-item decision
+# sets, naming what let the caller review it (`decision_review.review_audit_subject`). A
+# row that sets it and carries no item entry, as a build that wrote no entry stored it,
+# cannot be judged against the item's list, so no reader is served it (`_entries`).
+PER_ITEM_REVIEW: Final = "review_rule"
 # An audit row's labels as a statement that counts audit rows reads them (`served_labels`),
 # decided as `_entries` decides them: '' for a subject that carries none, the JSON of `FIELD`
 # for an object subject (empty when only a value holds the word), and `null`, which no
-# reader is served, for a subject whose labels cannot be read.
+# reader is served, for a subject whose labels cannot be read and for the row of a review of
+# a per-item decision that carries no item entry (`PER_ITEM_REVIEW`).
 LABELS_SQL: Final = (
-    f"multiIf(position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object', "
-    f"JSONExtractRaw(subject, '{FIELD}'), 'null')"
+    f"multiIf(position(subject, '{PER_ITEM_REVIEW}') > 0"
+    f" AND JSONExtractRaw(subject, '{PER_ITEM_REVIEW}') NOT IN ('', '\"\"', 'null')"
+    f" AND NOT arrayExists(e -> JSONHas(e, '{ITEMS}'), JSONExtractArrayRaw(subject, '{FIELD}')),"
+    f" 'null', position(subject, '{FIELD}') = 0, '', JSONType(subject) = 'Object',"
+    f" JSONExtractRaw(subject, '{FIELD}'), 'null')"
 )
 # The key of an item of `ITEMS` that names its address, by its keyed hash
 # (`decision_mirror.item_hmac`): a hex HMAC-SHA-256.
@@ -140,9 +154,9 @@ def unread_entry(namespace: str) -> dict[str, Any]:
 
 def subject_field(*rows: object, namespace: str = "") -> dict[str, list[dict[str, Any]]]:
     """`{FIELD: [...]}` with the label entry of each labelled row of `rows`, once each, for
-    a receipt that names those rows: empty when none is labelled, which keeps the labels
-    the request noted of other rows off it (`stored_subject`). `namespace`: the name every row
-    is stored under, for rows that do not carry it."""
+    a receipt that names or counts those rows: empty when none is labelled, which keeps the
+    labels the request noted of other rows off it (`stored_subject`). `namespace`: the name
+    every row is stored under, for rows that do not carry it."""
     labels: list[dict[str, Any]] = []
     for row in rows:
         label = label_of(row, namespace)
@@ -165,12 +179,12 @@ def item_entry(collection: str, mirror: str, address_hmac: str) -> dict[str, Any
     """The label entry of the item in `collection`'s `mirror` that a per-item decision is
     read through (`decision_mirror.governing_item`), named by `address_hmac`, the keyed hash
     of its address (`decision_mirror.item_hmac`), for the audit row, filed under
-    `collection`, of a read of that decision: an entry of the collection's shadow, where a
-    row derived from the item is stored, with no label set and the item under `ITEMS`. A
-    reader is served the row only while the decision's own check admits it and the
-    decision governs from the item that hash names (`served`). A build that does not read
-    `ITEMS` judges the entry by its columns, which no label scope admits, so it serves the
-    row to nobody."""
+    `collection`, of a read or a review of that decision: an entry of the collection's
+    shadow, where a row derived from the item is stored, with no label set and the item
+    under `ITEMS`. A reader is served the row only while the decision's own check admits
+    it and the decision governs from the item that hash names (`served`). A build that
+    does not read `ITEMS` judges the entry by its columns, which no label scope admits, so
+    it serves the row to nobody."""
     return {
         "namespace": naming.shadow_of(collection),
         "input_namespaces": [],
@@ -183,10 +197,10 @@ def item_entry(collection: str, mirror: str, address_hmac: str) -> dict[str, Any
 def per_item_field(
     row: object, collection: str, mirror: str, address_hmac: str
 ) -> dict[str, list[dict[str, Any]]]:
-    """`subject_field(row)` for the audit row, filed under `collection`, of a read of
-    `row`, a per-item decision of `collection`'s `mirror` read through the item whose
-    address has the keyed hash `address_hmac` (`decision_mirror.item_hmac`): with the entry
-    of that item (`item_entry`) beside the row's own label, so that only a reader the
+    """`subject_field(row)` for the audit row, filed under `collection`, of a read or a
+    review of `row`, a per-item decision of `collection`'s `mirror` read through the item
+    whose address has the keyed hash `address_hmac` (`decision_mirror.item_hmac`): with the
+    entry of that item (`item_entry`) beside the row's own label, so that only a reader the
     decision is served to is served the row. With `address_hmac` '', the read of any other
     row: `subject_field(row)` alone."""
     field = subject_field(row)
@@ -213,9 +227,10 @@ def unnoted() -> Iterator[None]:
 def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
-    target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`. A row noted marks the request as one that touched a labelled row
-    (`request_work.note_labelled_row`)."""
+    target and each identifier it carries; inside `request_work.rows_apart`, for each
+    request that takes that block's notes. Nothing outside a request, a pass and such a
+    block, or inside `unnoted`. A row noted marks the request as one that touched a
+    labelled row (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
@@ -285,6 +300,33 @@ def stored_subject(org: str, namespace: str, subject: Any) -> Any:
     return {**subject, FIELD: mine} if mine else subject
 
 
+def with_labels(
+    org: str,
+    namespace: str,
+    subject: dict[str, Any],
+    labels: Iterable[Mapping[str, Any] | None],
+) -> dict[str, Any]:
+    """`subject`, an audit subject of `org` filed under `namespace`, carrying `labels`, the
+    entries (`label_of`; None for a row that carries no label) of rows no note of the
+    request reaches (a decision named beside its document's address hash, a copy the
+    request counts, a decision a pass read without noting it or that
+    `loom decisions extract` wrote or changed outside any request), beside those the
+    request noted of the rows the subject names (`noted_labels`), once each: the row is
+    served only to a reader whose label scope admits every one (`served`). With no entry,
+    the subject as given, which takes the noted labels when it is stored
+    (`stored_subject`)."""
+    field: list[dict[str, Any]] = []
+    for label in labels:
+        if label is not None and label not in field:
+            field.append(dict(label))
+    if not field:
+        return subject
+    for label in noted_labels(org, namespace, subject):
+        if label not in field:
+            field.append(label)
+    return {**subject, FIELD: field}
+
+
 def noted_labels(org: str, namespace: str, subject: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The labels the current request noted (`note`) of the rows of `namespace`'s target in
     `org` that `subject` names by a value, once each: what `stored_subject` gives a subject
@@ -315,16 +357,18 @@ _NO_ENTRIES: Final = _Entries([], frozenset())
 
 def _entries(subject: str) -> _Entries | None:
     """The label entries and items of a stored subject; none for a subject with no label.
-    None for one whose labels cannot be read, which no reader is served, and for one with
-    an item entry that names no decision by its key."""
-    if FIELD not in subject:
+    None for one whose labels cannot be read, which no reader is served, for one with an
+    item entry that names no decision by its key, and for the row of a review of a
+    per-item decision that carries no item entry (`PER_ITEM_REVIEW`), which cannot be
+    judged against the item's list."""
+    if FIELD not in subject and PER_ITEM_REVIEW not in subject:
         return _NO_ENTRIES
     try:
         parsed = json.loads(subject)
     except ValueError:
-        return None
+        parsed = None
     if not isinstance(parsed, dict):
-        return None
+        return None if FIELD in subject else _NO_ENTRIES
     entries = parsed.get(FIELD, [])
     if not isinstance(entries, list) or not all(
         isinstance(entry, dict) and isinstance(entry.get("namespace"), str) for entry in entries
@@ -342,6 +386,8 @@ def _entries(subject: str) -> _Entries | None:
             return None
         collection = naming.target_of(entry["namespace"])
         items.update(NamedItem(collection, mirror, key, digest) for mirror, digest in named)
+    if not items and parsed.get(PER_ITEM_REVIEW) not in (None, ""):
+        return None
     return _Entries(labels, frozenset(items))
 
 
@@ -372,8 +418,9 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     admits the row (`label_scope.admits`), and the request would be served the per-item
     decision each item entry names through that item (`_items_admitted`, one check for the
     decisions of every subject), whatever the entry's columns. A subject that carries no
-    label is served, and one whose labels cannot be read is not. A request with no caller
-    reads the plain filter and is served no subject with a label.
+    label is served, and one whose labels cannot be read is not, nor the row of a review
+    of a per-item decision that carries no item entry (`_entries`). A request with no
+    caller reads the plain filter and is served no subject with a label.
 
     It notes nothing on the request but what the label scopes it takes note, so a reader
     that runs it over rows it then leaves out (a page's look-ahead, rows past its end)
@@ -411,7 +458,7 @@ async def served_labels(org: str, labels: Iterable[str]) -> frozenset[str]:
     if not judged:
         return frozenset({""})
     with private_work():
-        shown = await served(org, [f'{{"{FIELD}": {label}}}' for label in judged])
+        shown = await served(org, [_carrying(label) for label in judged])
     return frozenset(["", *(label for label, kept in zip(judged, shown, strict=True) if kept)])
 
 
@@ -430,6 +477,21 @@ async def whole_namespaces(org: str, namespaces: Iterable[str]) -> frozenset[str
         if not scope.leaves_out(namespace):
             whole.add(namespace)
     return frozenset(whole)
+
+
+async def answered_labels(org: str, labels: Iterable[str]) -> None:
+    """`answered` for the audit rows an answer shows fields of, by their labels as
+    `LABELS_SQL` reads them, each served (`served_labels`): so an answer that shows a field
+    of a row whose label set its scope reads through items is marked as one that read a
+    mirror. Nothing for rows that carry no label."""
+    noted = sorted({label for label in labels if label})
+    if noted:
+        await answered(org, [_carrying(label) for label in noted])
+
+
+def _carrying(label: str) -> str:
+    """A stored subject that carries `label`, as `LABELS_SQL` reads it, and nothing else."""
+    return f'{{"{FIELD}": {label}}}'
 
 
 # Whether the current request is its caller's own read of the collections named under no

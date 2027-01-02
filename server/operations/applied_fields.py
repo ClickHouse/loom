@@ -124,6 +124,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    # A server a release behind pages by `before_version` alone and names `row_cursor` in
+    # `ignored_args`: the page starts below that version, past the rest of its rows.
+    "conflicts.list": {"row_cursor": ""},
     # A server a release behind stores a turn for every reader of its thread and names
     # `per_item_outcome` in `ignored_args`.
     "conversation.append": {**_PER_ITEM_FIELDS},
@@ -630,6 +633,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind lists the first ops again for a continuation's `cursor`,
     # and names it in `ignored_args`.
     "ops.capabilities": {"cursor": ""},
+    # A server a release behind saves the route whatever changed since it was read, and
+    # answers no `generation`.
+    "org.set_embedding_endpoint": {"expected_generation": "generation"},
     # A server a release behind matches again for a `page` and names it in
     # `ignored_args`: the answer is the first matches again.
     "procedure.match": {"page": ""},

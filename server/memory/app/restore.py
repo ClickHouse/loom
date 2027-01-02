@@ -33,6 +33,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import review_policy
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
+from server.memory.domain.lineage import EXTRACTOR_WRITER, extractor_key
 from server.memory.domain.temporal_sql import PROPOSED_STATUS
 from server.memory.store import key_write_lock, pg_memory, protection_gate
 from server.memory.store.rows import (
@@ -295,33 +296,52 @@ async def _restore_live(
     answer was lost from a live head no restore wrote, such as one a `namespace.rollback`
     reinstated beside a version under the other name, and a call that stores no row
     deletes none. The retry of an Undo whose restore landed (`_landed_late`) stores no row
-    either, but supersedes: the Undo's record names that row."""
+    either, but supersedes: the Undo's record names that row.
+
+    The repair runs under the key's write lock and checks again there, so an undelete
+    still between its row and its search row, which holds the lock, ends first and is not
+    answered as this call's. A document's restore (`decision_lineage.restore_row`) wrote
+    no undelete before this call, so the one it repairs is another call's, a person's
+    perhaps: it answers the row found live."""
     memory_id, version = str(row.memory_id), int(row.version)
     if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
-        existing = await _read_restorable(input)
-        # A high or redacted row has no search row to bring back.
-        if (
-            existing is not None
-            and existing.tombstoned_at is None
-            and existing.sensitivity != "high"
-            and existing.redacted_at is None
-        ):
-            await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
-            await _restore_embedding_mirror(
-                ch,
-                input,
-                existing,
-                row.memory_type,
-                version=existing.version,
-                status=str(existing.status or "active"),
-            )
-            return MemoryRestoreOutput(
-                restored=True,
-                memory_id=memory_id,
-                version=int(existing.version),
-                from_status="tombstoned",
-            )
+        from server.memory.app import decision_lineage
+
+        async with _key_lock(input, "the restore"):
+            if await _undelete_left_unmirrored(input, row.namespace, ch=ch):
+                repaired = await _repair_search_row(input, row.memory_type, ch=ch)
+                if repaired is not None and not decision_lineage.document_restore_call():
+                    return MemoryRestoreOutput(
+                        restored=True,
+                        memory_id=memory_id,
+                        version=repaired,
+                        from_status="tombstoned",
+                    )
     return MemoryRestoreOutput(restored=False, memory_id=memory_id, version=version)
+
+
+async def _repair_search_row(input: MemoryRestoreInput, memory_type: str, *, ch: Any) -> int | None:
+    """Bring back the search row of the key's live head as its undelete would have, under
+    the key's lock: the head's version, or None when the head has no search row to bring
+    back (gone, deleted, high or redacted)."""
+    existing = await _read_restorable(input)
+    if (
+        existing is None
+        or existing.tombstoned_at is not None
+        or existing.sensitivity == "high"
+        or existing.redacted_at is not None
+    ):
+        return None
+    await blacklist_guard.enforce_rows([build_memory_version_row(existing)])
+    await _restore_embedding_mirror(
+        ch,
+        input,
+        existing,
+        memory_type,
+        version=existing.version,
+        status=str(existing.status or "active"),
+    )
+    return int(existing.version)
 
 
 async def _undelete_left_unmirrored(input: MemoryRestoreInput, namespace: str, *, ch: Any) -> bool:
@@ -414,9 +434,8 @@ async def _write_restore(
 
 def _refuse_kind_row_in_shadow(row: Mapping[str, Any]) -> None:
     """A restore of a kind's or a decision's row stored in a derived shadow, refused 422
-    `label_too_wide`, cause `record`, before anything is written. A previous build stored
-    such a row there, and a correction plan's item, a disclosure's copy of a kept row and
-    namespace.restore still do."""
+    `label_too_wide`, cause `record`, before anything is written: one a previous build or a
+    memory.consolidate summary stored there (`labels.refuse_kind_row_in_shadow`)."""
     from server.memory.app import labels
 
     tags = [str(t) for t in row.get("tags") or ()]
@@ -430,18 +449,23 @@ async def _supersede_other_name(
 ) -> None:
     """Once the restore's row is in at `version` with `status`, under the name `restored` is
     stored under: the key's live versions under the other name below `version`, tombstoned
-    with their vectors and chunks as a keyed write's are (`labels.supersede_other_name`), so
-    the key has one current version across both names, the restored one. They are read
-    whatever the caller may read, as a keyed write reads them. A plain `memory.set` takes
-    no key lock, so one under the other name may land after the restore's row: a version
-    above `version` is newer than the restore and stays. A kept version stays, as does a
-    version only a person may change when the call is not a person's
-    (`protection_gate.left_to`), which a delete leaves too. A kept restored row supersedes
-    none, as it sits beside the shared one; nor does a row restored `superseded` (a retired
-    row a by-id tombstone removed), which serves nothing, so the key keeps its current
-    version; and a restored proposal retires no accepted fact, as a proposal's write
-    retires none. A failure is logged and leaves the restored row: reads resolve the two
-    names by the served version. Idempotent: a retry finds nothing left to supersede."""
+    with their vectors and chunks as a keyed write's are, so the key has one current
+    version across both names, the restored one. They are read whatever the caller may
+    read, as a keyed write reads them, and split by the request's label scope of the
+    target, which is read whatever the key holds: those the caller is served are judged
+    and tombstoned on the request (`labels.supersede_other_name`), and the rest are judged
+    and tombstoned the same way as private work (`_supersede_unserved`), so the request
+    sends and counts what the same restore of a key with none of them does. A plain
+    `memory.set` takes no key lock, so one under the other name may land after the
+    restore's row: a version above `version` is newer than the restore and stays. A kept
+    version stays, as does a version only a person may change when the call is not a
+    person's (`protection_gate.left_to`), which a delete leaves too. A kept restored row
+    supersedes none, as it sits beside the shared one; nor does a row restored
+    `superseded` (a retired row a by-id tombstone removed), which serves nothing, so the
+    key keeps its current version; and a restored proposal retires no accepted fact, as a
+    proposal's write retires none. A failure is logged, from no request for a version the
+    caller is not served, and leaves the restored row: reads resolve the two names by the
+    served version. Idempotent: a retry finds nothing left to supersede."""
     import server.memory.store as memory_repo
     from server.memory.app import labels
 
@@ -451,6 +475,7 @@ async def _supersede_other_name(
         heads = await memory_repo.live_heads_of_key(
             _identity(input), input.memory_key, scope=WHOLE_NAMESPACE, strong=True
         )
+        current = await label_scope.scope(input.org, [naming.target_of(input.namespace)])
         others = [
             h
             for h in heads
@@ -459,13 +484,34 @@ async def _supersede_other_name(
             and not label_rules.holds_kept(h)
             and not (status == PROPOSED_STATUS and review_policy.holds_fact(h))
         ]
-        others = await protection_gate.left_to(others, "delete") if others else []
+        # As the key's own read judges a row: the caller's own version is served under the
+        # per-item mode `own` too.
+        served = [h for h in others if label_scope.admits(h, current, table="loom.memory")]
+        hidden = [h for h in others if not label_scope.admits(h, current, table="loom.memory")]
+        served = await protection_gate.left_to(served, "delete")
     except Exception as e:  # noqa: BLE001 — the restored row stands; reads resolve the pair
         log.warning(
             "memory.restore: the version under the other name was left: %s", error_summary(e)
         )
         return
-    await labels.supersede_other_name(others, "memory.restore")
+    await labels.supersede_other_name(served, "memory.restore")
+    await labels.remove_unserved(
+        "memory.restore", len(hidden), functools.partial(_supersede_unserved, hidden)
+    )
+
+
+async def _supersede_unserved(rows: list[MemoryRow]) -> None:
+    """Tombstone `rows`, versions under the other name the request is not served, as
+    superseded, less those only a person may change when the call is not a person's
+    (`protection_gate.left_to`). Run as private work (`labels.remove_unserved`), so the
+    read of the protection rule, which only such a version takes, counts for no request
+    either. Raises a failure, which the private work logs for the operator from no request."""
+    from server.memory.app.handlers import tombstone_unannounced
+
+    left = await protection_gate.left_to(rows, "delete")
+    await tombstone_unannounced(
+        left, trace=label_rules.SUPERSEDED_TRACE, op="memory.restore", superseded=True
+    )
 
 
 async def _unsupersede(input: MemoryRestoreInput, namespace: str, status: str, *, ch: Any) -> None:
@@ -567,43 +613,40 @@ async def _standing(row: MemoryRow, was: str, *, ch: Any) -> str:
     now: a duplicate whose original is no longer served, and a conflicted row no peer
     still in conflict lists back, come back `active`. The original and the peers are read
     as the request reads them, under the row's target and its shadow through the label
-    scope: a row its caller is not served decides nothing, and a row of the other name
-    counts as one of its own."""
+    scope, and as no principal reads them for a restore with no caller that judges its
+    peers so (`label_scope.peers_judged_as`): a row its caller is not served decides
+    nothing, and a row of the other name counts as one of its own."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(row.namespace)
+
+    async def peer(memory_id: str) -> MemoryRow | None:
+        with label_scope.judging_peers():
+            return await memory_repo.get_by_id(
+                memory_id,
+                org=row.org,
+                namespace=target,
+                ch=ch,
+                scope=WHOLE_NAMESPACE,
+                fresh=True,
+                strong=True,
+            )
 
     if was == "duplicate":
         if not row.duplicate_of:
             return "active"
         # Still hidden behind the row it repeats, unless that one is gone.
-        original = await memory_repo.get_by_id(
-            row.duplicate_of,
-            org=row.org,
-            namespace=target,
-            ch=ch,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
-        )
+        original = await peer(row.duplicate_of)
         # Reads only stand the original in for it while it is served and not ended.
         return "duplicate" if original is not None and served_now(original) else "active"
     if was != "conflicted":
         return was
     # A peer deleted or resolved while this row was away leaves nothing to review.
     for peer_id in row.conflict_with:
-        peer = await memory_repo.get_by_id(
-            peer_id,
-            org=row.org,
-            namespace=target,
-            ch=ch,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
-        )
-        if peer is None or peer.status != "conflicted":
+        other = await peer(peer_id)
+        if other is None or other.status != "conflicted":
             continue
-        if str(row.memory_id) in peer.conflict_with:
+        if str(row.memory_id) in other.conflict_with:
             return "conflicted"
     return "active"
 
@@ -818,6 +861,11 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
     Idempotent: an already-live row returns restored=False, unless it is an Undo's restore
     (whose answer may have been lost): the call finishes it, again if need be, and answers
     restored.
+
+    An undelete of the decision extractor's row, other than a document restore's own
+    (`decision_lineage.restore_row`), first clears a document restore's stamp on the row's
+    edges under the key's lock (`decision_lineage.clear_person_restore`), so they mark a
+    person's restore; a failed read or write of the edges refuses it with nothing written.
     """
     import server.memory.store as memory_repo
 
@@ -896,6 +944,13 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
         )
         _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
+        if (input.agent, input.user_id, input.session_id) == EXTRACTOR_WRITER:
+            # A decision's row: `clear_person_restore` clears a document restore's stamp.
+            from server.memory.app import decision_lineage
+
+            await decision_lineage.clear_person_restore(
+                input.org, extractor_key(input.namespace, input.memory_key), str(existing.memory_id)
+            )
         await _write_undeleted(
             input, restore_row, existing, row.memory_type, version=new_version, status=status, ch=ch
         )

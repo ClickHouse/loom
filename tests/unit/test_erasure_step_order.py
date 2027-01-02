@@ -299,6 +299,8 @@ _LIVING_DOCUMENTS_NS = (
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
+# Each document's label head, lightweight: a namespace's, or every row the user wrote.
+_LABEL_HEADS = ("document_label_heads.delete", ((L, "loom.document_label_heads"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
@@ -382,6 +384,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (
@@ -477,6 +480,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
+    _LABEL_HEADS,
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
@@ -701,6 +705,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
+    ("memory_folds.delete", ((D, "loom.memory_folds"),)),
     (
         "raw_evidence.delete",
         (
@@ -870,6 +875,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
+    _LABEL_HEADS,
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,

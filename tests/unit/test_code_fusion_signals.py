@@ -230,6 +230,48 @@ def test_every_question_is_read_whole_with_the_long_question_trim_off(monkeypatc
     assert asks_for_docs(_question(60, "docs", 59))
 
 
+def test_naming_a_source_file_still_demotes_a_root_test_module() -> None:
+    test = _u("test_requests.py", 0.040)
+    impl = _u("requests/sessions.py", 0.030)
+    query = "Unicode method names raise UnicodeDecodeError in requests/sessions.py"
+    assert not asks_for_tests(query)
+    assert not asks_for_implementation(query)
+    assert _apply_fusion_signals([test, impl], query)[0].path == impl.path
+
+
+def test_a_traceback_names_the_test_script_and_the_source(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    test = _u("test_requests.py", 0.040)
+    impl = _u("requests/sessions.py", 0.030)
+    report = " ".join(_WORDS[:50]) + '\n  File "test_requests.py", line 7'
+    assert _apply_fusion_signals([test, impl], report)[0].path == test.path
+    report += '\n  File "requests/sessions.py", line 42'
+    assert _apply_fusion_signals([test, impl], report)[0].path == impl.path
+    assert _apply_fusion_signals([test, impl], "show tests for " + report)[0].path == test.path
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where is the documentation for src/string.ts?",
+        "How does src/string.spec.ts read package-lock.json?",
+        "Does src/string.spec.ts match intro.mdx?",
+        "Why does src/string.spec.ts write logs/output.log?",
+    ],
+)
+def test_a_docs_request_or_an_auxiliary_file_keeps_the_test_rank(query: str) -> None:
+    test = _u("src/string.spec.ts", 0.040)
+    impl = _u("src/string.ts", 0.030)
+    assert _apply_fusion_signals([test, impl], query)[0].path == test.path
+
+
+def test_a_constrained_search_keeps_the_usual_example_penalty() -> None:
+    example = _u("examples/send.py", 0.040)
+    impl = _u("src/send.py", 0.030)
+    out = _apply_fusion_signals([example, impl], "explain examples/send.py", prose=False)
+    assert out[0].path == impl.path
+
+
 def test_a_report_that_mentions_a_test_and_a_release_keeps_both_path_penalties() -> None:
     """A pasted report names a test or a release where the fault showed; its fix is
     in source. A long prompt that opens with the request still gets what it asks for."""
@@ -462,3 +504,105 @@ def test_a_template_or_program_is_not_a_published_html_document(path: str) -> No
     from server.code.app.search.priors import is_prose_path
 
     assert not is_prose_path(path)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["how is the write lock acquired", "how does the writer take a file lock before a flush"],
+)
+@pytest.mark.parametrize(
+    "path",
+    [
+        "Cargo.lock",
+        "uv.lock",
+        "src/test_writer.py",
+        "src/writer.test.ts",
+        ".github/workflows/a.yml",
+    ],
+)
+def test_a_question_about_a_lock_still_demotes_files_beside_the_source(
+    query: str, path: str
+) -> None:
+    source = _u("src/store/writer.py", 0.030)
+    out = _apply_fusion_signals([_u(path, 0.031), source], query)
+    assert [u.path for u in out] == [source.path, path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "uv.lock",
+        "pdm.lock",
+        "api/Pipfile.lock",
+        "deno.lock",
+        "flake.lock",
+        "mix.lock",
+        "app/pubspec.lock",
+        "Package.resolved",
+        "src/App/packages.lock.json",
+        "gradle.lockfile",
+    ],
+)
+def test_lockfiles_of_other_package_managers_are_demoted_unless_asked_for(path: str) -> None:
+    source = _u("src/client.py", 0.030)
+    lock = _u(path, 0.031)
+    asked = "which version is pinned in the {}"
+    assert _apply_fusion_signals([lock, source], "how are requests sent")[0].path == source.path
+    for words in ("lockfile", "lock file", "lock files"):
+        assert _apply_fusion_signals([lock, source], asked.format(words))[0].path == path
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "how does the server lock a file before writing",
+        "where does the code lock the file",
+        "how does the lock on a lock table reach the file",
+    ],
+)
+def test_a_question_about_locking_a_file_does_not_ask_for_the_lockfile(asked: str) -> None:
+    source = _u("src/storage.py", 0.030)
+    out = _apply_fusion_signals([_u("uv.lock", 0.031), source], asked)
+    assert out[0].path == source.path
+
+
+@pytest.mark.parametrize("name", ["Package.resolved", "gradle.lockfile", "npm-shrinkwrap.json"])
+def test_a_lockfile_named_in_the_question_keeps_its_rank(name: str) -> None:
+    source = _u("src/resolver.py", 0.030)
+    out = _apply_fusion_signals([_u(name, 0.031), source], f"which version does {name} pin")
+    assert out[0].path == name
+
+
+# 26 lexemes in 50 words: over the limit only if repeated words count.
+_REPEATED_WORDS = (
+    "When I change the name of a package and then I change it back I see a change in the {} and "
+    "I want to know why the version is different after I change it back to the same name and run "
+    "the same command in the same directory"
+)
+_FILLER = " ".join(f"detail{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60))
+
+
+@pytest.mark.parametrize("words", ["lockfile", "lock file", "lock files"])
+@pytest.mark.parametrize(
+    ("report", "asks"),
+    [
+        (_REPEATED_WORDS, True),
+        (f"the {{}} is stale after an upgrade {_FILLER}", True),
+        (f"the resolver stalls after an upgrade {_FILLER} in the {{}}", False),
+    ],
+    ids=["repeated words", "opening of a long report", "end of a long report"],
+)
+def test_each_spelling_of_lockfile_has_the_same_length_limit(
+    report: str, asks: bool, words: str
+) -> None:
+    lock, source = _u("uv.lock", 0.031), _u("src/parser.rs", 0.030)
+    out = _apply_fusion_signals([lock, source], report.format(words))
+    assert out[0].path == (lock if asks else source).path
+
+
+def test_rust_benches_are_demoted_unless_asked_for() -> None:
+    source, bench = _u("src/parser.rs", 0.030), _u("benches/parser.rs", 0.031)
+    out = _apply_fusion_signals([bench, source], "how does the parser read a token")
+    assert out[0].path == source.path
+    out = _apply_fusion_signals([bench, source], "where are the parser benches")
+    assert out[0].path == bench.path

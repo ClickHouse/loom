@@ -640,8 +640,10 @@ class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     likely_used_applied: int = 0
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
-    # distinct memory_keys memory.search returned under this run_id — needs
-    # LOOM_SEARCH_TRACE_LOG_ENABLED; -1 when the trace log is off.
+    # Distinct keys searches returned under the run that your labels read, counted from a
+    # minute before the run's start; -1 when the trace log is off
+    # (LOOM_SEARCH_TRACE_LOG_ENABLED), the server closed the run, or any wait for Postgres
+    # failed.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0
@@ -991,9 +993,17 @@ class RunRow(ProjectedRow):
     grade_reason: Annotated[str, CONTENT] = ""
     grade_ref: str = ""
     graded_at: str = ""
+    # The memory_keys the run's client reported it used. Like `misled`, `likely_used` and
+    # a run.list row's `memories_written`, empty when your labels may hide a row of the
+    # namespace, else each key only while every row stored at it is one you read; on
+    # run.list, empty too when the page's judgment of them did not end within the op's
+    # budget, ClickHouse lagged behind Postgres past the request's wait or the wait found
+    # Postgres down or busy, or the page stored more than 5,000 keys (`degraded` names
+    # `stored_keys_unread`); Postgres failing after the wait fails run.list with a 503.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
-    # order, as decimal text ("0" = none named); empty when the report named no version.
+    # order, as decimal text ("0" = none named); empty when the report named no version
+    # for any of those keys.
     used_versions: list[str] = Field(default_factory=list)
     # The memory_keys the run's client said misled it, and those it judged likely used.
     # Metadata past its limit loses the last of them; the usage events keep every one.
@@ -1005,10 +1015,16 @@ class RunRow(ProjectedRow):
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
+    # A run.list row leaves out `recalled_keys`, which run.get serves judged against the
+    # caller's labels.
     metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0
+    # True on a curator pass's row when your labels may hide a row of the namespace: the
+    # pass reads every row, so `completed_at` is "", `duration_ms` 0 and `metadata` holds
+    # only `mode`, not what the pass did. Absent on every other row.
+    counts_withheld: bool = Field(default=False, exclude_if=operator.not_)
 
 
 class RunGradeInput(BaseModel):
@@ -1138,11 +1154,13 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     found: bool
     # The run row, its `memories_written` read live; `None` when not found.
     run: RunRow | None = None
-    # Live derivations (not stored on the row): what the run recalled,
-    # observed and cost. Recalled needs the trace log (-1 = off).
+    # How many `recalled_keys` there are; -1 when the trace log is off and none of the keys
+    # the hooks reported is served to you. Like the fields below, a live derivation, not
+    # stored on the row.
     recalled: int = -1
-    # Keys memory.search returned under the run plus keys the hooks reported as served;
-    # empty when neither is known.
+    # Keys memory.search returned under the run, from searches logged from a minute before
+    # its start, plus keys the hooks reported as served, each only while your labels read
+    # its rows now; empty when none is known or served.
     recalled_keys: list[str] = Field(default_factory=list)
     # Episodic observations (`observe.record`) tagged with this run's id.
     observations: int = 0
@@ -1156,7 +1174,7 @@ class RunGetOutput(HoldsPrivateNotes, AudienceEcho):
     # Summed model cost in USD of those turns; 0 as for `turns`.
     cost_usd: float = 0.0
     # Seconds from started_at to completed_at (to now while active), on the
-    # server's clock; not duration_ms.
+    # server's clock; not duration_ms. 0 on a curator pass whose `counts_withheld` is true.
     elapsed_seconds: int = 0
     # The budgets the run has gone past: `cost` (cost_usd > budget_usd) and
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
@@ -1550,24 +1568,36 @@ class RunRelianceItem(BaseModel):
 
 class RunRelianceOutput(AudienceEcho):
     # False when the namespace holds no run with this id, or no receipt of the request
-    # id that is the caller's to list; `items` is then empty.
+    # id that is the caller's to list and that `items` may list; `items` is then empty.
     found: bool
     # One entry per item: `returned` (served, not reported), `reported` (the client's
     # claim, for an item the record holds), `reported_and_served` (the claim names a
     # version the record holds for the item), `not_recorded` (reported, no record: not a
     # mismatch). Reported items first, in the order reported; then the others, last
-    # served first.
+    # served first. A memory item, and a key of the run's report with its `misled` and
+    # `likely_used` marks, only while every row stored at the key is one you read, and
+    # none of a namespace where your labels may hide a row; a document only while a read
+    # of it serves you a head, a deleted one included, and a skill only while a read of it
+    # finds it; one left out is listed as one never served or reported. No memory item,
+    # document, skill or reported key when ClickHouse lagged behind Postgres past the
+    # request's wait or the wait found Postgres down or busy, the judgment did not end
+    # within the op's budget or read more rows than its keys' ceiling, or the receipts
+    # hold more than 5,000 items or name, with the report, more than 5,000 keys
+    # (`degraded` names `stored_keys_unread`, and the coverage's gaps name
+    # `access_unchecked`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all (200 with `include_content`), and 32
-    # recorded (content hash, version) pairs of each: those of the version its report
-    # names, then the highest. A version read with and without its hash is two pairs,
-    # and a receipt that names no revision is one: an item past its 32 pairs can list
-    # fewer than 32 versions, or every version the record holds. `keys` reaches an item
-    # a cut answer left out.
+    # most recently, of those it lists, 500 recorded items in all (200 with
+    # `include_content`), and 32 recorded (content hash, version) pairs of each: those of
+    # the version its report names, then the highest. A version read with and without
+    # its hash is two pairs, and a receipt that names no revision is one: an item past
+    # its 32 pairs can list fewer than 32 versions, or every version the record holds.
+    # `keys` reaches an item a cut answer left out.
     truncated: bool = False
     # What the answer covers and every reason it may be incomplete: a run with no
-    # receipt is never `complete`, so an empty list is not read as "nothing was served".
+    # receipt is never `complete`, so an empty list is not read as "nothing was served",
+    # and an answer whose memory items, documents and skills are unread names the gap
+    # `access_unchecked`.
     # An id that is not found carries one too, never complete. Null only from a build
     # that does not send it.
     coverage: Coverage | None = None
@@ -1608,9 +1638,8 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
     # `ungraded` / `graded` / a verdict (`pass`, `fail`);
     # "" = every run.
     grade: Literal["", "ungraded", "graded", "pass", "fail"] = ""
-    # Only the runs whose read receipts name this item: a memory key, a document's
-    # source URI or a skill's name, by `served_kind`. "" is no filter. A run opened
-    # inside an MCP session is found through its session's run.
+    # Only the runs whose read receipts name this item, a memory key or by `served_kind` a
+    # document's source URI or a skill's name, while you are served it; "" is no filter.
     served_key: str = Field(default="", max_length=2048)
     # What `served_key` names; default `memory`.
     served_kind: Literal["memory", "document", "skill"] = "memory"
@@ -1621,11 +1650,16 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
 
 
 class RunListOutput(HoldsPrivateNotes, AudienceEcho):
-    # Matching runs in `order_by` order (newest `started_at` first by default),
-    # projected to `fields` when given.
+    # Matching runs in `order_by` order (newest first by default), projected to `fields`
+    # when given; stored key lists not judged in time, after a failed wait, or past 5,000
+    # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
+    # only keys whose every row you read, judged in one read for the page within the op's
+    # budget, after one wait for ClickHouse under the Postgres authority, which fails with
+    # Postgres down or busy as with ClickHouse behind. A `served_key` not judged in time,
+    # after a failed wait or past its key read's ceiling lists no run, with the same note.
     runs: list[RunRow]
     # How many runs match the filters; null on a full page after the first.
     total: int | None = None
-    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs.
-    # Null without it.
+    # With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs and an
+    # `access_unchecked` gap when the item was not judged. Null without it.
     coverage: Coverage | None = None

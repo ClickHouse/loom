@@ -303,22 +303,31 @@ What the measures leave out:
   call tag, in `log_comment` or `query_id`: an empty `log_comment`, or the first word of
   the query tag for work under `ch.op_named` (the op for an audit page's reads, a
   summary's measure, source-name and grouped `idp_group` reads, a derived shadow's
-  document heads read by address inside a request, a write's reads of the memories it
-  cites, an op by id's lookup of the namespaces that hold the id with their reach checks,
-  a refusal's write of its pattern's hit count, the grant reads of a request's access
-  checks and scope, the subject reads of `server.auth.aliases` and every read in
-  `server.auth.alias_rows`, the statement that folds a grant listing's, a member count's or
-  a grant resolution's spellings onto their people, a reader's contact rows, the mail
-  guard's person stores, the addresses an admin mail goes to, the contact rows of
+  document heads read by address inside a request and the confirm reads of a document
+  read by address under the Postgres authority, a write's reads of the memories it
+  cites, a write's or delete's removal of the rows its caller is not served
+  (`labels.remove_unserved`), an op by id's lookup of the namespaces that hold the id with
+  their reach checks, a refusal's write of its pattern's hit count, every read of the
+  content refusals a write checks or a read of the past, a restore mark or a change
+  request mirrors (`refusals`), the grant reads of a
+  request's access checks and scope, the subject reads of `server.auth.aliases` and every
+  read in `server.auth.alias_rows`, the statement that folds a grant listing's, a member
+  count's or a grant resolution's spellings onto their people, a reader's contact rows, the
+  mail guard's person stores, the addresses an admin mail goes to, the contact rows of
   `admin.users`, the principal check of an org-wide `person.export` and the account check
-  of a namespace admin's, `person.remove`'s read of the links of the account it releases
-  and the reads before a link write ([sharing](../../architecture/sharing.md#read-cost));
+  of a namespace admin's, `person.remove`'s read of the links of the account it releases,
+  the reads before a link write, the mail limits' counts, a join request's or a source
+  removal's search for the admins to mail, every read of a bot's row or a subject's
+  revocations by key, the read of the bots that name a namespace and the router index's
+  reads of who still holds an address ([sharing](../../architecture/sharing.md#read-cost));
   the op, or the fill's own tag such
   as `vector.replicas`, for the reads that fill a process cache; `labels.sets_by_id` for a
   label set read by id); the
   [query attribution](../../architecture/clickhouse.md#query-attribution) list names
-  them), a row whose `call_tag` is the zero UUID, which a build that mints no call tag
-  files ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
+  them), the reads of an org's extractor serving index (`knowledge.extractor_serving`),
+  which a request may wait on but which run in no request, a row whose `call_tag` is the
+  zero UUID, which a build that mints no call tag files
+  ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), and
   statements already rotated out of `system.query_log` count nothing. No caller chooses
   the call tag, so calls sent under one request id (`X-Request-Id`) count apart, each its
   own statements. A [held request](../../guides/debugging.md#1-capture-the-requests-ids),
@@ -364,6 +373,10 @@ async with Agent(org="acme", namespace="support", agent="ops-report") as a:
 The dashboard's **Usage** page reads `cost.summary` and `cost.budget_status`. Its
 breakdown offers bot, source and identity-provider group, and its storage, index memory
 and compute section reads the last seven days by namespace when you choose **Measure**.
+**By namespace (org-wide)**, which the page also reads with no namespace picked, is offered
+only to an org admin of the org on its own token or a flat `*` claim. Anyone else's
+org-wide read covers only the namespaces it reads, so with no namespace picked the page
+reads nothing for it and says so.
 
 ## Spend by turn, run and session
 
@@ -844,9 +857,9 @@ stay at the last fold ([usage
 counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
-`loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
-leg's reinforcement boost reads, and under the Postgres authority onto the same three
-counters in `loom.memory_usage_counters`, beside the heads
+`loom.memory_folds.reinforcement_count` and `last_reinforced_at`, one row per memory, which
+the search leg's reinforcement boost reads, and under the Postgres authority onto the same
+three counters in `loom.memory_usage_counters`, beside the heads
 ([usage counters](../../architecture/storage-authority.md#usage-counters)). Each pass
 re-reads the totals stamped up to `LOOM_USAGE_FOLD_VISIBILITY_LAG_SECONDS` (120) before its
 first read, so an event a replica shows late is still folded
@@ -913,12 +926,14 @@ so a read of a labelled copy never lands on a copy only other readers' labels ad
 reader that holds the label sets of several copies of the key in one namespace may have its
 read land on any of them. A recall credit, a `memory.ask` citation's credit and its
 `contradicted` mark land on the newest live row of the key in the namespace the returned
-row is stored in (a labelled row's derived shadow), and for a request with a caller among
-the rows its labels admit, so none of them counts on a copy the caller cannot read.
-Neither a read nor a credit lands on a version that only an open publication request lets
-the caller read, which `memory.health` does not count either. Under the Postgres authority
-the row is picked through an index of the live heads, so a namespace-wide read costs one
-head per asked key, not the namespace ([storage
+row is stored in (a labelled row's derived shadow), inside the request's read scope and the
+agent, user, session, set of sessions and run the search or ask was bounded to, and for a
+request with a caller among the rows its labels admit, so none of them counts on a row of
+another agent, user, session or run than the request read, or on a copy its labels hide; a
+key that holds no such row takes none. Neither a read nor a credit lands on a version that
+only an open publication request lets the caller read, which `memory.health` does not count
+either. Under the Postgres authority the row is picked through an index of the live heads,
+so a namespace-wide read costs one head per asked key, not the namespace ([storage
 authority](../../architecture/storage-authority.md#search)). `memory.get` with
 `include_recall_breakdown` reads the key's live rows inside the same scope, those the
 caller's labels admit, a copy in the derived shadow included ([reading labelled
@@ -950,7 +965,8 @@ credited inside a run or session, or once the consumer has posted `run.complete`
 What does move:
 
 - `namespace.summary`'s `served_7d`: the memories the namespace served to agents in the
-  last seven days, one for each key a read returned, context packs included.
+  last seven days, one for each key a read returned, context packs included, of the rows
+  the caller may read.
 - `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
   served row for each key they return. `memory.for_file` names no agent, so the pre-edit
   block adds one only for a named consumer.

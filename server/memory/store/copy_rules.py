@@ -11,6 +11,7 @@ its key before it runs.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime
@@ -18,6 +19,7 @@ from typing import Any
 
 from server.core import label_scope, naming, org_registry
 from server.core.ch import caller_shaped, sequential_reads
+from server.core.label_scope import LabelScope
 from server.core.principals import HUMAN_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -26,9 +28,12 @@ from server.memory.domain.copy_rules import (
     MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
+    holds_people_tag,
+    label_key,
     served_since,
     updated_since,
 )
+from server.memory.domain.decision_filters import not_high_sql
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
 from server.memory.domain.team_contribution import PROJECT_KEY
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
@@ -243,6 +248,8 @@ def conditions_where(
     if c.tags_any:
         where.append("hasAny(tags, {c_tags_any:Array(String)})")
         params["c_tags_any"] = list(c.tags_any)
+    if holds_people_tag(c):
+        where.append(not_high_sql())
     if c.pinned:
         where.append("pinned = 1")
     if c.verified:
@@ -270,18 +277,18 @@ async def candidates(
     rule_id: str,
     now: datetime,
     scope: ReadFilters,
+    label: LabelScope,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """The source memories `conditions` select, whole, ordered by key, agent and
-    session: the live rows of `from_namespace` that `scope` reads and the request's label
-    scope admits, at most `limit`. A row the caller may not read is no candidate, so a
-    preview never names it. A row of the source's derived shadow is never one: the
-    worker's run, which has no caller, reads none, so the bound counts the same rows for
-    every run. A row filed under a user is never one either: a copy is filed under no
-    user, so it would leave the reach of that user's erasure. `limit` bounds the rows
-    returned: the order is not the table's, so the read covers the source's whole
-    `(org, namespace)` range.
+    session: the live rows of `from_namespace` that `scope` reads and `label` admits, at
+    most `limit`. `label` is the run's label scope of the source's own rows
+    (`copy_rules._evaluate`): a row it leaves out is no candidate, so no answer names it,
+    and it reads no row of the source's derived shadow, which a rule never copies. A row
+    filed under a user is never one either: a copy is filed under no user, so it would
+    leave the reach of that user's erasure. `limit` bounds the rows returned: the order is
+    not the table's, so the read covers the source's whole `(org, namespace)` range.
 
     A rule with `served_to` also selects by the source's read receipts (`_served_to`),
     those under its `key_prefix` when it states one, counting the writer among the
@@ -296,10 +303,9 @@ async def candidates(
         "project_prefix": f"lessons/{rule_id}/",
         "project_team": f"project-team:{team}",
     }
-    own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(own, params, table="loom.memory"),
+        label_scope.namespaces_sql(label, params, table="loom.memory"),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),
@@ -343,20 +349,20 @@ async def copies(
     lineage names the source namespace. A labelled copy is stored in the namespace's
     shadow, so both names are read.
 
-    `undecided` counts the undecided ones under both names, whatever the caller may read:
-    the bound a run writes up to, which no count of an answer serves; an outcome shows it
-    when the bound is full, as a write's draft limits do. `shared` counts the undecided
-    ones every reader of the namespace reads, whoever asks: under its own name, with no
-    label set and no removal entry, the count a run's record keeps, and `shared_ids` their
-    ids, as many as the bound: a run proposes only while the rule holds fewer, so a
-    proposal it writes over one of them is known as one already counted. What the caller is
+    `shared` counts the undecided ones every reader of the namespace reads, whoever asks:
+    under its own name, with no label set and no removal entry, the bound a run writes up
+    to and the count a run's record keeps, and `shared_ids` their ids, as many as the
+    bound: a run proposes only while the rule holds fewer, so a proposal it writes over one
+    of them is known as one already counted. `labelled` counts every other undecided one
+    under both names by its label (`label_key`), whatever the caller may read: the bound of
+    each label, which no count of an answer serves (`LabelBound`). What the caller is
     answered counts only the rows the request's label scope of `namespace` admits:
     `pending`, the undecided ones, and `stopped`, the accepted ones whose source memory is
     not in `candidate_ids`, the ids one evaluation selected, of which `stopped_rows` lists
     the first `listed` by key as `(memory_key, memory_id, source memory id)`, and
     `stopped_labels` holds the name each counted one is stored under and its label columns,
     once each, for the audit row that counts them. Sequentially consistent: a run's bound
-    is judged from `undecided`. ClickHouse's rows under either authority."""
+    is judged from `shared` and `labelled`. ClickHouse's rows under either authority."""
     params: dict[str, Any] = {
         "org": org,
         "trace": copy_rule_trace(rule_id),
@@ -365,7 +371,7 @@ async def copies(
         "listed": listed,
         "bound": MAX_PENDING,
     }
-    # The bound reads every row of both names, and `shared` those of the namespace's own
+    # `labelled` reads every row of both names, and `shared` those of the namespace's own
     # name; the condition of the rows served is the request's label scope of the
     # namespace, which admits rows of no other name.
     every = label_scope.namespaces_sql(
@@ -383,11 +389,12 @@ async def copies(
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
-            SELECT countIf(status = 'proposed') AS undecided,
-                   countIf(status = 'proposed' AND served) AS pending,
+            SELECT countIf(status = 'proposed' AND served) AS pending,
                    countIf(status = 'proposed' AND everyone) AS shared,
                    arraySlice(groupArrayIf(toString(memory_id), status = 'proposed' AND everyone),
                               1, {{bound:UInt32}}) AS shared_ids,
+                   groupArrayIf((namespace, label_set_id, input_namespaces, reach_removed),
+                                status = 'proposed' AND NOT everyone) AS labelled,
                    countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
@@ -417,10 +424,10 @@ async def copies(
         )
     row = row or {}
     return {
-        "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
         "shared": int(row.get("shared") or 0),
         "shared_ids": frozenset(str(v) for v in row.get("shared_ids") or []),
+        "labelled": Counter(label_key(*label) for label in row.get("labelled") or []),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
         "stopped_labels": [

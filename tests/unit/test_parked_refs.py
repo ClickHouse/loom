@@ -8,7 +8,6 @@ import ast
 import asyncio
 import json
 import logging
-import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -62,6 +61,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.app import parked_reads as tracker_reads
 from server.transport import mcp_tools
 from server.transport.reply_budget import HTTP_MEASURE, fit_answer
+from tests._inner_run import run_inner
 
 ROOT = Path(__file__).resolve().parents[2]
 ORG, NS = "acme", "team"
@@ -2475,9 +2475,7 @@ def test_each_module_of_the_cycle_imports_first(first: str) -> None:
     """`parked` reads documents through `parked_reads`, which imports `knowledge_search`,
     which notes into `parked`: whichever a fresh interpreter imports first loads."""
     code = f"import sys; sys.path.insert(0, {str(ROOT)!r}); import {first}"
-    done = subprocess.run(
-        [sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=300
-    )
+    done = run_inner([sys.executable, "-I", "-c", code])
     assert done.returncode == 0, done.stderr[-2000:]
 
 

@@ -30,8 +30,16 @@ from server.knowledge.app import content_search as app
 from server.knowledge.domain import content_glossary as leg_domain
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import content_search as domain
-from server.knowledge.domain.content_postings import Hit, ScopeStats, Summed, TermRead, TermStats
+from server.knowledge.domain.content_postings import (
+    Hit,
+    PairRead,
+    ScopeStats,
+    Summed,
+    TermRead,
+    TermStats,
+)
 from server.knowledge.domain.content_search import Fused
+from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_search as store
 from server.knowledge.store import source_keys
 from server.knowledge.store.content_search import HeadCheck, ShardAnswer
@@ -42,6 +50,7 @@ from server.settings import settings
 from server.settings.catalog import KnowledgeSettings
 from tests.unit import clickhouse_local
 from tests.unit.test_content_search import (
+    LEXICAL,
     NS,
     ORG,
     SearchShard,
@@ -112,7 +121,8 @@ MIGRATION = (postings.term_id("payment"), postings.term_id("migration"))
 
 def _one_namespace(chunks: int, length: int, held: dict[int, TermStats]) -> ScopeStats:
     """A scope of namespace NS alone, of `chunks` chunks of `length` words, holding `held`."""
-    return ScopeStats(chunks, length, {t: {NS: s} for t, s in held.items()}, (NS,))
+    terms = {t: {NS: s} for t, s in held.items()}
+    return ScopeStats(chunks, length, terms, (NS,), {(NS, 1): chunks})
 
 
 @pytest.mark.parametrize(
@@ -268,6 +278,37 @@ async def test_the_statement_returns_at_most_the_quarter_of_the_names_alone_apar
     )
 
 
+@needs_ch
+async def test_a_passage_a_query_pair_found_is_not_found_by_the_names_alone(
+    shard: SearchShard,
+) -> None:
+    _wide(shard, [1], 5)
+    pair = postings.term_id("erasure ledger")
+    # Doc 1 holds the query's pair, its words' postings past their reads; doc 2 says only
+    # Quillfeather.
+    _insert(shard, "pair_postings", _chunk(1, {pair: 2}))
+    _insert(shard, "postings", _chunk(2, {QUILL: 2}))
+    leg = leg_domain.synonyms(
+        "erasure ledger", ["erasure ledger", "Quillfeather"], ["erasure ledger"], ["Quillfeather"]
+    )
+    assert leg is not None
+    idfs = leg_domain.summed(Summed(5, 10.0, {t: 0.0 for t in leg.terms()}), _stats(), leg).idfs
+    reads = [TermRead(NS, t) for t in leg.terms()]
+    sql, params, _ = store.candidate_sql(
+        ORG, [NS], [], {}, _scope(ANA), reads, idfs, 10.0, keep=10, lexical=10, coarse=8,
+        synonyms=leg, room=5, pair_reads=[PairRead(NS, pair, 10)], rarer_idfs={pair: 1.0},
+        n=5, pair_chunks={pair: 5},
+    )  # fmt: skip
+    assert params["x_plain"] == [*leg.plain, pair]
+    client: Any = shard
+    found = {h.doc_key8: (h.score, h.named) for h in (await store.candidates(
+        client, 1, ORG, sql, params, {})).lexical}  # fmt: skip
+    # The pair, read whole, weighs with its one row against the shard's 5 chunks, its own
+    # count alone: the names' occurrences add to the words.
+    want = bm25.term(2.0, bm25.idf(1, 5), dl=10, avgdl=10.0)
+    assert found[1] == (pytest.approx(want), 0) and found[2][1] == 1
+
+
 def test_a_statement_without_the_leg_carries_no_second_term_set() -> None:
     sql, params, _ = store.candidate_sql(
         ORG, [NS], [], {}, _scope(ANA), [TermRead(NS, ERASURE)], {ERASURE: 1.0}, 10.0,
@@ -331,7 +372,9 @@ def glossary(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Glossary]:
 
 async def _search(g: _Glossary, query: str = "erasure ledger", **kw: Any) -> app.ContentAnswer:
     g.fakes.sent.clear()
-    return await app.search("acme", ["docs"], query, frozenset({ANA}), limit=20, **kw)
+    return await app.search(
+        "acme", ["docs"], query, frozenset({ANA}), limit=20, lexical_weight=LEXICAL, **kw
+    )
 
 
 @pytest.mark.parametrize(
@@ -533,7 +576,8 @@ async def test_one_candidate_statement_a_shard_with_or_without_the_leg(
     for asked in (False, True):
         fakes.sent.clear()
         await app.search("acme", [e.namespace for e in entries], "erasure ledger",
-                         frozenset({ANA}), limit=20, glossary=asked)  # fmt: skip
+                         frozenset({ANA}), limit=20, lexical_weight=LEXICAL,
+                         glossary=asked)  # fmt: skip
         assert sorted(s for s, _ in fakes.sent) == [1, 2, 3]
         assert all(("x_names" in p) == asked for _, p in fakes.sent)
 
@@ -618,22 +662,28 @@ def _page_fakes(monkeypatch: pytest.MonkeyPatch, texts: dict[int, str], opened: 
 
     async def check(org_id: int, batch: Sequence[Fused], wanted: int, *a: Any) -> dict[Any, Any]:
         head = {"wrapped_key": "00", "source_id": "s", "key_no": 1, "source_uri": "u",
-                "title": "t", "tags": []}  # fmt: skip
+                "title": "t", "tags": [], "source_class": "", "revision": 1}  # fmt: skip
         return {f.key: app._Checked(1, head, [(_n(f), 0, 1, 1, "", 0, "", 0)]) for f in batch}
 
     async def read_keys(conn: Any, org: str, refs: Any) -> dict[Any, Any]:
         return {ref: "key" for ref in refs}
 
-    def window_text(rows: Any, i: int) -> str:
-        opened.append(rows[0]["chunk"])
-        return texts[rows[0]["chunk"]]
+    def segments_of(rows: Any, *a: Any) -> list[Segment]:
+        return [
+            Segment(r["chunk"], r["chunk_count"], r["window_start"], r["window_end"], "")
+            for r in rows
+        ]
+
+    def window_text(rows: Sequence[Segment], i: int) -> str:
+        opened.append(rows[0].chunk)
+        return texts[rows[0].chunk]
 
     monkeypatch.setattr(app, "_check", check)
     monkeypatch.setattr(pg, "connection", _no_connection)
     monkeypatch.setattr(source_keys, "read_keys", read_keys)
     monkeypatch.setattr(app.content_seal, "subkeys", lambda source: (source, source))
     monkeypatch.setattr(app.content_seal, "unwrap", lambda key, wrapped: b"k")
-    monkeypatch.setattr(app.segments, "opened", lambda rows, *a: rows)
+    monkeypatch.setattr(app.segments, "opened", segments_of)
     monkeypatch.setattr(app.segments, "window_text", window_text)
 
 

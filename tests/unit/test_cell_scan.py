@@ -17,7 +17,7 @@ import pytest
 
 from server.cli import cell_scan
 from server.cli.cell_scan import ScanResult, Table, TableList
-from server.core import cell, cell_ch, pg
+from server.core import cell, cell_ch, cell_sync, pg
 from server.core.cell_ch import Refused, Topology
 from server.core.cell_sync import Budget
 from server.insights.store import cell_catalog
@@ -453,8 +453,8 @@ async def test_a_cluster_syncs_every_replica_and_reads_the_scans_host() -> None:
     for kind, _, settings in ch.calls:
         if kind == "raw_bytes":
             # Query-level settings: SYSTEM … ON CLUSTER takes no SETTINGS clause.
-            assert settings["distributed_ddl_output_mode"] == "throw"
-            assert settings["distributed_ddl_task_timeout"] == settings["receive_timeout"]
+            assert settings["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
+            assert settings["distributed_ddl_task_timeout"] == settings["receive_timeout"] - 3
     assert "WHERE cluster = {c:String} AND is_local" in ch.sql("raw_stream")[0]
 
 
@@ -750,24 +750,61 @@ async def test_a_postgres_server_that_never_answers_refuses_as_the_budget(
 
 
 async def test_a_sync_that_does_not_finish_names_its_hosts_not_the_budget() -> None:
-    timeout = "Code: 159. DB::Exception: Distributed DDL task is not finished on 1 of 2 hosts"
-    ch = FakeCH().on(
-        "SYSTEM SYNC REPLICA",
-        [{"host": "ch-0", "port": 9000, "status": "0", "error": ""}, {"exception": timeout}],
-    )
+    """Fails when the sync sends 'throw' with the DDL bound at the statement's: the client
+    asks for the whole body, so the error of a host that did not finish comes with no row as
+    the budget runs out, and the refusal blames the budget, or names every host, the one
+    that finished included."""
+    unfinished = [
+        {"host": "ch-0", "port": 9000, "status": "0", "error": ""},
+        {"host": "ch-1", "port": 9000, "status": None, "error": None},
+    ]
+    ch = FakeCH().on("SYSTEM SYNC REPLICA", unfinished)
     ch.on("SYSTEM FLUSH", _cluster_status("ch-0", "ch-1"))
     tables = TableList(clickhouse=[Table("loom", "memory", "ReplicatedMergeTree")])
     with pytest.raises(Refused) as refused:
         await cell_scan.scan(ch, tables, TWO, Budget(600))
     (refusal,) = refused.value.refusals
-    assert refusal.reason.startswith("SYSTEM SYNC REPLICA did not finish on ch-1: Code: 159.")
-    assert "--scan-budget" not in refusal.reason
+    assert refusal.reason == "SYSTEM SYNC REPLICA did not finish on ch-1"
+    sent = [s for k, sql, s in ch.calls if k == "raw_bytes" and "SYNC REPLICA" in sql][0]
+    assert sent["distributed_ddl_output_mode"] == "null_status_on_timeout_only_active"
+    assert sent["distributed_ddl_task_timeout"] == sent["max_execution_time"] - 3
+    # With the budget spent by the time it answers, the budget refuses.
+    clock = _Clock()
+
+    def spend(*_: Any) -> list[dict[str, Any]]:
+        clock.t += 600
+        return unfinished
+
+    ch = FakeCH().on("SYSTEM SYNC REPLICA", spend)
+    ch.on("SYSTEM FLUSH", _cluster_status("ch-0", "ch-1"))
+    with pytest.raises(Refused, match="clickhouse loom.memory: the scan ran out of --scan-budget"):
+        await cell_scan.scan(ch, tables, TWO, Budget(600, clock))
     # On one host, that host.
     ch = FakeCH().on("SYSTEM", _DatabaseError("Code: 159. DB::Exception: Timeout exceeded"))
     with pytest.raises(
         Refused, match="SYSTEM FLUSH ASYNC INSERT QUEUE did not finish on localhost"
     ):
         await cell_scan.scan(ch, tables, ONE, Budget(600))
+    # On a cluster, a timeout before the statement's bound has no host's row: every host.
+    ch = FakeCH().on("SYSTEM", _DatabaseError("Code: 159. DB::Exception: Timeout exceeded"))
+    with pytest.raises(Refused, match="QUEUE did not finish on ch-0, ch-1: Code: 159"):
+        await cell_scan.scan(ch, tables, TWO, Budget(600))
+
+
+@pytest.mark.parametrize(
+    ("left", "bound", "ddl"), [(600, 600, 597), (5, 5, 2), (4, 4, 1), (3, 3, 1), (0.5, 1, 1)]
+)
+async def test_the_ddl_wait_of_a_sync_ends_three_seconds_inside_its_bound_and_lasts_a_second(
+    left: float, bound: int, ddl: int
+) -> None:
+    """The DDL wait ends three seconds inside the statement's bound, and with under four
+    seconds of budget left it still lasts a second."""
+    ch = FakeCH().on("SYSTEM", _cluster_status("ch-0", "ch-1"))
+    sql = "SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER `main`"
+    await cell_sync._system(ch, sql, TWO, Budget(left, _Clock()), "the flush")
+    [(_, _, sent)] = ch.calls
+    assert sent["max_execution_time"] == bound
+    assert sent["distributed_ddl_task_timeout"] == ddl
 
 
 async def test_two_servers_under_one_host_name_refuse_before_any_read() -> None:

@@ -11,6 +11,7 @@ import pytest
 
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each, search_private_first
+from server.llm.embedding_route import Reads
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import (
     anchor_pool,
@@ -56,6 +57,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
             org="o", namespace="ns0", agent="a", user_id="u", query="worktree path", **input_kw
         ),
         embedder=_Embedder(),
+        reads=Reads.unnamed("o"),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=[f"ns{i}" for i in range(9)],
         effective_entity_filter=["worktree"],
@@ -315,8 +317,9 @@ async def test_additive_producer_bounds_reads_without_changing_rows(monkeypatch,
             assert params["org"] == "o"
             # the namespace condition, or the names alone of a read that serves no row
             ns = params["ls_t0"] if "ls_t0" in params else params["lk_n"][0]
-            # The key arm's keys-only probe is still a separate, scoped query.
-            if set(params) == {"org", "lk_n", "stems"}:
+            # The key arm's keys-only probe is still a separate query, scoped as the arm:
+            # to the names, and to the agent and the user the search reads under.
+            if set(params) == {"org", "lk_n", "stems", "agent", "user_id"}:
                 return [{"any_key": 1}]
             # a pack reads the private notes of its own namespace alone
             assert ("'private-to:'" in sql) == (pack and ns != "ns0")

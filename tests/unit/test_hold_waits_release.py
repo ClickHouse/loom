@@ -25,6 +25,20 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.workers import pass_context
 
 ORG, NS = "acme", "legal"
+
+
+@pytest.fixture(autouse=True)
+def _every_replica_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every replica has finished a runner's deletes before its residue read
+    (`saga_steps.every_replica_done`, whose wait `test_erasure_mutation_wait.py` checks)."""
+    from server.erasure.app import saga_steps
+
+    async def done() -> None:
+        return None
+
+    monkeypatch.setattr(saga_steps, "every_replica_done", done)
+
+
 E1, E2 = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
 
 

@@ -1,7 +1,10 @@
-"""The memories of `loom.memory` that search hits name, and the condition that keeps the
-evidence links of those memories alone. A key repeats across users, agents and sessions, and
+"""The memories of `loom.memory` that search hits name, by which a read keeps the evidence
+links of those memories alone, and the latest row of each link (`latest_links_sql`), which
+such a read judges a link by. A key repeats across users, agents and sessions, and
 `loom.memory_belief_sources` has no identity or label columns, so a read by key alone answers
-for other rows too: the deep pass of memory.ask and `bodies="source"` read links through it."""
+for other rows too: the deep pass of memory.ask, `bodies="source"`, memory.evidence and the
+evidence support count read links through the terms, and they and the evidence count of
+memory.backlinks read each link's latest row."""
 
 from __future__ import annotations
 
@@ -33,6 +36,11 @@ class MemoryTerm(NamedTuple):
 # one's links stay closed. A cited memory is the one whose id its record names.
 _BY_IDENTITY = "namespace, agent, user_id, session_id, memory_key"
 _BY_ID = "namespace, memory_id, memory_key"
+# The rows named by their identity and key, bound as `{rows:...}`.
+_NAMED_ROWS = (
+    "(agent, user_id, session_id, memory_key)"
+    " IN {rows:Array(Tuple(String, String, String, String))}"
+)
 
 
 def names_memory(hit: Any) -> bool:
@@ -44,7 +52,7 @@ def names_memory(hit: Any) -> bool:
 def memory_name(hit: Any, namespace: str = "") -> tuple[str, ...]:
     """How a hit that `names_memory` names it, its namespace first: by identity and key, or
     for a typed record by the id it cites, else by its writer's row of its key, less the
-    agent of a writer that named none."""
+    agent of a writer that named none. A name by key ends in the key."""
     row = hit_row_key(hit, namespace)
     if names_row(hit):
         return row
@@ -78,12 +86,7 @@ def memory_terms(
     by_key: list[MemoryTerm] = []
     by_id: list[MemoryTerm] = []
     if rows:
-        params["rows"] = sorted(rows)
-        named = (
-            "(agent, user_id, session_id, memory_key)"
-            " IN {rows:Array(Tuple(String, String, String, String))}"
-        )
-        by_key.append(MemoryTerm(named, _BY_IDENTITY, f"[{_BY_IDENTITY}]"))
+        by_key.append(rows_term(sorted(rows), params))
     if cited:
         params["cited"] = sorted(cited)
         of_id = " AND ".join(["memory_id IN {cited:Array(UUID)}", *asked])
@@ -111,6 +114,13 @@ def asked_filters(search_input: MemorySearchInput, params: dict[str, Any]) -> li
         params["agent"] = agent
         asked.append("agent = {agent:String}")
     return asked
+
+
+def key_term(memory_key: str, params: dict[str, Any]) -> MemoryTerm:
+    """Every memory at `memory_key`, one per identity under each name the read reads, named
+    by that name: memory.backlinks counts the links of those the request is served."""
+    params["key"] = memory_key
+    return MemoryTerm("memory_key = {key:String}", _BY_IDENTITY, "[namespace]")
 
 
 def copy_source_term(
@@ -148,6 +158,13 @@ def copy_source_term(
     return MemoryTerm(where, _BY_IDENTITY, "[namespace]")
 
 
+def rows_term(rows: Sequence[tuple[str, ...]], params: dict[str, Any]) -> MemoryTerm:
+    """The term of the memories of `rows`, each an `(agent, user_id, session_id, key)`, as
+    a hit names its row: the memory of the newest version of each identity's key."""
+    params["rows"] = list(rows)
+    return MemoryTerm(_NAMED_ROWS, _BY_IDENTITY, f"[{_BY_IDENTITY}]")
+
+
 def memories_sql(
     terms: Sequence[MemoryTerm],
     in_scope: str,
@@ -179,16 +196,28 @@ def memories_sql(
     )
 
 
-def links_of(terms: Sequence[MemoryTerm], in_scope: str, *, held: bool = False) -> str:
-    """The condition that a link belongs to a memory `terms` read, under that memory's key;
-    with `held`, to one of them that memory.ask's probation holds (`memories_sql`)."""
-    if not terms:
-        return "false"
-    only = " WHERE held" if held else ""
-    return f"""(memory_key, memory_id) IN (
-                SELECT memory_key, mid FROM ({memories_sql(terms, in_scope, held=held)}
-                ){only}
-              )"""
+def latest_links_sql(columns: str, where: str) -> str:
+    """`columns` of the latest row of each organization, name, key and turn of
+    `loom.memory_belief_sources` among the rows `where` selects: the merge, done in the read.
+    The table is a ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
+    evidence_id), with no memory id in its key, and a capture links every row of a key it
+    wrote or adopted to the same turns, so a later row of another memory of the key replaces
+    a memory's link to a turn, and a later live row ends a tombstone. `LIMIT 1 BY` the whole
+    table key after `ORDER BY created_at DESC` keeps the row a merge keeps whenever the rows
+    carry different seconds, never collapses the links of two organizations, and reads the
+    granules `where` selects in the key's order. `created_at` is whole
+    seconds and a tombstone wins a tie: a live row written in the same second as its
+    tombstone reads closed whichever came last, where a merge keeps the one written last, and
+    of two live rows of one second the read keeps the first it meets until a merge keeps the
+    one written last. A caller tests the memory and the tombstone outside, on the rows kept:
+    a test inside would keep a row a later one replaced."""
+    return f"""
+            SELECT {columns}
+            FROM loom.memory_belief_sources
+            WHERE {where}
+            ORDER BY org, namespace, memory_key, evidence_id, created_at DESC,
+                     tombstoned_at IS NOT NULL DESC
+            LIMIT 1 BY org, namespace, memory_key, evidence_id"""
 
 
 def terms_names(scope: label_scope.LabelScope) -> list[str]:

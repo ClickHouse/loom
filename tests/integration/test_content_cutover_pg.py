@@ -3,42 +3,60 @@ own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#the-cutover-co
 org's documents as main keeps them, each chunk's vector in `loom.chunk_ivf` and none in its
 chunk row, copied onto their shards and verified against main. Every retained version keeps
 its content version as a head at epoch 0; a metadata edit's and a delete's heads hold the
-chunks they kept, with their vectors; only live heads have code rows; a get serves the
-newest and an earlier revision's text, the earlier one with the head's title and tags and
-its chunks' writer; the head's description and change note are sealed in its `enc`, an
-earlier version's without the change note; a tombstone the retired purge emptied and a head
-stored without a hash verify with main's hash, and live heads whose chunks do not hold their
-text are left out and named in one refusal; a mirrored copy in its namespace's mirror and an
-inactive source's document are sealed under their own sources; the shard heads answer as
-their Postgres twins; the sync consumer's members read the same, a head with no source id
-left out; a copy verified is not run again, one stopped before it verified copies again from
-the start, and one that built fewer rows than main holds or a shard that holds other rows
-does not verify."""
+chunks they kept, with their vectors; only live heads have code rows, and a live chunk main
+never embedded is queued; a get serves the newest and an earlier revision's text, the
+earlier one with the head's title and tags and its chunks' writer; the head's description
+and change note are sealed in its `enc`, an earlier version's without the change note; a
+tombstone the retired purge emptied and a head stored without a hash verify with main's
+hash, and live heads whose chunks do not hold their text are left out with their earlier
+versions and named in one refusal, which counts the names past the bound on listed names; a
+mirrored copy in its namespace's mirror and an inactive source's document are sealed under
+their own sources; the shard heads, the text and the source document reads answer as their
+Postgres twins; the sync consumer's members read the same, a head with no source id left
+out; a copy verified is not run again, one stopped before it verified copies again from the
+start, one refused under one served model copies under the next, and one that built fewer
+rows than main holds or a shard that holds other rows does not verify."""
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 import pytest
 
+from server.auth.context import current_auth, set_current_auth
+from server.auth.jwt import AuthInfo
 from server.core import ch, content_directory, pg, pg_cursors, shard_replaced_tables
 from server.core.content_directory import Entry
 from server.core.hashing import sha256_document_text
+from server.core.listed_names import LISTED_BYTES, quoted_name
 from server.core.naming import is_mirror_name, new_mirror_name
-from server.core.vectors.prefix import parse_prefix_label
-from server.knowledge.app import content_cutover, content_search, shard_reads
+from server.core.vectors.prefix import parse_prefix_label, project
+from server.embedding import content as content_embedding
+from server.knowledge.api.models_knowledge import KnowledgeOutlineInput, KnowledgeOutlineOutput
+from server.knowledge.app import (
+    content_cutover,
+    content_search,
+    document_reads,
+    pg_serving,
+    search,
+    shard_reads,
+)
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import list_group, principals
 from server.knowledge.domain.access_list import AccessList, from_json, to_json
+from server.knowledge.domain.chunking import Chunk, chunk_document
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
-from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256
+from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
     mirror_uri,
@@ -47,16 +65,31 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.domain.vector_copy import copy_rows
 from server.knowledge.store import content_cutover as store
-from server.knowledge.store import pg_documents, shard_heads, shard_sync, source_keys
+from server.knowledge.store import (
+    document_text,
+    pg_documents,
+    shard_documents,
+    shard_heads,
+    shard_segments,
+    shard_sync,
+    source_documents,
+    source_keys,
+)
+from server.memory.app import assistant_learnings, stack_knowledge
+from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
+from server.memory.store import learnings
+from server.operations.base import Role
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
+from tests.unit.embedder_tokens import window_spec
 
 pytestmark = pytest.mark.asyncio
 
 NS = "docs"
 WIKI, CRAWL, DRIVE = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 HIDDEN = "the vault code is 1234"
+HIDDEN_SHA = passage_sha256(HIDDEN)
 ACCESS = to_json(AccessList(emails=("ana@example.com",), checked_at="2026-01-02T03:04:05+00:00"))
 
 
@@ -113,14 +146,15 @@ async def _main_version(
     ns: str = NS,
     **who: str,
 ) -> None:
-    """One version of `uri` as main keeps it: its `loom.documents` row and its chunks
-    (`_main_chunks`)."""
+    """One version of `uri` as main keeps it: its `loom.documents` row, with the title its
+    head holds by default (`_main_head`), and its chunks (`_main_chunks`)."""
     spans = []
     if hidden and hidden in text:
         start = text.index(hidden)
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
-    hidden_json = json.dumps([s.to_dict() for s in spans])
-    await _document(org, ns, uri, version, text, hidden_json=hidden_json, revision=revision)
+    hidden_json = spans_json(spans, checked=False)
+    row = {"hidden_json": hidden_json, "revision": revision, "title": f"title of {uri}"}
+    await _document(org, ns, uri, version, text, **row)
     await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, who=who)
 
 
@@ -135,17 +169,21 @@ async def _main_chunks(
     ns: str = NS,
     model: str = "",
     embedded: bool = True,
+    unembedded: Collection[int] = (),
     who: Mapping[str, str] | None = None,
+    cut: Sequence[Chunk] = (),
 ) -> None:
-    """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
-    served model for ''), written by importer/ana unless `who` names other columns: each
-    chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
-    (`vector_copy.drops_vector`), or no vector at all if not `embedded`; a chunk holding
-    `hidden` is marked hidden."""
+    """The chunks main keeps of `text` at `version` of `uri`, one a line or those the
+    chunker `cut` with its metadata, under `model` (the served model for ''), written by
+    importer/ana unless `who` names other columns: each chunk's vector in its
+    `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
+    (`vector_copy.drops_vector`), or no vector at all if not `embedded`, nor for a chunk
+    `unembedded` numbers; a chunk holding `hidden` is marked hidden."""
     parsed = parse_prefix_label(settings.content_provider_model())
     assert parsed is not None
+    lines = [(line, {"char_start": start}) for start, line in _chunks(text)]
     rows = []
-    for i, (start, chunk) in enumerate(_chunks(text)):
+    for i, (chunk, meta) in enumerate([(c.text, c.meta) for c in cut] or lines):
         marked = hidden and hidden in chunk
         rows.append(
             {
@@ -154,7 +192,7 @@ async def _main_chunks(
                 "source_uri": uri,
                 "chunk_idx": i,
                 "content": chunk,
-                "chunk_metadata": json.dumps({"char_start": start, "revision": revision}),
+                "chunk_metadata": json.dumps({**meta, "revision": revision}),
                 "embedding_model": model or parsed[1],
                 "embedding_dim": settings.embedding_dim,
                 "embedding": _vector(version % 1000 + i),
@@ -171,10 +209,11 @@ async def _main_chunks(
             }
         )
     cell = ch.get_client()
-    if embedded:
-        await cell.insert("chunk_ivf", copy_rows(rows))
-    if not (embedded and is_mirror_name(ns)):
-        rows = [{**r, "embedding": []} for r in rows]
+    vectored = [r for r in rows if embedded and r["chunk_idx"] not in unembedded]
+    if vectored:
+        await cell.insert("chunk_ivf", copy_rows(vectored))
+    kept = {r["chunk_idx"] for r in vectored} if is_mirror_name(ns) else set()
+    rows = [r if r["chunk_idx"] in kept else {**r, "embedding": []} for r in rows]
     await cell.insert("chunks", rows)
 
 
@@ -207,6 +246,13 @@ async def _main_head(
         "reach_removed": [],
         "content_sha256": sha256_document_text(f"{title}\n{text}"),
         "metadata": "{}",
+        "doc_id": str(uuid.uuid4()),
+        "ingested_at": _now(),
+        # The empty values a write's head row holds of the columns a shard keeps plain.
+        "actor": "",
+        "source_class": "",
+        "hidden_checked": 0,
+        "hidden_visible_by": "",
         **row,
     }
     if deleted:
@@ -335,11 +381,12 @@ async def _versions(entry: Entry, table: str) -> dict[tuple[bytes, int], int]:
     return {(bytes(r["doc_key"]), int(r["content_version"])): int(r["n"]) for r in rows}
 
 
-async def _posted(entry: Entry) -> set[tuple[int, int]]:
-    """The `(doc_key8, content_version)` pairs the shard holds postings of."""
+async def _posted(entry: Entry, table: str = "postings") -> set[tuple[int, int]]:
+    """The `(doc_key8, content_version)` pairs the shard holds rows of `table` of, `postings`
+    or `pair_postings`."""
     rows = await _shard_rows(
         entry,
-        "SELECT DISTINCT doc_key8, content_version FROM postings "
+        f"SELECT DISTINCT doc_key8, content_version FROM {table} "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
     )
     return {(int(r["doc_key8"]), int(r["content_version"])) for r in rows}
@@ -480,6 +527,31 @@ async def test_a_namespace_of_deleted_documents_alone_verifies(shards: Shards) -
     assert await _versions(entry, "vector_codes") == {}
 
 
+async def test_a_live_heads_chunk_main_never_embedded_is_queued_alone(shards: Shards) -> None:
+    """Fails when a live head's chunk that main never embedded gets no queue row, so it is
+    never embedded, or when its chunk that main embedded is queued as well."""
+    org = unique_org("cutover-queue")
+    v = time.time_ns()
+    text = "embedded line\nnever embedded\n"
+    await _document(org, NS, "doc://half", v, text, revision=1)
+    await _main_chunks(org, "doc://half", v, text, revision=1, unembedded={1})
+    await _main_head(org, "doc://half", v, text, revision=1, chunks=v)
+    assert await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    queued = await _shard_rows(
+        entry,
+        "SELECT doc_key, content_version, chunk, model FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    held = (doc_address("doc://half"), v)
+    assert [
+        (bytes(r["doc_key"]), int(r["content_version"]), int(r["chunk"]), r["model"])
+        for r in queued
+    ] == [(*held, 1, entry.models[0])]
+    assert await _versions(entry, "vectors") == {held: 1}
+    assert await _versions(entry, "vector_codes") == {held: 1}
+
+
 async def test_a_purged_tombstone_and_an_unhashed_head_verify_with_mains_hash(
     shards: Shards,
 ) -> None:
@@ -515,8 +587,9 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     for such a head lands, or when the first such head ends the copy: heads with no chunks,
     with chunks under another model only (an embedder changed since), or with chunks of
     other text, for which the copy builds postings and vectors or, for chunks main never
-    embedded, queue rows, on pages either side of a document it copies. The rest is copied,
-    and one refusal after the last page counts them all and names the first."""
+    embedded, queue rows, on pages either side of a document it copies, the first with an
+    earlier version, which is left out with its head. The rest is copied, and one refusal
+    after the last page counts them all and names the first."""
     monkeypatch.setattr(settings, "content_cutover_page_documents", 1)
     monkeypatch.setattr(content_cutover, "_NAMED", 1)
     org = unique_org("cutover-unchunked")
@@ -524,17 +597,19 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     text = "main keeps\nthis text\n"
     await _main_version(org, "doc://b-kept", v, text, revision=1)
     await _main_head(org, "doc://b-kept", v, text, revision=1, chunks=v)
-    for uri in ("doc://a-refused", "doc://c-refused"):
-        await _document(org, NS, uri, v, text, revision=1)
+    # doc://a-refused's head is its second revision, after an earlier draft.
+    await _main_version(org, "doc://a-refused", v - 10, "an earlier draft\n", revision=1)
+    # In the "other text" case doc://c-refused's chunks carry no vector, so the copy would
+    # queue them.
+    for uri, revision, embedded in (("doc://a-refused", 2, True), ("doc://c-refused", 1, False)):
+        await _document(org, NS, uri, v, text, revision=revision)
         if chunked == "other model":
-            await _main_chunks(org, uri, v, text, revision=1, model="other-model")
+            await _main_chunks(org, uri, v, text, revision=revision, model="other-model")
         elif chunked == "other text":
-            # doc://c-refused was never embedded, so the copy builds queue rows for it.
-            embedded = uri == "doc://a-refused"
             await _main_chunks(
-                org, uri, v, "chunked once\nlong ago\n", revision=1, embedded=embedded
+                org, uri, v, "chunked once\nlong ago\n", revision=revision, embedded=embedded
             )
-        await _main_head(org, uri, v, text, revision=1, chunks=v)
+        await _main_head(org, uri, v, text, revision=revision, chunks=v)
     refusal = (
         "heads whose chunks under the served model do not hold their text, "
         r"2 in all: 'doc://a-refused', \.\.\.$"
@@ -546,9 +621,30 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     copied = {(doc_address("doc://b-kept"), v)}
     for table in ("heads", "segments", "vectors", "chunk_terms"):
         assert set(await _versions(entry, table)) == copied, table
-    assert await _posted(entry) == {(doc_key8(k), cv) for k, cv in copied}
+    for table in ("postings", "pair_postings"):
+        assert await _posted(entry, table) == {(doc_key8(k), cv) for k, cv in copied}, table
     assert await _versions(entry, "embed_queue") == {}
     assert await _versions(entry, "vector_codes") == {}
+
+
+async def test_refused_heads_past_the_bound_on_listed_names_are_counted(shards: Shards) -> None:
+    """Fails when a refusal lists an address past what is left of the bound on listed
+    names, or ends its list with no sign that more were left out: two live heads with no
+    chunks, whose quoted addresses fit the bound alone but not together."""
+    org = unique_org("cutover-long")
+    v = time.time_ns()
+    first, second = (f"doc://{c}-" + "x" * (LISTED_BYTES // 2) for c in "ab")
+    for uri in (first, second):
+        await _document(org, NS, uri, v, "text\n", revision=1)
+        await _main_head(org, uri, v, "text\n", revision=1, chunks=v)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.cutover_namespace(org, NS)
+    entry = await _entry(org)
+    assert str(refused.value) == (
+        f"{entry.quoted()}: heads whose chunks under the served model do not hold their "
+        f"text, 2 in all: {quoted_name(first)}, ..."
+    )
+    assert await _versions(entry, "heads") == {}
 
 
 async def test_a_stopped_copy_copies_again_from_the_start(
@@ -570,6 +666,53 @@ async def test_a_stopped_copy_copies_again_from_the_start(
     entry = await _entry(org)
     assert set((await _versions(entry, "heads")).values()) == {1}
     assert set((await _versions(entry, "segments")).values()) <= {1, 2, 3}
+
+
+async def test_a_namespace_refused_under_one_served_model_copies_under_the_next(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace refused under one served model keeps that model in its
+    directory row, so a run after the served embedder changed reads main under the old
+    model and refuses again. Main keeps doc://both's chunks under the served model and
+    another, and doc://served's under the served model alone: a run under the other model
+    copies doc://both and refuses doc://served; the next run, under the served model,
+    copies both, and no vector of the other model stays on the shard."""
+    org = unique_org("cutover-model")
+    v = time.time_ns()
+    texts = {uri: f"text of {uri}\nkept by main\n" for uri in ("doc://both", "doc://served")}
+    for uri, text in texts.items():
+        await _main_version(org, uri, v, text, revision=1)
+        await _main_head(org, uri, v, text, revision=1, chunks=v)
+    both = texts["doc://both"]
+    await _main_chunks(org, "doc://both", v, both, revision=1, model="other-model")
+    served = settings.content_provider_model()
+    parsed = parse_prefix_label(served)
+    assert parsed is not None
+    other = f"prefix:{parsed[0]}:other-model"
+
+    with monkeypatch.context() as m:
+        m.setattr(type(settings), "content_provider_model", lambda _self: other)
+        refusal = "do not hold their text, 1 in all: 'doc://served'$"
+        with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
+            await content_cutover.cutover_namespace(org, NS)
+    assert not await store.done(org, NS)
+    [entry] = await content_directory.org_entries(org, [NS])
+    assert entry.models == (other,)
+    model_sql = (
+        "SELECT DISTINCT model FROM vectors "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+    )
+    assert [r["model"] for r in await _shard_rows(entry, model_sql)] == [other]
+
+    assert await content_cutover.cutover_namespace(org, NS)
+    assert await store.done(org, NS)
+    [entry] = await content_directory.org_entries(org, [NS])
+    assert (entry.models, entry.retired) == ((served,), ())
+    assert [r["model"] for r in await _shard_rows(entry, model_sql)] == [served]
+    assert set(await _versions(entry, "heads")) == {
+        (doc_address("doc://both"), v),
+        (doc_address("doc://served"), v),
+    }
 
 
 @pytest.mark.parametrize("left_out", ["vectors", "segments"])
@@ -622,15 +765,17 @@ async def test_a_shard_holding_other_rows_does_not_verify(shards: Shards) -> Non
 
 async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) -> None:
     """The twin-shape table: one fixture written to main's tables and copied to the shard,
-    each `shard_heads` function's answer against its `pg_documents` twin's."""
+    each `shard_heads` function's answer against its `pg_documents` twin's, the mirrored
+    copy's permission list among them."""
     org = unique_org("cutover-twins")
     f = await _populate(org)
-    await content_cutover.cutover_namespace(org, NS)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
     uris = ["doc://crawled", "doc://edited", "doc://gone", "doc://hidden", "doc://renamed"]
     uris.append("doc://never")
     held = {u: 0 for u in uris} | {"doc://edited": f.v + 10, "doc://renamed": f.v + 45}
     # `source_link` is a column main materializes, which its head rows never hold.
     plain = ("title", "tags", "user_id", "agent", "session_id", "revision", "reach_removed")
+    pairs = [(NS, u) for u in uris] + [(f.mirror, f.copy)]
     cases: list[tuple[str, Any, Any]] = [
         (
             "heads by columns",
@@ -639,6 +784,8 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
         ),
         ("heads by version", lambda m: m.heads(org, NS, uris, columns=("version",)), None),
         ("head_lists", lambda m: m.head_lists(org, NS, uris), None),
+        ("a mirrored copy's head_lists", lambda m: m.head_lists(org, f.mirror, [f.copy]), None),
+        ("head_lists_with_metadata", lambda m: m.head_lists_with_metadata(org, NS, uris), None),
         # A shard keeps no plain measure of a version's text.
         (
             "head_revisions",
@@ -646,12 +793,295 @@ async def test_the_shard_heads_answer_as_their_postgres_twins(shards: Shards) ->
             lambda found: {u: r._replace(text_bytes=0) for u, r in found.items()},
         ),
         ("head_hashes", lambda m: m.head_hashes(org, NS, held), None),
+        # A shard's head serves its own version's segments: a metadata edit's and a
+        # tombstone's chunks are copied under its version, where main serves the chunks of
+        # the commit that inserted them.
+        (
+            "serving",
+            lambda m: m.serving(org, pairs),
+            lambda found: {k: s._replace(chunks_version=_version(f, k)) for k, s in found.items()},
+        ),
     ]
     for name, call, shaped in cases:
         twin = await call(pg_documents)
         if shaped is not None:
             twin = shaped(twin)
         assert await call(shard_heads) == twin, name
+    assert (await shard_heads.head_lists(org, f.mirror, [f.copy]))[f.copy] != ""
+    # The learnings' check of which documents have a live head, as main's heads mark them.
+    found = await pg_documents.head_revisions(org, NS, held)
+    live = {u for u, head in found.items() if not head.deleted}
+    assert await shard_reads.live(org, NS, uris) == live
+    assert live == {"doc://crawled", "doc://edited", "doc://hidden", "doc://renamed"}
+
+
+def _version(f: Fixture, key: tuple[str, str]) -> int:
+    """The version a fixture's head serves its chunks at on a shard: its own."""
+    versions = {"doc://edited": 10, "doc://gone": 25, "doc://renamed": 45, "doc://hidden": 30}
+    return f.v + versions.get(key[1], 50 if key[0] == NS else 60)
+
+
+async def test_the_shard_text_answers_as_its_postgres_twin(shards: Shards) -> None:
+    """`shard_segments.text_at` reads every text column of each head's version from its
+    segments and its head as `document_text.text_at` reads it from main: the text and its
+    preview, the description and change note, and the hidden passages, checked, shown and
+    reviewed."""
+    org = unique_org("cutover-text")
+    f = await _populate(org)
+    shown = f"shown intro\n{HIDDEN}\n"
+    start = shown.index(HIDDEN)
+    span = HiddenSpan(HIDDEN_SHA, "secret", "", start, start + len(HIDDEN))
+    await _main_chunks(org, "doc://shown", f.v + 70, shown, revision=1, hidden=HIDDEN)
+    await _document(
+        org,
+        NS,
+        "doc://shown",
+        f.v + 70,
+        shown,
+        revision=1,
+        hidden_json=spans_json([span], checked=True),
+        hidden_visible=[HIDDEN_SHA],
+        hidden_reviewed=[HIDDEN_SHA],
+    )
+    await _main_head(
+        org, "doc://shown", f.v + 70, shown, revision=1, chunks=f.v + 70, hidden_checked=True
+    )
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    at = {
+        "doc://edited": (f.v + 10, False),
+        "doc://gone": (f.v + 25, False),
+        "doc://renamed": (f.v + 45, False),
+        "doc://hidden": (f.v + 30, False),
+        "doc://shown": (f.v + 70, False),
+        "doc://never": (f.v, False),
+    }
+    main = await document_text.text_at(org, NS, at)
+    found = await shard_segments.text_at(org, NS, at)
+    assert found == main and found.keys() == at.keys() - {"doc://never"}
+    assert found["doc://renamed"]["change_note"] == "renamed"
+    assert found["doc://shown"]["hidden_visible"] == [HIDDEN_SHA]
+    assert found["doc://shown"]["hidden_reviewed"] == [HIDDEN_SHA]
+    for columns in (("content_preview",), ("description", "change_note"), ("hidden_json",)):
+        assert await shard_segments.text_at(org, NS, at, columns=columns) == {
+            u: {c: row[c] for c in columns} for u, row in main.items()
+        }, columns
+
+
+async def test_the_source_document_reads_answer_as_their_postgres_twins(shards: Shards) -> None:
+    """`shard_documents` answers as the Postgres reads of `source_documents` for the same
+    documents: the title projection, the list projection, the text read, the ordinary
+    families and the mirrored copies' listing."""
+    org = unique_org("cutover-sources")
+    f = await _populate(org)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    for uri, version, revision in (
+        ("doc://edited", f.v + 10, 2),
+        ("doc://renamed", f.v + 45, 1),
+        ("doc://hidden", f.v + 30, 1),
+        ("doc://edited", f.v, 1),  # not the head's version
+        ("doc://gone", f.v + 25, 1),  # deleted
+    ):
+        for name in ("title_projection", "list_projection", "contents"):
+            main = await getattr(source_documents, name)(org, NS, uri, version, revision)
+            found = await getattr(shard_documents, name)(org, NS, uri, version, revision)
+            assert found == main, (name, uri, version)
+    pairs = [(NS, "doc://edited"), (NS, "doc://gone"), (NS, "doc://never")]
+    for superseded in (False, True):
+        main_families = await source_documents.ordinary_families(
+            org, pairs, include_superseded=superseded
+        )
+        assert main_families == await shard_documents.ordinary_families(
+            org, pairs, include_superseded=superseded
+        )
+    sources = {(f.mirror, str(DRIVE)): NS}
+    async with source_documents.list_candidates(org, sources, None) as rows:
+        main_rows = [row async for row in rows]
+    async with shard_documents.list_candidates(org, sources) as rows:
+        assert [row async for row in rows] == main_rows
+    assert main_rows and main_rows[0]["public_uri"] == "gdrive://file/1"
+
+
+# A Markdown document whose top headings are `##`, with two sibling sections of one title.
+OUTLINED = (
+    "## Setup\n\nInstall the package and set the token first.\n\n"
+    "## Usage\n\nCall the client with the token and read the answer.\n\n"
+    "## Setup\n\nA second setup section under the same title.\n"
+)
+OUTLINED_HIDDEN = "Call the client with the token and read the answer."
+
+
+async def _outlined(org: str, uri: str, version: int) -> None:
+    """`OUTLINED` at `version` of `uri` as main's write keeps it: its row, its chunks as the
+    chunker cut them, each with its heading path, level and index, the one holding
+    `OUTLINED_HIDDEN` hidden, and its head."""
+    chunks = chunk_document(OUTLINED, spec=window_spec(200, 0.82))
+    start = OUTLINED.index(OUTLINED_HIDDEN)
+    span = HiddenSpan(
+        passage_sha256(OUTLINED_HIDDEN), "secret", "", start, start + len(OUTLINED_HIDDEN)
+    )
+    hidden_json = spans_json([span], checked=False)
+    row = {"hidden_json": hidden_json, "revision": 1, "title": f"title of {uri}"}
+    await _document(org, NS, uri, version, OUTLINED, **row)
+    await _main_chunks(org, uri, version, OUTLINED, revision=1, hidden=OUTLINED_HIDDEN, cut=chunks)
+    await _main_head(org, uri, version, OUTLINED, revision=1, chunks=version)
+
+
+@contextlib.contextmanager
+def _person(org: str) -> Iterator[None]:
+    """In-process calls in this block act as a person's writer token on `NS`."""
+    before = current_auth()
+    set_current_auth(
+        AuthInfo(
+            subject="it@example.com",
+            org=org,
+            namespaces=(NS,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        yield
+    finally:
+        set_current_auth(before)
+
+
+def _outline_answer(out: KnowledgeOutlineOutput) -> dict[str, Any]:
+    """What an outline answers of the document's chunks."""
+    return out.model_dump(
+        include={
+            "found",
+            "title",
+            "source_class",
+            "structured",
+            "chunk_count",
+            "sections",
+            "section_content",
+            "section_chunk_idxs",
+            "hidden_omitted",
+        }
+    )
+
+
+async def test_the_outline_answers_as_mains_outline(shards: Shards) -> None:
+    """The shard's outline, built into main's answer as `knowledge.outline` builds it
+    (`document_reads._outline_output`), answers as main's `knowledge.outline` for the same
+    documents: each section at its heading's level, sibling headings of one title apart,
+    a hidden chunk left out and counted, a section's text, and a document with no
+    headings, a deleted one or one never written."""
+    org = unique_org("cutover-outline")
+    f = await _populate(org)
+    await _outlined(org, "doc://outlined", f.v + 80)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    caller = principals()
+    uris = ("doc://outlined", "doc://hidden", "doc://edited", "doc://gone", "doc://never")
+    with _person(org):
+        for uri, section in itertools.product(uris, ([], ["Setup"])):
+            asked = KnowledgeOutlineInput(
+                org=org, namespace=NS, source_uri=uri, section_path=section
+            )
+            main = _outline_answer(await document_reads.handle_knowledge_outline(asked))
+            read = await shard_reads.outline(org, NS, uri, caller)
+            if read.outline is None:
+                assert not main["found"], uri
+                continue
+            o = read.outline
+            built = document_reads._outline_output(
+                asked, o.title, o.source_class, o.chunks, o.labels
+            )
+            built.hidden_omitted = o.hidden_omitted
+            assert _outline_answer(built) == main, (uri, section)
+    found = await shard_reads.outline(org, NS, "doc://outlined", caller)
+    assert found.outline is not None and found.outline.hidden_omitted == 1
+    built = document_reads._outline_output(
+        KnowledgeOutlineInput(org=org, namespace=NS, source_uri="doc://outlined"),
+        found.outline.title,
+        found.outline.source_class,
+        found.outline.chunks,
+        found.outline.labels,
+    )
+    assert [(e.path, e.depth) for e in built.sections] == [(["Setup"], 2), (["Setup"], 2)]
+
+
+async def test_the_learnings_check_answers_as_mains(shards: Shards) -> None:
+    """Whether a bot's rule is served answers on the shards as main answers it for the same
+    documents: a rule whose `learning://` document is live, one whose document was deleted,
+    and a bot with no rule under the key."""
+    org = unique_org("cutover-rules")
+    f = await _populate(org)
+    live, deleted = uuid.uuid4(), uuid.uuid4()
+    for cid, key in ((live, "rule/escalate"), (deleted, "rule/refund")):
+        await pg.execute(
+            "INSERT INTO loom.learning_candidates (org, namespace, candidate_id, agent, "
+            "memory_key, memory_type, proposed_value, status, proposed_at, version, "
+            "source_kind) VALUES ($1, $2, $3, 'support-bot', $4, 'semantic', '\"a rule\"', "
+            "'promoted', now(), 2, $5)",
+            org,
+            NS,
+            cid,
+            key,
+            ASSISTANT_RULE_KIND,
+        )
+    rule = "a rule\n"
+    await _main_version(org, f"learning://{live}", f.v + 90, rule, revision=1)
+    await _main_head(org, f"learning://{live}", f.v + 90, rule, revision=1, chunks=f.v + 90)
+    gone = f"learning://{deleted}"
+    await _main_version(org, gone, f.v + 91, rule, revision=1)
+    await _document(org, NS, gone, f.v + 92, rule, revision=1, superseded_at=_now())
+    await _main_head(org, gone, f.v + 92, rule, revision=1, chunks=f.v + 91, deleted=True)
+    asked = [
+        ("support-bot", "rule/escalate"),
+        ("support-bot", "rule/refund"),
+        ("other-bot", "rule/escalate"),
+    ]
+    main = [await learnings.rule_promoted(org, NS, agent, key) for agent, key in asked]
+    assert main == [True, False, False]
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    found = [
+        await assistant_learnings.shard_rule_promoted(org, NS, agent, key) for agent, key in asked
+    ]
+    assert found == main
+
+
+async def test_the_stacks_knowledge_read_ranks_as_mains_semantic_leg(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory stack's knowledge read of the copied namespace serves the passages main's
+    semantic leg serves (`stack_knowledge.collect`'s ordinary read), in the same order, with
+    the same text, revision and class; the query's vector leans on three chunks by
+    falling weights, so the order does not rest on the copy's int8 rounding."""
+    org = unique_org("cutover-stack")
+    f = await _populate(org)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    # Chunk 0 of the edited, renamed and crawled documents' served versions.
+    leaning = [(f.v + 10, 0, 1.0), (f.v + 40, 0, 0.7), (f.v + 50, 0, 0.45)]
+    query = np.sum([w * np.array(_vector(v % 1000 + i)) for v, i, w in leaning], axis=0)
+    vector = [float(x) for x in query / np.linalg.norm(query)]
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        parsed = parse_prefix_label(model)
+        assert parsed is not None
+        return project(vector, parsed[0])
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    parsed = parse_prefix_label(settings.content_provider_model())
+    assert parsed is not None
+
+    async def ranked(size: int) -> list[ChunkHit]:
+        return await search.hybrid_search(HybridSearchQuery(org, (NS,), parsed[1], vector, size))
+
+    with _person(org):
+        main, _ = await pg_serving.served_search(org, ranked, 3)
+    found, coverage = await stack_knowledge.content_ranked(org, NS, "plan", 3, principals())
+    assert coverage == []
+    served = [(h.source_uri, h.chunk_idx, h.content, h.revision, h.source_class) for h in main]
+    assert [(h.source_uri, h.chunk_idx) for h in main] == [
+        ("doc://edited", 0),
+        ("doc://renamed", 0),
+        ("doc://crawled", 0),
+    ]
+    assert [
+        (h.source_uri, h.chunk_idx, h.content, h.revision, h.source_class) for h in found
+    ] == served
 
 
 async def test_a_slice_above_the_exhaustive_threshold_is_trained_before_it_is_coded(

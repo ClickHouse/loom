@@ -119,3 +119,19 @@ def unproposed(text: str) -> str:
     decision is undecided. The stored statement keeps the verb: `context.pack` binds a
     record to its row by recomputing `memory_value`."""
     return _PROPOSED_VERB.sub(lambda m: m.group(1).upper(), text, count=1)
+
+
+# A stage verb `memory_value` may have written: at the start, or after a sentence end.
+_STAGE_VERB = re.compile(r"(?:^|(?<=[" + re.escape(_SENTENCE_ENDS) + r"]) )(Decided|Proposed) ")
+_OTHER_STAGE = {"Decided": "Proposed", "Proposed": "Decided"}
+
+
+def stage_forms(text: str) -> set[str]:
+    """`text` and, for each stage verb in it that `memory_value` may have written, `text`
+    with that verb in the other stage: a decision's statement as decided and as proposed,
+    read from one of them alone. A scenario sentence that opens with either word adds a
+    text no statement holds, which matches nothing."""
+    return {text} | {
+        text[: m.start(1)] + _OTHER_STAGE[m.group(1)] + text[m.end(1) :]
+        for m in _STAGE_VERB.finditer(text)
+    }

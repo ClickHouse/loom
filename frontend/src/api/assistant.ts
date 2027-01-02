@@ -414,8 +414,8 @@ export interface WorklistItem {
   source_class: string;
   sensitivity: string;
   updated_at: string;
-  /** Retrieval reads over the window that returned any live copy of the row's key; the
-   *  copies of a key share the count. */
+  /** Retrieval reads over the window that returned any live copy of the row's key stored
+   *  under the row's name that the caller may read; the copies stored there share the count. */
   served_count: number;
   served_agents: number;
   last_served_at: string | null;
@@ -512,12 +512,12 @@ export interface NamespaceWorklist {
   /** The kinds that were not read for the caller, in the fixed order. */
   not_listed?: WorklistNotListed[];
   unknown_kinds?: string[];
-  /** False when the namespace recorded no served read in the window: every count is 0 and
-   *  the order is by last write. */
+  /** False when no served read of a row the caller may read is recorded in the window:
+   *  every count is 0 and the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
-  /** Every served read the namespace recorded in the window, of any key. A server a
-   *  release behind sends none of the fields below. */
+  /** Every served read in the window of the rows the caller may read, of any key; null
+   *  when it could not be summed. A server a release behind sends none of the fields below. */
   served_total?: number | null;
   /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
    *  `unavailable`. */
@@ -601,6 +601,10 @@ export interface NamespaceFindingsHistory {
   days: StoredFindingDay[];
   /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
+  /** True when the caller's labels may hide a row of the namespace or of its shadow: the pass
+   *  counted every row, so `codes`, `days` and `not_shown` are empty, not read. A server without
+   *  the field sends none. */
+  counts_withheld?: boolean;
 }
 
 /** The windows the audit card offers for the stored counts, in days, and the op's default. */
@@ -819,7 +823,8 @@ export interface PostingsState {
   reset_requested_at: string | null;
 }
 
-/** Decisions the cascade handled after their documents were removed. */
+/** Decisions the cascade handled after their documents were removed, of those the caller
+ *  is served. */
 export interface CascadeCounts {
   retired: number;
   deleted: number;

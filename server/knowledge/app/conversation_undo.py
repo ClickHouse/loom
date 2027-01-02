@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.ch import sequential_reads
 from server.core.ch_params import fitting
 from server.core.datetimes import naive_utc_now
@@ -51,11 +51,15 @@ async def handle_conversation_undo_import(
     UNDO_PAGE_KEYS_PER_CALL page keys, whose keys one bound parameter carries. The call
     that reads the last page also blanks the titles an earlier call that stopped after its
     mutation left on threads it emptied. `more` asks the caller to send the same input
-    again."""
+    again. The batch's reads scan the namespace and its derived shadow by name, every
+    writer's turns there whatever the caller is served, so the call holds the request's
+    store figures back where the org may hold a labelled row
+    (`request_work.withhold_store_parts_in`)."""
     writers = list(await my_writer_list(input.org, session_owner()))
     out = ConversationUndoImportOutput(batch_id=input.batch_id)
     if not writers:
         return out
+    await request_work.withhold_store_parts_in(input.org)
     # An undo right after the import must see the import's rows on any replica.
     if input.dry_run:
         with sequential_reads():

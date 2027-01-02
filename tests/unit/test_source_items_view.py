@@ -12,7 +12,14 @@ import pytest
 
 from server.auth import reach
 from server.core import ch
-from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
+    KnowledgeSourceCheck,
+    KnowledgeSourceMissingScope,
+    KnowledgeSourceProbe,
+    KnowledgeSourceRepository,
+    KnowledgeSourceTeam,
+)
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
 from server.knowledge.app.source_items_view import ItemsView
 from server.knowledge.domain import kinds, listing_visibility
@@ -157,7 +164,13 @@ async def _view(
         return admin
 
     seen = await source_items_view.read(
-        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [src],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     return seen.view(src, channels)
 
@@ -306,7 +319,7 @@ async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world)
 
     waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
     seen = await source_items_view.read(
-        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, op="op"
+        ORG, NS, [ATTESTED, members], admin=admin, admin_role=_unasked_role, counted=True, op="op"
     )
     assert asked == ["chat", "chat-two"]
     attested = seen.view(ATTESTED, [*CHANNELS, waiting])
@@ -455,7 +468,7 @@ async def test_channel_items_alone_are_judged_by_their_id(world) -> None:
 
 async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None:
     seen = await source_items_view.read(
-        ORG, NS, [PUBLIC], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [PUBLIC], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     view = seen.view(PUBLIC, CHANNELS)
     assert view.visibility == {SECRET: "full", QUIET: "full"}
@@ -466,7 +479,7 @@ async def test_a_public_source_asks_no_admin_and_prepares_no_plan(world) -> None
 async def test_a_namespace_with_no_chat_source_reads_nothing(world) -> None:
     folder = KnowledgeSource(ORG, NS, "drive", "gdrive", SID, access="mirrored")
     seen = await source_items_view.read(
-        ORG, NS, [folder], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [folder], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     assert (seen.plan, seen.counts, world["prepared"], world["read"]) == (None, {}, 0, [])
 
@@ -474,7 +487,7 @@ async def test_a_namespace_with_no_chat_source_reads_nothing(world) -> None:
 async def test_a_count_read_for_the_list_is_one_per_namespace(world) -> None:
     other = _source("", name="chat-two", sid="33333333-3333-4333-8333-333333333333")
     seen = await source_items_view.read(
-        ORG, NS, [PUBLIC, other], admin=_unasked, admin_role=_unasked_role, op="op"
+        ORG, NS, [PUBLIC, other], admin=_unasked, admin_role=_unasked_role, counted=True, op="op"
     )
     assert world["read"] == [NS] and set(seen.counts) == {SID}
 
@@ -508,7 +521,13 @@ async def test_an_offer_of_a_propose_item_is_named_to_an_admin_and_hidden_from_o
 
     for answer, shown in ((True, "name_only"), (False, "hidden")):
         seen = await source_items_view.read(
-            ORG, NS, [proposing], admin=_unasked, admin_role=await role(answer), op="op"
+            ORG,
+            NS,
+            [proposing],
+            admin=_unasked,
+            admin_role=await role(answer),
+            counted=True,
+            op="op",
         )
         view = seen.view(proposing, channels)
         assert view.proposals is answer
@@ -527,6 +546,7 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
         {SECRET: 2},
         listing_state="fresh",
         shows_follow_names=False,
+        walked=True,
     )
     secret, quiet = source_items_view.apply_channels(CHANNELS, view)
     assert (secret.documents, secret.oldest_seen, secret.listing_state, secret.acl_state) == (
@@ -552,7 +572,7 @@ def test_channels_and_items_are_projected_as_their_view_says() -> None:
         items[0],
         {"type": "channel", "id": QUIET},
     ]
-    named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True)
+    named = ItemsView(view.visibility, {}, listing_state="", shows_follow_names=True, walked=True)
     assert source_items_view.apply_items(items, named)[-1] == items[-1]
 
 
@@ -638,7 +658,13 @@ async def _team_view(src: KnowledgeSource, *, admin: bool = False) -> ItemsView:
         return admin
 
     seen = await source_items_view.read(
-        ORG, NS, [src], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [src],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     assert asked == [src.name]  # every tracker source of teams is judged
     return seen.team_view(src, TEAMS)
@@ -676,12 +702,44 @@ async def test_a_tracker_every_reader_reads_shows_its_turn_s_counts_and_reads_no
         return False
 
     seen = await source_items_view.read(
-        ORG, NS, [shared], admin=is_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [shared],
+        admin=is_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     view = seen.team_view(shared, teams)
     assert view.visibility == {"T-OPS": "full", "T-SEC": "hidden"}
     assert view.documents == {"T-OPS": 4} and view.listing_state == ""
     assert world["read"] == [] and world["prepared"] == 0
+
+
+@pytest.mark.parametrize("mode", ["shared", "connected", "worker"])
+@pytest.mark.parametrize("counted", [True, False], ids=["counted", "withheld"])
+def test_a_namespace_source_s_walk_figures_follow_the_decision_whatever_its_mode(
+    mode: str, counted: bool
+) -> None:
+    """A source whose copies live in the namespace counts its channels and teams over every
+    copy, a hidden one's included, whatever its credential mode. Fails when a read whose
+    counts are withheld is shown a channel's or a team's figure of such a source that
+    `served` does not name, so the figures fail open for a mode this build serves no
+    other way; or when a counted read is not shown them."""
+    chat = dataclasses.replace(PUBLIC, credential_mode=mode)
+    tracker = KnowledgeSource(
+        ORG, NS, "tracker", "linear", SID, items=[{"type": "workspace"}], credential_mode=mode
+    )
+    counts = {SID: {f"channel:{QUIET}": 4}}
+    seen = source_items_view.Seen(
+        frozenset(), "knowledge.source.list", counts=counts, counted=counted
+    )
+    channels = seen.view(chat, [KnowledgeSourceChannel(id=QUIET, name="seeded-quiet")])
+    teams = seen.team_view(tracker, [KnowledgeSourceTeam(id="T-OPS", name="Ops", documents=4)])
+    figures = (channels.documents, teams.documents, channels.walked, teams.walked)
+    assert figures == (
+        ({QUIET: 4}, {"T-OPS": 4}, True, True) if counted else ({}, {}, False, False)
+    )
 
 
 def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits() -> None:
@@ -695,7 +753,7 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     # A kind with a private option whose shared source the mirror can hold without it fails here:
     # the author who proves that access decides how a row names its items.
     assert not any(mirror_capable(k) or k in NATIVE_PERSON_LISTING for k in PRIVATE_OPTION)
-    reader = source_items_view.Seen(frozenset(), "knowledge.source.list")
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list", counted=True)
     chat = [
         {"type": "channel", "id": SECRET, "read_from": "2026-12-01T00:00:00+00:00"},
         {"type": "follow", "include": ["plans-*"], "exclude": []},
@@ -722,11 +780,90 @@ def test_an_audit_row_names_whole_the_items_a_list_shows_a_reader_no_copy_admits
     assert whole == [0, 1, 2, 0, 1, 2, 1]
 
 
+def test_an_update_narrowed_to_an_audience_answers_a_tracker_s_items_as_a_reader_no_copy_admits_is_shown_them() -> (
+    None
+):
+    """A request that is not narrowed is answered a tracker source's items whole, one
+    whose audience names the person read as included. An update narrowed to an audience,
+    a group, a person other than the one read as or any audience of a bot that acts for a
+    person by attribution, answers them as a list shows them to a reader of the namespace
+    whom no copy admits, with no team listed: no team item of a source of member access,
+    its workspace and project items whole, and every item of a source the namespace
+    reads."""
+    teams = [{"type": "team", "id": t, "include": ["issues"]} for t in ("T-SEC", "T-OPS")]
+    workspace = [{"type": "workspace", "include": ["issues"]}]
+    project = {"type": "project", "id": "p1"}
+    items = [*teams, *workspace, project]
+    whole = [dict(i) for i in items]  # a copy: a cut made in place on `items` differs from it
+    reader = source_items_view.Seen(frozenset(), "knowledge.source.list", counted=True)
+    group = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    other = reach.Audience("user", name="u2", sent="user:u2")
+    shared = dataclasses.replace(TRACKER, access="namespace", kind_options={})
+    for src, shown in ((TRACKER, [*workspace, project]), (shared, whole)):
+        assert source_items_view.update_team_items(src, items) == whole
+        with reach.bound(group):
+            narrowed = source_items_view.update_team_items(src, items)
+        assert narrowed == shown
+        assert narrowed == source_items_view.apply_team_items(whole, reader.team_view(src, []))
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=other)):
+            assert source_items_view.update_team_items(src, items) == shown
+        with reach.bound(reach.Reach(org=ORG, mode="attribution", person="u1", audience=person)):
+            assert source_items_view.update_team_items(src, items) == shown
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+            assert source_items_view.update_team_items(src, items) == whole
+
+
+def test_an_update_narrowed_to_an_audience_answers_an_empty_probe_of_a_mirrored_source() -> None:
+    """A request that is not narrowed is answered the probe of its update whole, one whose
+    audience names the person read as included. An update narrowed to an audience, a
+    group, a person other than the one read as or any audience of a bot that acts for a
+    person by attribution, answers an empty probe of a source whose copies live in the
+    mirror, a tracker source of member access and a recording source alike, and the probe
+    whole of a source the namespace reads."""
+    found = KnowledgeSourceProbe(
+        documents=2,
+        more=True,
+        sample=["made-up title one"],
+        checked=1,
+        sampled=True,
+        channels=CHANNELS[:1],
+        participants="unavailable",
+        missing_scope="made-up:scope",
+        missing_scopes=[KnowledgeSourceMissingScope(feature="summaries", scope="made-up:scope")],
+        users=3,
+        users_estimated=True,
+        repositories=[KnowledgeSourceRepository(repository="acme/made-up", id=7, private=True)],
+        checks=[KnowledgeSourceCheck(name="credential", outcome="passed", detail="made-up")],
+    )
+    # Every field holds a value of its own, so an answer that keeps one is not empty.
+    unset = KnowledgeSourceProbe()
+    assert all(getattr(found, name) != getattr(unset, name) for name in type(found).model_fields)
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    narrowed = [
+        reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g")),
+        reach.Reach(
+            org=ORG, person="u1", audience=reach.Audience("user", name="u2", sent="user:u2")
+        ),
+        reach.Reach(org=ORG, mode="attribution", person="u1", audience=person),
+    ]
+    recording = dataclasses.replace(TRACKER, kind="recording", kind_options={})
+    shared = dataclasses.replace(TRACKER, access="namespace", kind_options={})
+    for src, empty in ((TRACKER, True), (recording, True), (shared, False)):
+        assert source_items_view.update_probe(src, found) == found
+        with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+            assert source_items_view.update_probe(src, found) == found
+        for held in narrowed:
+            with reach.bound(held):
+                answered = source_items_view.update_probe(src, found)
+            assert answered == (KnowledgeSourceProbe() if empty else found)
+
+
 async def test_the_mirrored_trackers_own_states_are_read_in_one_statement(world) -> None:
     other = dataclasses.replace(TRACKER, name="tracker-2", source_id="sid-2")
     world["states"] = {SID: {"detail": "{}"}}
     seen = await source_items_view.read(
-        ORG, NS, [TRACKER, other], admin=_no_admin, admin_role=_unasked_role, op="op"
+        ORG, NS, [TRACKER, other], admin=_no_admin, admin_role=_unasked_role, counted=True, op="op"
     )
     assert world["state_reads"] == [(MIRROR, {SID: SID, "sid-2": "sid-2"}, {})]
     assert seen.team_states == {SID: {"detail": "{}"}}
@@ -739,7 +876,13 @@ async def test_a_mirror_state_that_cannot_be_read_names_the_op_and_fails_no_answ
     noted: list[tuple[str, str]] = []
     monkeypatch.setattr(degradations, "partial", lambda op, code, *a: noted.append((op, code)))
     seen = await source_items_view.read(
-        ORG, NS, [TRACKER], admin=_no_admin, admin_role=_unasked_role, op="knowledge.source.list"
+        ORG,
+        NS,
+        [TRACKER],
+        admin=_no_admin,
+        admin_role=_unasked_role,
+        counted=True,
+        op="knowledge.source.list",
     )
     assert seen.team_states == {}
     assert noted == [("knowledge.source.list", "container_state_unread")]

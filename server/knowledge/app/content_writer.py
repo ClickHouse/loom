@@ -63,6 +63,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
@@ -74,12 +75,13 @@ from server.core import (
     content_placement,
     embed_controls,
     leases,
+    org_registry,
     pg,
     rmt_carry,
 )
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, LoomServerError, NamespaceRestoring
 from server.knowledge.app import (
     content_quotas,
     content_vectors,
@@ -100,7 +102,6 @@ from server.knowledge.domain.content_metering import (
     entry_bytes,
     live_delta,
 )
-from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -133,7 +134,11 @@ LEASE_KINDS: Final = ("content-writer",)
 SHUTDOWN_RELEASE_S: Final = 10.0
 # The writer's own answers, which `_unsent` passes as they are though their class is a
 # store failure's: the lease's refusal, and a placement refusal or a restoring namespace.
-_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, content_directory.NamespaceRestoring)
+_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, NamespaceRestoring)
+# Builds every bucket's batches off the event loop (`_off_loop`), one step at a time in a
+# process: the GIL runs one anyway, and a burst of batches queues here instead of building
+# every batch's rows at once.
+_BUILDS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-content-build")
 
 
 class NotHolder(Exception):
@@ -162,6 +167,21 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
     if found is not None and found.released and settings.pg_durability == "synchronous":
         return 0.0
     return _ttl() + rmt_carry.send_bound_s()
+
+
+def operation_take_bound_s() -> float:
+    """How long `take_for_operation` tries for a lease before WriterStarting, which is as
+    long as its take runs for a holder that stopped before it: the row goes stale within a
+    TTL of the last renewal, then the take waits what it owes (`take_wait_s`)."""
+    return _ttl() + take_wait_s(None)
+
+
+def operation_wait_bound_s() -> float:
+    """The longest `take_for_operation` runs when no holder hands over, as with a move run:
+    its tries (`operation_take_bound_s`), then one more take's wait (`take_wait_s`) for a
+    row whose holder stopped just as they end. A move abort is admitted only with this much
+    time left."""
+    return operation_take_bound_s() + take_wait_s(None)
 
 
 # Not a setting: the sends, one after another, around a bucket's last batch and in its
@@ -315,8 +335,10 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
-    lease taken while the statement runs is not in it, and the next tick judges it."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`, and
+    those of an org a move fences (`org_registry.fenced`) once their queues are empty, which
+    the move waits for before its ClickHouse fence. A lease taken while the statement runs
+    is not in it, and the next tick judges it."""
     w = _writers
     buckets = list(w.buckets.values())
     operations = list(w.operations.values())
@@ -333,7 +355,10 @@ async def renew_once() -> None:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
     for b in list(w.buckets.values()):
-        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping and _idle(b):
+        # A fenced org's bucket goes once its queue is empty, a training of it waiting or
+        # running included, which `release` stops: the move's write pause waits for it.
+        due = org_registry.fenced(b.entry.org) or (b.used_at < idle and _idle(b))
+        if due and not b.queue and not b.vectors and not b.stopping:
             # Apart from the renewals, which a release that waits for a send must not hold.
             task = asyncio.create_task(_release_quietly(b), name=f"content-writer-idle:{b.name}")
             w.releasing.add(task)
@@ -575,7 +600,7 @@ async def take_for_operation(
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
     # A row under the operation's own nonce is a handover whose answer was lost: it expires.
     asked = {lease.nonce}
-    deadline = time.monotonic() + 2 * _ttl() + rmt_carry.send_bound_s()
+    deadline = time.monotonic() + operation_take_bound_s()
     while time.monotonic() < deadline:
         found = await leases.writer_row(name)
         wait_s: float | None = None
@@ -610,12 +635,21 @@ async def take_for_operation(
     raise WriterStarting(_ttl())
 
 
-async def hand_back(org: str, namespace: str, bucket: int) -> None:
-    """An operation's lease of bucket `bucket` released: the next write takes it, under a
-    new epoch."""
-    lease = _writers.operations.pop((org, namespace, bucket), None)
-    if lease is not None:
-        await leases.release_writer_row(lease)
+async def hand_back(org: str, namespace: str, buckets: Iterable[int]) -> None:
+    """An operation's leases of `buckets` released: the next write takes each, under a new
+    epoch. Every lease stops being renewed before the first release: a cancel among the
+    releases leaves the rest to expire, not renewed for as long as the process lives. A
+    release that fails is logged, and its row expires."""
+    held = [_writers.operations.pop((org, namespace, b), None) for b in buckets]
+    for lease in held:
+        if lease is None:
+            continue
+        try:
+            await leases.release_writer_row(lease)
+        except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+            log.warning(
+                "content writer %s: hand-back failed: %s: %s", lease.name, type(e).__name__, e
+            )
 
 
 @contextlib.asynccontextmanager
@@ -643,13 +677,7 @@ async def operation_leases(
         _raise_first(found)
         yield [f for f in found if isinstance(f, leases.RowLease)]
     finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning(
-                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
-                )
+        await hand_back(org, namespace, taken)
 
 
 async def write_as_operation(
@@ -817,7 +845,7 @@ async def close_batch(
     `last` is older than `own`, the bucket's epoch before `b`'s, the closing row of `own`
     (`_end_epoch`)."""
     close_at = cb.head_version(b.epoch, 0)
-    heads = cb.rows_of(last.payload).get("heads", [])
+    heads = await _off_loop(cb.heads_of, last.payload)
     outcome = await _outcome(b, shard, heads, last.head_version, close_at)
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
@@ -962,7 +990,8 @@ async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: 
 def _log_row(b: Bucket, at: int, kind: str, prev_landed: bool, text: str) -> batch_logs.Log:
     """`b`'s batch log row at head version `at`."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    return batch_logs.Log(b.entry.org_id, b.entry.ns_id, b.bucket, at, kind, prev_landed, text, now)
+    e = b.entry
+    return batch_logs.Log(e.org_id, e.ns_id, e.org, b.bucket, at, kind, prev_landed, text, now)
 
 
 async def _send_log(b: Bucket, row: batch_logs.Log) -> None:
@@ -1362,20 +1391,20 @@ async def _keys(
     entries: Sequence[Entry],
     docs: Mapping[bytes, list[StoredHead]],
 ) -> tuple[source_keys.BatchKeys, HeldSet | None]:
-    """Step 2: the key that seals each write's new version, the keys of the stored
-    versions the batch opens (the live version a write reuses vectors from, the version a
-    sealed metadata change seals again) and the namespace's active holds, in one
-    statement; a new address's key, made by Postgres, in one more. A stored version whose
-    source key is gone opens through a legal hold's `held_keys` row on the shard, read only
-    when there is one. Holds None: more were active than a build takes, or one did not
-    parse, so every document is held."""
+    """Step 2: the key that seals each write's new version, the keys of the stored versions
+    the batch opens (the live version a write reuses vectors from, the version a sealed
+    metadata change or a carry of per-document rows seals under) and the namespace's active
+    holds, in one statement; a new address's key, made by Postgres, in one more. A stored
+    version whose source key is gone opens through a legal hold's `held_keys` row on the
+    shard, read only when there is one. Holds None: more were active than a build takes, or
+    one did not parse, so every document is held."""
     addresses = {_address(b, e) for e in entries if e.op is Op.WRITE}
     opened: list[StoredHead] = []
     for e in entries:
         own = docs.get(e.doc_key, [])
         if e.op is Op.WRITE and (live := _live(own)) is not None:
             opened.append(live)
-        elif e.op is not Op.WRITE and e.sealed:
+        elif e.op is not Op.WRITE and (e.sealed or cb.carries_document_rows(e)):
             opened.append(_version(own, e.content_version))
     if not entries:
         return source_keys.BatchKeys({}, {}, []), None
@@ -1422,12 +1451,13 @@ def _document_key(
 
 
 def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.BatchKeys) -> bool:
-    """Whether a key `e` needs was not read, its source's keys deleted: the key that seals
-    a write's new version, or the key of the stored version a sealed head change seals
-    again. An erasure step needs none."""
+    """Whether a key `e` needs was not read, its source's keys deleted: the key that seals a
+    write's new version, or the key of the stored version a sealed head change or a carry of
+    per-document rows seals under. A carry's per-document rows go onto a version whose key
+    opens, sealed columns or not: they belong to its text. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.erasure or not e.sealed:
+    if e.erasure or not (e.sealed or cb.carries_document_rows(e)):
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
 
@@ -1441,6 +1471,17 @@ def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_ver
     return content_seal.seal(dict(e.sealed), key, at)
 
 
+async def _off_loop[T](build: Callable[..., T], *args: Any) -> T:
+    """`build(*args)` on the build thread, awaited: one step of a batch's build, a
+    document's rows, the log's payload, the grouping of its inserts or the heads of a batch
+    a take closes. Pure Python there hands the GIL back to the loop within the interpreter's
+    switch interval, and no step makes a long call that holds it (`cb.payload` encodes its
+    rows in slices, `cb.heads_of` parses a row a call). Nothing on the loop touches the rows
+    a step builds until it is awaited. A cancelled awaiter leaves its step running on the
+    thread; the rows it builds belong to the cancelled batch, which nothing reads again."""
+    return await asyncio.get_running_loop().run_in_executor(_BUILDS, build, *args)
+
+
 @dataclass
 class _Built:
     """A batch's rows by table, its `term_df` deltas by deduplication token, whether it ends
@@ -1448,7 +1489,7 @@ class _Built:
     recount of its counts, and what it codes."""
 
     rows: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
-    counts: dict[str, list[content_postings.TermCount]] = field(default_factory=dict)
+    counts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     recount: bool = False
     # The groups it interned, and the chunk versions it inserts code rows for, whose lists
     # are assigned just before they are sent.
@@ -1470,15 +1511,13 @@ class _Built:
         self.recount |= other.recount
         self.unembedded.update(other.unembedded)
 
-    def logged(self) -> dict[str, list[dict[str, Any]]]:
-        """Its rows as its batch log carries them: every `term_df` row with its delta's
-        deduplication token, which a replay inserts it under."""
+    def payload(self) -> str:
+        """Its batch log's payload (`cb.payload`): its rows, and every `term_df` row with
+        its delta's deduplication token, which a replay inserts it under."""
         deltas = [
-            {**c._asdict(), cb.TERM_DF_TOKEN: token}
-            for token, found in self.counts.items()
-            for c in found
+            {**c, cb.TERM_DF_TOKEN: token} for token, found in self.counts.items() for c in found
         ]
-        return {**self.rows, "term_df": deltas}
+        return cb.payload({**self.rows, "term_df": deltas})
 
 
 async def _build(
@@ -1515,9 +1554,11 @@ async def _build(
         if e.op is Op.WRITE:
             built.add(next(written))
         elif e.op is Op.CARRY:
-            _carry(b, built, e, e.content_version)
-        else:
-            _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
+            own = docs.get(e.doc_key, [])
+            key = _document_key(b, _version(own, e.content_version), keys)
+            await _off_loop(_carry, b, built, e, e.content_version, key)
+        elif e.op is not Op.SYNC:
+            await _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
         built.rows["sync_entries"] += [{**r, **b.ids(), **b.names()} for r in e.sync]
     return built
 
@@ -1632,38 +1673,27 @@ def _index(
     index: int,
     operation: str,
 ) -> None:
-    """The postings, `chunk_terms` rows and `term_df` deltas of version `content_version`
-    of `e`'s document, from `e`'s segments and contexts, under its group's `index`."""
-    chunks = [
-        content_postings.Chunk(
-            s.chunk,
-            segments.window_text(e.segments, i),
-            e.contexts[i],
-            ChunkMark(reason=s.hidden_reason, hidden=s.hidden),
-        )
-        for i, s in enumerate(e.segments)
-    ]
-    passages = {s.chunk: s.hidden_passage for s in e.segments}
-    found = [
-        p._replace(hidden_passage=passages[p.chunk])
-        for p in content_postings.postings(
-            org_id=b.entry.org_id,
-            ns_id=b.entry.ns_id,
-            doc_key=e.doc_key,
-            content_version=content_version,
-            group_index=index,
-            chunks=chunks,
-        )
-    ]
-    built.rows["postings"] += [p._asdict() for p in found]
-    built.rows["chunk_terms"] += cb.chunk_terms(e.doc_key, found)
+    """The postings, pairs, `chunk_terms` rows and `term_df` deltas of version
+    `content_version` of `e`'s document, from `e`'s segments and contexts, under its group's
+    `index`. `chunk_terms` and `term_df` count words alone."""
+    postings, pairs = cb.postings_and_pairs(
+        org_id=b.entry.org_id,
+        ns_id=b.entry.ns_id,
+        doc_key=e.doc_key,
+        content_version=content_version,
+        group_index=index,
+        segments=e.segments,
+        contexts=e.contexts,
+    )
+    built.rows["postings"] += [p._asdict() for p in postings]
+    built.rows["pair_postings"] += [p._asdict() for p in pairs]
+    built.rows["chunk_terms"] += cb.chunk_terms(e.doc_key, postings)
     counted = group.namespace_wide and not e.head.get("label_set_id")
     token = content_postings.dedup_token(
         b.entry.org_id, b.entry.ns_id, e.doc_key, content_version, operation
     )
-    built.counts[token] = content_postings.term_counts(
-        found, chunk_sign=int(counted), posting_sign=1
-    )
+    counts = content_postings.term_counts(postings, chunk_sign=int(counted), posting_sign=1)
+    built.counts[token] = [c._asdict() for c in counts]
 
 
 async def _new_version(
@@ -1676,9 +1706,9 @@ async def _new_version(
     version: int,
     models: Sequence[str],
 ) -> _Built:
-    """A write's rows: its version's segments, postings, `chunk_terms` rows and counts,
-    the vectors it reuses from the live version and the queue rows of the others, under
-    each of `models`, the rows it carries, its `live` head and the live version's
+    """A write's rows: its version's segments, postings, pairs, `chunk_terms` rows and
+    counts, the vectors it reuses from the live version and the queue rows of the others,
+    under each of `models`, the rows it carries, its `live` head and the live version's
     `superseded` one.
 
     Its content version is past every version of the document with a head row in `own`,
@@ -1691,23 +1721,34 @@ async def _new_version(
     cv = cb.version_past(max((h.content_version for h in own), default=0))
     key_no, source = keys.sealing[_address(b, e)]
     wrap_key, _ = content_seal.subkeys(source)
-    doc = content_seal.new_document_key()
     ident = {**b.ids(), "doc_key": e.doc_key, "content_version": cv}
     who = {**b.names(), **_who(e)}
-    sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
-    built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
-    _index(b, built, e, cv, e.group, indexes[e.group.id], f"write:{version}")
+    group, index = e.group, indexes[e.group.id]
+
+    def version_rows() -> tuple[content_seal.DocumentKey, list[content_vectors.NewChunk], str]:
+        # Run on the build thread. Adds to `built` the rows of the new version that no read
+        # changes: its segments sealed under a new document key, its postings, pairs,
+        # `chunk_terms` rows and counts, and the rows it carries. Returns the key, the
+        # chunks the vector reuse reads and the head's sealed metadata.
+        doc = content_seal.new_document_key()
+        sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
+        built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
+        _index(b, built, e, cv, group, index, f"write:{version}")
+        chunks = [
+            content_vectors.NewChunk(
+                s.chunk,
+                embedding_text(e.contexts[i], segments.window_text(e.segments, i)),
+                bool(s.hidden),
+                s.hidden_passage,
+            )
+            for i, s in enumerate(e.segments)
+        ]
+        _carry(b, built, e, cv, doc)
+        return doc, chunks, _sealed_head(b, e, doc, cv)
+
+    doc, chunks, enc = await _off_loop(version_rows)
     live = _live(own)
     live_key = None if live is None else _document_key(b, live, keys)
-    chunks = [
-        content_vectors.NewChunk(
-            s.chunk,
-            embedding_text(e.contexts[i], segments.window_text(e.segments, i)),
-            bool(s.hidden),
-            s.hidden_passage,
-        )
-        for i, s in enumerate(e.segments)
-    ]
     reused_by_model = await asyncio.gather(
         *(
             content_vectors.reuse(
@@ -1738,7 +1779,6 @@ async def _new_version(
             built.rows["embed_queue"] += [
                 {**ident, **who, "chunk": c.chunk, "model": model, **at} for c in unembedded
             ]
-    _carry(b, built, e, cv)
     head = {
         **e.head,
         **ident,
@@ -1753,7 +1793,7 @@ async def _new_version(
         "content_sha256": e.content_sha256,
         "wrapped_key": content_seal.wrap(wrap_key, doc),
         "key_no": key_no,
-        "enc": _sealed_head(b, e, doc, cv),
+        "enc": enc,
     }
     built.rows["heads"].append(cb.head_row(head))
     if live is not None:
@@ -1769,13 +1809,24 @@ def _embeds(b: Bucket, e: Entry) -> bool:
     return embed_controls.of(b.entry.org).embeds(e.changed_at or now, e.source_id, now)
 
 
-def _carry(b: Bucket, built: _Built, e: Entry, content_version: int) -> None:
+def _carry(
+    b: Bucket,
+    built: _Built,
+    e: Entry,
+    content_version: int,
+    key: content_seal.DocumentKey | None,
+) -> None:
     """The rows `e` carries, each with the version columns of `content_version` that its
-    table takes (`cb.CARRIED`)."""
+    table takes (`cb.CARRIED`), their sealed columns sealed under the version's document key
+    `key` (`cb.seal_carried`; step 2 refused a carry whose key was not read)."""
     ident = {"doc_key": e.doc_key, "content_version": content_version}
+    org_id, ns_id = b.entry.org_id, b.entry.ns_id
     for table, carried in e.rows.items():
         filled = {c: ident[c] for c in cb.CARRIED[table]}
-        built.rows[table] += [{**r, **b.ids(), **b.names(), **filled} for r in carried]
+        built.rows[table] += [
+            cb.seal_carried(table, {**r, **b.ids(), **b.names(), **filled}, key, org_id, ns_id)
+            for r in carried
+        ]
 
 
 def _moved(
@@ -1788,7 +1839,7 @@ def _moved(
     )
 
 
-def _head_change(
+async def _head_change(
     b: Bucket,
     built: _Built,
     e: Entry,
@@ -1829,7 +1880,9 @@ def _head_change(
     if e.op is Op.RESTORE and h.state == "deleted":
         built.restoring.append(cb.restore_marker(b.ids(), b.names(), h))
     if reindexes and e.group is not None:
-        _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
+        index = indexes[e.group.id]
+        restored = f"restore:{version}"
+        await _off_loop(_index, b, built, e, e.content_version, e.group, index, restored)
 
 
 async def _commit(
@@ -1838,13 +1891,14 @@ async def _commit(
     """Steps 3 to 7 of a batch at head version `version` whose rows are `built`: its log,
     acknowledged before any shard insert, then its inserts. Raises, having inserted
     nothing, when the log is not written."""
+    text = await _off_loop(built.payload)
     # Refused before any attempt, the batch leaves the bucket's batch number and its last
     # batch's outcome to its next batch's row.
     _refuse_unless_held(b)
     prev_landed = b.prev_landed
     # A log whose write failed may still be stored: its number is never used again.
     b.batch, b.prev_landed = cb.batch_of(version), False
-    await _write_log(b, batch_logs.BATCH, b.batch, prev_landed, cb.payload(built.logged()))
+    await _write_log(b, batch_logs.BATCH, b.batch, prev_landed, text)
     b.unclosed = Unclosed(version, built.rows["heads"])
     await _insert(b, shard, built, erasure=erasure)
 
@@ -1909,18 +1963,23 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:
     """Send `built`'s rows that go before its heads, every one at once, and raise the first
     failure once all have answered. Run under the lease (`_sending`)."""
-    sends = [
-        shard_writes.insert(shard, table, group, _token(built, table, i))
+    inserts = await _off_loop(_before_heads, built)
+    sends = [shard_writes.insert(shard, table, rows, token) for table, rows, token in inserts]
+    _raise_first(await asyncio.gather(*sends, return_exceptions=True))
+
+
+def _before_heads(built: _Built) -> list[tuple[str, Sequence[Mapping[str, Any]], str]]:
+    """The inserts that go before `built`'s heads, each a table, its rows and their
+    deduplication token: each table's rows in groups that share their columns, then each
+    version's `term_df` delta under its own token. Run on the build thread."""
+    inserts: list[tuple[str, Sequence[Mapping[str, Any]], str]] = [
+        (table, group, _token(built, table, i))
         for table in cb.BEFORE_HEADS
         if table != "term_df"
         for i, group in enumerate(cb.same_columns(built.rows.get(table, [])))
     ]
-    sends += [
-        shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)
-        for token, counts in built.counts.items()
-        if counts
-    ]
-    _raise_first(await asyncio.gather(*sends, return_exceptions=True))
+    inserts += [("term_df", rows, token) for token, rows in built.counts.items() if rows]
+    return inserts
 
 
 def _token(built: _Built, table: str, group: int) -> str:

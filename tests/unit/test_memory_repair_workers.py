@@ -384,6 +384,7 @@ async def test_the_distill_pass_reads_every_setting_and_records_its_counts(
             contrast_candidates=1,
             reflections_written=1,
             unpaired=0,
+            keys_holding_facts=2,
             failures=["judge timeout"],
         )
 
@@ -398,6 +399,7 @@ async def test_the_distill_pass_reads_every_setting_and_records_its_counts(
         "contrast_candidates": 1,
         "reflections_written": 1,
         "unpaired": 0,
+        "keys_holding_facts": 2,
         "failures": 1,
     }
 

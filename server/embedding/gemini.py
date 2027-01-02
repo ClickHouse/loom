@@ -17,12 +17,14 @@ from server.clients._http import get_model_client as _http_client
 from server.clients._http_errors import raise_for_status_with_detail as _raise_for_status
 from server.clients._retry import unavailable_after_retries
 from server.core.provider_keys import provider_key
+from server.core.token_counter import estimated_tokens
 from server.embedding import routed
 from server.embedding._cache import cached_embed, last_tier
 from server.embedding._provider import (
+    Cl100kCount,
     MalformedEmbedding,
     check_size,
-    count_tokens,
+    check_sizes,
     filled,
     fit_query,
     refuse_too_long,
@@ -45,7 +47,7 @@ ORIGIN = _API_ROOT
 _HEALTH = "gemini:embeddings"
 
 
-class GeminiEmbedder:
+class GeminiEmbedder(Cl100kCount):
     # The module that reports this client's usage (usage meter).
     usage_reporter: ClassVar[str] = "server.embedding.gemini"
     # Not a setting: the share of the stated limit Loom keeps, since the model's own
@@ -77,9 +79,6 @@ class GeminiEmbedder:
         self._api_key: str = key
         self._endpoint = f"{_API_ROOT}/{model}:embedContent"
         self._batch_endpoint = f"{_API_ROOT}/{model}:batchEmbedContents"
-
-    def count_tokens(self, text: str) -> int:
-        return count_tokens(text)
 
     def _content_request(self, text: str) -> dict[str, object]:
         # The batch API needs the qualified `models/<name>` in every request;
@@ -129,7 +128,7 @@ class GeminiEmbedder:
             _emb.set_tier(last_tier())
             _emb.record_usage(
                 billed_tokens=0,
-                cached_tokens=self.count_tokens(text) if was_hit else 0,
+                cached_tokens=estimated_tokens(text) if was_hit else 0,
                 cache_hits=1 if was_hit else 0,
                 cache_misses=0 if was_hit else 1,
                 called_provider=not was_hit,
@@ -143,7 +142,7 @@ class GeminiEmbedder:
             results, hits = await self._embed_many_raw(texts)
             _emb.record_usage(
                 billed_tokens=0,
-                cached_tokens=sum(self.count_tokens(t) for t in hits),
+                cached_tokens=sum(map(estimated_tokens, hits)),
                 cache_hits=len(hits),
                 cache_misses=len(texts) - len(hits),
                 batch_size=len(texts),
@@ -161,16 +160,19 @@ class GeminiEmbedder:
             batch = misses[start : start + _GEMINI_BATCH_LIMIT]
             # Reject the whole batch before any request, so one oversized
             # input cannot leave partial embeddings behind a 400.
-            for _, text in batch:
-                check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
+            sizes = await check_sizes(
+                [t for _, t in batch],
+                self.max_input_tokens,
+                self.model_name,
+                count=self.count_tokens,
+            )
             payload: dict[str, object] = {"requests": [self._content_request(t) for _, t in batch]}
             try:
                 with unavailable_after_retries("gemini", self.model_name), recording(_HEALTH):
                     async for attempt in retrying("gemini"):
                         with attempt:
                             data = await self._post(self._batch_endpoint, payload, who)
-                            sent = sum(self.count_tokens(text) for _, text in batch)
-                            report_embed(self.model_name, sent, estimated=True)
+                            report_embed(self.model_name, sum(sizes), estimated=True)
                     # batchEmbedContents answers in request order with no per-entry
                     # index, so map by position; a short answer is a hard failure,
                     # never a silent misalignment.

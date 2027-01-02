@@ -34,22 +34,25 @@ reads a key's versions as a run in time, so a version the request may not read i
 dropped from the run, which would give its time to the version below it: the identity's
 list ends above it and reads as cut there, and the rule answers unknown where it would
 need the versions below. An identity's list under the target and its list under the
-derived shadow are judged apart, as the live read resolves a head under each name. A list
-whose newest version is hidden answers as missing and leaves the other as it reads alone,
-so another person's newer kept version beside the shared one, or another writer's own row
-in the shadow, decides nothing for a reader who may not read it. A hidden version below a
-readable one ends its list there. It cuts the identity under both names, the versions of
-both at or below it left out, only when the run of its name below it is not known: a
-version the request may read is below it there, or the list was read to its limit. With
-nothing readable below it, its name held no head the request may read at its time, as the
-live read then served the other name's head, so it cuts nothing. A version left out under
-a label state read short is judged as any other the condition leaves out: a read serves
-fewer rows. Under the Postgres authority the heads read beside the ladder are judged the
-same way, each name's apart, so a list whose head is hidden keeps no version even before
-the history holds that head, though a cut the ladder made under that name below it stands
-until then (`upstream.read_ladder`). The ladder, the change reads and the Postgres heads
-read the versions a label leaves out too, so a request holds its store figures back by its
-scope (`request_work.withhold_store_parts_under`).
+derived shadow are judged apart, as the live read resolves a head under each name. Another
+person's kept version is left out before a list is judged (`label_scope.unkept_and`), so
+beside the shared version or over the shared line under the shadow it decides nothing for a
+reader who does not read its set. A list whose newest version is hidden answers as missing
+and leaves the other as it reads alone, so another writer's own row in the shadow decides
+nothing for a reader who may not read it. A hidden version below a readable one ends its
+list there. It cuts the identity under both names, the versions of both at or below it left
+out, only when the run of its name below it is not known: a version the request may read is
+below it there, or the list was read to its limit. With nothing readable below it, its name
+held no head the request may read at its time, as the live read then served the other
+name's head, so it cuts nothing. A version left out under a label state read short is
+judged as any other the condition leaves out: a read serves fewer rows. Under the Postgres
+authority the heads read beside the ladder are judged the same way, each name's apart, so a
+list whose head is hidden keeps no version even before the history holds that head, though
+a cut the ladder made under that name below it stands until then (`upstream.read_ladder`);
+they are read under the whole condition (`pg_head_versions`), so another person's kept
+version stored as an identity's head under the shadow is such a head. The ladder, the
+change reads and the Postgres heads read the versions a label leaves out too, so a request
+holds its store figures back by its scope (`request_work.withhold_store_parts_under`).
 """
 
 from __future__ import annotations
@@ -92,7 +95,13 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId, heads_filled, scope_filled
+from server.memory.store.past_time import (
+    _UNKEPT_WHERE,
+    LADDER_VERSIONS,
+    KeyId,
+    heads_filled,
+    scope_filled,
+)
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
@@ -134,6 +143,7 @@ _LADDER_VERSIONS_SQL = (
         PREWHERE org = {org:String} AND /*key*/
           AND """
     + _HOLDERS
+    + _UNKEPT_WHERE
     + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
@@ -164,8 +174,9 @@ _OLDEST_ADMITTED_SQL = (
 
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
-# so an identity's `per` newest under each name hold every kind version among the `per`
-# the ladder lists there.
+# less the kept sets the ladder's label scope does not read (`/*unkept_where*/`, as
+# `ladder_versions` leaves them out), so an identity's `per` newest under each name hold
+# every kind version among the `per` the ladder lists there.
 # What `Version.state` and `Version.state_cause` hold, set only on the versions the
 # ladder lists and judged.
 _VERSION_STATES_SQL = (
@@ -177,6 +188,7 @@ _VERSION_STATES_SQL = (
           AND memory_type IN {{kinds:Array(String)}}
           AND """
     + _HOLDERS
+    + _UNKEPT_WHERE
     + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
@@ -245,7 +257,9 @@ async def ladder_versions(
     derived shadow, ends above the newest version `label` leaves out there, or past
     `LADDER_VERSIONS`; the lists are judged apart, as the live read resolves a head under
     each name, since a kept version and the shared one beside it can hold one identity
-    and one memory id. A list that a hidden head ends answers as missing, and the
+    and one memory id. Another person's kept version is left out before a list is judged
+    (`label_scope.unkept_and`), so it never ends the identity's list under the shadow
+    above a shared line. A list that a hidden head ends answers as missing, and the
     identity reads as its list under the other name reads. The end past `LADDER_VERSIONS`
     cuts the identity there under both names, its versions at or below that version left
     out, and so does a hidden version below a readable one when the list holds a version
@@ -406,11 +420,17 @@ async def _ladder(
     }
     if label is None:
         label = await label_scope.scope(org, [namespace])
-    await request_work.withhold_store_parts_under(org, label)
-    sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    # Another person's kept version is left out before a list is judged
+    # (`_UNKEPT_WHERE`): as the newest version of the identity's list under the shadow it
+    # would answer that list as missing, the shared line below it with it. A list by name
+    # leaves nothing out, so there such a kept version over a shared line under the shadow
+    # ends that list.
+    sql = _LADDER_VERSIONS_SQL
     if by_name:
-        sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
-    sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
+        sql = sql.replace(_UNKEPT_WHERE, "").replace(
+            _LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}"
+        )
+    sql = await scope_filled(sql, scope, params, org=org, namespace=namespace, label=label)
     reads = [query_all_sliced(ch, sql, params, "keys")]
     if by_name:
         # Read on every call, whatever the lists hold: the statements a read sends never
@@ -434,7 +454,9 @@ async def _ladder(
     for versions in out.values():
         versions.sort(key=lambda v: v.version, reverse=True)
     if states and stated:
-        found = await version_states(org, namespace, sorted(stated), scope=scope, ch=ch)
+        found = await version_states(
+            org, namespace, sorted(stated), scope=scope, ch=ch, label=label
+        )
         for key in stated:
             out[key] = [
                 replace(v, state=kind_state.state, state_cause=kind_state.cause)
@@ -462,12 +484,16 @@ async def version_states(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
+    label: LabelScope | None = None,
 ) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
-    identity's newest `LADDER_VERSIONS` kind versions under each name read. The namespace
-    is read by its names alone: a caller sets a state only on a version its ladder lists,
-    which `ladder_versions` judged under the whole condition in its statement."""
+    identity's newest `LADDER_VERSIONS` kind versions under each name read, less the kept
+    sets `label` does not read (`label_scope.unkept_and`), as `ladder_versions` leaves
+    them out under the same `label`, by default the request's label scope of the
+    namespace. The namespace is read by its names alone: a caller sets a state only on a
+    version its ladder lists, which `ladder_versions` judged under the whole condition in
+    its statement."""
     if not keys:
         return {}
     params: dict[str, Any] = {
@@ -476,7 +502,9 @@ async def version_states(
         "kinds": sorted(KIND_TYPES),
         "per": LADDER_VERSIONS,
     }
-    sql = await scope_filled(_VERSION_STATES_SQL, scope, params, org=org, namespace=namespace)
+    sql = await scope_filled(
+        _VERSION_STATES_SQL, scope, params, org=org, namespace=namespace, label=label
+    )
     rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return {
         (str(r["memory_id"]), int(r["version"])): VersionState(

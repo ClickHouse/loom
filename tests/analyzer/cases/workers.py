@@ -28,14 +28,14 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
     from server.memory.app import sensitivity_sweep as sw
-    from server.memory.app.reinforcement import reinforcement_lookup_sql
+    from server.memory.app.reinforcement import folds_by_memory_sql, reinforcement_lookup_sql
     from server.memory.store import integrity as ir
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
     from server.memory.workers.usage_fold import (
         ACTED_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         IDENTITY_STATEMENT,
     )
 
@@ -76,13 +76,20 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row
+            sweep_sql.high_with_embedding_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
+        folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
         entity_vectors_live_sql(),
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
-        FOLDED_FOR_STATEMENT,
+        FOLDED_STATEMENT,
         RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})
@@ -144,6 +151,7 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await ir.integrity_counts(ch=ch)
+    await ir.dangling_links(limit=5, org=org, namespace=NS if c["scoped"] else None, ch=ch)
     await admin_repo.list_loom_tables(ch=ch)
     await admin_repo.budget_violations(3600, 50, orgs=[org] if org else None, ch=ch)
     # The worker_status reads the admin handler and the
@@ -156,6 +164,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -878,10 +890,13 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision purge's statements: the ids, records and shared keys read first, every
     delete, the graph rows only the purged keys link, the reads of unfinished mutations
-    and of what each mutation table still holds, each mutation, and the residue; and the
-    derived purge's: the identities at its keys, a writer's records of any schema and its
-    deletes with a row kept at a key, the tables only a derived row fills, the key tables
-    and suggestions of the keys it takes whole, and the shared identity's residue."""
+    and of what each mutation table still holds, each mutation, and the residue; the
+    versions under a key's other name that state a text a version plan purges or that of
+    a memory version it scrubs under the namespace's name; and the derived purge's: the
+    identities at its keys, a writer's records of any schema and its deletes with a row
+    kept at a key, the tables only a derived row fills, the key tables and suggestions of
+    the keys it takes whole, and the shared identity's residue."""
+    from server.core.naming import shadow_of
     from server.memory.store import decision_purge as D
 
     keys = ["decision:a"]
@@ -900,6 +915,23 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = {(*D.EXTRACTOR, "decision:a"): {_PURGED_ID}, (*_PERSON, "note:b"): {_OTHER_ID}}
     await D.send_mutations(ORG, NS, rows, ch=ch)
     await D.residue(ORG, NS, keys, ids, ch=ch)
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        ["ab" * 32],
+        scrubbed=[2],
+        scrubbed_in=NS,
+        keeping=["cd" * 32],
+        ch=ch,
+    )
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        [],
+        keeping=["cd" * 32],
+        written_by=["worker:knowledge-source-sync"],
+        ch=ch,
+    )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
@@ -907,8 +939,10 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
     )
     for identity in (_PERSON, D.SHARED):
-        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
-    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, kept=(), side_kept=(), ch=ch)
+    await D.delete_key_derived(
+        ORG, NS, ["note:c"], [(*_PERSON, "note:b")], cited=["note:b", "note:c"], ch=ch
+    )
     await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 
@@ -1187,11 +1221,31 @@ async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The documents resting on some decisions: the reverse table's prefix."""
+    """The documents resting on some decisions: the reverse table's prefix, from its
+    start and on from the last document a read took; of one decision, a read on one
+    thread."""
     from server.knowledge.store import document_links
 
     keys = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
     await document_links.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    await document_links.resting_pages(ORG, NS, keys, limit=1000, after=(NS, "a.md"), ch=ch)
+    await document_links.resting_pages(ORG, NS, keys[:1], limit=1000, after=(NS, "a.md"), ch=ch)
+
+
+async def _derived_into_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The pages built from some documents: the first keys of each in the reverse table,
+    then those of one document on from the last key a read took, and the edges at the keys
+    taken."""
+    from server.knowledge.store import document_links
+
+    docs = [(NS, "kb/one.md"), (NS, "kb/two.md")]
+    edge = "0f4e6b0a-5d7e-4c1a-9a51-3c0d6c9b2e11"
+    await document_links.reverse_keys(ORG, docs, kind="derived_from", per_target=101, ch=ch)
+    await document_links.reverse_keys(
+        ORG, docs[:1], kind="derived_from", per_target=202, after=(NS, "p.md", edge), ch=ch
+    )
+    taken = {docs[0]: [(NS, "p.md", edge), (NS, "q.md", edge)]}
+    await document_links.edges_at(ORG, taken, kind="derived_from", ch=ch)
 
 
 async def _decision_link_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1252,6 +1306,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
         ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
+    # The withheld counts list and inspect answer a reader of the namespace who does not
+    # hold a removal entry a copy may carry: the same key ranges, less those copies.
+    from server.core.label_scope import LabelScope
+
+    unheld = LabelScope(targets=(NS,), unheld={NS: ("ops#0:everyone",)})
+    await sources.count_assigned_copies(ORG, NS, item.source_id, labels=unheld, ch=ch)
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], labels=unheld, ch=ch
     )
     # A mirrored source's copies whose access list is past each source's own cutoff, in
     # the namespace's mirror: several sources in one statement.
@@ -1341,8 +1404,10 @@ async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The copies an exclusion names, each a point of the documents' sort key inside
     # (org, namespace): an assigned source's by its key range, any other's by its tag.
     uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
-    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
-    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], scope=None, ch=ch)
+    await sources.copies_named(
+        ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", scope=None, ch=ch
+    )
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1575,6 +1640,12 @@ def cases() -> list[Case]:
             "knowledge.resting_pages",
             "server.knowledge.store.document_links",
             _resting_pages,
+            {},
+        ),
+        Case(
+            "knowledge.derived_into_reads",
+            "server.knowledge.store.document_links",
+            _derived_into_reads,
             {},
         ),
         Case(

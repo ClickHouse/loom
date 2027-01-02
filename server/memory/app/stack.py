@@ -7,14 +7,13 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
-from server.core import label_scope, scan_slots, usage_counters
+from server.auth.fail_closed import private_answer
+from server.core import label_scope, request_work, scan_slots, usage_counters
 from server.core.ch import get_client
-from server.core.diagnostics import private_work
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -30,8 +29,7 @@ from server.memory.app.decision_trust import (
     TrustFields,
     apply_trust,
     facts_of,
-    skipped,
-    trust_fields,
+    trust_by_row,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
@@ -97,9 +95,10 @@ async def recall_guidance_for_rows(
     org: str, rows: list[dict[str, Any]], *, procedure_statuses: list[str] | None = None
 ) -> list[UseGuidance]:
     """Project guidance from the authorized revisions whose bodies supply recall. Reads
-    no event and no upstream note: for procedures, which are never out of date by one."""
+    no event, no upstream note and no trust field: for procedures, which are never out of
+    date by one and are no decisions."""
     read = await _recall_guidance(
-        org, rows, procedure_statuses, _none(rows), _none(rows), skipped({})
+        org, rows, procedure_statuses, _none(rows), _none(rows), _none(rows)
     )
     return read.guidance
 
@@ -119,23 +118,23 @@ async def recall_guidance_with_events(
 ) -> RecallGuidance:
     """`recall_guidance_for_rows`, the event flag of each row that is out of date
     (`guidance_event_flags`), the newest change of each row a memory it rests on changed
-    (`upstream.row_flags`), and each decision's trust fields, read beside them, which
-    its guidance is decided with and its listed line serves with its people fields.
-    `namespace` is the one a listing addresses: a definition saved for the whole of it
-    reads its dispute too."""
+    (`upstream.row_flags`), and each decision's trust fields, read beside them by the
+    stored row (`trust_by_row`), which its guidance is decided with and its listed line
+    serves with its people fields. `namespace` is the one a listing addresses: a
+    definition saved for the whole of it reads its dispute too."""
     return await _recall_guidance(
         org,
         rows,
         None,
         guidance_event_flags(org, rows),
         row_flags(org, rows, op="memory.stack"),
-        trust_fields(org, rows, want=GUIDANCE_WIRE | ROW_PEOPLE_WIRE),
+        trust_by_row(org, rows, want=GUIDANCE_WIRE | ROW_PEOPLE_WIRE),
         namespace,
     )
 
 
 async def _none(rows: list[dict[str, Any]]) -> list[Any]:
-    """The event flags or upstream notes of a read that asks for none."""
+    """The event flags, upstream notes or trust fields of a read that asks for none."""
     return [None] * len(rows)
 
 
@@ -145,13 +144,13 @@ async def _recall_guidance(
     procedure_statuses: list[str] | None,
     event_read: Awaitable[list[EventFlag | None]],
     upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
-    trust_read: Awaitable[dict[str, TrustFields]],
+    trust_read: Awaitable[list[TrustFields | None]],
     namespace: str = "",
 ) -> RecallGuidance:
     """`namespace`: the one the listing addresses, whose definitions saved for the whole
     of it read their dispute beside the other reads (`dispute_mark.row_marks`); with
     none, a definition reads `unknown`."""
-    code_states, source_states, flags, upstream, trust, marks = await asyncio.gather(
+    code_states, source_states, flags, upstream, trusted, marks = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         event_read,
@@ -165,7 +164,6 @@ async def _recall_guidance(
         else [procedure_status_for_row(row) for row in rows]
     )
     notes = [u or ("not_applicable", None) for u in upstream]
-    trusted = [trust.get(str(row.get("memory_id") or "")) for row in rows]
     guidance = [
         dispute_mark.marked(
             guidance_for_row(
@@ -271,7 +269,10 @@ async def _raise_to_usage_totals(
 
 
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
-    """Section 2: pinned memories."""
+    """Section 2: pinned memories. The scan reads by the namespace names and applies the
+    label condition after the merge, so it holds the request's store figures back by the
+    scope and the org (`request_work.scope_and_withhold`), whether or not the
+    profile render before it held them."""
     params: dict[str, Any] = {
         "org": input.org,
         "agent": input.agent,
@@ -282,7 +283,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label = await label_scope.scope(input.org, [input.namespace])
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     names = label_scope.key_sql(label, params, table="loom.memory")
     # Each row carries every column its trust fields fold (`pinned` among them), so the
@@ -366,7 +367,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     """Section 3, `recent_recall` on the wire: the most used memories, then the newest
     (excludes pinned, already returned, and undecided, refuted or set-aside rows, which are
     standing context in no mode, and another repository's). Returns the first excerpt it
-    serves, the knowledge section's fallback query."""
+    serves, the knowledge section's fallback query. It holds the request's store figures
+    back as the pinned section does."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # The section is query-independent: it puts the same rows into every pack. A `medium`
     # row (a contact detail) is collateral here, not context: unfiltered, a plain
@@ -386,12 +388,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         **fact_scope.in_line_params(await current_serve_line(input.org, input.namespace)),
     }
     scope = scope_and(request_scope(), params)
-    label_where = await label_scope.where(
-        params, org=input.org, targets=[input.namespace], table="loom.memory"
-    )
+    label = await request_work.scope_and_withhold(input.org, [input.namespace])
+    label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     # The pick orders by the score as last folded, from this writer's rows of the fold's
-    # table (by `ns`: it holds no label column); the rows served are raised to their usage
-    # totals.
+    # table, each row's own memory's under the name it is stored in; the rows served are
+    # raised to their usage totals.
     usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     where = f"""
         WHERE org = {{org:String}}
@@ -667,7 +668,7 @@ class CheckedStack:
         return self.output
 
     async def current(self) -> MemoryStackOutput:
-        with private_work() if self.marked else nullcontext():
+        with private_answer(self.marked):
             if self._knowledge is not None:
                 await self._knowledge.current()
             return self.output
@@ -681,7 +682,7 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     input = input.model_copy(deep=True)
-    with private_work() if plan.marked else nullcontext():
+    with private_answer(plan.marked):
         # a build that raises serves nothing, and takes its notes with it
         with degradations.scoped() as noted:
             ch = get_client()

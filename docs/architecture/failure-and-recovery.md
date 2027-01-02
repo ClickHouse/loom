@@ -218,10 +218,10 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
 
 `server/workers/supervisor.py` runs each enabled worker as its own asyncio task:
 
-- **First pass.** A worker whose last pass is recorded runs its first pass at the due time
-  that pass sets, one with none recorded waits `crc32(name) % interval`, and one whose
-  output table is empty runs at once ([how workers run](../reference/workers.md#how-workers-run)
-  gives the whole rule).
+- **First pass.** A worker whose last pass is recorded runs its first pass once the wait
+  that pass chose has passed since it finished, one with none recorded waits
+  `crc32(name) % interval`, and one whose output table is empty runs at once
+  ([how workers run](../reference/workers.md#how-workers-run) gives the whole rule).
 - **Deadline.** A pass past `min(4 × interval, 900 s)`, floored at 60 s (unless the worker
   declares its own), is cancelled and counted as a failure.
 - **Backoff.** A failed pass waits `min(60 s, 2^(n-1) s)`. A pass cut at its deadline, or a
@@ -254,7 +254,7 @@ a pass that runs twice converges.
 | `orphan_vector_reconcile`   | Tombstones embedding and entity-vector rows whose memory is tombstoned or gone, after a grace period.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | No vector outlives its fact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `embedding_worker`          | Embeds `embedding_dim = 0` stubs newest first; re-embeds stubs from an older model. Its orphan scan is the repair, not the path: it queues a memory older than the grace (`orphan_vector_reconcile_grace_seconds`) whose key holds no live embedding row (a write that failed before its stub, a row written by a build one release behind). A pass that reads only the memories created in the last `embedding_worker_orphan_recent_seconds` also queues one whose key holds live embedding rows, none of them the memory's text under the served model: a copy over a key that held a vector, whose stub write failed. A younger one may be a write between its memory insert and its embedding insert, and is left alone. Under the Postgres memory authority a memory whose search document a delivery still owes is left to that delivery at any age; one whose delivery is parked is queued. The scan reads its oldest candidates first, so while every one of them is owed a document, a memory behind them waits until each of those deliveries stores its document or, at `pg_delivery_max_attempts` failed publishes, publishes a stub in its place or is parked; a pass that counts no attempt (ClickHouse answering with a state that clears on its own) extends the wait by as long as that state lasts. One that only a windowed pass queues is not queued once it has left the window. The repair queues a stub and retires nothing. A vector of other text under a memory created before that window stays until the key is written again or `memory.reindex` runs with `force`. | A row that fails 5 times is marked `embed_failed_at` and skipped; `memory.reindex` re-embeds it. A provider outage or a refused key fails no row: its rows wait, no attempt spent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `capture_sweep`             | Lands in `loom.memory` the captures `observe.record` accepted into `loom.capture_inbox` and did not land after its answer: those of a process that stopped first, and those whose landing met an error a retry may pass, once older than `capture_sweep_grace_seconds` (30 s). An entry of an org whose work is refused waits ([memory architecture](memory-architecture.md#the-capture-inbox)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | An accepted capture lands or is refused for good, counted in `loom.memory.drops` (stage `capture_landing`). `LoomCaptureLandingBehind` fires when the oldest has waited above five minutes for 10 minutes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `erasure_recovery`          | Resumes sagas stuck `in_progress` or `failed` from `steps_completed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | After `max_attempts` (5): terminal `failed` plus an `erasure.abandoned` audit row, and a speaker saga hands its [removal requests](knowledge-reports.md#removal-requests) back to their assignees. An attempt that found a credit-retraction claim held by another erasure, or whose worker-credential step deleted account rows and left more, is not counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `erasure_recovery`          | Resumes sagas stuck `in_progress` or `failed` from `steps_completed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | After `max_attempts` (5): terminal `failed` plus an `erasure.abandoned` audit row, and a speaker saga hands its [removal requests](knowledge-reports.md#removal-requests) back to their assignees. An attempt is not counted when `saga._gives_back_attempt` names its failure, such as a wait on another erasure, a replica that does not answer or a worker-credential pass that deleted rows and left more. Two kinds of run left open rather than failed give their attempt back too: a speaker run that made progress before its time ran out (the call's write deadline, or `speaker_saga.SPEAKER_RUN_S` where there is none, as in a worker pass), and a run whose steps all ran but whose governance receipt could not be written. Any other failure counts, such as a refused grant or a ClickHouse, Postgres or external backend that fails or times out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `conversation_embed_repair` | Embeds a user or assistant turn, five minutes old and younger than `conversation_embed_repair_window_seconds` (a day), that holds no vector: an append whose vector, built after its answer, never landed, whatever the cause. It walks those turns in stored order from a cursor on its pass row and embeds each once as a re-sent import does, leaving a deleted, expired or high turn as it is. It reads only namespaces that record conversations, and passes over a suspended or deleting org's turns and those of an org whose model calls are switched off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Up to 100 tries a pass, and none with less of the pass left than the longest try takes (its statements, the thread lock's wait, and an embed and a probe, each within `embedding_retry_total_s` and a request's timeout), which the pass deadline adds to the usual one; a walk further behind goes on at the next pass and its `behind_seconds` says how far. A ClickHouse failure fails the pass, which is retried from the turn before it, and a cell gate that shuts, an embedder that refuses the deployment's key or model, sheds calls (past this server's retry share, or rate limited) or fails a probe sent after the turn failed, outbound or gateway settings that refuse its host, any other embed failure no text explains, or a model-call switch this process cannot read holds the cursor on that turn; a switch that turns an org's model calls off passes the org over; a model call held for the turn's identity (its org and whatever of its namespace, writer and user the gateway's identity headers name), a metering gateway that refuses an org's key, or a busy thread lock (counted) leaves that identity's, org's or thread's turns for a later pass (a held identity's or org's until the hold ends), which starts before the first of them, unless the pass walked every page it may read; any other failure is counted on that turn and the walk moves on. A turn whose text failed its embed on the walk (too long for the model, or refused or not answered while the provider embedded a probe) is not read again, so it keeps no vector until a re-sent import, and a turn left as it is (deleted, expired, high) costs no try. |
 | `task_lease_sweep`          | Returns expired leases to `todo`, or `blocked` after their attempts; resumes deferred tasks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | A crashed agent's task is not lost.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `audit_verifier`            | Recomputes audit hashes and verifies the checkpoint chain.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Tampering is reported, not repaired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -757,12 +757,15 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 
 ### Rate limits
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class); the org tier is three times the namespace tier, except the two worker classes'
+`server/core/ratelimit.py` keeps token buckets per (org, namespace, op class) and per (org,
+op class); the org tier is three times the namespace tier, except the two worker classes'
 (`source.worker.poll` 200 / 40, `source.worker.write` 200 / 20). A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
-default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
-namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
+default 1.0, the org bucket's size). An optional per-actor tier per (org, namespace, actor,
+op class) takes a fraction of the namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 =
+off). The actor is a delegation token's bot, at an op and at a route alike, else the token's
+subject as it is in the call's org (`ratelimit.bucket_actor`), so a bot never draws a second
+budget in a namespace by coming in through a route. For the two worker classes
 (`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
 calling agent, op class) divides the org's limit among the trust domains active in the
 last minute; it is drawn and given back with the org bucket
@@ -805,6 +808,15 @@ target org, whether or not the op names a namespace. With auth off there is no s
 and a call with no token draws nothing early: one that names a namespace draws the target
 org's bucket in the late charge, beside the namespace's where the gate checks that
 namespace and alone where it does not, and one that names none draws no bucket.
+
+The org, namespace and actor buckets are keyed on the verified token's org
+(`gates._rate_limit_org`), and on the target org only for a `*` token or a call with no
+token (above). An operator whose token is of its own org, `ops`, therefore draws `ops`'s
+buckets wherever it acts: in `acme/team` it draws the `ops` org bucket, the `(ops, team)`
+namespace bucket and its `(ops, team, platform:<subject>)` actor bucket, and spends none of
+`acme`'s budget. The `(ops, team)` bucket is also the one the members of `ops/team` draw and
+the one its work in every other org's `team` draws, so traffic in `ops/team` can refuse its
+break-glass work in `acme/team`, and the reverse.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
 `task.updates`, once per stream) and the assistant's chat route take the same two charges,
@@ -967,6 +979,37 @@ Two processes then run the workers until the old holder's next renewal finds no 
 reconcile --restored postgres --allow-live` also lets two processes run the workers, for up
 to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
 and the next take draws a token above every earlier one.
+
+A workers pod runs its passes on the serving loop the renewals wait for. There a thread
+posts a beat to the loop every T/48 and finds the loop held when a beat has not run within
+T/16, three quarters of a renewal call's T/12: the first beat posted during a hold of T/12
+waits at least that long (`server/workers/loop_hold.py`). The thread writes the hold to the
+pass whose task held the loop and logs one WARNING with the task, its pass and the loop
+thread's stack ([a pass holds the workers' event
+loop](../operations/troubleshooting.md#a-pass-holds-the-workers-event-loop)). A hold that
+stops the thread too (a step that keeps the GIL) is logged once over, with no stack.
+
+A hand-over stops the workers with the renewals current and is not a lapse. A shutdown ends
+the lease loop's renewals first and stops the workers only after the listeners and the
+instance row's stop write, so a lapse is judged as the renewals stood when the loop ended:
+the time the shutdown then takes does not count. The passes a hand-over cuts, or a shutdown
+whose renewals were current when the loop ended, run again at once when the workers next
+start under the process that takes the lease, reruns included. A workers child reads no
+lapse either: its passes run in a process of their own and cannot hold the loop or the GIL
+its parent renews on. When a lapse cuts a pass:
+
+- a pass whose own hold ended within T/2 before the lapse was judged (the cut, or on a
+  shutdown the end of the lease loop) is recorded `failed` with `LoopHeld` and waits at
+  least its interval, so it lapses the lease once a run while the passes cut with it run
+  again at once;
+- a rerun records its interval when any hold came within T/2, or under ClickHouse-only,
+  where nothing watches the loop and a step that keeps the GIL starves the Keeper renewal
+  thread unseen. So a holder that no cut pass is named for (a request, a sharded worker,
+  which a lapse does not stop) cuts each other pass at most twice a run;
+- any other cut pass runs again at once.
+
+A sharded pass on a workers pod stops only when the pod stands aside, so its cut is never
+`LoopHeld`.
 
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
@@ -1196,8 +1239,13 @@ These are such reads and tasks, each named by its query tag:
 - the mentor's read of an agent (`insights.mentor_read`);
 - the history policy's live-row count (`policy.namespace_rows`);
 - the review brief's conventions call (`code.review_brief.conventions`);
+- a repository's code index status, which its callers share, also when a caller of another
+  org starts it (tagged with the call that started it, `code.index_status` or `code.repos`);
 - a namespace's vector-row count for the scan ceiling (`memory.scan_ceiling_count`);
 - the coverage sources read (`knowledge.coverage_sources`);
+- the read of an org's extractor serving index (`knowledge.extractor_serving`);
+- a namespace's health audit for its context packs (`memory.namespace_health`);
+- the key axis probe of a namespace's key reuse (`memory.key_axis_probe`);
 - the copy stamps read (`knowledge.copy_stamps`) and the withhold read
   (`copy_withheld_sources`), which decide the source copies a read leaves out;
 - a bot's spend read for its daily cost bound (`budget.bot_spend`);
@@ -1216,7 +1264,9 @@ shards and, as a writer's batch, send none, since a shard meters a select with a
 as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
 refresh, the card probe, the cards run and the graph settle name their org as a job does
 (`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
-them send it under either authority.
+them send it under either authority, as they take both keys in one call
+(`set_org_keys` in `server/auth/context.py`). `tests/unit/test_org_keys_census.py` fails
+on a function that sets either key by hand unless it lists the function with why.
 
 A write a request moves off its path runs in a task with none of the request's context
 but its tenant key and quota key (`callers_keys` in `server/core/background.py`), so it
@@ -1333,7 +1383,7 @@ counts against the org of the embedding route, including during verification.
 | `memory.bulk_set`                        | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
 | `memory.bulk_get`                        | Up to 1000 keys                                                                                                               |
 | `memory.set_from_messages`               | Up to 400 messages                                                                                                            |
-| Embedding requests                       | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
+| Embedding requests                       | OpenAI: up to 2,000 inputs and 300,000 cl100k tokens a request; Gemini: up to 100 inputs                                      |
 | `agent_events` emitter                   | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
 | Events stream (budget violations)        | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
 | Worker status rows                       | Flushed every 15 s or 200 rows                                                                                                |
@@ -1523,22 +1573,27 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `memory.bulk_set` that stores a row in it, or an op that writes through them, carries
   `memory.search: namespace_over_scan_ceiling` on `degraded`, and `namespace.audit` reports
   the finding `namespace_over_scan_ceiling` with the rows past the ceiling (at 0 the audit
-  neither runs the check nor lists it as skipped). The measurements count memories; the flag
-  counts the most the fact leg's scan of the namespace reads: every row of
-  `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
-  included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
-  keeps its tombstone row, so it does not shrink the count; an `erasure.request` of the
-  namespace removes every row of it, for one being retired. It is a flag, not a
-  bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
-  write never waits for the count: each process counts in the background and judges a write
-  by its last count, so a write before the namespace's first count in the process, or after
-  a failed count, carries no flag. The count's lifetime and bounds are the
+  neither runs the check nor lists it as skipped; for a caller whose label scope leaves rows
+  of the namespace out it does not run the check and lists it in `skipped` as
+  `label_scoped`, since its count would take rows that caller is not served). The
+  measurements count memories; the flag counts the most the fact leg's scan of the namespace
+  reads: every row of `memory_embeddings`, both scopes, tombstones, unmerged versions and
+  another model's rows included. Chunk vectors, which the chunk leg scans beside it, are not
+  counted. A delete keeps its tombstone row, so it does not shrink the count; an
+  `erasure.request` of the namespace removes every row of it, for one being retired. It is a
+  flag, not a bound: the write is stored, and one that stores nothing (a merge) is not
+  flagged. The write never waits for the count: each process counts in the background and
+  judges a write by its last count, so a write before the namespace's first count in the
+  process, or after a failed count, carries no flag. The count's lifetime and bounds are the
   `LOOM_NAMESPACE_SCAN_SIZE_*` settings in the [configuration
   reference](../reference/configuration.md).
 - **Scope ceiling.** Past `LOOM_SEARCH_SCOPE_CEILING_ROWS` vector rows (default 1,000,000;
   0 = off), a `memory.search` or `memory.search_trace` that reads the whole namespace
-  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope`, before its slot or any model
-  call. A search reads the whole namespace when it has scope `private`, no agent (or `*`,
+  answers 422 `SCOPE_TOO_LARGE` with `field: read_scope` and `ceiling`, before its slot
+  or any model call. The count takes every vector row of the namespace, those a removal
+  hides from the caller included, so the refusal stays a cost bound, and its `vector_rows`
+  goes only to a caller whose labels hide no row of the namespace
+  ([labels](labels.md#reading-labelled-rows)). A search reads the whole namespace when it has scope `private`, no agent (or `*`,
   `-`), and no `user_id`, `session_id` or `session_ids`; a read scope narrower than the
   namespace sets them. The bound judges the request's shape, not the rows it reads: a
   narrowed search serves whatever it matches, so naming an agent that is the namespace's
@@ -1656,9 +1711,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 must never bring back what an erasure reached. An erasure leaves its own marks: it stamps
 every chunk of its scope, a deleted document's too, and supersedes a live row in place.
 Restore also reads the erasure ledger for an erasure that may reach the document and had
-not finished when the document was written: of its namespace, of a namespace list naming
-it, or of the user who wrote the restored revision (of any user, for the live leftovers of
-a cut-off restore, which no signature ties to a writer).
+not finished when the document was written: of its namespace (the target's, for a
+document a labelled write stored in the target's derived shadow), of a namespace list
+naming it, or of the user who wrote the restored revision (of any user, for the live
+leftovers of a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it
@@ -1769,12 +1825,13 @@ own version), then the tables, then the row, and deletes the source over the ver
 read. A copy left by an earlier move that stopped before its delete (the same text, title,
 description, tags, metadata, author and ingest time where it goes) is not written again when
 it serves as many live chunks as the source and the same tables: only the source is deleted.
-One with fewer chunks, or with no tables where the source has some (a cancelled row insert
-can land after its take-back, which leaves the row alone), is written over, as a deleted
-document is, before the source is deleted. One with more is whole: a delete cut off between
-retiring the source's chunks and writing its tombstone (it retires them first) leaves the
-source row live with none, and only the delete is left; a copy is never written over one
-that serves more chunks than the source: one that also lacks its tables answers `exists`.
+One with fewer chunks, or with no tables where the source has some (a row insert that
+landed after a take-back that did not wait for it leaves the row alone), is written over,
+as a deleted document is, before the source is deleted. One with more is whole: a delete
+cut off between retiring the source's chunks and writing its tombstone (it retires them
+first) leaves the source row live with none, and only the delete is left; a copy is never
+written over one that serves more chunks than the source: one that also lacks its tables
+answers `exists`.
 Tables there that differ otherwise were changed on one side since (an approval, a
 clarification), which cannot be told from a change on the other: that copy, like one whose
 text or metadata was edited, is another document and answers `exists`.
@@ -1788,14 +1845,29 @@ a map already written; when that write fails the source stays live, and a retry 
 the map, then deletes the source. A take-back deletes the copy's map with its row.
 
 Anything that does not land whole, or a write that took either place before the delete,
-takes back what the move wrote where it goes, and that source answers `busy`. The take-back
+takes back what the move wrote where it goes, and that source answers `busy`. A copy whose
+row's insert ended in an error is settled first, as a text write's row is
+([concurrent edits](../features/knowledge.md#concurrent-edits)): a row known not to have
+landed, or one read absent once the insert's unanswered sends can no longer run, is taken
+back; one the read finds stays whole where it goes, the source live too, and a retry only
+deletes the source; one whose verdict cannot come within the claims keeps what the move
+wrote. A copy kept so, or one whose row is in with its older chunks unretired, or committed
+with its answer lost under the Postgres authority, never reaches the ledger read before the
+delete: the ledger is read for it right after the settle, in the same task, so a cancel
+during the settle skips no read, and one an erasure may reach is taken back and the index
+where it went reset. So is one whose read fails, the index reset only for waiting erasures
+that could not be read. The call answers the insert's error, or that read's. The take-back
 runs to its end before the claims are given up, however often the request is cancelled
 meanwhile (the cancel is raised once it is done). Its first statement retires the copy's
-chunks under every embedding model at once; a take-back starts by its claims' cut-off, or
+chunks under every embedding model at once. A take-back starts by its claims' cut-off, or
 right after a delete begun before it that the Postgres authority refuses, whose commit
 answers within `pg_commit_lock_timeout_ms` and `pg_statement_timeout_ms` (2 s and 5 s by
-default). With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
-about 40 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
+default). After a settle it starts by the latest a send under the claims can start (10 s
+after the cut-off): the settle's verdict is due two statements' bounds before that, room for
+the read of the row and then for the ledger's three reads, which run at once, and a settle
+that starts past that time, as any after the cut-off does, keeps the copy at once with
+nothing read. With the statement's own bound (15% of the TTL, 9 s), that retirement ends by
+about 43 s, inside the claim's 60 s TTL. The rest can outlast it, but a later move that then
 takes the claims reads the copy short: under the claims it checks again that an earlier
 move's copy is whole, answers `busy` when it is not, and on a later call writes the copy
 again; the other sources of the call still move. After the retirement the take-back drops
@@ -1991,6 +2063,23 @@ The gate passes on zero violations of these checks:
   shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
   file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
   records it, and a cold read inside it is reported, not gated.
+- **Every content shard is backed up** (`content` only). Each shard has a complete backup at
+  the run's S3 store, and no backup to that store failed since the shard started. A
+  deployment whose keys to the store stopped working serves on: the worker logs the failure
+  and notes it on its pass, whose outcome and metric show it, and `loom doctor` fails once a
+  shard has had no complete backup for two intervals ([backups](content-shards.md#backups)).
+  The gate runs a look of the `content_backups` worker, which starts the backup a shard is
+  due, then reads each shard until a backup is complete, one failed or the time of the
+  check, 300 s with the look, is over. The second oracle makes every shard due and counts
+  only a backup newer than the one the first oracle found. The gate lists the store with the
+  servers' settings and reads the failures from the shard's `system.backups`. A store the
+  gate cannot list and a shard that stops answering while the gate reads it fail the check
+  too, and so does a look that raised on a shard or did not end in its share of that time,
+  unless a backup that counts is complete there: the gate waits for one the shard still
+  takes (`scripts/gates/testsupport/fault_gate/shard_backups.py`). A look that raises as a
+  whole ends the run as a harness error (exit code 2), as a shard that is already down does
+  before this check looks; the report keeps the violations found until then. The gate runs
+  the look itself, so this check does not show that the workers run theirs.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -2080,12 +2169,33 @@ resumes from the cursor that listing took; a revocation whose head row the write
 acknowledge leaves the feed's cursor and drained time, and the next drain applies it
 ([permission feeds](document-sources.md#permission-feeds)).
 
+With `--faults-section FILE` a `content` run also writes its cases as the content scale
+ladder's faults section ([running](../benchmarks/running.md#content-scale-ladder)), whatever
+the run's outcome. A case is held when it recorded no problem and the run reached its end
+with its oracle's judgement. A run that stopped early, on an error or an interrupt, or whose
+oracle named a violation that names no case, leaves no case held. Beside each case stands
+the time it recorded for a restarted or added replica's searches to reach the warm figures,
+where it timed one.
+
+`--target kept --results FILE` runs the `content` profile with its shards on the ClickHouse
+Cloud services a hosted rung of the content scale ladder kept, which the rung's results name
+(`scripts/gates/testsupport/fault_gate/kept.py`). The servers, their proxies and the cell's
+stores are the checkout's, as in a local run; each shard is a database of the run's own on
+the kept writer service, dropped at teardown. A server reaches the cell and the shards as
+one ClickHouse user, so the gate takes the services' user from `LOOM_CH_USER` and
+`LOOM_CH_PASSWORD` and adds it to the cell's replicas, which start with the dev user. The
+replicas log in to each other as that user too, since `loom cell attach` refuses a host
+that runs its reads as another. Cloud backs the services up, so the servers read the
+writer's backup configuration with `LOOM_CONTENT_CLOUD_API_KEY`, a key that views the
+services and their backups, and I5 and the cold-read check I4, which reads a filesystem
+cache log the services do not keep, are judged on the local run.
+
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
 pull request that changes the gate runs `--self-check` on each profile, which plants a
 violation of each invariant and of the store comparison the profile checks, a cold
-search included on content shards, and passes only when the gate names each of them and
-nothing else.
+search and a failed backup included on content shards, and passes only when the gate names
+each of them and nothing else.
 
 ### Hosted rungs
 
