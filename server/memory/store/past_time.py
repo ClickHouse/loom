@@ -975,6 +975,21 @@ async def version_rows(
 ) -> dict[tuple[KeyId, int], MemoryRow]:
     """Each of `versions`, a key and a version of it, whole and with its text; one the
     history no longer holds, or the request may not read, is absent."""
+    named = await named_version_rows(org, namespace, versions, scope=scope, ch=ch)
+    return {(key, version): row for (_, key, version), row in named.items()}
+
+
+async def named_version_rows(
+    org: str,
+    namespace: str,
+    versions: Sequence[tuple[KeyId, int]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, KeyId, int], MemoryRow]:
+    """Each of `versions`, a key and a version of it, under each name of `namespace` that
+    holds it, the name first, whole and with its text; one the history no longer holds
+    there, or the request may not read, is absent."""
     if not versions:
         return {}
     ch = ch or _default_client()
@@ -984,7 +999,7 @@ async def version_rows(
     }
     sql = await scope_filled(_VERSION_ROWS_SQL, scope, params, org=org, namespace=namespace)
     return {
-        (_key_id(r), int(r["version"])): _hydrate(r)
+        (str(r["namespace"]), _key_id(r), int(r["version"])): _hydrate(r)
         for r in await query_all_sliced(ch, sql, params, "ids")
     }
 

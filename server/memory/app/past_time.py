@@ -1699,6 +1699,22 @@ async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[Key
     return out
 
 
+async def rows_at(
+    org: str, namespace: str, versions: Sequence[tuple[str, KeyId, int]]
+) -> dict[tuple[str, KeyId, int], MemoryRow]:
+    """Each of `versions`, a name, a key and a version of it, whole and with its text as
+    the history holds it under that name, inside the caller's read scope and under the
+    label condition on each row, in one statement (`store.named_version_rows`); one the
+    history no longer holds there, or the caller may not read, is absent. A caller reads
+    the text of the head a past-time read judged a key by (`bounds_and_heads`) here, so
+    the text and the version come from one row, where the head of a row key whose stored
+    head is another person's kept version is taken from the history too."""
+    found = await store.named_version_rows(
+        org, namespace, [(key, version) for _, key, version in versions], scope=request_scope()
+    )
+    return {asked: found[asked] for asked in versions if asked in found}
+
+
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
 ) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:

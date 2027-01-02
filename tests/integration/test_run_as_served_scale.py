@@ -59,8 +59,8 @@ SERVED = 4
 BUDGET_S = 0.3
 REQUESTS = 20
 # The most statements one request sends: the run, its receipts, then the ladder, the
-# versions, the bounds and heads, the ledger and today's rows. They do not grow with
-# the items, nor with the identities the items are filed under.
+# versions, the bounds and heads, the ledger and today's text, read from the history.
+# They do not grow with the items, nor with the identities the items are filed under.
 STATEMENTS = 12
 # A statement reads whole index granules, and one more at the start of a range, so it
 # may read this many times the rows of the granules that hold the items.

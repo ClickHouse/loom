@@ -377,8 +377,8 @@ async def test_the_head_check_reads_the_rows_today_s_read_reads(
     read the reader's own rows and no requested version, as their ClickHouse statements
     do: both are the reader's newer own row where it holds one, and the shared head where
     the newer row is a requested version, and a key holding only a requested version has
-    neither. Fails when the two reads keep different rows, so `run.reliance` reports a
-    version whose text today's read does not serve."""
+    neither. Fails when the two reads keep different rows, so today's row of a key is not
+    the head a read by key judges it by."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         asked = tuple(RequestedRow(m, REQUESTED_SET, ASKED_SHA, NS) for m in ASKED_IDS)

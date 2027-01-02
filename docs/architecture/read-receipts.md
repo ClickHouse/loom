@@ -1363,8 +1363,10 @@ was served nothing.
   key, and reads their versions from the table's own order, a range an identity and
   key. One more statement reads the versions at or below the ones the receipts name,
   the named ones with their text and the others without, and today's text of the items
-  that changed since is one more statement by identity and key. Each statement reads
-  the ranges of the run's items, whatever the namespace holds:
+  that changed since is one more statement, of the history's row at the name, identity
+  and version `now` names, so the text is that version's even where another person's
+  kept version is stored over it. Each statement reads the ranges of the run's items,
+  whatever the namespace holds:
   `tests/integration/test_run_as_served_scale.py` holds each statement to twice the
   rows of the index granules that hold the run's items, a bound below the namespace's
   rows when the run's keys lie beside each other in key order, and checks in the query

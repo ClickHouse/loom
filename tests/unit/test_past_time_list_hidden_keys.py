@@ -21,6 +21,7 @@ of the versions its ladder lists."""
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,6 +41,7 @@ from server.memory.app.search import past_time as past_search
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import Identity, history, past_time_search
+from server.memory.store.rows import identity_key
 from server.settings import settings
 from server.tasks.app import run_as_served
 from server.tasks.domain.reliance import Served, reliance
@@ -58,7 +60,7 @@ from tests.unit._past_time_labels import (
 )
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl
 from tests.unit.clock_fake import ManualClock
-from tests.unit.test_past_time_kept_heads_pg import _authority
+from tests.unit.test_past_time_kept_heads_pg import _authority, _stored
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -2960,9 +2962,10 @@ def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     a namespace whose history holds `versions` (`_receipts_db`): the lowest version
     listed of each key whose ladder is cut, every field of the item's revisions and of
     its `now`, the gaps of the answer's coverage and whether a revision was matched by
-    the nearest version; and the statements the request counted. With `postgres`, the
-    past-time store reads the heads from the Postgres authority, played by the rows of
-    `loom.memory` (`_authority`)."""
+    the nearest version; the statements the request counted; and, with `postgres`, the
+    Postgres authority's head reads it made, in order, the authority played by the rows of
+    `loom.memory` for the past-time store (`_authority`, and today's rows by key,
+    `heads_by_keys`), else none."""
     monkeypatch.setattr(run_as_served, "utc_now", lambda: _NOW)
 
     async def read(
@@ -2970,10 +2973,17 @@ def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         seen: tuple[tuple[str, int], ...],
         *,
         postgres: bool = False,
-    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]], list[str]]:
         ch = clickhouse(_receipts_db(versions))
+        calls: list[str] = []
         if postgres:
-            _authority(ch, monkeypatch)
+            calls = _authority(ch, monkeypatch)
+
+            async def heads_by_keys(keys: Sequence[Any]) -> dict[Any, dict[str, Any]]:
+                calls.append("heads_by_keys")
+                return {identity_key(r): r for r in await _stored(ch) if identity_key(r) in keys}
+
+            monkeypatch.setattr("server.memory.store.pg_memory.heads_by_keys", heads_by_keys)
         triples = [(sha, version, False) for sha, version in seen]
         items = reliance([Served(NS, MEMORY, "m", triples, _ASKED)], [], NS)
         label = runs_store.run_label("r", (_WRITTEN, _LATER))
@@ -2988,12 +2998,16 @@ def receipts(clickhouse: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         )
         item = (MEMORY, "m")
         return (
-            floors,
-            [revision.model_dump() for revision in content.revisions[item]],
-            content.now[item].model_dump(),
-            [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps],
-            content.nearest,
-        ), ch.counted()
+            (
+                floors,
+                [revision.model_dump() for revision in content.revisions[item]],
+                content.now[item].model_dump(),
+                [(gap.kind, gap.reason, gap.count) for gap in coverage.gaps],
+                content.nearest,
+            ),
+            ch.counted(),
+            calls,
+        )
 
     return read
 
@@ -3069,7 +3083,7 @@ async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key
     readable, hidden, seen = _ladder_shape(way, shape)
     with_hidden = await receipts((*readable, *hidden), seen)
     without = await receipts(readable, seen)
-    (floors, revisions, now, gaps, _), _ = without
+    (floors, revisions, now, gaps, _), _, _ = without
     [revision] = revisions
     assert floors == {} and ("memory", "cut", None) not in gaps
     if shape in ("guard", "holder"):
@@ -3082,40 +3096,58 @@ async def test_a_run_s_receipts_read_as_without_the_hidden_versions_of_their_key
     assert with_hidden == without
 
 
+# The content hashes of two versions of a shared line.
+_FIRST_SHA, _SECOND_SHA = "a" * 64, "b" * 64
+
+
+@pytest.mark.parametrize("since", ["current", "changed"])
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_receipt_of_a_shared_version_under_a_kept_head_reads_as_without_it(
-    receipts: Any, monkeypatch: pytest.MonkeyPatch, postgres: bool
+    receipts: Any, monkeypatch: pytest.MonkeyPatch, postgres: bool, since: str
 ) -> None:
     """A receipt of a version of the shared line in the shadow, over which another person's
     kept version is stored as the row key's head, answers every field of the item, the
     floor and the gaps as in the namespace without the kept version, by the same
-    statements, under either authority: the served version, matched by its version. The
-    ladder leaves the kept version out, and the read of the served version takes the row
-    key's head from the history below it, whether ClickHouse's stored heads or the
-    Postgres authority's hold the kept version, and the item's `now` is judged at that
-    head. Fails when the read of the versions reads the kept head under the whole
-    condition alone: the row key has no head, so the served version is not read."""
+    statements and the same Postgres reads, under either authority: the served version,
+    matched by its hash, and today's head of the line, with its text where the line
+    changed since (`changed`: a newer shared version with another hash lies between the
+    served version and the kept one). The ladder leaves the kept version out, the read of
+    the served version takes the row key's head from the history below it, whether
+    ClickHouse's stored heads or the Postgres authority's hold the kept version, the
+    item's `now` is judged at that head, and its text is that head's row in the history.
+    Fails when the read of the versions reads the kept head under the whole condition
+    alone: the row key has no head, so the served version is not read; and, where the
+    line changed, when today's text is read from the stored row, which is the kept
+    version, so `now` has no value."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return replace(_KEPT_READER, targets=targets)
 
     monkeypatch.setattr(label_scope, "_loader", load)
     served = _LONG_FROM
-    line = (_values(SHADOW, "m", _LINE_SET, version=served), "")
-    kept = (_values(SHADOW, "m", THEIRS, version=served + _STEP, at=_BETWEEN), "")
-    seen = (("", served),)
-    with_kept, kept_sent = await receipts((line, kept), seen, postgres=postgres)
-    without, never_sent = await receipts((line,), seen, postgres=postgres)
+    top = served + (_STEP if since == "changed" else 0)
+    line = [(_values(SHADOW, "m", _LINE_SET, version=served), _FIRST_SHA)]
+    if since == "changed":
+        line.append((_values(SHADOW, "m", _LINE_SET, version=top), _SECOND_SHA))
+    kept = (_values(SHADOW, "m", THEIRS, version=top + _STEP, at=_BETWEEN), "")
+    seen = ((_FIRST_SHA, served),)
+    with_kept, kept_sent, kept_calls = await receipts((*line, kept), seen, postgres=postgres)
+    without, never_sent, never_calls = await receipts(tuple(line), seen, postgres=postgres)
     (floors, revisions, now, gaps, nearest) = without
     [revision] = revisions
-    assert revision["match"] == "version" and revision["served"]["version"] == str(served)
+    assert revision["match"] == "hash"
+    assert (revision["served"]["version"], revision["served"]["since"]) == (str(served), since)
     assert floors == {} and not gaps and not nearest
-    assert now["found"] and now["version"] == str(served)
+    assert (now["found"], now["version"]) == (True, str(top))
+    assert now["value"] == ("v" if since == "changed" else None)
     assert with_kept == without
     # The authority's kept heads are bound as values, so only the text is alike there.
     assert [sql for sql, _ in kept_sent] == [sql for sql, _ in never_sent]
-    if not postgres:
-        assert kept_sent == never_sent
+    if postgres:
+        reads = ["heads_with_undelivered", "key_heads_by_name", "head_versions_at_keys"]
+        assert kept_calls == never_calls == reads
+    else:
+        assert kept_sent == never_sent and kept_calls == never_calls == []
 
 
 @pytest.mark.parametrize("shape", ["another_identity", "between", "named"])
@@ -3139,8 +3171,8 @@ async def test_a_receipt_a_hidden_version_may_stand_for_answers_none_beside_toda
     else:
         hidden = ((_hidden(way, version=served + _STEP), ""),)
         seen = (("", served + (2 if shape == "between" else 1) * _STEP),)
-    (floors, revisions, now, gaps, nearest), _ = await receipts((*readable, *hidden), seen)
-    (_, revisions_without, now_without, _, _), _ = await receipts(readable, seen)
+    (floors, revisions, now, gaps, nearest), _, _ = await receipts((*readable, *hidden), seen)
+    (_, revisions_without, now_without, _, _), _, _ = await receipts(readable, seen)
     [revision], [without] = revisions, revisions_without
     assert without["match"] == "nearest_version"
     assert without["served"]["version"] == str(served)
@@ -3234,12 +3266,12 @@ async def test_a_run_s_receipt_below_a_list_its_rows_cut_answers_none(
         (_readable("under-a-removal", version=low), ""),
     )
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 3)
-    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    (floors, [revision], now, gaps, _), _, _ = await receipts(versions, (("", low),))
     assert floors == {"m": hidden[1]} and ("memory", "cut", None) in gaps
     assert revision["match"] == "none" and revision["served"] is None
     assert (now["found"], now["version"]) == (True, str(top))
     monkeypatch.setattr(past_time.store, "LADDER_ROWS_MAX", 6)
-    (floors, [revision], now, gaps, _), _ = await receipts(versions, (("", low),))
+    (floors, [revision], now, gaps, _), _, _ = await receipts(versions, (("", low),))
     assert floors == {} and ("memory", "cut", None) not in gaps
     assert revision["match"] == "version" and revision["served"]["version"] == str(low)
 
