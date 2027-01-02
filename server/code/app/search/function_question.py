@@ -582,21 +582,28 @@ _CONTENTS = re.compile(
 
 def _collection_result(query: str) -> str:
     """A question about container contents needs an operation and a point in time."""
+    from server.code.domain.extract.lang_text import _TEXT_BASENAMES
     from server.code.domain.facets import extract_code_facets
 
     if not (request := _CONTENTS.search(query)):
         return ""
-    # Inspect the original target, including quoted paths and conventional
-    # extensionless filenames, before masking arguments to the example.
+    # Keep quoted targets visible. Some extensionless files are indexed as text.
+    subject = request[0].replace("`", "")
     if (
         query_names_file(query)
         or extract_code_facets(query)[0]
-        or _source_lookup(request[0].replace("`", ""))
+        or _source_lookup(subject)
+        or any(
+            word in _TEXT_BASENAMES or word in {"pipfile", "repo", "repository"}
+            for word in re.findall(r"\w+", subject.casefold())
+        )
     ):
         return ""
     example = query[: request.start()]
     setup = _QUOTED_INPUT.sub("it", example)
-    if any(_REQUEST.match(s) for s in re.split(r"(?<=[.?!;])\s+|\n+", setup)):
+    if _LOCATION.search(setup) or any(
+        _REQUEST.match(s) for s in re.split(r"(?<=[.?!;])\s+|\n+", setup)
+    ):
         return ""
     if "?" in setup or not (
         re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", query, re.I)
