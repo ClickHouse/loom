@@ -94,9 +94,9 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   every gate of R on the recorded sections (merged from
                                   each file, and each NAME read whole from its F in place
                                   of the files'), exit 1 on a fail, and exit 2, refused, on
-                                  a file that is missing or holds no JSON, or two files
-                                  that hold one section with different values, a list's
-                                  rows aside; rung L's answers section is
+                                  a file that is missing or holds no JSON object, or two
+                                  files that hold one section with different values, a
+                                  list's rows aside; rung L's answers section is
                                   `content_scale_answers`'s results, and its leakage,
                                   faults, clickhouse_only and embedder sections, each read
                                   whole, come from the leakage suite
@@ -106,7 +106,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; rung H1 also refuses
-until rung L passes, so a fault rung L can find costs nothing. It stops and drops its
+until rung L passes, so a fault rung L can find costs nothing. Any refusal exits 2, naming
+the input file when one is missing or holds no JSON object. It stops and drops its
 services once its spend reaches `--spend-cap-usd`. This harness runs rungs
 L, H1 and H2. The generator is load, not evidence: rung L and H1's generator run, on its
 growth leg alone, take it whether its check passed or not, and rung L records the figures
@@ -653,7 +654,7 @@ def merged(paths: Sequence[str], skip: Collection[str] = ()) -> dict[str, Any]:
     out: dict[str, Any] = {}
     held: dict[str, str] = {}  # the file each section came from
     for path in paths:
-        for key, value in gates.read_json(path).items():
+        for key, value in gates.read_object(path).items():
             if key in RUN_RECORD or key in skip:
                 continue
             if isinstance(value, list) and isinstance(out.get(key), list):
@@ -669,11 +670,12 @@ def merged(paths: Sequence[str], skip: Collection[str] = ()) -> dict[str, Any]:
 def read_results(paths: Sequence[str], sections: Sequence[str] = ()) -> dict[str, Any]:
     """What a rung is judged on: each NAME=FILE of `sections` read whole as the section
     NAME, and the other sections of the results files `merged`. The files' own NAME
-    sections are not read, so they never conflict."""
+    sections are not read, so they never conflict. Every file holds a JSON object
+    (`gates.read_object`)."""
     whole: dict[str, Any] = {}
     for named in sections:
         name, _, path = named.partition("=")
-        whole[name] = gates.read_json(path)
+        whole[name] = gates.read_object(path)
     return {**merged(paths, skip=whole.keys()), **whole}
 
 
@@ -716,19 +718,20 @@ def plan(args: argparse.Namespace) -> int:
 
 def generator_refusal(args: argparse.Namespace) -> str | None:
     """Why rung H3 may not start on its corpus: not the generator at the rig's spec, or a
-    generator whose gate fails on H1's growth file (`--growth`), or one of another spec."""
+    generator whose gate fails on H1's growth file (`--growth`), or one of another spec.
+    A file missing or holding no JSON object raises, naming it (`gates.read_object`)."""
     if args.corpus != "generator":
         return "rung H3 runs on the generator's vectors: --corpus generator"
     if not args.rig:
         return "the generator runs at the spec the rig calibrated: --rig"
     if not args.growth:
         return "rung H3's gates rest on the generator's bytes a row: --growth, H1's growth file"
-    found = json.loads(Path(args.growth).read_text())
+    found = gates.read_object(args.growth)
     failing = _failing(gates.generator_bytes(found, gates.Model()).checks)
     if failing:
         return f"H3's lines would pass on a lighter load: the generator fails {failing}"
     spec = (found.get("generator") or {}).get("spec")
-    if spec != json.loads(Path(args.rig).read_text()).get("spec"):
+    if spec != gates.read_object(args.rig).get("spec"):
         return "the generator section in --growth is of another spec than --rig's"
     return None
 
@@ -805,7 +808,10 @@ def saver(path: Path) -> Callable[[dict[str, Any]], None]:
 
 
 def run(args: argparse.Namespace) -> int:
-    why = _refused(args)
+    try:
+        why = _refused(args)
+    except (OSError, ValueError) as e:  # an input file missing, or holding no JSON object
+        why = str(e)
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
         return 2
@@ -854,19 +860,18 @@ def _rung_l(args: argparse.Namespace) -> int:
     if args.in_flight is None:
         args.in_flight = 8
 
+    out = Path(args.out)
     try:
         spec, generator = content_scale_run.rig_generator(args.rig)
-    except ValueError as e:
+        earlier = gates.read_object(args.out) if args.resume and out.exists() else {}
+    except (OSError, ValueError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    out = Path(args.out)
-    earlier: dict[str, Any] = {}
     if args.resume:
         # The run being resumed saved its spec and draw before loading: a stack loaded from
         # another generator or count holds documents the truth would not, and rows of other
         # readers, queries, writer rate or lexical weight are not one run with the new ones.
         # No flag sets the weight, so a file saved at another one needs a fresh run.
-        earlier = json.loads(out.read_text()) if out.exists() else {}
         if (earlier.get("load_generator") or {}).get("spec") != generator["spec"]:
             print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
             return 2

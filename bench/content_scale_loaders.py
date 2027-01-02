@@ -156,9 +156,8 @@ def resume_refusal(args: argparse.Namespace) -> str | None:
     rung, stack, corpus, documents, queries, seed or copies (`deal_record`), a real corpus's
     by the digest of the bytes its deal read; or its erasure leg, asked for again, ran its
     masking pass without saving its section, which the same versions cannot measure again
-    (`hosted.erasure_leg`)."""
-    out = Path(args.out)
-    earlier = json.loads(out.read_text()) if out.exists() else {}
+    (`hosted.erasure_leg`). ValueError naming `--out` when it holds no JSON object."""
+    earlier = gates.read_object(args.out) if Path(args.out).exists() else {}
     deal = earlier.get("deal")
     if deal is None:
         return f"{args.out} holds no dealt load to resume"
