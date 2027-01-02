@@ -221,6 +221,14 @@ async def test_short_pages_keep_the_worker_and_installer_in_reach(early: tuple[s
     assert {u.symbol.rpartition("::")[2] for u in ranked[:5]} >= {"record", "#record", "#install"}
 
 
+async def test_a_moved_method_does_not_need_a_second_card_in_its_old_slot() -> None:
+    st, hits = _pool(short_cards=True, early=("#install", "record", "#record"), early_start=6)
+    hits[2], hits[4] = hits[4], hits[2]
+    ranked = await _order(st, hits, _QUERY)
+    assert [u.symbol.rpartition("::")[2] for u in ranked[2:5]] == ["record", "#record", "#install"]
+    assert ranked[8:11] == hits[9:12]
+
+
 @pytest.mark.parametrize("top_k", [9, 10])
 async def test_a_longer_page_keeps_the_installed_override_with_the_prototype(top_k: int) -> None:
     st, hits = _pool()
@@ -411,6 +419,7 @@ async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None
         (2, 2048, "const guard = validateMeterFactor; guard(factor)"),
         (2, 2048, "const levels = [factor]; levels.forEach(validateMeterFactor)"),
         (2, 2048, "this.#validator.validateMeterFactor(factor)"),
+        (2, 2048, "this.#checks.test(factor)"),
     ],
 )
 async def test_a_constructor_check_keeps_its_position_and_body(
@@ -420,6 +429,10 @@ async def test_a_constructor_check_keeps_its_position_and_body(
     if "#validator" in check:
         source = source.replace(
             "  #factor: number", "  #factor: number\n  #validator = { validateMeterFactor }"
+        )
+    if "#checks" in check:
+        source = source.replace(
+            "  #factor: number", "  #factor: number\n  #checks = { test: validateMeterFactor }"
         )
     st, hits = _pool(source + _VALIDATOR, early=("validateMeterFactor",), early_start=rank)
     previous, _ = budget_units([hits[0], *hits[2:9]], budget)
@@ -468,6 +481,55 @@ async def test_an_imported_check_on_the_call_path_stays_visible(
     ranked = await _order(st, hits, _QUERY)
     assert ranked[1].path == "src/checks.ts"
     assert "factor too large" in ranked[1].body
+
+
+@pytest.mark.parametrize("binding", ["check", "{default as check}"])
+async def test_a_default_import_can_have_a_different_local_name(binding: str) -> None:
+    source = f"import {binding} from './checks'\n" + _SOURCE.replace(
+        "this.#source = source", "check(factor)\n    this.#source = source"
+    )
+    validator = _VALIDATOR.replace("export function", "export default function")
+    st, hits = _pool(source, early=("validateMeterFactor",), imported=validator)
+    ranked = await _order(st, hits, _QUERY, k=8)
+    assert "factor too large" in ranked[1].body
+    assert "check(factor)" in ranked[6].body
+
+
+@pytest.mark.parametrize("split_class", [False, True])
+async def test_a_field_initializer_supplies_the_starting_value(split_class: bool) -> None:
+    source = (
+        _SOURCE.replace("new Map<string, number>()", "seed()")
+        + """
+export function seed() { return new Map<string, number>([['red', 5]]) }
+"""
+    )
+    st, hits = _pool(source, early=("#record", "seed"), split_class=split_class)
+    ranked = await _order(st, hits, _QUERY, k=9)
+    assert "['red', 5]" in ranked[2].body
+
+
+async def test_an_affordable_class_outline_can_hold_the_starting_value() -> None:
+    source = _SOURCE.replace("new Map<string, number>()", "new Map<string, number>([['red', 5]])")
+    st, hits = _pool(source, early=("#record",))
+    previous, _ = budget_units([hits[0], *hits[2:11]], 1220)
+    assert "['red', 5]" in previous[3].body
+    ranked = await _order(st, hits, _QUERY, k=10)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=10,
+        bodies="auto",
+        token_budget=1220,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert "['red', 5]" in st.result.units[3].body
+    assert any("this.total =" in u.body for u in st.result.units)
+    assert st.result.tokens_returned <= 1220
 
 
 async def test_a_named_option_factory_can_reject_the_input_before_construction() -> None:

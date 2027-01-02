@@ -461,10 +461,10 @@ async def _place_installed(
     selected, subject, protected = match
     # A short page can already reach the worker or installer before the public wrapper.
     early = tuple(i for i in selected if i < _FIRST_PAGE)
-    reserved = protected + early + _named_slots(ranked, query, selected)
-    direct = {
-        i for i in reserved + selected if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function"
-    }
+    named = _named_slots(ranked, query, selected)
+    reserved = protected + early + named
+    direct = {i for i in protected + early if i < SEARCH_MAX_RESULTS}
+    direct.update(i for i in named if i < SEARCH_MAX_RESULTS and ranked[i].kind == "function")
     preview = _order(ranked, selected, subject, 1, reserved=reserved)
     if not preview or (direct and not _affordable(ranked, preview, direct)):
         return ranked
@@ -474,6 +474,7 @@ async def _place_installed(
     if order is not ranked:
         st.group_question = subject
         # A longer page can afford the override even before its card moves up.
+        direct.update(i for i in selected if i < SEARCH_MAX_RESULTS)
         st.direct_sources = ranked, frozenset(ranked[i].unit_id for i in direct)
     return order
 

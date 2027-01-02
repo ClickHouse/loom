@@ -24,6 +24,7 @@ from server.code.app.search.script_options import _Function, _parse, _runtime_fi
 from server.code.app.search.state import _FIRST_PAGE, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefix
+from server.code.domain.extract.lang_typescript_imports import import_candidates
 from server.code.domain.extract.lang_typescript_nodes import _WRAPPERS, _unwrap
 from server.code.domain.extract.package_keys import ts_import_bindings
 from server.code.domain.extract.tree_walk import named_descendants
@@ -34,6 +35,10 @@ _BINDING = re.compile(
     r"`\s*const\s+([a-z]\w*)\s*=\s*new\s+([A-Z]\w*)\s*\(\s*(\{[^`]*\})\s*\)\s*;?\s*`"
 )
 _CALL = re.compile(r"""`\s*([a-z]\w*)\.([a-z]\w*)\(\s*(?:'[^'\\]*'|"[^"\\]*"|\d+)?\s*\)\s*;?\s*`""")
+_INITIALIZER = re.compile(
+    r"(?m)^[ \t]*(?:(?:private|protected|public|readonly|static|override)[ \t]+)*"
+    r"#?[\w$]+[!?]?(?:[ \t]*:[^\n;]*)?[ \t]*=(?![=>])"
+)
 
 
 class _Example(NamedTuple):
@@ -312,21 +317,39 @@ def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False)
     return calls
 
 
-def _helper_names(pool: list[CodeUnit], *methods: _Function) -> set[str]:
+def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> set[str]:
     """A check can run through a field, a local alias or a callback."""
-    names = {bare_name(unnumbered(u.symbol)) for u in pool[:_POOL_KEEP] if u.kind == "function"}
-    headers = [u.body for u in pool if u.path == pool[0].path and u.kind == "file_header"]
+    functions = [u for u in pool[:_POOL_KEEP] if u.kind == "function"]
+    names = {bare_name(unnumbered(u.symbol)) for u in functions}
+    headers = [u.body for u in pool if u.path == cls.path and u.kind == "file_header"]
     if sum(map(len, headers)) > _MAX_BODY:
         return names
-    aliases = {
-        (name, local)
-        for header in headers
-        for binding in ts_import_bindings(strip_comments(header), [])
-        for name, local, _ in binding.named
-        if name in names and name != local
-    }
+    aliases: set[tuple[str, str]] = set()
+    for header in headers:
+        for binding in ts_import_bindings(strip_comments(header), []):
+            defaults = {local for name, local, _ in binding.named if name == "default"}
+            if binding.default:
+                defaults.add(binding.default)
+            if defaults:
+                # The default export need not have the local name.
+                paths = set(import_candidates(cls.path, binding.spec))
+                aliases.update(
+                    (bare_name(unnumbered(u.symbol)), local)
+                    for u in functions
+                    if u.path in paths
+                    for local in defaults
+                )
+            aliases.update(
+                (name, local) for name, local, _ in binding.named if name in names and name != local
+            )
     fields = names | {local for _, local in aliases}
     reads = {name for method in methods for name in method.reads(fields)}
+    # Field initializers run before the constructor, even in a different outline part.
+    for unit in pool:
+        if unit.kind == "class_skeleton" and unit.path == cls.path and unit.symbol == cls.symbol:
+            source = _NON_CODE.sub(" ", unit.body)
+            if _INITIALIZER.search(source):
+                reads.update(re.findall(r"[\w$]+", source))
     # A quoted key can name the same validator as a dotted property.
     for method in methods:
         for node in named_descendants(method.body):
@@ -500,7 +523,7 @@ def _trace(
         init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
-    return selected, _helper_names(pool, ctor, init, entry.method, body, *others)
+    return selected, _helper_names(pool, cls, ctor, init, entry.method, body, *others)
 
 
 async def installed_methods(
@@ -556,4 +579,8 @@ async def installed_methods(
             or bare_name(unnumbered(u.symbol)) in helpers
         )
     )
-    return selected, example.subject, owners + protected
+    # Named slots already keep both declarations in place. Only an outline
+    # with field values can supply runtime state missing from the methods.
+    if _INITIALIZER.search(_NON_CODE.sub(" ", cls.body)):
+        protected = (*protected, owners[-1])
+    return selected, example.subject, protected
