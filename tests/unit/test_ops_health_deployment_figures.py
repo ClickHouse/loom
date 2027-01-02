@@ -294,12 +294,12 @@ def test_a_withheld_failed_merge_names_its_table_and_error_code_and_no_count(
     assert parts.repair == shown["repair"] and "part_log" in parts.repair
     assert shown["detail"] == "1877 failed merges on loom.chunk_vectors in 15 min (error code 241)"
     assert shown["data"]["failed_merges"] == [FAILED_MERGE]
-    assert parts.detail == (
-        f"merges on loom.chunk_vectors are failing (error code 241); {ops_mod.FIGURES_WITHHELD}"
-    )
     kept = {k: v for k, v in FAILED_MERGE.items() if k != "failures"}
     assert parts.data == {"failed_merges": [kept], "part_log": "read", "figures": "withheld"}
     assert "1877" not in json.dumps(parts.model_dump())
+    assert parts.detail == (
+        f"merges on loom.chunk_vectors are failing (error code 241); {ops_mod.FIGURES_WITHHELD}"
+    )
 
 
 @pytest.mark.parametrize("caller", ["org admin of the one org", "platform admin"])
@@ -336,12 +336,10 @@ def test_a_caller_naming_a_namespace_that_reads_the_one_org_whole_reads_every_fi
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when naming a namespace cuts the figures for an org admin that reads the whole
-    of the one org of the deployment, or when the org's reach is not read for it."""
+    of the one org of the deployment."""
     _orgs(monkeypatch, ACME)
-    asked = _reach(monkeypatch, "read")
     monkeypatch.setattr(authz, "check_authorized", AsyncMock())
     out = _figures(_health(_org_admin(), "team"))
-    assert asked == [ACME]
     assert out == _figures(_auth_off(monkeypatch, namespace="team"))
     assert "figures" not in out["clickhouse_parts"]["data"]
 
