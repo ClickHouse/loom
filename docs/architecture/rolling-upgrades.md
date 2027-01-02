@@ -40637,7 +40637,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no setting, no wire field; a per-item source's mining run is booked as a marked
       row; `sources._mining_uncounted`, `coverage_sources._recount`,
       `coverage_sources._queued_shown`, `served_counts.counted_namespaces`,
-      `cost._source_cut`, `source_names.spend_kept`, `source_names.spend_marked`,
+      `cost._mining_cut`, `source_names.spend_withheld`, `source_names.spend_marked`,
       `catalog_costs.cost_views`). Of a source whose copies are in its namespace's
       mirror, mirrored or observed, whether it holds a shared credential or is assigned
       to a worker subject, each copy is read by the people its own list admits, and the
@@ -40678,7 +40678,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       them in complete namespace-day totals but not in their compute; any other summary
       leaves them out of its rows and totals. The rows N-1 books, and every row booked
       before N, are ordinary, and the roll-up holds no source, so such a summary reads
-      the registry's sources of its namespaces and reads that operation's rows from
+      the sources the window's mining rows book to and reads that operation's rows from
       the events in a leg of its own beside the roll-up, and holds its store parts back
       whether or not it leaves a row out. Where the ledger's retention is set, it counts
       mining spend only for the days the ledger keeps. N's catalogue card counts none of
@@ -41220,7 +41220,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rows whole until they leave the 31 days, and a viewer's `unpriced_ops` in
       `cost.budget_status` counts an ordinary re-derivation row with an unpriced call for
       the 24 hours it stays in the window. A rollback needs no step: N-1 reads N's marked
-      rows as marked spend, and books ordinary rows again.
+      rows as marked spend, and books ordinary rows again. This replaces what rule 1493 says
+      of a summary that leaves marked rows out: N's `cost.summary` reads the registry's
+      sources of its namespaces (`cost._source_cut` and `source_names.spend_kept`, which
+      replace `cost._mining_cut` and `source_names.spend_withheld`) and reads that
+      operation's rows from the events in a leg of its own.
       `tests/unit/test_cost_summary_item_work_withheld.py`,
       `tests/unit/test_cost_summary_mining_withheld.py`,
       `tests/unit/test_decision_rederive.py`, `tests/unit/test_source_worker_mirrored.py`,
