@@ -19,8 +19,12 @@ quoted name (`quoted_name`), or as `(name not shown)` when the quoted form is pa
 the bound on a listed name. It also refuses ``dry_run`` and ``preview_sha256`` when it
 has no field for them (`DRY_RUN_KEYS`): the caller asked for nothing to change, which
 an op that does not know the key would ignore. A memory update with ``pinned``
-also stops before it rewrites a row without changing the pin. Every other unknown key is
-served and reported — a client a release behind the server keeps working.
+also stops before it rewrites a row without changing the pin. ``memory.set`` and
+``memory.bulk_set`` refuse any other unknown key, including one inside a bulk entry,
+so a misspelt access field stores nothing. ``memory.set`` still ignores the retired
+``await_verdict`` and names it in ``ignored_args``. ``memory.pin`` keeps the older
+report. Every other unknown key is served and reported, so a client a release behind
+the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) and the
 keys a model would drop (`unread_keys`) are defined in `server.operations.arguments`,
@@ -46,7 +50,7 @@ from __future__ import annotations
 import difflib
 import re
 from contextvars import ContextVar
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 from pydantic import BaseModel, TypeAdapter
 
@@ -382,6 +386,64 @@ def nesting_refusal(op: Any, args: Any) -> dict[str, Any] | None:
     return None
 
 
+# A misspelt field on these writes used to be stored as a row everyone could read.
+_STRICT_UNKNOWN: Final = frozenset({"memory.set", "memory.bulk_set"})
+
+
+def strict_unknown_refusal(op: Any, args: Any) -> dict[str, Any] | None:
+    """The 422 for an unknown key on `memory.set` or `memory.bulk_set`, else None.
+
+    A key the op discards (`await_verdict`) is still ignored. An unknown key inside a
+    bulk entry is refused the same way: the call stores nothing."""
+    if op.name not in _STRICT_UNKNOWN or not isinstance(args, dict):
+        return None
+    discarded = op.discarded_args
+    unknown = [key for key in unknown_args(op.input_model, args) if key not in discarded]
+    if op.name == "memory.bulk_set":
+        unknown.extend(key for key in _entry_unknown(op, args) if key not in unknown)
+    if not unknown:
+        return None
+    shown = quoted_name(unknown[0])
+    return {
+        "code": "UNKNOWN_ARGUMENT",
+        "message": f"{op.name} does not take {shown}; nothing was stored.",
+        "ignored_args": unknown,
+    }
+
+
+def _entry_unknown(op: Any, args: dict[str, Any]) -> list[str]:
+    entries = args.get("entries")
+    if not isinstance(entries, list):
+        return []
+    model = _entries_model(op.input_model)
+    if model is None:
+        return []
+    found: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        for key in unknown_args(model, entry):
+            if key not in found:
+                found.append(key)
+    return found
+
+
+def _entries_model(model: type[BaseModel]) -> type[BaseModel] | None:
+    field = model.model_fields.get("entries")
+    if field is None:
+        return None
+    annotation: Any = field.annotation
+    # Annotated[list[Entry], ...] keeps the list as its first argument.
+    if getattr(annotation, "__origin__", None) is Annotated:
+        annotation = annotation.__args__[0]
+    if getattr(annotation, "__origin__", None) is not list:
+        return None
+    inner: Any = annotation.__args__[0]
+    if isinstance(inner, type) and issubclass(inner, BaseModel):
+        return inner
+    return None
+
+
 def named_argument_error(op: Any, args: Any) -> ArgumentRefused | None:
     """The 422 a call must answer before validation, or None: an argument nested too
     deep, unread argument names that cannot all be listed, a time field the op cannot
@@ -391,7 +453,12 @@ def named_argument_error(op: Any, args: Any) -> ArgumentRefused | None:
     refused = nesting_refusal(op, args)
     if refused is None and (refused := unlisted_names_refusal(op, args)) is not None:
         return ArgumentRefused(refused, bodiless=op.retains_no_payload)
-    refused = refused or past_time_refusal(op, args) or refusal(op, ignored_block(op, args))
+    refused = (
+        refused
+        or past_time_refusal(op, args)
+        or strict_unknown_refusal(op, args)
+        or refusal(op, ignored_block(op, args))
+    )
     return ArgumentRefused(refused) if refused is not None else None
 
 
