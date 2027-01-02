@@ -435,7 +435,46 @@ async def test_the_counts_by_namespace_and_entries_read_the_newest_row_of_the_re
     )
     assert NS < "hr"
     assert found == [
-        (NS, (), 2),
-        (NS, ("finance#0:default_label",), 2),
-        ("hr", ("finance#0:default_label",), 1),
+        (NS, (), (), 2),
+        (NS, ("finance#0:default_label",), (), 2),
+        ("hr", ("finance#0:default_label",), (), 1),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_counts_by_entries_group_by_each_string_field_asked_too() -> None:
+    """Fails when the grouped count splits or merges rows otherwise than by their
+    namespace, the strings of the field asked and the string of each field of `by` in its
+    order (a field a row lacks reading ''), or counts an older version of a row."""
+
+    def row(ns: str, key: str, value: str, *, v: int = 1) -> str:
+        return (
+            f"INSERT INTO {speaker_items.TABLE} (org, erasure_id, kind, namespace, key, value,"
+            f" requested_at, version) VALUES ('{ORG}', '{ERASURE_ID}', 'added', '{ns}',"
+            f" '{key}', '{value}', now(), {v})"
+        )
+
+    labelled = '"reach_removed":["finance#0:default_label"]'
+    local = LocalCH(
+        ddl("speaker_erasure_items"),
+        row(NS, "a", '{"kind":"document","outcome":"erased"}'),
+        row(NS, "b", '{"kind":"document","outcome":"erased","reach_removed":[]}'),
+        row(NS, "c", '{"kind":"memory","outcome":"erased"}'),
+        row(NS, "d", '{"kind":"document","outcome":"held"}'),
+        row(NS, "d", '{"kind":"document","outcome":"erased",' + labelled + "}", v=2),
+        row(NS, "e", '{"kind":"document"}'),
+    )
+    found = await speaker_items.counts_by_entries(
+        ORG,
+        ERASURE_ID,
+        "added",
+        "reach_removed",
+        ("kind", "outcome"),
+        ch=local,  # type: ignore[arg-type]
+    )
+    assert found == [
+        (NS, (), ("document", ""), 1),
+        (NS, (), ("document", "erased"), 2),
+        (NS, (), ("memory", "erased"), 1),
+        (NS, ("finance#0:default_label",), ("document", "erased"), 1),
     ]

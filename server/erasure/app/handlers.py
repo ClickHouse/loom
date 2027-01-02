@@ -2013,8 +2013,9 @@ async def _set_added_fields(
     counts: Mapping[str, int],
 ) -> None:
     """A person receipt's rows added from the identifier search, each one the caller
-    reads (`speaker_added.status_fields`), and the namespaces reached only for them (as
-    its stored scope names them) under their label, as the caller's view shows them
+    reads and the counts of those alone, None where they cannot be judged
+    (`speaker_added.status_fields`), and the namespaces reached only for them (as its
+    stored scope names them) under their label, as the caller's view shows them
     (`shown`); the rows are left out, noted in `degraded`, when they cannot be read. An
     erasure whose scope keeps no `added_sha256` changed no added row, so its step recorded
     none: nothing is read."""

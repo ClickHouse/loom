@@ -671,19 +671,18 @@ class World:
                 if (e, kd) == (preview_id, kind) and k in keys and wanted(json.loads(v or "{}"))
             }
 
-        async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:
-            return sum((e, kd) == (erasure_id, kind) for (e, kd, _n, _k) in w.item_store)
-
         async def counts_by_entries(
-            org: str, erasure_id: str, kind: str, field: str, **kw: Any
-        ) -> list[tuple[str, tuple[str, ...], int]]:
+            org: str, erasure_id: str, kind: str, field: str, by: Any = (), **kw: Any
+        ) -> list[tuple[str, tuple[str, ...], tuple[str, ...], int]]:
             w.item_reads.append((f"{kind}:counts", None, 0))
-            groups: dict[tuple[str, tuple[str, ...]], int] = {}
+            groups: dict[tuple[str, tuple[str, ...], tuple[str, ...]], int] = {}
             for (e, kd, n, _k), v in w.item_store.items():
                 if (e, kd) == (erasure_id, kind):
-                    entries = tuple(json.loads(v or "{}").get(field) or ())
-                    groups[(n, entries)] = groups.get((n, entries), 0) + 1
-            return [(n, entries, c) for (n, entries), c in sorted(groups.items())]
+                    value = json.loads(v or "{}")
+                    entries = tuple(value.get(field) or ())
+                    at = (n, entries, tuple(str(value.get(b) or "") for b in by))
+                    groups[at] = groups.get(at, 0) + 1
+            return [(*at, c) for at, c in sorted(groups.items())]
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
@@ -1325,7 +1324,6 @@ class World:
         monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
         monkeypatch.setattr(speaker_items, "items_page", items_page)
         monkeypatch.setattr(speaker_items, "preview_keys", preview_keys)
-        monkeypatch.setattr(speaker_items, "count", count)
         monkeypatch.setattr(speaker_items, "counts_by_entries", counts_by_entries)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)

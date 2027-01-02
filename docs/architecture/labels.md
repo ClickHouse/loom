@@ -12277,6 +12277,14 @@ among them, which no admin reads, so it tells no principal its counts, and a ses
 erasure tells no reader. The audit rows and the request's store figures stay cut for every
 caller with a principal.
 
+A person erasure's receipt lists and counts the rows added from the identifier search as
+its reader is shown them, by each row's namespace and the removals its head carried when
+the preview recorded it, judged once for the list and the counts
+(`speaker_added.status_fields`): `added_rows_total` and `added_erased` count no row the
+list would not name, and are null while a grant or the removals cannot be read and once
+the saga's record of the rows has ended ([rows added from the identifier
+search](speaker-erasure.md#rows-added-from-the-identifier-search)).
+
 ## Rolling upgrades
 
 The migration that adds the columns refuses to run while a namespace whose name ends in

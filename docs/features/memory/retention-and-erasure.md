@@ -2681,11 +2681,14 @@ confirmation.
 
 The receipt lists each added row you can read with its outcome, in the same words in the
 CLI and the dashboard, and the source that holds a synced one upstream, counts those
-erased by kind, and names the repository documents to follow up. It lists 500 rows at
-most and counts every one: both print how many are not listed. A row whose grant could
-not be read is counted but not listed, and the receipt's note says so in the CLI and the
-dashboard. A completed person erasure's **Details** offers **Preview again** beside its
-added rows, within 89 days of its request: the preview carries the erasure's added rows
+erased by kind, and names the repository documents to follow up. It counts only the rows
+you can read, as it lists them, and lists 500 at most: both print how many of those are
+not listed. A row whose grant could not be read is not listed, and the receipt counts no
+row while it cannot tell which ones you read: both show the rows as not counted, with the
+receipt's note; send the call again. Once the erasure's record of its added rows ends, 90
+days after its request, the receipt lists and counts none. A completed person erasure's
+**Details** offers **Preview again** beside its added rows, within 89 days of its request:
+the preview carries the erasure's added rows
 and the rows it left out, 20 pages a call until all are carried, and names none in a
 namespace you do not read. How the rows
 are recorded and erased: [rows added from the identifier

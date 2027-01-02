@@ -1739,19 +1739,32 @@ purge below a head reads no hold. A document recorded `held` that no hold covers
 longer and that is still there is judged again, since its hold was released before its
 wait row could run. The receipt lists each row the reader can read, in a namespace it
 reads and carrying no removal its label scope does not hold (by the removals the preview
-recorded), the first 500 in (namespace, key) order with no cursor (`added_rows_total`
-counts every kept row, and the CLI and the dashboard print how many are not listed),
-each with its outcome (`erased`, `units_removed`, `head_kept`, `held`,
-`already_removed`; a held one, once its release ran, the outcome that release applied)
-and the outcome's fixed words (`added_rows.outcome_words`; a `head_clear` row's are its
-label's, since its current text stays), which the dashboard and the CLI print as they
-are, the source that holds a synced document upstream and `FOLLOW_UP_LINE` beside a
-repository's kept head, and counts the rows erased by kind in `added_erased`, a released
-one only when its release erased it. The receipt has no separate list of the copies held
+recorded), the first 500 in (namespace, key) order with no cursor, each with its outcome
+(`erased`, `units_removed`, `head_kept`, `held`, `already_removed`; a held one, once its
+release ran, the outcome that release applied) and the outcome's fixed words
+(`added_rows.outcome_words`; a `head_clear` row's are its label's, since its current text
+stays), which the dashboard and the CLI print as they are, the source that holds a synced
+document upstream and `FOLLOW_UP_LINE` beside a repository's kept head. It counts only
+the rows it may list: `added_rows_total` the kept rows the reader is shown, of which the
+CLI and the dashboard print how many are not listed, and `added_erased` those erased by
+kind as the step counts them, a released one only when its release erased it. The list
+and the counts are judged once, over every namespace the record holds, from one grouped
+count of the record by namespace, recorded removals, kind and outcome that reads no row
+(`speaker_added._judged_groups`, the count `shown_count` takes of a preview record), and
+a status call reads the record's pages of the namespaces the reader reads alone, only as
+far as its list reaches. So a
+reader shown every row, such as an org-wide admin who reads every namespace and holds
+every removal, is counted as the step and the releases counted, and no count tells of a
+row the reader is not listed. The receipt has no separate list of the copies held
 upstream: each erased synced row names its source on its own line, where the reader
 reads the row. A row in a namespace whose grant could not be read is left out of the
-list and still counted, and the answer's `degraded` notes say so, which the CLI prints
-and the dashboard shows under the receipt. `added:<table>` census keys count what the
+list, and both counts are then null rather than counted from the rows left, as they are
+while the removals could not be read (`removals_unverified`): the answer's `degraded`
+notes say so (`added_counts_withheld`), which the CLI prints and the dashboard shows
+under the receipt, where both list the rows as not counted. Both are null as well once
+the record holds fewer rows of an outcome than the step counted, as when the saga's
+items end 90 days after the request: no row is left to judge them by, and the step's
+counts would tell of rows the reader may not read. `added:<table>` census keys count what the
 recorded outcomes left: the versions below a kept or clear head, never its head, no held
 document, and the versions holding text and the live head of each memory erased or found
 already removed, read by its key and its id in one statement for every memory

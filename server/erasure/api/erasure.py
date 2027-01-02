@@ -637,10 +637,13 @@ class ErasureStatusOutput(BaseModel):
     # for other scopes): the first 500 it kept that you read, in (namespace, key) order,
     # with no cursor.
     added_rows: list[AddedOutcome] | None = None
-    # Every added row it kept, listed or not: the CLI and the dashboard print how many
-    # added_rows does not list.
+    # Every added row it kept that you read (in a namespace you read, carrying no removal
+    # your labels leave out), listed or not; None, as is added_erased, while a grant or the
+    # removals cannot be read and once the record of the rows ends. `degraded` names the
+    # first; the record ends 90 days after the request. The CLI and the dashboard print
+    # how many added_rows does not list.
     added_rows_total: int | None = None
-    # The added rows erased by kind (`document`, `memory`; a held document once its hold
+    # Those of them erased by kind (`document`, `memory`; a held document once its hold
     # is released).
     added_erased: dict[str, int] | None = None
     # The namespaces its preview did not search where it erased an added row, under

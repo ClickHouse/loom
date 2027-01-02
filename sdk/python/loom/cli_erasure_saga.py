@@ -320,24 +320,27 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
 
 
 def _added_lines(s: Mapping[str, Any]) -> list[str]:
-    """The rows added from the identifier search: how many the erasure kept, those erased
-    by kind, each one you read with its outcome's words (the dashboard's) and the source
+    """The rows added from the identifier search: how many the erasure kept that you read,
+    those erased by kind, or `not counted` where the receipt withholds both (its notes
+    say why), each one you read with its outcome's words (the dashboard's) and the source
     that holds a synced one upstream, a repository document's follow-up, how many the
     receipt does not list, and the namespaces reached only for them under their label.
     Nothing from a server a release behind."""
-    total = int(s.get("added_rows_total") or 0)
-    if not total:
-        return []
-    erased = _by_kind(s.get("added_erased"))
-    lines = [f"Rows added from the identifier search: {total:,}{_DOT}erased {erased}"]
     rows = s.get("added_rows") or []
+    total = s.get("added_rows_total")
+    if not total and not rows:
+        return []
+    counted = "not counted"
+    if total is not None:
+        counted = f"{int(total):,}{_DOT}erased {_by_kind(s.get('added_erased'))}"
+    lines = [f"Rows added from the identifier search: {counted}"]
     for r in rows:
         token = _escaped(f"{r.get('namespace')}/{r.get('key')}")
         upstream = f"{_DOT}held upstream by {_line(src)}" if (src := r.get("source")) else ""
         lines.append(f"  {_line(r.get('words'))}{_DOT}{token}{upstream}")
         if follow := r.get("follow_up"):
             lines.append(f"    {follow}")
-    if (unlisted := total - len(rows)) > 0:
+    if (unlisted := int(total or 0) - len(rows)) > 0:
         lines.append(f"  {unlisted:,} more {_ADDED_UNLISTED}")
     if namespaces := s.get("added_namespaces") or []:
         label = _line(s.get("added_namespaces_label") or "")

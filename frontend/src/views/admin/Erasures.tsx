@@ -1155,22 +1155,30 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
 /** Beside the count of added rows a receipt does not list: the CLI's words. */
 export const ADDED_UNLISTED = "not listed: a receipt lists 500 at most, only rows you read";
 
-/** A speaker erasure's rows added from the identifier search: how many it kept, those
- *  erased by kind, each one you read with its outcome's words (the server's, as the CLI
+/** A speaker erasure's rows added from the identifier search: how many it kept that you
+ *  read, those erased by kind, or "not counted" where the receipt withholds both (its
+ *  notes say why), each one you read with its outcome's words (the server's, as the CLI
  *  prints them), the source that holds a synced one upstream and a repository document's
  *  follow-up, how many it does not list, and the namespaces reached only for them.
  *  `onAgain` previews the erasure's namespaces again, carrying its added rows and their
  *  leave-outs. Nothing from a server a release behind, or an erasure with none. */
 function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
-  const total = status.added_rows_total ?? 0;
-  if (total === 0) return null;
+  const total = status.added_rows_total;
   const rows = status.added_rows ?? [];
-  const unlisted = total - rows.length;
+  if (!total && rows.length === 0) return null;
+  const unlisted = (total ?? 0) - rows.length;
   const namespaces = status.added_namespaces ?? [];
   return (
     <>
       <MetaRow label="Added from search">
-        {total.toLocaleString()} {total === 1 ? "row" : "rows"} · erased {derivedText(status.added_erased) || "none"}
+        {total == null ? (
+          "not counted"
+        ) : (
+          <>
+            {total.toLocaleString()} {total === 1 ? "row" : "rows"} · erased{" "}
+            {derivedText(status.added_erased) || "none"}
+          </>
+        )}
         {onAgain && (
           <>
             {" · "}

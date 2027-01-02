@@ -428,6 +428,13 @@ def test_the_receipt_lists_the_added_rows_and_their_namespaces() -> None:
         "Namespaces reached for added rows: ops (reached only for the rows added here)"
     )
     assert cli_erasure_saga._added_lines({}) == []
-    # Rows past the receipt's list, or that the reader does not read, are counted.
+    # Rows the reader reads past the receipt's list are counted.
     lines = cli_erasure_saga._added_lines({**status, "added_rows_total": 1502})
     assert lines[4] == "  1,500 more not listed: a receipt lists 500 at most, only rows you read"
+    # Counts the receipt withholds leave its rows listed, uncounted.
+    lines = cli_erasure_saga._added_lines(
+        {**status, "added_rows_total": None, "added_erased": None}
+    )
+    assert lines[0] == "Rows added from the identifier search: not counted"
+    assert lines[1:4] == cli_erasure_saga._added_lines(status)[1:4]
+    assert not any("more not listed" in line for line in lines)

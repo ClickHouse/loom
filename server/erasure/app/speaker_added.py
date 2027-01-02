@@ -233,10 +233,20 @@ async def refuse_hidden_classes(org: str, namespaces: Iterable[str], op: str) ->
 async def _reads(
     org: str, namespaces: Iterable[str], *, refuse_unread: bool = False
 ) -> dict[str, bool]:
+    """namespace -> whether the current caller reads the rows of `namespace` itself
+    (`_verdicts`): what the resolver reads, and what a listing or a receipt shows of a
+    row."""
+    verdicts = await _verdicts(org, namespaces, refuse_unread=refuse_unread)
+    return {ns: v is True for ns, v in verdicts.items()}
+
+
+async def _verdicts(
+    org: str, namespaces: Iterable[str], *, refuse_unread: bool = False
+) -> dict[str, bool | None]:
     """namespace -> whether the current caller reads the rows of `namespace` itself,
-    asked once a namespace: what the resolver reads, and what a listing or a receipt shows
-    of a row. Never a mirror, a code store or a derived shadow, whose rows a caller reads
-    through its target alone. A namespace whose grant could not be read is not read, and
+    asked once a namespace, None where its grant could not be read. Never a mirror, a
+    code store or a derived shadow, whose rows a caller reads through its target alone. A
+    namespace whose grant could not be read is read as one the caller does not read, and
     the answer says rows went unchecked: the request is the server's failure
     (`fail_closed`) and its `degraded` notes say so. With `refuse_unread` (a
     confirmation, which must judge every row) a retryable BackendUnavailableError
@@ -250,7 +260,7 @@ async def _reads(
             raise BackendUnavailableError(_GRANTS_UNREAD, reason="grants_unread", retryable=True)
         fail_closed.note_answered_unverified()
         note_unchecked()
-    return {ns: v is True for ns, v in verdicts.items()}
+    return verdicts
 
 
 def note_unchecked() -> None:
@@ -264,46 +274,73 @@ def note_unchecked() -> None:
 Row = tuple[str, str, Mapping[str, Any]]  # a recorded row: namespace, key, value
 
 
-async def _named(org: str, rows: Sequence[Row]) -> set[tuple[str, str]]:
-    """Of recorded rows in namespaces the caller reads, those the caller's label scope
-    admits by the removals each row's head carried when it was recorded
-    (`label_scope.admits`, as a read of the row asks it): a row deleted since is judged
-    as it was added, and a row a read withholds from the caller is not named, as a key it
-    sends to a preview answers `missing`."""
-    if not rows:
-        return set()
-    label = await label_scope.scope(org, {ns for ns, _key, _v in rows})
-    return {(ns, key) for ns, key, v in rows if _admits(label, ns, v.get("reach_removed"))}
+@dataclass(frozen=True, slots=True)
+class _Shows:
+    """Whether the caller is shown a recorded row of the namespaces it was judged over, by
+    its namespace and the removals its head carried when it was recorded (`_shown`). It
+    is decided once for all of them: each grant read once (`_verdicts`) and the label
+    scope once over the namespaces the caller reads. `whole` when every grant and the
+    removals could be read; otherwise a row behind what went unread is judged not shown,
+    so a count it judges may be short of what the caller is shown."""
+
+    readable: frozenset[str]
+    label: label_scope.LabelScope | None  # None when the caller reads none of them
+    whole: bool
+
+    def __call__(self, ns: str, removed: Any) -> bool:
+        """Whether a recorded row of `ns` carrying the removals `removed` is shown: in a
+        namespace the caller reads, and admitted by its label scope as a read of the row
+        asks it (`label_scope.admits`)."""
+        if self.label is None or ns not in self.readable:
+            return False
+        return label_scope.admits({"namespace": ns, "reach_removed": removed}, self.label)
 
 
-def _admits(label: label_scope.LabelScope, ns: str, removed: Any) -> bool:
-    """Whether `label` admits a recorded row of `ns` by the removals it recorded."""
-    return label_scope.admits({"namespace": ns, "reach_removed": removed}, label)
+async def _shows(org: str, namespaces: Iterable[str], *, refuse_unread: bool = False) -> _Shows:
+    """The caller's `_Shows` over `namespaces` (`refuse_unread` passed to `_verdicts`);
+    removals the label scope could not read (`removals_unverified`) leave it not
+    `whole`."""
+    verdicts = await _verdicts(org, namespaces, refuse_unread=refuse_unread)
+    readable = frozenset(ns for ns, v in verdicts.items() if v)
+    label = await label_scope.scope(org, readable) if readable else None
+    unverified = label is not None and label.removals_unverified
+    return _Shows(readable, label, whole=None not in verdicts.values() and not unverified)
+
+
+# A record's rows grouped by namespace, the removals recorded with them and the strings
+# of the fields a count asks (`speaker_items.counts_by_entries`), with how many.
+Groups = list[tuple[str, tuple[str, ...], tuple[str, ...], int]]
+
+
+async def _judged_groups(
+    org: str, record_id: str, kind: str, by: Sequence[str] = ()
+) -> tuple[_Shows, Groups]:
+    """The rows of `kind` a preview record or a saga holds, grouped by namespace, recorded
+    removals and the fields `by` in one read that returns no row, and the caller's
+    `_Shows` over every namespace they hold: what a count of the rows the caller is shown
+    reads, whatever the record holds."""
+    groups = await speaker_items.counts_by_entries(org, record_id, kind, "reach_removed", by)
+    return await _shows(org, (ns for ns, _entries, _strings, _n in groups)), groups
 
 
 async def shown_count(org: str, preview_id: str) -> int:
     """How many of the rows a preview record holds as added the caller is shown
     (`_shown`), from one read of how many rows hold each namespace and recorded removals
-    (`speaker_items.counts_by_entries`): no row is read, so a call that only lists a page
-    counts the rows it may list across every page at the cost of one count."""
-    groups = await speaker_items.counts_by_entries(
-        org, preview_id, speaker_items.PREVIEW_ADDED, "reach_removed"
-    )
-    readable = await _reads(org, (ns for ns, _entries, _n in groups))
-    kept = [(ns, entries, n) for ns, entries, n in groups if readable[ns]]
-    if not kept:
-        return 0
-    label = await label_scope.scope(org, {ns for ns, _entries, _n in kept})
-    return sum(n for ns, entries, n in kept if _admits(label, ns, list(entries)))
+    (`_judged_groups`): no row is read, so a call that only lists a page counts the rows
+    it may list across every page at the cost of one count."""
+    shows, groups = await _judged_groups(org, preview_id, speaker_items.PREVIEW_ADDED)
+    return sum(n for ns, entries, _strings, n in groups if shows(ns, list(entries)))
 
 
 async def _shown(org: str, rows: Sequence[Row], *, refuse_unread: bool = False) -> list[Row]:
-    """Of recorded rows, those the caller may be shown: in a namespace it reads
-    (`_reads`, which `refuse_unread` passes to), carrying no removal its label scope
-    leaves out (`_named`). What the listing, the confirmation and the receipt name."""
-    readable = await _reads(org, (ns for ns, _key, _v in rows), refuse_unread=refuse_unread)
-    named = await _named(org, [r for r in rows if readable[r[0]]])
-    return [r for r in rows if (r[0], r[1]) in named]
+    """Of recorded rows, those the caller may be shown (`_Shows`, which `refuse_unread`
+    passes to `_verdicts`): in a namespace it reads, carrying no removal its label scope
+    leaves out by the removals each row's head carried when it was recorded. A row
+    deleted since is judged as it was added, and a row a read withholds from the caller
+    is not shown, as a key it sends to a preview answers `missing`. What the listing, the
+    confirmation and the receipt name."""
+    shows = await _shows(org, (ns for ns, _key, _v in rows), refuse_unread=refuse_unread)
+    return [r for r in rows if shows(r[0], r[2].get("reach_removed"))]
 
 
 def _document_namespaces(rows: Iterable[Row]) -> set[str]:
@@ -1574,17 +1611,26 @@ async def _items(run: saga.SpeakerRun) -> AsyncIterator[list[tuple[str, str, dic
 
 
 async def _counts(run: saga.SpeakerRun) -> dict[str, int]:
-    """The step's counts, read from its record: rows erased by kind (a held document only
-    at its release, `status_fields`), the person's items whose units it removed, and
-    repository documents whose current text it kept."""
-    out: dict[str, int] = defaultdict(int)
+    """The step's counts, read from its record (`_tally`)."""
+    out = dict.fromkeys(COUNT_KEYS, 0)
     async for rows in _items(run):
-        for _ns, _key, v in rows:
-            outcome = str(v.get("outcome") or "")
-            if outcome in _ERASED:
-                out[f"added_erased_{v.get('kind')}"] += 1
-            elif outcome in ("units_removed", "head_kept"):
-                out[f"added_{outcome}"] += 1
+        tally = _tally((v.get("kind"), str(v.get("outcome") or ""), 1) for _ns, _k, v in rows)
+        for k, n in tally.items():
+            out[k] += n
+    return out
+
+
+def _tally(rows: Iterable[tuple[Any, str, int]]) -> dict[str, int]:
+    """The step's counts (`COUNT_KEYS`) of recorded rows, given as (kind, outcome, how
+    many): rows erased by kind (a held document only at its release, `status_fields`),
+    the person's items whose units it removed, and repository documents whose current
+    text it kept."""
+    out: dict[str, int] = defaultdict(int)
+    for kind, outcome, n in rows:
+        if outcome in _ERASED:
+            out[f"added_erased_{kind}"] += n
+        elif outcome in ("units_removed", "head_kept"):
+            out[f"added_{outcome}"] += n
     return {k: out.get(k, 0) for k in COUNT_KEYS}
 
 
@@ -1666,36 +1712,76 @@ async def _units_left(run: saga.SpeakerRun, ns: str, uris: Sequence[str]) -> int
 
 @dataclass(frozen=True, slots=True)
 class AddedFields:
-    rows: list[dict[str, Any]]  # each readable row: namespace, key, kind, label, outcome
-    total: int  # every kept row, readable or not
-    erased: dict[str, int]
+    rows: list[dict[str, Any]]  # each row the caller is shown: namespace, key, kind, label, outcome
+    total: int | None  # every kept row the caller is shown; None when withheld
+    erased: dict[str, int] | None  # those erased by kind; None when withheld
 
 
 async def status_fields(org: str, erasure_id: str, counts: Mapping[str, int]) -> AddedFields:
-    """The receipt's added rows: the first ADDED_LISTED the step recorded that the caller
-    is shown (`_shown`, by the removals the preview recorded), read a page at a time only
-    until they are listed, each with its outcome's fixed words (`outcome_words`), a held
-    one with the outcome its hold's release applied once it ran; every row the step
-    recorded, counted; and the rows erased by kind, a released one counted when its
-    release erased it. A status call reads the record's pages only as far as its list
-    reaches, however many rows the step recorded."""
-    erased = {k: int(counts.get(f"added_erased_{k}", 0)) for k in ("document", "memory")}
-    erased["document"] += await _released_erased(org, erasure_id)
+    """The receipt's added rows, judged once for the caller over every namespace the
+    step's record holds (`_judged_groups`, by the removals the preview recorded): the
+    first ADDED_LISTED it recorded that the caller is shown, read a page at a time only
+    until they are listed (`_receipt_rows`), and the counts of the rows the caller is
+    shown (`_receipt_counts`), from one grouped count of the record, so no count tells of
+    a row the list would not name. A status call reads the record's pages, of the
+    namespaces the caller reads alone, only as far as its list reaches, however many rows
+    the step recorded. `counts`: the step's counts, as its saga's detail holds them."""
+    shows, groups = await _judged_groups(org, erasure_id, ITEM, ("kind", "outcome"))
+    rows = await _receipt_rows(org, erasure_id, shows)
+    total, erased = await _receipt_counts(org, erasure_id, counts, shows, groups)
+    return AddedFields(rows=rows, total=total, erased=erased)
+
+
+async def _receipt_rows(org: str, erasure_id: str, shows: _Shows) -> list[dict[str, Any]]:
+    """The first ADDED_LISTED rows the step recorded that `shows` shows, in (namespace,
+    key) order, each with its outcome's fixed words (`outcome_words`), a held one with the
+    outcome its hold's release applied once it ran. Only the namespaces the caller reads
+    are read: no row of another one is read, while a page of rows carrying removals the
+    caller does not hold is read past."""
     rows: list[dict[str, Any]] = []
     after: speaker_items.After = None
+    readable = sorted(shows.readable)
     while len(rows) < ar.ADDED_LISTED and (
-        page := await speaker_items.items_page(org, erasure_id, ITEM, after, BATCH)
+        page := await speaker_items.items_page(
+            org, erasure_id, ITEM, after, BATCH, namespaces=readable
+        )
     ):
         after = (page[-1][1], page[-1][2])
         items = [(ns, key, json.loads(v or "{}")) for _k, ns, key, v in page]
-        shown = (await _shown(org, items))[: ar.ADDED_LISTED - len(rows)]
+        shown = [r for r in items if shows(r[0], r[2].get("reach_removed"))]
+        shown = shown[: ar.ADDED_LISTED - len(rows)]
         held = [(ns, key) for ns, key, v in shown if v.get("outcome") == "held"]
         released = await _released(org, erasure_id, held)
         rows += [_receipt_row(ns, key, v, released=(ns, key) in released) for ns, key, v in shown]
         if len(page) < BATCH:
             break
-    total = await speaker_items.count(org, erasure_id, ITEM)
-    return AddedFields(rows=rows, total=total, erased=erased)
+    return rows
+
+
+async def _receipt_counts(
+    org: str, erasure_id: str, counts: Mapping[str, int], shows: _Shows, groups: Groups
+) -> tuple[int | None, dict[str, int] | None]:
+    """(every kept row `shows` shows, those erased by kind), from the record's rows
+    grouped by kind and outcome (`groups`): erased as the step counts them (`_tally`),
+    with the held documents a hold's release erased (`_released_erased`). A reader shown
+    every row is counted as the step and the releases counted. Neither is answered where
+    it cannot be judged row by row: a grant or the removals went unread (`whole`), noted
+    in `degraded`, or the record holds fewer rows of an outcome than the step counted
+    (`counts`), once the saga's items end, where the step's counts would tell of rows
+    the caller may not read and the rows left are not all of them."""
+    if not shows.whole:
+        degradations.partial(
+            "erasure.status", "added_counts_withheld", "a grant or the removals could not be read"
+        )
+        return None, None
+    recorded = _tally((kind, outcome, n) for _ns, _e, (kind, outcome), n in groups)
+    if any(recorded[k] < int(counts.get(k, 0)) for k in COUNT_KEYS):
+        return None, None
+    shown = [(kind, outcome, n) for ns, e, (kind, outcome), n in groups if shows(ns, list(e))]
+    tally = _tally(shown)
+    erased = {k: tally[f"added_erased_{k}"] for k in ("document", "memory")}
+    erased["document"] += await _released_erased(org, erasure_id, shows)
+    return sum(n for _kind, _outcome, n in shown), erased
 
 
 def _receipt_row(ns: str, key: str, v: Mapping[str, Any], *, released: bool) -> dict[str, Any]:
@@ -1720,15 +1806,19 @@ def _receipt_row(ns: str, key: str, v: Mapping[str, Any], *, released: bool) -> 
     return row
 
 
-async def _released_erased(org: str, erasure_id: str) -> int:
-    """The held added documents a hold's release erased: of the step's wait rows whose
-    release ran, those whose recorded row waited to be erased, read by their keys alone."""
+async def _released_erased(org: str, erasure_id: str, shows: _Shows) -> int:
+    """The held added documents a hold's release erased that `shows` shows: of the step's
+    wait rows whose release ran, in a namespace the caller reads, those whose recorded
+    row waited to be erased, read by their keys alone."""
     done = await waits_store.done_addresses(org, erasure_id, (WAIT, WAIT_BELOW))
     n = 0
     for ns, uris in sorted(done.items()):
+        if ns not in shows.readable:
+            continue
         for raw in (await speaker_items.values(org, erasure_id, ITEM, ns, uris)).values():
             v = speaker_items.loads(raw)
-            n += int(v.get("outcome") == "held" and v.get("released") == "erased")
+            erased = v.get("outcome") == "held" and v.get("released") == "erased"
+            n += int(erased and shows(ns, v.get("reach_removed")))
     return n
 
 

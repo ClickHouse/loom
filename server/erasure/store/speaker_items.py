@@ -722,32 +722,37 @@ async def preview_keys(
     return {str(r["key"]) for r in found}
 
 
-async def count(org: str, erasure_id: str, kind: str, *, ch: _CHClient | None = None) -> int:
-    """How many items of `kind` a saga or a preview record holds, every namespace, in
-    ClickHouse alone, which every write reaches; their values are not read."""
-    with sequential_reads():
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT count() AS n FROM {TABLE} FINAL WHERE {_ch_where(None)}",
-            {"org": org, "id": erasure_id, "kind": kind},
-        )
-    return int(rows[0]["n"]) if rows else 0
-
-
 async def counts_by_entries(
-    org: str, erasure_id: str, kind: str, field: str, *, ch: _CHClient | None = None
-) -> list[tuple[str, tuple[str, ...], int]]:
-    """How many items of `kind` a saga or a preview record holds with each namespace and
-    list of strings under `field` of their value, as (namespace, entries, count) in that
-    order, in ClickHouse alone, which every write reaches: one read of the record that
-    returns a row per distinct pair, never an item."""
+    org: str,
+    erasure_id: str,
+    kind: str,
+    field: str,
+    by: Sequence[str] = (),
+    *,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, tuple[str, ...], tuple[str, ...], int]]:
+    """How many items of `kind` a saga or a preview record holds with each namespace, list
+    of strings under `field` of their value and string under each field of `by` ('' where
+    a value has none), as (namespace, entries, strings, count) in that order, in
+    ClickHouse alone, which every write reaches: one read of the record that returns a row
+    per distinct group, never an item."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT namespace, JSONExtract(value, {field:String}, 'Array(String)') AS entries,"
+            " arrayMap(f -> JSONExtractString(value, f), {by:Array(String)}) AS strings,"
             f" count() AS n FROM {TABLE} FINAL WHERE {_ch_where(None)}"
-            " GROUP BY namespace, entries ORDER BY namespace, entries",
-            {"org": org, "id": erasure_id, "kind": kind, "field": field},
+            " GROUP BY namespace, entries, strings ORDER BY namespace, entries, strings",
+            {"org": org, "id": erasure_id, "kind": kind, "field": field, "by": list(by)},
         )
-    return [(str(r["namespace"]), tuple(str(e) for e in r["entries"]), int(r["n"])) for r in rows]
+    return [
+        (
+            str(r["namespace"]),
+            tuple(str(e) for e in r["entries"]),
+            tuple(str(v) for v in r["strings"]),
+            int(r["n"]),
+        )
+        for r in rows
+    ]
 
 
 async def preview_holders(
@@ -845,7 +850,6 @@ __all__ = [
     "Item",
     "ItemBatch",
     "PreviewWriter",
-    "count",
     "counts_by_entries",
     "decision_item",
     "dumps",

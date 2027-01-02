@@ -1506,8 +1506,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   outside_left?: number | null;
   outside_line?: string | null;
   /** A speaker erasure's rows its requester added from the identifier search: each one you
-   *  read (500 at most), how many it kept, those erased by kind, and the namespaces its
-   *  preview did not search where it erased one, under their label. */
+   *  read (500 at most), how many it kept that you read and those erased by kind (both
+   *  null where the receipt withholds them), and the namespaces its preview did not
+   *  search where it erased one, under their label. */
   added_rows?: AddedOutcome[] | null;
   added_rows_total?: number | null;
   added_erased?: Record<string, number> | null;

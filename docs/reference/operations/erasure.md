@@ -242,8 +242,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released: the first 500, in (namespace, source_uri) order, with no cursor. |
 | `held_derived_total` | `int \| None` | Every such document, listed or not: the CLI and the dashboard print how many held_derived does not list. |
 | `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
-| `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
-| `added_erased` | `dict[str, int] \| None` | The added rows erased by kind (`document`, `memory`; a held document once its hold is released). |
+| `added_rows_total` | `int \| None` | Every added row it kept that you read (in a namespace you read, carrying no removal your labels leave out), listed or not; None, as is added_erased, while a grant or the removals cannot be read and once the record of the rows ends. |
+| `added_erased` | `dict[str, int] \| None` | Those of them erased by kind (`document`, `memory`; a held document once its hold is released). |
 | `added_namespaces` | `list[str] \| None` | The namespaces its preview did not search where it erased an added row, under added_namespaces_label. |
 | `added_namespaces_label` | `str \| None` |  |
 | `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |

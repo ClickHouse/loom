@@ -1641,11 +1641,46 @@ describe("ErasuresPanel", () => {
       expect(vi.mocked(speakerPreview).mock.calls[0][1]).toMatchObject({ namespaces: ["ns1"], from_erasure: "e-7" });
     });
 
-    // Fails when the receipt counts an added row it leaves out behind a grant it could not
-    // read, or past the rows it lists, and gives no reason for the shorter list.
-    it("shows the receipt's note of added rows a grant left out", async () => {
+    // Fails when the receipt counts added rows it withholds the counts of, hides the rows
+    // it lists while it withholds them, or gives no reason.
+    it("lists the added rows uncounted where a grant went unread, with the receipt's note", async () => {
       signIn(["writer"], "admin");
       const unchecked = "erasure: added_rows_unchecked (a grant could not be read)";
+      const withheld = "erasure.status: added_counts_withheld (a grant or the removals could not be read)";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        added_rows_total: null,
+        added_rows: [
+          {
+            namespace: "wiki",
+            key: "notes/a.md",
+            kind: "document",
+            label: "erased_whole",
+            outcome: "erased",
+            words: "erased with every version",
+            repo_file: false,
+            follow_up: "",
+            source: "",
+          },
+        ],
+        added_erased: null,
+        degraded: [unchecked, withheld],
+      });
+      expect(within(dialog).getByText(/not counted/)).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki/notes/a.md")).toBeInTheDocument();
+      expect(within(dialog).queryByText(new RegExp(ADDED_UNLISTED))).toBeNull();
+      const notes = within(dialog).getByRole("status");
+      expect(notes).toHaveTextContent("Part of this answer is missing:");
+      expect(within(notes).getByText(unchecked)).toBeInTheDocument();
+      expect(within(notes).getByText(withheld)).toBeInTheDocument();
+    });
+
+    // Fails when the receipt counts rows past the 500 it lists otherwise than as more rows
+    // you read that it does not list.
+    it("counts the added rows you read past the receipt's list", async () => {
+      signIn(["writer"], "admin");
       const dialog = await openDetails(SPEAKER_ROW, {
         ...userStatus(),
         scope_type: "speaker",
@@ -1665,13 +1700,9 @@ describe("ErasuresPanel", () => {
           },
         ],
         added_erased: { document: 2, memory: 0 },
-        degraded: [unchecked],
       });
       expect(within(dialog).getByText(/2 rows · erased 2 documents/)).toBeInTheDocument();
       expect(within(dialog).getByText(`1 more ${ADDED_UNLISTED}`)).toBeInTheDocument();
-      const notes = within(dialog).getByRole("status");
-      expect(notes).toHaveTextContent("Part of this answer is missing:");
-      expect(within(notes).getByText(unchecked)).toBeInTheDocument();
     });
 
     it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {

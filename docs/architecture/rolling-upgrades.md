@@ -41068,6 +41068,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_overlap.py` and `tests/unit/test_memory_reindex_paging.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1505. **A person erasure's receipt counts its added rows only among those its reader is
+      shown** (no migration, no setting, no stored form, no wire field;
+      `speaker_added.status_fields`, `speaker_added._judged_groups`,
+      `speaker_items.counts_by_entries`). On N, `erasure.status` answers in
+      `added_rows_total` the kept rows the reader is shown and in `added_erased` those of
+      them erased by kind, judged with the list from one grouped count of the saga's
+      record, and answers both null, with `erasure.status: added_counts_withheld` in
+      `degraded`, while a grant or the removals cannot be read, and null once the record
+      holds fewer rows of an outcome than the step counted (its items end 90 days after
+      the request). N-1 counts every recorded row in `added_rows_total` and answers the
+      step's counts in `added_erased`, whatever the reader is shown; past the items' end
+      it answers `added_rows_total` 0 beside them. A reader shown every row, such as an
+      org-wide admin who reads every namespace and holds every removal, is answered the
+      same by both builds while the record lasts. N's dashboard and CLI list the rows as
+      not counted where the counts are null; N-1's show no added row there, and the
+      receipt's notes. The stored record, the receipt's detail and the preview's hash are
+      the same on both builds, so a rollback needs no step, and no operator step is
+      needed. `tests/unit/test_speaker_added_release.py`, `tests/unit/test_speaker_items.py`
+      and `tests/unit/test_cli_erasure_added.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
