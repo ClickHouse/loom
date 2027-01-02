@@ -1233,9 +1233,7 @@ async def _purge_group(
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends, taken
-        for idents, versions in judged:
-            if versions is not None:
-                await _unmoved(idents, versions)
+        await _judged_unmoved(judged)
         if labels:
             await _record_labels(org, identities, uncertain)
         # A write since the prune, which the fence now holds back, may add a name.
@@ -1302,10 +1300,8 @@ async def _purge_group(
         uncertain(False)
 
     await _projections_landed(org, namespace)
-    for idents, versions in judged:
-        if versions is not None:
-            # Before the prune too: a group whose heads moved keeps the names they hold.
-            await _unmoved(idents, versions)
+    # Before the prune too: a group whose heads moved keeps the names they hold.
+    await _judged_unmoved(judged)
     names = await _names_held(org, namespace, identity, parts, ids)
     await _prune_names(org, namespace, names, read)
     try:
@@ -1586,6 +1582,17 @@ async def _held_ids(
         for key, held in pending.items():
             records.setdefault(key, set()).update(held)
     return ids, records
+
+
+async def _judged_unmoved(
+    judged: Sequence[tuple[Sequence[IdentityKey], Mapping[str, int] | None]],
+) -> None:
+    """`_unmoved` of each list of identities its caller judged at the head versions it
+    names (the namespace's name at `held_at`, the other name at `held_there`), none for a
+    list that names no versions."""
+    for idents, versions in judged:
+        if versions is not None:
+            await _unmoved(idents, versions)
 
 
 async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
