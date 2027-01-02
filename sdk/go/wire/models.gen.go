@@ -19062,6 +19062,7 @@ type MemoryAskInput struct {
 	RecentMessages      *[]RecentMessage  `json:"recent_messages,omitempty"`
 	ObservationDate     *string           `json:"observation_date,omitempty"`
 	GhItemsFallback     Optional[bool]    `json:"gh_items_fallback,omitempty"`
+	Citations           *string           `json:"citations,omitempty"`
 	IncludePerItem      json.RawMessage   `json:"include_per_item,omitempty"`
 }
 

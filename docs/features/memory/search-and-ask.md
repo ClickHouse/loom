@@ -999,7 +999,18 @@ a summary, while it is still stored. Its `result_count` counts those alone
 `memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer,
 citing keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
 search's hits, with no `explanation` or `score_components`: `memory.search` with
-`explain: true` returns them. `source` says how it answered:
+`explain: true` returns them.
+
+`citations` is `inline` or `none`. `inline`, the default, writes each cited key in the
+answer as `[key]`. `none` leaves the answer without citation markers and returns the
+keys only in `memory_keys`.
+
+A question for one fact (who, what, when, where, or which, and a singular noun) is
+answered in one sentence that states the value. A question that asks how or why, for
+a summary, or for a list (a plural noun, or the words list, all, or every) keeps the
+longer answer.
+
+`source` says how it answered:
 
 | `source`         | Meaning                                           |
 | ---------------- | ------------------------------------------------- |
