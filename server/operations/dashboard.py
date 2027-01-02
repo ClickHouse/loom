@@ -407,4 +407,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "list (code.agent_sessions)"
         ),
     },
+    # ---- who may read one memory
+    dict.fromkeys(
+        ("memory.grant", "memory.revoke"),
+        "a writer changes who can read one memory from the API or an SDK; the dashboard has "
+        "no control for one row's readers",
+    ),
 )

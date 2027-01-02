@@ -328,7 +328,7 @@ multiple-choice accuracy.
 | Scenario      | Questions |  Accuracy |
 | ------------- | --------: | --------: |
 | Observation   |       140 | **0.879** |
-| Participation |       140 | **0.879** |
+| Participation |       140 | **0.871** |
 
 Per type: observation single-hop 0.95, multi-hop 1.00, comparative 0.80, aggregative 0.70,
 knowledge update 0.85, post-processing 0.95, preference 0.90; participation single-hop
@@ -353,12 +353,12 @@ measurements, despite the source split being named “Accurate Retrieval”; the
 Loom's inline citation markers (`[memory_key]`) removed; they are provenance, not answer
 words.
 
-| Split                                      | Contexts | Questions |     SubEM |        F1 |
-| ------------------------------------------ | -------: | --------: | --------: | --------: |
-| Accurate retrieval (`eventqa_65536`)       |        5 |       500 | **0.990** | **0.957** |
-| Conflict resolution (`factconsolidation_`) |        8 |       800 | **0.772** | **0.227** |
-| Accurate retrieval (`ruler_qa1_197K`)      |        1 |       100 | **0.960** |     0.097 |
-| Test-time learning (`icl_banking77`, label presence) | 1 | 100 | **0.950** (label presence) | n/a |
+| Split                                                | Contexts | Questions |                      SubEM |        F1 |
+| ---------------------------------------------------- | -------: | --------: | -------------------------: | --------: |
+| Accurate retrieval (`eventqa_65536`)                 |        5 |       500 |                  **0.990** | **0.957** |
+| Conflict resolution (`factconsolidation_`)           |        8 |       800 |                  **0.772** | **0.227** |
+| Accurate retrieval (`ruler_qa1_197K`)                |        1 |       100 |                  **0.960** |     0.097 |
+| Test-time learning (`icl_banking77`, label presence) |        1 |       100 | **0.950** (label presence) |       n/a |
 
 Conflict resolution by context: single-hop 6k 0.93, 32k 0.94, 64k 0.92, 262k 0.89;
 multi-hop 6k 0.77, 32k 0.71, 64k 0.56, 262k 0.46. Accurate retrieval on `eventqa_65536`

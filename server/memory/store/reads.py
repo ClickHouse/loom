@@ -270,6 +270,43 @@ async def get_by_key_for_write(
     )
 
 
+async def get_shared_by_key(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    principals: Collection[str],
+    *,
+    agent: str = "*",
+    ch: _CHClient | None = None,
+) -> MemoryRow | None:
+    """A live row of `memory_key` whose reader list names one of `principals`, under
+    another user than the caller's own lookup. None when `principals` is empty."""
+    if not principals:
+        return None
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "key": memory_key,
+        "reader_ids": list(principals),
+    }
+    agent_sql = ""
+    if agent not in ("", "*", "-"):
+        agent_sql = " AND agent = {agent:String}"
+        params["agent"] = agent
+    row = await ch.query_one(
+        f"""{_MEMORY_FINAL_PROJECTION}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key = {{key:String}} AND tombstoned_at IS NULL
+          AND hasAny(readers, {{reader_ids:Array(String)}})
+          {agent_sql}
+        LIMIT 1
+        """,
+        params=params,
+    )
+    return _hydrate(row) if row else None
+
+
 async def _get_by_key(
     identity: Identity,
     memory_key: str,
@@ -3977,6 +4014,8 @@ def _identity_where(
     params: dict[str, Any],
     own_kept: OwnKept | None = None,
     label: LabelScope | None = None,
+    *,
+    share: bool = False,
 ) -> OwnKept | None:
     """The identity axes `list_by_namespace` and `count_by_namespace` share: `*` on an axis
     drops it from WHERE; a user they name takes the caller's own kept rows beside it with
@@ -3991,7 +4030,16 @@ def _identity_where(
     else:
         own_kept = own_kept_read(own_kept, label, identity.namespace)
     if identity.user_id != "*":
-        where.append(user_sql(identity.user_id, identity.namespace, own_kept, params))
+        term = user_sql(identity.user_id, identity.namespace, own_kept, params)
+        if share:
+            from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+            term = reach_sql(term, params, caller_principals(identity.user_id))
+        where.append(term)
+    elif share:
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        where.append(reach_sql(None, params, caller_principals(identity.user_id)))
     if identity.session_id != "*":
         where.append("session_id = {sid:String}")
         params["sid"] = identity.session_id
@@ -4250,7 +4298,7 @@ async def list_by_namespace(
     if repo_tags:
         where.append(fact_scope.SAME_REPOSITORY_SQL)
         params["repo_tags"] = list(repo_tags)
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(user_session_bounds(None, None, list(session_ids), params, alias=""))
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
@@ -4694,7 +4742,7 @@ async def count_by_namespace(
         where.append("status != 'superseded'")  # as list_by_namespace
     if not include_proposed:
         where.append("status != 'proposed'")  # as list_by_namespace
-    own_kept = _identity_where(identity, where, params, own_kept, label)
+    own_kept = _identity_where(identity, where, params, own_kept, label, share=True)
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(

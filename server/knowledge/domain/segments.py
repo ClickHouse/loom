@@ -235,6 +235,17 @@ def remarked(
     return split(content, windows, sorted({b for s in stored for b in s.blanks}), hidden)
 
 
+def marks(stored: Sequence[Segment]) -> list[ChunkMark]:
+    """Each chunk's hidden-text mark as a version's segments `stored` hold it, its passage
+    named by the hidden span whose id it holds: with these, `remarked` cuts the version
+    again as it is stored (a move's copy)."""
+    named = {passage_id(h.passage_sha256): h.passage_sha256 for s in stored for h in s.spans}
+    return [
+        ChunkMark(reason=s.hidden_reason, passage=named.get(s.hidden_passage, ""), hidden=s.hidden)
+        for s in stored
+    ]
+
+
 def join(segments: Sequence[Segment]) -> str:
     """The document's text: its segments' text in chunk order."""
     return "".join(s.text for s in segments)
