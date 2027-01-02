@@ -96,19 +96,14 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     under tests/unit, or `-p tests.unit.conftest`); a wider run such as `pytest tests` loads
     it later and does not stop. The check hashes the file and loads nothing; under xdist the
     controller runs it before it starts a worker."""
-    if _provider.cl100k_cached():
+    if (missing := _provider.cl100k_missing()) is None:
         return
-    if (path := _provider.cl100k_path()) is None:
-        # tiktoken reads DATA_GYM_CACHE_DIR only where TIKTOKEN_CACHE_DIR is not set.
-        name = "TIKTOKEN_CACHE_DIR" if "TIKTOKEN_CACHE_DIR" in os.environ else "DATA_GYM_CACHE_DIR"
-        raise pytest.UsageError(
-            f"{name} is set empty, so tiktoken keeps no cl100k file, and unit tests reach no "
-            "network to fetch it: unset it or name a directory"
-        )
-    raise pytest.UsageError(
-        f"no file matching the cl100k pin at {path}, and unit tests reach no network: run "
-        "`make cl100k` to fetch it"
-    )
+    # A fetch first helps only where tiktoken keeps the file.
+    if _provider.cl100k_path() is None:
+        fix = "unset it or name a directory"
+    else:
+        fix = "run `make cl100k` to fetch it"
+    raise pytest.UsageError(f"{missing}, and unit tests reach no network: {fix}")
 
 
 @pytest.fixture

@@ -145,11 +145,7 @@ test: test-integration
 # cannot write its default cache directory, so the file is checked after the fetch.
 cl100k:
 	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
-	@$(PYTHON) -c "import sys; from server.embedding import _provider as p; path = p.cl100k_path(); \
-		p.cl100k_cached() or sys.exit( \
-			f'tiktoken kept no cl100k file at {path}: name a writable directory in TIKTOKEN_CACHE_DIR' \
-			if path else 'TIKTOKEN_CACHE_DIR or DATA_GYM_CACHE_DIR is set empty, so tiktoken keeps' \
-			' no cl100k file: unset it or name a directory')"
+	@$(PYTHON) -c "import sys; from server.embedding import _provider; sys.exit(_provider.cl100k_missing())"
 
 test-unit: cl100k
 	$(PYTHON) -m pytest tests/unit -q -n auto
