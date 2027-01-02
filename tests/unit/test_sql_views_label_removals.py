@@ -1,14 +1,14 @@
-"""No view of the SQL surface lists a row that carries a label removal (`reach_removed`): a
-view cannot check whether its reader holds the removed namespace, so it leaves out every
-such row, as a count kept for every reader does. `loom.sql_v1_memories` leaves out a head
-that carries one. `loom.sql_v1_memory_history` leaves out a version that carries one and
-every version of a key whose newest version does, and a version it leaves out still counts
-for the key's `high` label and its newest `anonymize` expiry. `loom.sql_v1_conversations`
-leaves out a turn row that carries one, in the migration's text and in the Postgres-mode
-variant (`mode_views`). The memory views serve a version whose value they withhold without
-the tags about its text (`ABOUT_THE_TEXT`: its set-aside note and the two labels a write
-sets from the text), under the test they serve the value and its hash by. Each view is
-otherwise the one the migration before left, column for column.
+"""No memory view of the SQL surface lists a row that carries a label removal
+(`reach_removed`): a view cannot check whether its reader holds the removed namespace, so
+it leaves out every such row, as a count kept for every reader does. `loom.sql_v1_memories`
+leaves out a head that carries one. `loom.sql_v1_memory_history` leaves out a version that
+carries one and every version of a key whose newest version does, and a version it leaves
+out still counts for the key's `high` label and its newest `anonymize` expiry. A
+conversation turn is stored with no removal, so `loom.sql_v1_conversations` tests none.
+The memory views serve a version whose value they withhold without the tags about its
+text (`ABOUT_THE_TEXT`: its set-aside note and the two labels a write sets from the
+text, each compared in lower case), under the test they serve the value and its hash by.
+Each view is otherwise the one the migration before left, column for column.
 The rows are read on clickhouse-local through each view as the last migration that replaces
 it leaves it, so a later replacement of a view keeps these rules."""
 
@@ -25,8 +25,8 @@ import pytest
 
 from server.core.label_scope import Removal
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import mode_views
 from server.core.schema.journal import sorted_migrations, split_statements
+from server.knowledge.store.conversations import MessageInsert
 from server.memory.app import curation
 from server.memory.domain.decision_schema import OWNER_TAG, TAGS_WITHOUT_VALUE_SQL
 from server.memory.domain.expire_reasons import (
@@ -51,13 +51,11 @@ from tests.unit.clickhouse_local import (
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 MEMORIES, HISTORY = "sql_v1_memories", "sql_v1_memory_history"
-CONVERSATIONS = "sql_v1_conversations"
 NOW = "562_sql_views_leave_out_label_removals.sql"
 # The migration that last stated each view.
 BEFORE = {
     MEMORIES: "549_sql_views_high_row_tags.sql",
     HISTORY: "560_sql_history_anonymized_keys.sql",
-    CONVERSATIONS: "474_sql_views_leave_out_org_layer.sql",
 }
 # The test each memory view serves a value and its hash by, and the part of it that holds
 # for a `high` row, by which the view before read `tags`.
@@ -70,13 +68,12 @@ HIGH_TEST = {MEMORIES: "sensitivity = 'high'", HISTORY: "ever_high"}
 # row's value: its set-aside note, and the two labels a write sets from the text. The
 # tuple is the one `memory.history` drops them by from a version it lists without its text.
 ABOUT_THE_TEXT = curation._ABOUT_THE_TEXT
-# The places of the statements the removal terms join: the end of the history's row
-# filter before its test of a deleted head, the last aggregate over a key with the window
-# the aggregates share, and the end of the conversation view's row filter.
+# The places of the history's statement the removal terms join: the end of its row filter
+# before its test of a deleted head, and the last aggregate over a key with the window the
+# aggregates share.
 _ROW_FILTER = "WHERE status != 'rejected' AND NOT (head_deleted"
 _OVER_A_KEY = "OVER ( PARTITION BY org, namespace, agent, user_id, session_id, memory_key)"
 _LAST_AGGREGATE = f"{_OVER_A_KEY} AS anonymized_through"
-_TURNS_GROUPED = " GROUP BY org, namespace, agent, user_id, thread_id, msg_id"
 
 
 def _migration_view(file: str, name: str) -> str:
@@ -111,17 +108,25 @@ def _tags_before(name: str) -> str:
 
 def _tags_now(name: str) -> str:
     """`tags` as the view `name` selects them: whole where it serves the value, and
-    elsewhere what it selected before, less the tags about the row's text."""
-    about = " OR ".join(f"startsWith(t, '{prefix}')" for prefix in ABOUT_THE_TEXT)
+    elsewhere what it selected before, less the tags about the row's text, each compared
+    in lower case."""
+    about = " OR ".join(f"startsWith(lowerUTF8(t), '{prefix}')" for prefix in ABOUT_THE_TEXT)
     dropped = f"arrayFilter(t -> NOT ({about}), {_tags_before(name)})"
     return f"if({SERVED[name]}, tags, {dropped})"
 
 
-def test_the_migration_replaces_the_three_views_alone() -> None:
+def test_the_migration_replaces_the_two_memory_views_alone() -> None:
     statements = migration(NOW)
     assert [s.split("\n", 1)[0] for s in statements] == [
-        f"CREATE OR REPLACE VIEW loom.{name}" for name in (MEMORIES, HISTORY, CONVERSATIONS)
+        f"CREATE OR REPLACE VIEW loom.{name}" for name in (MEMORIES, HISTORY)
     ]
+
+
+def test_a_turn_is_stored_with_no_removal() -> None:
+    """Fails when a turn's insert takes a removal: `sql_v1_conversations` tests none, so it
+    would list a turn row a Loom read hides from a reader who does not hold the removed
+    namespace."""
+    assert "reach_removed" not in MessageInsert.model_fields
 
 
 def test_the_memories_view_differs_from_the_one_before_in_the_removal_and_the_tags() -> None:
@@ -154,42 +159,27 @@ def test_the_history_view_differs_from_the_one_before_in_the_removal_and_the_tag
     )
 
 
-def test_the_conversation_view_differs_from_the_one_before_in_the_removal_alone() -> None:
-    """Fails when the view tests a turn row's removals by another term or after its rows
-    are grouped, or when anything else of the view moved."""
-    before = _statement(BEFORE[CONVERSATIONS], CONVERSATIONS)
-    assert before.count(_TURNS_GROUPED) == 1
-    assert _statement(NOW, CONVERSATIONS) == before.replace(
-        _TURNS_GROUPED, f" AND empty(c.reach_removed){_TURNS_GROUPED}"
-    )
-
-
-def test_the_variant_tests_a_turn_rows_removals_where_it_reads_the_turns() -> None:
-    """Fails when the Postgres-mode variant reads the turn rows without the term the
-    migration's view tests, or tests it on the state rows, which carry no label column."""
-    flat = " ".join(mode_views.MODE_VIEWS[CONVERSATIONS].select.split())
-    turns = flat.split("FROM loom.conversations AS r ", 1)[1].split(" GROUP BY ", 1)[0]
-    assert turns.endswith(" AND empty(r.reach_removed)")
-    assert flat.count("reach_removed") == 1
-
-
 @pytest.mark.parametrize("name", [MEMORIES, HISTORY])
 def test_a_memory_view_tests_the_prefixes_the_tags_about_a_text_are_stored_under(
     name: str,
 ) -> None:
     """Fails when the prefixes a view drops a tag by are not the ones the tags about a
     row's text are stored under (a set-aside note, which a redaction drops from the version
-    it scrubs, and the two labels a write sets from the text), or when the view tests them
-    under a test of its own beside the one it serves the value and its hash by."""
+    it scrubs, and the two labels a write sets from the text), when a prefix holds a
+    capital, which a tag in lower case never starts with, or when the view tests them under
+    a test of its own beside the one it serves the value and its hash by."""
     statement = _statement(NOW, name)
-    assert re.findall(r"startsWith\(t, '([^']*)'\)", statement) == list(ABOUT_THE_TEXT)
+    about, people = statement.split("arrayFilter(t -> NOT (", 2)[1:]
+    assert re.findall(r"startsWith\(lowerUTF8\(t\), '([^']*)'\)", about) == list(ABOUT_THE_TEXT)
+    assert all(prefix == prefix.lower() for prefix in ABOUT_THE_TEXT)
+    assert people.count("startsWith(lowerUTF8(t), 'decision:") == 2
     assert statement.count(SERVED[name]) == 3
 
 
-# What the views read: the memory tables with the view that fills the history, the turn
-# tables, and the SQL surface's sources with the tables they read.
+# What the views read: the memory tables with the view that fills the history, and the SQL
+# surface's sources with the tables they read.
 TABLES = [
-    *(ddl(t) for t in ("memory", "memory_versions", "conversations", "conversation_states")),
+    *(ddl(t) for t in ("memory", "memory_versions")),
     *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
     view("memory_versions_mv"),
     *(schema_view(v) for v in SURFACE_SOURCES),
@@ -211,6 +201,8 @@ ASIDE = with_set_aside(["deploy", *LABELS], "scope", "not this quarter", date(20
 NOTE = f"{SET_ASIDE_NOTE}not this quarter"
 NO_NOTE = [t for t in ASIDE if t != NOTE]
 WITHOUT_TEXT = [t for t in ASIDE if not t.startswith(ABOUT_THE_TEXT)]
+# The labels as a caller spelled them, beside which a write sets none of its own.
+SPELLED = [label.title() for label in LABELS]
 OWNER = f"{OWNER_TAG}ka"
 
 
@@ -255,7 +247,7 @@ def _scrubbed(key: str, version: int, **columns: Any) -> str:
 # between two versions that carry none. `aside`: set aside with a note. `aside-secret`:
 # the same, `high`, with a people tag. `aside-lapsed`: set aside, anonymized by an expiry,
 # then written again with the note. `aside-scrubbed`: a redacted version whose tags hold
-# a note.
+# a note. `aside-spelled`: a redacted version whose labels a caller spelled in capitals.
 MEMORY_ROWS = [
     _version("plain", 1),
     _version("plain", 2),
@@ -274,22 +266,7 @@ MEMORY_ROWS = [
     _shell("aside-lapsed", 2, tags=NO_NOTE),
     _version("aside-lapsed", 3, tags=ASIDE),
     _scrubbed("aside-scrubbed", 1, tags=ASIDE),
-]
-
-
-def _turn(msg_id: str, content: str, agent: str = "a", **columns: Any) -> str:
-    """A turn of thread `t` in `o/eng`."""
-    row = {"org": "o", "namespace": "eng", "agent": agent, "thread_id": "t", "msg_id": msg_id}
-    return _insert("conversations", row | {"content": content, "ts": REDACTED_AT} | columns)
-
-
-# `m1` carries no removal, `m2` carries one, and of the two agents' copies of `m3` one
-# carries one.
-TURN_ROWS = [
-    _turn("m1", "open"),
-    _turn("m2", "drawn", **REMOVED),
-    _turn("m3", "drawn copy", **REMOVED),
-    _turn("m3", "peer copy", agent="b"),
+    _scrubbed("aside-spelled", 1, tags=["deploy", *SPELLED]),
 ]
 
 
@@ -298,7 +275,7 @@ def _read(statement: str, columns: str, where: str = "1") -> list[tuple[Any, ...
     user granted the namespace, in the columns' order."""
     (name,) = re.findall(r"VIEW loom\.(\w+)\n", statement)
     rows = clickhouse_local.run(
-        [*TABLES, statement, GRANT, *MEMORY_ROWS, *TURN_ROWS],
+        [*TABLES, statement, GRANT, *MEMORY_ROWS],
         f"SELECT {columns} FROM loom.{name} WHERE {where} ORDER BY {columns}",
     )
     return [tuple(r.values()) for r in rows]
@@ -373,9 +350,9 @@ _ASIDE = "startsWith(memory_key, 'aside')"
 @needs_clickhouse
 def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value() -> None:
     """Fails when the history serves the note or a label tag of a version it withholds the
-    value of (a `high` key's, one at or below an expiry's, a redacted one), drops another
-    tag of it, serves a people tag of a `high` key, or drops a tag of a version it serves
-    the value of."""
+    value of (a `high` key's, one at or below an expiry's, a redacted one), a label a
+    caller spelled in capitals among them, drops another tag of it, serves a people tag of
+    a `high` key, or drops a tag of a version it serves the value of."""
     assert _read(_stated(HISTORY), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 1, "redacted", WITHOUT_TEXT),
@@ -383,37 +360,26 @@ def test_the_history_serves_the_tags_about_a_text_only_with_the_versions_value()
         ("aside-lapsed", 3, "", ASIDE),
         ("aside-scrubbed", 1, "redacted", WITHOUT_TEXT),
         ("aside-secret", 1, "sensitive", WITHOUT_TEXT),
+        ("aside-spelled", 1, "redacted", ["deploy"]),
     ]
 
 
 @needs_clickhouse
 def test_the_memories_view_serves_the_tags_about_a_text_only_with_the_rows_value() -> None:
     """Fails when the view serves the note or a label tag of a `high` or a redacted head,
-    drops another tag of it, serves a people tag of a `high` head, or drops a tag of a head
-    it serves the value of."""
+    a label a caller spelled in capitals among them, drops another tag of it, serves a
+    people tag of a `high` head, or drops a tag of a head it serves the value of."""
     assert _read(_stated(MEMORIES), _TAGS, _ASIDE) == [
         ("aside", 1, "", ASIDE),
         ("aside-lapsed", 3, "", ASIDE),
         ("aside-scrubbed", 1, "redacted", WITHOUT_TEXT),
         ("aside-secret", 1, "sensitive", WITHOUT_TEXT),
+        ("aside-spelled", 1, "redacted", ["deploy"]),
     ]
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("text", ["migration", "variant"])
-def test_the_conversation_view_lists_no_turn_row_that_carries_a_removal(text: str) -> None:
-    """Fails when the view, as the migrations state it or as the Postgres-mode variant
-    states it, lists a turn row that carries a removal, or leaves out a turn that carries
-    none: another agent's copy of a turn is a row of its own."""
-    states = {"migration": _stated, "variant": mode_views.statement}
-    assert _read(states[text](CONVERSATIONS), "msg_id, agent, content") == [
-        ("m1", "a", "open"),
-        ("m3", "b", "peer copy"),
-    ]
-
-
-@needs_clickhouse
-@pytest.mark.parametrize("name", [MEMORIES, HISTORY, CONVERSATIONS])
+@pytest.mark.parametrize("name", [MEMORIES, HISTORY])
 def test_the_columns_are_those_of_the_view_before(name: str) -> None:
     """Fails when a column of a view changed its name, its place or its type, or the view
     gained one: a query written against the view before reads the same columns."""

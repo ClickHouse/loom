@@ -10109,7 +10109,7 @@ WHERE (((org, namespace) IN (
         org,
         namespace
     FROM restricted
-)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')) AND empty(c.reach_removed)
+)) AND (NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$'))
 GROUP BY
     org,
     namespace,
@@ -10194,7 +10194,7 @@ SELECT
     status,
     confidence,
     pinned,
-    if((redacted_at IS NULL) AND (sensitivity != 'high'), tags, arrayFilter(t -> (NOT (startsWith(t, 'set-aside-note:') OR startsWith(t, 'sensitivity:') OR startsWith(t, 'attribute:'))), if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
+    if((redacted_at IS NULL) AND (sensitivity != 'high'), tags, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'set-aside-note:') OR startsWith(lowerUTF8(t), 'sensitivity:') OR startsWith(lowerUTF8(t), 'attribute:'))), if(sensitivity = 'high', arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
     sensitivity,
     source_class,
     actor,
@@ -10299,7 +10299,7 @@ SELECT
     status,
     confidence,
     pinned,
-    if((redacted_at IS NULL) AND (NOT ever_high) AND (version > anonymized_through), tags, arrayFilter(t -> (NOT (startsWith(t, 'set-aside-note:') OR startsWith(t, 'sensitivity:') OR startsWith(t, 'attribute:'))), if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
+    if((redacted_at IS NULL) AND (NOT ever_high) AND (version > anonymized_through), tags, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'set-aside-note:') OR startsWith(lowerUTF8(t), 'sensitivity:') OR startsWith(lowerUTF8(t), 'attribute:'))), if(ever_high, arrayFilter(t -> (NOT (startsWith(lowerUTF8(t), 'decision:owner:') OR startsWith(lowerUTF8(t), 'decision:maker:'))), tags), tags))) AS tags,
     sensitivity,
     source_class,
     actor,

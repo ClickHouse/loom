@@ -72,13 +72,13 @@ NULL too, with `value_withheld` `redacted`, for every version of a key at or bel
 newest version an `anonymize` expiry wrote, as
 [`memory.history`](../features/memory/history-and-provenance.md#versions-memoryhistory)
 lists such a version. A version written after the expiry is served as any other. `tags`
-holds none of the tags about its text on a version whose `value` is NULL
-([what the views never show](#what-the-views-never-show)). A version that carries a label
-removal is absent, and so is every version of a key whose newest version carries one
-([what the views never show](#what-the-views-never-show)). An absent version still counts
-for its key: one labelled `high`, or written by an `anonymize` expiry, withholds the values
-of the listed versions as above. A key whose current version is stored in its namespace's
-derived shadow, with no live version left in the namespace, shows none of its versions
+holds none of the tags about its text on a version whose `value` is NULL. A version that
+carries a label removal is absent, and so is every version of a key whose newest version
+carries one ([what the views never show](#what-the-views-never-show)). An absent version
+still counts for its key: one labelled `high`, or written by an `anonymize` expiry,
+withholds the values of the listed versions as above. A key whose current version is stored
+in its namespace's derived shadow, with no live version left in the namespace, shows none
+of its versions
 ([rows drawn from documents with their own access lists](#rows-drawn-from-documents-with-their-own-access-lists)).
 
 ### `sql_v1_conversations`
@@ -86,10 +86,9 @@ derived shadow, with no live version left in the namespace, shows none of its ve
 One row per stored conversation turn of each user: `org`, `namespace`, `agent`, `user_id`,
 `thread_id`, `msg_id`, `role`, `content`, `tokens`, `run_id` and `ts` (the turn's latest
 write). A turn deleted or compacted away (`tombstoned_at` set) is absent, and an erased one
-is gone with its row. A turn row that carries a label removal is absent too
-([what the views never show](#what-the-views-never-show)). A turn carries no sensitivity
-label, so `content` is served as written, as `conversation.get` serves a thread's turns; the
-cross-thread listings' check for text that reads as `high` runs in Loom, not in SQL.
+is gone with its row. A turn carries no sensitivity label and is stored with no label
+removal, so `content` is served as written, as `conversation.get` serves a thread's turns;
+the cross-thread listings' check for text that reads as `high` runs in Loom, not in SQL.
 
 ### `sql_v1_agent_events`
 
@@ -185,17 +184,17 @@ turn as `conversation.get` does, above. None of them shows:
 - the tags about the text of a row or a version whose value is withheld, in the current
   view and in the history: its set-aside note (a `set-aside-note:` tag, the words a person
   gave when setting the memory aside) and the labels a write set from the text (its
-  `sensitivity:` and `attribute:` tags); its other tags are shown, and a version served
-  with its value keeps them all;
+  `sensitivity:` and `attribute:` tags, compared in lower case); its other tags are shown,
+  and a version served with its value keeps them all. The `sensitivity` column still names
+  the row's level;
 - a rejected memory, a deleted or erased memory, and a deleted conversation turn;
-- a memory, a version or a conversation turn whose row carries a label removal
-  (`reach_removed`, the namespaces a write read that its label left out): once the grant
-  or the setting a removal rests on no longer holds, Loom's reads hide the row from a
-  reader who does not hold the removed namespace
-  ([lapsed removals](../architecture/labels.md#lapsed-removals)). A view cannot check its
-  user against a namespace, or tell whether a removal lapsed, so it shows no row that
-  carries one, and the history shows no version of a key whose newest version carries
-  one;
+- a memory or a version whose row carries a label removal (`reach_removed`, the namespaces
+  a write read that its label left out): once the grant or the setting a removal rests on
+  no longer holds, Loom's reads hide the row from a reader who does not hold the removed
+  namespace ([lapsed removals](../architecture/labels.md#lapsed-removals)). A view cannot
+  check its user against a namespace, or tell whether a removal lapsed, so the memory views
+  show no row that carries one, and the history shows no version of a key whose newest
+  version carries one. A conversation turn is stored with none;
 - any row of a namespace classified `restricted` in `loom.namespaces` or `loom.code_repos`,
   whatever the grant, from the moment it is classified: Loom audits each read of a
   [restricted namespace](../architecture/security.md#restricted-namespaces), which a view

@@ -39804,27 +39804,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_entity_pairs_served_items.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1472. **No view of the SQL surface lists a row that carries a label removal, and the memory
-      views serve a version without the tags about its text where they withhold its value**
-      (`562_sql_views_leave_out_label_removals.sql`, which replaces three views and stores
+1472. **The SQL surface's memory views list no row that carries a label removal, and serve
+      a version without the tags about its text where they withhold its value**
+      (`562_sql_views_leave_out_label_removals.sql`, which replaces two views and stores
       nothing; no setting; no wire field added or removed; no stored row changes shape).
-      The migration replaces `sql_v1_memories`, `sql_v1_memory_history` and
-      `sql_v1_conversations` with the same columns, sources and scope. Each leaves out a
-      row whose `reach_removed` is not empty, and the history also every version of a key
-      whose newest version carries a removal; a version it leaves out still counts for the
-      key's `high` label and for its newest `anonymize` expiry. The two memory views serve
-      `tags` without a `set-aside-note:`, `sensitivity:` or `attribute:` tag on a row or a
-      version whose `value` is NULL. Every SQL user reads the replaced views from the
-      moment the migration applies, whichever build serves, and a grant on a view stays.
-      Under the Postgres authority N's runner then puts its variant of
-      `sql_v1_conversations` in place (`mode_views`), which tests the same term, and N-1's
-      runner leaves it there: a ledger that holds a file a build lacks keeps its view. No
-      build parses a view, or states one outside its migration and `mode_views`: a server
-      reads the views only in the Postgres authority's login check
+      The migration replaces `sql_v1_memories` and `sql_v1_memory_history` with the same
+      columns, sources and scope. Each leaves out a row whose `reach_removed` is not empty,
+      and the history also every version of a key whose newest version carries a removal; a
+      version it leaves out still counts for the key's `high` label and for its newest
+      `anonymize` expiry. Both serve `tags` without a `set-aside-note:`, `sensitivity:` or
+      `attribute:` tag, compared in lower case, on a row or a version whose `value` is
+      NULL; N's `memory.history` compares those tags in lower case too, where N-1's
+      compares them as stored, so while both builds serve, a version listed without its
+      text keeps a label tag spelled in capitals on N-1 alone. Every SQL user reads the
+      replaced views from the moment the migration applies, whichever build serves, and a
+      grant on a view stays. `sql_v1_conversations` is not replaced: a turn is stored with
+      no removal. No build parses a view, or states one outside its migration and
+      `mode_views`: a server reads the views only in the Postgres authority's login check
       (`sql_surface_pg.view_counts`), which counts their rows. Both builds read and write
-      the same stored rows, and no op answers differently, so a rollback needs no step:
-      N-1's SQL users read N's views. `tests/unit/test_sql_views_label_removals.py` checks
-      the views; the mixed-version gate does not check this rule.
+      the same stored rows, so a rollback needs no step: N-1's SQL users read N's views.
+      `tests/unit/test_sql_views_label_removals.py` and
+      `tests/unit/test_history_fields_served_with_the_text.py` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

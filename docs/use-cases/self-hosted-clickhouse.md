@@ -281,8 +281,9 @@ ORDER BY ts, request_id;
 Read the timestamps, operation statuses and request IDs to see what the agent did
 during the run. The query matches the saved memory's org, namespace, agent, user,
 session and run ID. It returns no rows for a memory without a run, for a memory
-[the view leaves out](../reference/sql-surface.md#what-the-views-never-show) or for a run
-with no requests in the [ledger's retention window](../reference/sql-surface.md#sql_v1_agent_events).
+[the view leaves out](../reference/sql-surface.md#what-the-views-never-show) or for
+a run with no requests in the
+[ledger's retention window](../reference/sql-surface.md#sql_v1_agent_events).
 Allow the [ledger to flush](../reference/sql-surface.md#freshness) before checking
 requests that just finished.
 

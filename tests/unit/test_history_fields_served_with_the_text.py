@@ -22,6 +22,7 @@ from server.memory.app import verify
 from server.memory.app.curation import history_row
 from server.memory.app.get_output import row_output
 from server.memory.app.past_time import HistoryGuard
+from server.memory.domain.sensitivity import sensitivity_tags
 from server.memory.domain.trust import CONFIRMED_STATES
 from server.memory.store.history import HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -104,6 +105,16 @@ def test_a_version_without_its_text_of_a_high_key_serves_no_people_tag_either() 
     guard = HistoryGuard("k", frozenset(), {}, frozenset({("m", 7)}), high=frozenset({KEY}))
     row = history_row(_version(tags=[*TAGS, "decision:owner:ka"]), guard, set())
     assert row.tags == OTHERS
+
+
+def test_a_label_a_caller_spelled_in_capitals_is_dropped_as_the_one_a_write_sets() -> None:
+    """Fails when a version listed without its text keeps a label tag the caller sent in
+    another case: a write sets no label tag beside one that differs from it in case alone,
+    so that tag is the row's label."""
+    over, guard = WITHOUT_TEXT["redacted"]
+    spelled = [*OTHERS, "Sensitivity:Medium", "Attribute:Health"]
+    assert sensitivity_tags("medium", spelled) == []
+    assert history_row(_version(tags=spelled, **over), guard, set()).tags == OTHERS
 
 
 def test_a_version_served_with_its_text_serves_what_is_written_about_it() -> None:

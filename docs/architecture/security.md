@@ -5978,19 +5978,20 @@ its isolation lives in ClickHouse:
   rejected and deleted rows are absent. The two memory views also serve a row or a version
   whose value they withhold without the tags about its text: its set-aside note, the words
   a person gave when setting the memory aside, which a redaction drops with the value it
-  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text. A
-  conversation turn has no sensitivity label and is served as written, as
-  `conversation.get` serves it. The memory and conversation views read the tables erasure
-  deletes from, which the [residue census](memory-architecture.md#erasure-saga) counts;
-  the ledger views keep their rows with the erased user's identity scrubbed.
-- No view lists a row that carries a label removal. A Loom read hides such a row from a
-  reader who does not hold the removed namespace once the removal lapsed
-  ([lapsed removals](labels.md#lapsed-removals)); a SQL user carries no label scope, and
-  a view cannot tell whether a removal lapsed. So the memory, history and conversation
-  views leave out every row that carries one, and the history every version of a key
-  whose newest version carries one, as a count kept for every reader of a namespace
-  counts only rows that carry none
-  ([reading labelled rows](labels.md#reading-labelled-rows)).
+  scrubs, and the `sensitivity:` and `attribute:` tags a write set from the text, compared
+  in lower case. The `sensitivity` column still names the row's level. A conversation turn
+  has no sensitivity label and is served as written, as `conversation.get` serves it. The
+  memory and conversation views read the tables erasure deletes from, which the
+  [residue census](memory-architecture.md#erasure-saga) counts; the ledger views keep their
+  rows with the erased user's identity scrubbed.
+- Neither memory view lists a row that carries a label removal. A Loom read hides such a
+  row from a reader who does not hold the removed namespace once the removal lapsed
+  ([lapsed removals](labels.md#lapsed-removals)); a SQL user carries no label scope, and a
+  view cannot tell whether a removal lapsed. So the two views leave out every row that
+  carries one, and the history every version of a key whose newest version carries one, as
+  a count kept for every reader of a namespace counts only rows that carry none
+  ([reading labelled rows](labels.md#reading-labelled-rows)). A conversation turn is stored
+  with no removal.
 
 Why a scope table and not one row policy per user: ClickHouse ORs a table's permissive
 policies, so a policy per user on every view needs one more policy `TO ALL EXCEPT` every

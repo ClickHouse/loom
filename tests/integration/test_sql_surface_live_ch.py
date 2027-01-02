@@ -4,11 +4,11 @@ nothing else (no other tenant's rows, no base table, no scope table, no view
 it was not granted), never a `high` or redacted value, a rejected or deleted
 memory or a deleted turn, and an erased user's rows leave every view with the
 tables erasure deletes from. The history serves no value of a key at or below
-the version an `anonymize` expiry wrote. No view lists a row that carries a
-label removal, and a version served without its value is served without its
-set-aside note. The runs view serves a run's identity, status, times and
-grade and no text of it. The views are read in-process; the erasure runs on
-the server. Skips without LOOM_CH_HOST."""
+the version an `anonymize` expiry wrote. No memory view lists a row that
+carries a label removal, and a version served without its value is served
+without the tags about its text. The runs view serves a run's identity,
+status, times and grade and no text of it. The views are read in-process; the
+erasure runs on the server. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -392,20 +392,20 @@ async def test_the_history_withholds_a_key_up_to_the_version_an_expiry_anonymize
         raw.close()
 
 
-async def test_no_view_lists_a_row_that_carries_a_label_removal(ch: Any) -> None:
+async def test_no_memory_view_lists_a_row_that_carries_a_label_removal(ch: Any) -> None:
     """A memory whose current version carries a label removal is in neither memory view, a
     key whose newest version carries one shows no version in the history, under a filter
     on an older version too, and an older version that carries one is left out alone. A
-    turn row that carries one is not in the conversation view. A caller's filter that
-    raises on a row a view leaves out never reads that row. A version served without its
-    value is served without its set-aside note, and one served with it keeps the note. The
-    views read ClickHouse's rows under either authority, and under the Postgres authority
-    the conversation view is its variant (`mode_views`)."""
+    caller's filter that raises on a row a view leaves out never reads that row. A version
+    served without its value is served without its set-aside note and without a label tag,
+    one a caller spelled in capitals too, and one served with its value keeps them. The
+    views read ClickHouse's rows under either authority."""
     raw = ch_client_from_env()
     org = unique_org("sqlrem")
     removed = [Removal("ns", "source", 1, "everyone").entry]
     aside = with_set_aside(["deploy"], "scope", "not this quarter", _T.date())
     no_note = [t for t in aside if not t.startswith(SET_ASIDE_NOTE)]
+    spelled = [*aside, "Sensitivity:High", "Attribute:Health"]
 
     def version(key: str, number: int, *, drawn: bool = False, **kw: Any) -> list[Any]:
         """A version of `key`, with the removal when `drawn`."""
@@ -424,17 +424,9 @@ async def test_no_view_lists_a_row_that_carries_a_label_removal(ch: Any) -> None
             version("reopened", 1, drawn=True),
             version("reopened", 2),
             version("aside", 1, tags=aside),
-            version("aside-secret", 1, tags=aside, sensitivity="high"),
+            version("aside-secret", 1, tags=spelled, sensitivity="high"),
         ],
         column_names=[*_MEMORY, "reach_removed", "tags"],
-    )
-    raw.insert(
-        "loom.conversations",
-        [
-            [org, "ns", "a", "t1", "m1", "user", "open turn", "alice", None, []],
-            [org, "ns", "a", "t1", "m2", "user", "drawn turn", "alice", None, removed],
-        ],
-        column_names=[*_TURN, "reach_removed"],
     )
     user = f"it_sql_rem_{uuid.uuid4().hex[:8]}"
     try:
@@ -451,16 +443,12 @@ async def test_no_view_lists_a_row_that_carries_a_label_removal(ch: Any) -> None
         older = "SELECT count() FROM loom.sql_v1_memory_history "
         older += "WHERE memory_key = 'closed' AND version = 1"
         assert _rows(reader, older) == [(0,)]
-        turns = "SELECT msg_id, content FROM loom.sql_v1_conversations"
-        assert _rows(reader, turns) == [("m1", "open turn")]
         # A caller's filter that raises on a row runs on the view's rows only: it never
         # reads a row the view leaves out, and each view lists four rows it passes.
         left_out = "memory_key IN ('drawn', 'closed') OR (memory_key = 'reopened' AND version = 1)"
         for view in ("sql_v1_memories", "sql_v1_memory_history"):
             probe = f"SELECT count() FROM loom.{view} WHERE NOT throwIf({left_out})"
             assert _rows(reader, probe) == [(4,)], view
-        probe = "SELECT count() FROM loom.sql_v1_conversations WHERE NOT throwIf(msg_id = 'm2')"
-        assert _rows(reader, probe) == [(1,)]
         for view in ("sql_v1_memories", "sql_v1_memory_history"):
             tags = f"SELECT memory_key, value_withheld, tags FROM loom.{view} "
             tags += "WHERE startsWith(memory_key, 'aside')"
