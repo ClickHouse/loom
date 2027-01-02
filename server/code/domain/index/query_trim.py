@@ -222,6 +222,17 @@ def is_noise_token(tok: str) -> bool:
     return bool(_NOISE_RE.match(tok))
 
 
+# A markdown link and a bare URL. A documentation word that occurs only inside
+# one cites a page; it is not the report asking for documentation.
+_URL_RE = re.compile(r"https?://[^\s)>\]]+|www\.[^\s)>\]]+", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"\[[^\[\]]*\]\([^)\s]*\)")
+
+
+def text_outside_citations(text: str) -> str:
+    """`text` without markdown links, label and destination, or bare URLs."""
+    return _URL_RE.sub(" ", _MD_LINK_RE.sub(" ", text))
+
+
 def select_rarest(
     tokens: list[str], df: dict[str, int], k: int, keep: frozenset[str] = frozenset()
 ) -> list[str]:

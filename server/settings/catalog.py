@@ -2666,9 +2666,10 @@ class CodeSettings(BaseModel):
     # Long-question trim: past this many lexemes the question is treated as an
     # issue body (template headings stripped, the rarest 32 tokens gate, the
     # first 512 cleaned words embed, a test or documentation word asks for
-    # tests or docs only among the first 16 lexemes, the functions_first kind
-    # prior ranks functions first, and a name that a report with a pasted block
-    # writes without an owner places no class, struct or Java record and no
+    # tests or docs only among the first 16 lexemes, a documentation word that
+    # occurs only inside a link is not one of them, the functions_first
+    # kind prior ranks functions first, and a name that a report with a pasted
+    # block writes without an owner places no class, struct or Java record and no
     # member function named after one). Under the cap nothing changes. 0 = off.
     code_search_query_max_tokens: int = 48
     # Search an issue body (a question past code_search_query_max_tokens) by its

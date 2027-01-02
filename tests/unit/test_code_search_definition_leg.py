@@ -1,9 +1,10 @@
 """code.search definition leg: the names a query spells out as code are read from the
 symbol table, and the chunks that define each name spelled with its owner, then the
 first other one, are served directly after the first unit of the ranking, never above
-it. The innermost frames of a pasted Python traceback are read by file and name and
-served there first, each as the chunk that holds its source line, and the names are
-then read outside the traceback. A caller that searches with the opening of a report
+it. The innermost frames of a pasted Python traceback are read by file and name,
+each as the chunk that holds its source line. A frame in the repository's own
+code is served after the first unit; a frame in a copied dependency stays at the
+rank the other legs gave it. The names are then read outside the traceback. A caller that searches with the opening of a report
 sends the report for the leg to read, and a name a long report writes without an owner
 places no class. A plain word is never looked up, an owner is kept as written, an
 ambiguous name is dropped, a name the text only calls from pasted Python names no
@@ -1503,6 +1504,45 @@ def test_a_named_definition_is_served_after_the_first_unit_at_its_score() -> Non
         "x",
         "b",
     ]
+
+
+def test_a_frame_in_a_copied_dependency_stays_where_the_ranking_put_it() -> None:
+    """The repository's own frame rises with a name. A frame under a vendored tree
+    or a nested packages directory is the crash site, and stays where the other
+    legs ranked it. A top-level packages directory is the repository's own code."""
+    ranked = [_unit("a", 0.03), _unit("b", 0.02), _unit("frame", 0.01)]
+    assert [cid for cid, _ in _placed(ranked, [_row("frame", _role="frame")])][:2] == [
+        "a",
+        "frame",
+    ]
+    assert [cid for cid, _ in _placed(ranked, [_row("frame", _role="named")])][:2] == [
+        "a",
+        "frame",
+    ]
+    for path in (
+        "requests/packages/urllib3/connectionpool.py",
+        "pkg/_vendor/urllib3/connectionpool.py",
+        "third_party/lib/decode.py",
+    ):
+        assert [cid for cid, _ in _placed(ranked, [_row("frame", _role="frame", path=path)])] == [
+            "a",
+            "b",
+            "frame",
+        ], path
+    assert [
+        cid
+        for cid, _ in _placed(
+            ranked, [_row("frame", _role="frame", path="packages/core/src/index.ts")]
+        )
+    ][:2] == ["a", "frame"]
+    # one no other leg found, in a copied dependency, is not inserted
+    assert [
+        cid
+        for cid, _ in _placed(
+            ranked,
+            [_row("vendored", _role="frame", path="requests/packages/urllib3/response.py")],
+        )
+    ] == ["a", "b", "frame"]
 
 
 def test_a_unit_only_the_definition_leg_found_says_so() -> None:

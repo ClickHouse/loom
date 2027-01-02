@@ -33,6 +33,7 @@ from server.code.app.symbol.trace import (
 )
 from server.code.domain.extract import py_member_reads
 from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, root_python_path
+from server.code.domain.extract.py_layouts import is_vendored
 from server.code.domain.idents import marked_literals, spelled_names
 from server.code.domain.python_names import import_forms
 from server.code.domain.search_scope import SearchScope
@@ -733,14 +734,27 @@ async def _definition_leg(
             ),
         )
         rows: list[dict[str, Any]] = []
+        by_id: dict[str, dict[str, Any]] = {}
         for key, found in (
             ("frame_definitions", frames),
             ("named_definitions", named),
             ("literal_definitions", held),
         ):
-            seen = {str(row["chunk_id"]) for row in rows}
-            fresh = [row for row in found if str(row["chunk_id"]) not in seen]
-            fresh = fresh[: _MAX_PLACES - len(rows)]
+            role = "frame" if key == "frame_definitions" else "named"
+            fresh: list[dict[str, Any]] = []
+            for row in found:
+                cid = str(row["chunk_id"])
+                # A name the text spells outranks a frame that lands on the same chunk.
+                if cid in by_id:
+                    if role == "named":
+                        by_id[cid]["_role"] = "named"
+                    continue
+                if len(rows) + len(fresh) >= _MAX_PLACES:
+                    break
+                copied = dict(row)
+                copied["_role"] = role
+                by_id[cid] = copied
+                fresh.append(copied)
             if fresh:
                 work[key] = len(fresh)
             rows += fresh
@@ -759,22 +773,44 @@ def _held_definitions(rows: list[dict[str, Any]], ranked: list[CodeUnit]) -> lis
     return held
 
 
+def _copied_dependency(path: str) -> bool:
+    """Code the repository ships and does not own.
+
+    A `vendor` or `third_party` segment, and a `packages` directory nested under
+    another directory, which is where a distribution bundles dependencies. A
+    top-level `packages` directory is a workspace of the repository's own packages.
+    """
+    if is_vendored(path):
+        return True
+    parts = [part for part in path.split("/") if part]
+    return any(part == "packages" and index > 0 for index, part in enumerate(parts[:-1]))
+
+
 def _place_definitions(
     ranked: list[CodeUnit], held: list[CodeUnit], rows: list[dict[str, Any]]
 ) -> list[CodeUnit]:
-    """Serve the named definitions directly after the first unit of `ranked`, at its
-    score: those the ranking holds in its order, then `held`. A definition says what
-    the query names, not what it asks about, so it is level with the best answer and
-    never above it; one that is already first stays first. Run last in the ranking:
-    the priors, the outcome boost, the reranker and the personal tie-break each order
-    units by a score gap, and would move a definition placed before them past the
-    first unit. So they order the ranking as they do without the leg, and a held
-    definition is not read by them."""
-    named = {str(row["chunk_id"]) for row in rows}
+    """Serve a definition the text spells, and a traceback frame in the repository's
+    own code, directly after the first unit of `ranked`, at its score: those the
+    ranking holds in its order, then `held`. A definition says what the query names,
+    not what it asks about, so it is level with the best answer and never above it;
+    one that is already first stays first. A frame under a copied dependency stays
+    where the other legs ranked it. That is the crash site, and tying it to the
+    winner would put that site next. Run last in the ranking: the priors, the
+    outcome boost, the reranker and the personal tie-break each order units by a
+    score gap, and would move a definition placed before them past the first unit.
+    So they order the ranking as they do without the leg, and a held definition is
+    not read by them."""
+    # A row with no role is a name. A frame in the repository's own code is
+    # placed with the names; one in a copied dependency is not.
+    named = {
+        str(row["chunk_id"])
+        for row in rows
+        if row.get("_role") != "frame" or not _copied_dependency(str(row.get("path") or ""))
+    }
     if not named or not ranked:
         return ranked
     top, rest = ranked[0], ranked[1:]
-    level = [u for u in rest if u.unit_id in named] + held
+    level = [u for u in rest if u.unit_id in named] + [u for u in held if u.unit_id in named]
     return [
         top,
         *(u.model_copy(update={"score": top.score}) for u in level),
