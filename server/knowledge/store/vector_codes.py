@@ -1134,18 +1134,20 @@ def leg_parts(
     after: Candidate | None = None,
     org_lists: Sequence[int] | None = None,
     owned: Mapping[int, tuple[int, int]] | None = None,
+    docs: str = "",
 ) -> LegParts:
-    """The vector leg over `slices` of one shard: each slice's code rows the caller's
-    bitmaps admit, of the documents the shard owns of a namespace of `owned`
-    (`owned_term`), scored against its model's query words, the best `keep` by code score,
-    equal scores by key, past `after` when given. A slice that probes reads the code rows
-    of its best `probes` lists, chosen from its newest complete generation's `coarse` best
-    coarse lists' fine centres; one that does not, every code row of its newest complete
-    generation, or of the untrained list while it has none. It reads `vector_codes` and
-    `vector_centres` and no table by key. With `org_lists`, the org's lists a whole-org
-    search picked, it reads those lists of `vector_codes_org` instead, every slice under the
-    one model of the org's set: the same scan, access test and order. The bitmaps are the
-    composing statement's (`readable_sql`), one a namespace of `readable`, in that order."""
+    """The vector leg over `slices` of one shard: each slice's code rows the caller's bitmaps
+    admit, of the documents the shard owns of a namespace of `owned` (`owned_term`) and,
+    with `docs`, of those a term over (ns_id, doc_key) holds for, scored against its model's
+    query words, the best `keep` by code score, equal scores by key, past `after` when
+    given. A slice that probes reads the code rows of its best `probes` lists, chosen from
+    its newest complete generation's `coarse` best coarse lists' fine centres; one that does
+    not, every code row of its newest complete generation, or of the untrained list while it
+    has none. It reads `vector_codes` and `vector_centres` and no table by key. With
+    `org_lists`, the org's lists a whole-org search picked, it reads those lists of
+    `vector_codes_org` instead, every slice under the one model of the org's set: the same
+    scan, access test and order. The bitmaps are the composing statement's (`readable_sql`),
+    one a namespace of `readable`, in that order."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
@@ -1156,11 +1158,13 @@ def leg_parts(
         "slices": [(s.ns_id, s.model) for s in slices],
         "keep": keep,
     }
+    past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
+    if docs:
+        past += f" AND {docs}"
     if org_lists is not None:
         if len(models) != 1:
             raise ValueError("an org's lists hold one model")
         params["org_lists"] = sorted(org_lists)
-        past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
         scan = _scan(
             models, "vector_codes_org", "list IN {org_lists:Array(UInt32)}", readable, past
         )
@@ -1190,7 +1194,6 @@ def leg_parts(
             "toUInt64(0)))"
         )
         lists.insert(0, "(ns_id, model, list) IN (SELECT ns_id, model, list FROM probed)")
-    past = _past(params, after) + owned_term(params, owned or {}, _DOC_KEY8)
     scan = _scan(models, "vector_codes", " OR ".join(lists), readable, past)
     return LegParts(items, scan, params, _each_model_alone(models))
 

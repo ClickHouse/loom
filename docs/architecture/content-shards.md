@@ -1735,19 +1735,20 @@ derives from a version's row and metadata (content migration `021_head_dates.sql
 `content_cutover.head_dates`): its write time to the second (`ingested_at`), its source's
 last change inside [1970, 2100), else its write time (`dated_at`), its creation at its
 source (`created_at`, NULL when the source records none), its source's kind and the format
-its text was written as. A source's time is read in the forms main's
-`parseDateTime64BestEffortOrNull` reads most: an ISO 8601 date and time, with `/` between
-the date's parts, unpadded parts or a zone named UTC or GMT too; an email date; and Unix
-seconds or milliseconds. A day-first or compact date, a month's name or a zone by another
-name, which main's parse also reads, leaves the head's `dated_at` at its write time and its
-`created_at` NULL. A deleted document's head also keeps when its deleting head landed
-(`deleted_at`), which a later head change of the version carries on while it stays deleted
-and a restore clears. The cutover and the writer fill them in with the head's other plain
-columns. None is content or an identifier, and keeping them plain lets a list and a search
-filter and order in their statements, as main does in ClickHouse. Skip indexes on `tags` and
-`session_id` (bloom filters of a 0.001 false-positive rate) and on `deleted_at` (min and
-max) let those statements pass over granules that hold no match: over 10^6 heads the bloom
-filters passed 0.11% of the granules in error.
+its text was written as. A source's time is read in the common forms main's
+`parseDateTime64BestEffortOrNull` reads, each to main's value: a date, or a date and a time
+of hours and minutes at least, that Python's `datetime.fromisoformat` reads once the date's
+separators and its month, day and hour are written as ISO 8601 writes them and a zone
+written `UTC` or `GMT` after a space is read as `+00:00`; an email date; and Unix seconds or
+milliseconds. Any other form, though main's parse reads more, leaves the head's `dated_at`
+at its write time and its `created_at` NULL. A deleted document's head also keeps when its
+deleting head landed (`deleted_at`), which a later head change of the version carries on
+while it stays deleted and a restore clears. The cutover and the writer fill them in with
+the head's other plain columns. None is content or an identifier, and keeping them plain
+lets a list and a search filter and order in their statements, as main does in ClickHouse.
+Skip indexes on `tags` and `session_id` (bloom filters of a 0.001 false-positive rate) and
+on `deleted_at` (min and max) let those statements pass over granules that hold no match:
+over 10^6 heads the bloom filters passed 0.11% of the granules in error.
 
 A list takes `knowledge.list`'s filters as main's list applies them: its tags in any case,
 any one or every one (`tags_every`); none of `tags_none` as written; `since` and `until` on
@@ -1794,49 +1795,91 @@ A search takes `knowledge.search`'s tags (as written, any one or every one, and
 none. Before its candidate statement, each shard reads which documents pass
 (`content_search.narrowed`), beside the query's embeds and the slice plans. The filter's
 scan (`kept_sql`) reads the shard's head rows through the key and the skip indexes for the
-first `FILTER_EXACT_KEYS` + 1 documents with a live head row that passes the filters. It is
-a statement of its own, refused before it reads when the indexes leave more than
-`FILTER_SCAN_ROWS` rows to read, and it takes no term of the caller's access. Each passing
-document costs the scan a granule of 256 head rows, since the key orders documents by a
-hash, and the bloom filters' false positives add 0.11% of the scope's granules, so a tag or
-session filter finds its documents this way in a scope of up to about 1.8 * 10^8 head rows
-on a shard. A filter on an address prefix, a class, a format or a time has no index, so on
-a shard of more than `FILTER_SCAN_ROWS` head rows of the scope its scan is refused.
+first `FILTER_SCAN_KEYS` + 1 documents with a live head row that passes the filters,
+`FILTER_SCAN_KEYS` being 1,024. It is a statement of its own, refused before it reads when
+the indexes leave more than `FILTER_SCAN_ROWS` (262,144) rows to read, and it takes no term
+of the caller's access. Each passing document costs the scan a granule of 256 head rows,
+since the key orders documents by a hash, and each value the filter names adds the granules
+its bloom filter passes in error, about 0.11% of the scope's: over 10^6 heads, a filter of
+20 sessions passed 69 of the 3,906 granules (1.8%). So a filter of one tag or session finds
+up to about 1,020 documents this way in a scope of 10^6 head rows on a shard and about 590
+in one of 10^8, and a filter of 20 sessions is refused past about 1.5 * 10^7 head rows. A
+filter on an address prefix, a class, a format or a time has no index, so on a shard of more
+than `FILTER_SCAN_ROWS` head rows of the scope its scan is refused.
 
-- When the scan finds at most `FILTER_EXACT_KEYS` documents, a second statement
+- When the scan finds at most `FILTER_EXACT_KEYS` (256) documents, a second statement
   (`exact_sql`) reads their newest heads by key and keeps those that are live and pass the
-  page's head check, filters included, and the candidate statement scores those exactly,
-  by key. The vector leg reads each document's chunks from `vectors` and scores them as
+  page's head check, filters included, and the candidate statement scores those exactly, by
+  key. The vector leg reads each document's chunks from `vectors` and scores them as
   rescoring does (`vector_codes.exact_parts`), and its rows join the rescored ones before
   fusion. The lexical leg reads their `chunk_terms` rows for every query term, one the
-  df-share cap leaves out of the plan too, and a pair read keeps their rows inside its
-  scan, a pair's IDF counted from the rarer word. No passing document is left out by a plan
-  made for an unfiltered search. `FILTER_EXACT_KEYS` is 256, sized by the narrowing's cost
-  beside the embeds: over 10^6 heads on a test server of 4 cores, the scan and the head
-  check took 36 ms for 30 documents, 158 ms for 300 and 427 ms for 1,000.
-- Otherwise the shard reads, for each namespace, the share of its first `FILTER_SAMPLE`
-  documents in key order, a uniform sample, whose newest head passes: each namespace's
-  window is a read of its own in key order, about 2,000 head rows. Each leg reads its plan
-  widened by the inverse of that share, up to `knowledge_content_lexical_widen_max` times:
-  the vector leg's probes, each slice by its namespace's share, and its kept rows by the
-  shard's smallest share, and the lexical leg's budgets, each namespace's readable share
-  scaled by its own. Each leg then keeps the rows of documents whose newest head passes.
-  A widened read samples the passing documents' passages: for a filter that passes a
-  share `f` of the documents independently of the query, each leg keeps about `min(1, 8f)`
-  times the candidates an unfiltered read keeps, so it finds the passages main's exact scan
-  ranks first while they lie within that depth. A broad filter, `f` of 1/8 or more, keeps a
-  full depth; a selective one the scan could not resolve keeps few passages or none: a
-  prefix that keeps 30 of 10^6 documents is read at a sample share of 1/1024, 8 times the
-  depth, and keeps about 2.4 * 10^-4 times an unfiltered read's candidates. The answer's
-  coverage names those namespaces `filter_unscanned` when the scan was refused and
-  `filter_widened` when it found more than `FILTER_EXACT_KEYS`.
+  df-share cap leaves out of the plan too, and a pair read keeps their rows inside its scan,
+  a pair's IDF counted from the rarer word. No passing document is left out by a plan made
+  for an unfiltered search. `FILTER_EXACT_KEYS` is 256, sized by the narrowing's cost beside
+  the embeds: over 10^6 heads on a test server of 4 cores, the scan and the head check took
+  36 ms for 30 documents, 158 ms for 300 and 427 ms for 1,000.
+- When it finds more, at most `FILTER_SCAN_KEYS`, it found every document with a live head
+  row that passes, and each scan of the plan keeps theirs alone before its limit: the vector
+  leg's scan of sign codes by namespace and document key, the lexical leg's postings and
+  pair reads by the key's first 8 bytes. So each leg keeps as many rows as an unfiltered
+  read, every one of a passing document. The lexical leg reads the plan's words alone, so a
+  word the df-share cap leaves out stays unread, as in an unfiltered search. The shard also
+  reads, for each namespace, the share of its first `FILTER_SAMPLE` documents in key order,
+  a uniform sample, whose newest head passes, each namespace's window a read of its own in
+  key order of about 2,000 head rows. The vector leg's probes, each slice by its namespace's
+  share, and the lexical leg's budgets, each namespace's readable share scaled by its own,
+  widen by the inverse of that share, up to `knowledge_content_lexical_widen_max` times, so
+  the trained lists and the postings that hold the passing documents past an unfiltered plan
+  are read. A document whose newest head fails the filters while an older live head row
+  passes can be a candidate, which the page's head check leaves out.
+- Otherwise, when the scan found more than `FILTER_SCAN_KEYS` documents or was refused, the
+  shard reads the same sample and widens the same reads, and each leg also keeps its plan's
+  best rows that many times over, by the shard's smallest share, then keeps those of
+  documents whose newest head passes. A widened read samples the passing documents'
+  passages: for a filter that passes a share `f` of the documents independently of the
+  query, each leg keeps about `min(1, 8f)` times the candidates an unfiltered read keeps, so
+  it finds the passages main's exact scan ranks first while they lie within that depth. A
+  broad filter, `f` of 1/8 or more, keeps a full depth; a selective one the scan could not
+  resolve keeps few passages or none: a prefix that keeps 30 of 10^6 documents is read at a
+  sample share of 1/1024, 8 times the depth, and keeps about 2.4 * 10^-4 times an unfiltered
+  read's candidates. The answer's coverage names those namespaces `filter_unscanned` when
+  the scan was refused and `filter_widened` when it found more than `FILTER_SCAN_KEYS`, each
+  reason in an entry of its own beside the answer's other coverage.
 
-Whether a shard scores exactly or widens is decided by the documents that pass the filter,
-readable or not, as the term statistics the lexical leg plans by count documents a reader
-may not read. So a namespace named `filter_widened` says that more than `FILTER_EXACT_KEYS`
-of its documents on a shard pass the filters, not that the caller reads them; the caller's
-access is applied to the exact documents before they are scored, so none of their
-candidates is one the page would refuse.
+Measured on one shard of 10^6 one-chunk documents with vectors of 128 dimensions, on
+ClickHouse 26.12 in a container of 4 cores and 3 GB with its data in memory, over 100
+queries a row: each leg's recall is of the passages main's exact scan of the passing chunks
+ranks first, and the candidate statement's time is its median. The vector leg keeps 2,000
+rows a shard on a search that spans one or two, and 200, its least, on one that spans 20
+shards or more. The two sampled rows of 1,000 documents were measured with the scan's
+bounds set to 0, as after a refused scan.
+
+| Documents that pass | Path                   | Vector leg keeps | Vector recall @10, @50 | Lexical recall @10, @50 | Candidate statement |
+| ------------------- | ---------------------- | ---------------- | ---------------------- | ----------------------- | ------------------- |
+| 256                 | exact                  | 2,000            | 1.00, 1.00             | 1.00, 1.00              | 140 ms              |
+| 256                 | every passing document | 2,000            | 1.00, 1.00             | 1.00, 1.00              | 116 ms              |
+| 1,000               | every passing document | 2,000            | 1.00, 1.00             | 1.00, 1.00              | 173 ms              |
+| 1,000               | every passing document | 200              | 0.98, 0.91             | 1.00, 1.00              | 165 ms              |
+| 1,000               | sampled                | 2,000            | 0.54, 0.24             | 0.62, 0.12              | 1,087 ms            |
+| 1,000               | sampled                | 200              | 0.13, 0.03             | 0.62, 0.12              | 841 ms              |
+| 10,000              | sampled, scan refused  | 2,000            | 0.99, 0.71             | 1.00, 1.00              | 1,037 ms            |
+| 10,000              | sampled, scan refused  | 200              | 0.94, 0.28             | 1.00, 1.00              | 907 ms              |
+| 100,000             | sampled, scan refused  | 2,000            | 1.00, 1.00             | 1.00, 1.00              | 1,037 ms            |
+| 100,000             | sampled, scan refused  | 200              | 1.00, 1.00             | 1.00, 1.00              | 865 ms              |
+
+The narrowing took 62 ms for the scan and 133 ms for the head check of 256 documents, 145 ms
+for the scan of 1,000 and about 31 ms for the sample. The exact statement read 70,403 rows,
+one keeping 1,000 passing documents 317,957, a sampled one 3.0 to 3.7 * 10^6 and an
+unfiltered one 1.05 * 10^6 in 280 ms. A sampled read costs about a second on this server,
+since each leg reads by key the newest heads of every document its widened plan ranks, to
+keep those that pass.
+
+Whether a shard scores exactly, keeps the passing documents or widens is decided by the
+documents that pass the filter, readable or not, as the term statistics the lexical leg
+plans by count documents a reader may not read. So a namespace named `filter_widened` says
+that more than `FILTER_SCAN_KEYS` of its documents on a shard pass the filters, not that the
+caller reads them; the caller's access is applied to the exact documents before they are
+scored, so none of their candidates is one the page would refuse.
 
 A shard whose narrowing read fails or runs past the cut-off is sent no statement, and the
 answer's coverage says so as it does for a failed or late plan. The page's head check

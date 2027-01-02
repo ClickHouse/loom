@@ -381,6 +381,20 @@ def test_the_org_arm_reads_one_model_and_no_centre() -> None:
     )
     assert parts.items == [] and parts.params["org_lists"] == [2, 5]
     assert "FROM vector_codes_org" in parts.scan and "probed" not in parts.scan
+    # A filter's passing documents hold in the org's lists as in a namespace's.
+    kept = "(ns_id, doc_key) IN {xp:Array(Tuple(UInt64, FixedString(16)))}"
+    for org_lists in ([5, 2], None):
+        passing = code_store.leg_parts(
+            ORG,
+            [Slice(NS, "m", 3)],
+            {"m": query},
+            readable=[NS],
+            keep=10,
+            coarse=4,
+            org_lists=org_lists,
+            docs=kept,
+        )
+        assert f"AND {kept} ORDER BY" in passing.scan
     with pytest.raises(ValueError, match="one model"):
         code_store.leg_parts(
             ORG,

@@ -1,9 +1,9 @@
 """The candidate statements an unfiltered content search builds, over a few scopes, and
 their snapshot (tests/fixtures/content_candidate_statements.json). A filtered search's
-narrowing must leave them as they are: H1's latency, answer and filtered-rows legs measure
-this path.
+narrowing must leave them as they are, as an unfiltered search's latency and answers are
+measured on them.
 
-    python tests/unit/_unfiltered_statements.py   # rewrite the snapshot
+    python -m tests.unit._unfiltered_statements   # rewrite the snapshot
 
 Write it only for a change meant to alter the unfiltered statement, and say why in the
 change."""
@@ -11,23 +11,20 @@ change."""
 from __future__ import annotations
 
 import json
-import sys
 import uuid
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from server.knowledge.domain.access_groups import AccessScope, HeadTerms
+from server.knowledge.domain.content_glossary import Synonyms
+from server.knowledge.domain.content_postings import PairRead, TermRead
+from server.knowledge.domain.vector_lists import Candidate, Slice
+from server.knowledge.store import content_search as store
+from server.knowledge.store import vector_codes
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))  # run as a file, this checkout's server before an installed one
-
-import numpy as np  # noqa: E402
-
-from server.knowledge.domain.access_groups import AccessScope, HeadTerms  # noqa: E402
-from server.knowledge.domain.content_glossary import Synonyms  # noqa: E402
-from server.knowledge.domain.content_postings import PairRead, TermRead  # noqa: E402
-from server.knowledge.domain.vector_lists import Candidate, Slice  # noqa: E402
-from server.knowledge.store import content_search as store  # noqa: E402
-from server.knowledge.store import vector_codes  # noqa: E402
-
 SNAPSHOT = ROOT / "tests" / "fixtures" / "content_candidate_statements.json"
 ORG, NS, OTHER = 7, 11, 12
 ANA = b"A" * 16

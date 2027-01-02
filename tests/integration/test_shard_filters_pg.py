@@ -6,8 +6,9 @@ the shard's answer equal to main's for the same call. A list keeps and orders th
 main's list does, alone and combined, with main's chunk counts, page by page through its
 cursors, and lists the deleted ones main's list of them does; a lexical-only search keeps
 the documents main's filter terms keep, each filter alone and combined, whether the shard
-scores the passing documents exactly or widens its plans; a deleted document and an erased
-one are in no answer."""
+scores the passing documents exactly, keeps them in its plan's scans or widens its plans; a
+selective filter's hybrid search finds every passage main's does; a deleted document and an
+erased one are in no answer."""
 
 from __future__ import annotations
 
@@ -19,11 +20,20 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import numpy as np
 import pytest
 
 from server.core import ch, content_directory
 from server.core.tag_sql import exact_tag_filter, list_tag_filter
-from server.knowledge.app import content_cutover, content_erasure, content_search, search
+from server.core.vectors.prefix import parse_prefix_label, project
+from server.embedding import content as content_embedding
+from server.knowledge.app import (
+    content_cutover,
+    content_erasure,
+    content_search,
+    pg_serving,
+    search,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import shard_reads as shard_list
 from server.knowledge.app.restore import RESTORE_WINDOW
@@ -33,6 +43,7 @@ from server.knowledge.store import chunks, documents
 from server.knowledge.store import content_search as search_store
 from server.knowledge.store.content_search import SearchFilter
 from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration import test_content_cutover_pg as cut
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import unique_org
@@ -48,6 +59,15 @@ JAN = datetime(2026, 1, 1, tzinfo=UTC)
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     async with writer_shards(monkeypatch) as found:
         yield found
+
+
+@pytest.fixture(autouse=True)
+def _budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search budget no local statement reaches, and no answer times yet: the cut-offs a
+    process sets on its earlier searches would otherwise cut a slower one short."""
+    for shape in (content_search.ONE, content_search.SOME):
+        monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], shape, 60_000)
+    content_search.reset()
 
 
 @dataclass(frozen=True)
@@ -429,8 +449,16 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
     # The unfiltered search and the widened plans read it only under a cap it fits.
     monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
     assert await _shard_found(org, cases[0][1]) == main[0]
-    # Past one passing document the shard widens each leg's plan by the share that passes.
+    # Past one passing document the shard widens each leg's plan by the share that passes,
+    # each scan keeping the passing documents it found alone, and names none.
     monkeypatch.setattr(search_store, "FILTER_EXACT_KEYS", 1)
+    for (args, f), answer in zip(cases, main, strict=True):
+        assert (args, await _shard_found(org, f)) == (args, answer)
+    passing = await _shard_search(org, SearchFilter(prefixes=("docs/",)))
+    assert passing.coverage == []
+    # Past the documents its scan returns, each leg keeps the rows that pass of its widened
+    # plan, and the answer names the namespace.
+    monkeypatch.setattr(search_store, "FILTER_SCAN_KEYS", 1)
     for (args, f), answer in zip(cases, main, strict=True):
         assert (args, await _shard_found(org, f)) == (args, answer)
     widened = await _shard_search(org, SearchFilter(prefixes=("docs/",)))
@@ -443,3 +471,92 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
     assert [c.reason for c in unscanned.coverage] == [content_search.FILTER_UNSCANNED]
     everything = await shard_list.list_page(org, NS, principals(), include_superseded=True)
     assert "docs/erased" not in {d.source_uri for d in everything.documents}
+
+
+# A selective filter's fixture: every document's one line holds the query's word, past the
+# share of the chunks a word may hold to draw candidates, and one session keeps a few.
+_SELECTIVE_DOCS, _FEW = 120, 30
+
+
+async def _populate_sessions(org: str) -> int:
+    """`_SELECTIVE_DOCS` documents as main keeps them, the first `_FEW` in session `few`,
+    each at its own version, so its chunk's vector is its own."""
+    v = time.time_ns()
+    for i in range(_SELECTIVE_DOCS):
+        uri, version = f"sel/{i}", v + i
+        text = f"the plan for sel/{i}\n"
+        session = "few" if i < _FEW else "many"
+        row = {"session_id": session, "agent": "importer", "user_id": "ana"}
+        await cut._document(org, NS, uri, version, text, revision=1, title=f"title of {uri}")
+        await cut._main_chunks(org, uri, version, text, revision=1, who={"session_id": session})
+        await cut._main_head(org, uri, version, text, revision=1, chunks=version, **row)
+    return v
+
+
+async def test_a_selective_filters_hybrid_search_finds_every_passage_mains_finds(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a session that keeps 30 of 120 documents, searched by a word every chunk
+    holds and a vector, finds other passages on the shard than main's hybrid search finds,
+    or ranks the three the vector leans on otherwise, or when the shard does not score the
+    passing documents exactly. The vector leg keeps 8 rows a shard, so a plan made for an
+    unfiltered search would sample the session's passages, and the word is past the share
+    a word may hold, so the plan reads none of its postings."""
+    org = unique_org("twin-selective")
+    v = await _populate_sessions(org)
+    leaning = [(3, 1.0), (7, 0.7), (11, 0.45)]
+    query = np.sum([w * np.array(cut._vector((v + i) % 1000)) for i, w in leaning], axis=0)
+    vector = [float(x) for x in query / np.linalg.norm(query)]
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        parsed = parse_prefix_label(model)
+        assert parsed is not None
+        return project(vector, parsed[0])
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    parsed = parse_prefix_label(settings.content_provider_model())
+    assert parsed is not None
+
+    async def ranked(size: int) -> list[search.ChunkHit]:
+        q = search.HybridSearchQuery(org, (NS,), parsed[1], vector, size, session_ids=["few"])
+        return await search.hybrid_search(q)
+
+    with cut._person(org):
+        main, _ = await pg_serving.served_search(org, ranked, 50)
+    found = [(h.source_uri, h.chunk_idx) for h in main]
+    assert len(found) == _FEW and found[:3] == [("sel/3", 0), ("sel/7", 0), ("sel/11", 0)]
+    assert await content_cutover.cutover_org(org) == [NS]
+    monkeypatch.setattr(settings, "content_rescore_limit", 8)
+    monkeypatch.setattr(settings, "content_rescore_round", 8)
+    narrowed: list[search_store.Narrowed] = []
+    narrow = search_store.narrowed
+
+    async def recorded(*args: Any, **kw: Any) -> search_store.Narrowed:
+        narrowed.append(await narrow(*args, **kw))
+        return narrowed[-1]
+
+    monkeypatch.setattr(search_store, "narrowed", recorded)
+    answer = await content_search.search(
+        org,
+        [NS],
+        "plan",
+        principals(),
+        limit=50,
+        lexical_weight=1.0,
+        filters=SearchFilter(sessions=("few",)),
+    )
+    [n] = narrowed
+    assert n.exact is not None and len(n.exact) == _FEW
+    assert answer.coverage == []
+    assert {(h.source_uri, h.chunk) for h in answer.hits} == set(found)
+    vector_only = await content_search.search(
+        org,
+        [NS],
+        "plan",
+        principals(),
+        limit=50,
+        lexical_weight=1.0,
+        vector_only=True,
+        filters=SearchFilter(sessions=("few",)),
+    )
+    assert [(h.source_uri, h.chunk) for h in vector_only.hits][:3] == found[:3]

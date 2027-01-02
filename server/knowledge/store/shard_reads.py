@@ -272,15 +272,21 @@ def _past(
     )
 
 
-def newest_heads(keys: str, tail: str = "", *, extra: Sequence[str] = ()) -> str:
-    """The `WITH` item `h`: the newest landed head row of each document of `ns` whose heads
-    the key term `keys` selects, with the columns `HEAD_COLUMNS` and `extra` name."""
+def _newest_read(keys: str, tail: str = "", extra: Sequence[str] = ()) -> str:
+    """The newest landed head row of each document of `ns` whose heads the key term `keys`
+    selects, with the columns `HEAD_COLUMNS` and `extra` name, as a subquery."""
     more = "".join(f", argMax({c}, {NEWEST}) AS {c}" for c in extra)
     return (
-        f"h AS (SELECT org_id, ns_id, doc_key, {_newest(NEWEST)}{more} FROM heads "
+        f"(SELECT org_id, ns_id, doc_key, {_newest(NEWEST)}{more} FROM heads "
         f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{keys} "
         f"WHERE {_LANDED} GROUP BY org_id, ns_id, doc_key{tail})"
     )
+
+
+def newest_heads(keys: str, tail: str = "", *, extra: Sequence[str] = ()) -> str:
+    """The `WITH` item `h`: the newest landed head row of each document of `ns` whose heads
+    the key term `keys` selects, with the columns `HEAD_COLUMNS` and `extra` name."""
+    return f"h AS {_newest_read(keys, tail, extra)}"
 
 
 # The order of a window of documents: the heads' key, so that grouping in key order stops
@@ -293,7 +299,7 @@ def held_heads(keys: str, tail: str = "") -> str:
     statement runs once, and `h` over it, where each reference of a `WITH` subquery would
     read the heads again."""
     columns = ("org_id", "ns_id", "doc_key", "content_version", *HEAD_COLUMNS)
-    read = newest_heads(keys, tail).removeprefix("h AS ")
+    read = _newest_read(keys, tail)
     named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(columns, start=1))
     return (
         f"(SELECT groupArray(tuple({', '.join(columns)})) FROM {read}) AS _held, "

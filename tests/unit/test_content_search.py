@@ -71,6 +71,7 @@ from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.label_scope import LabelScope
+from server.core.read_envelope import LegCoverage
 from server.core.single_flight import SingleFlight
 from server.core.tag_sql import TagFilter
 from server.insights.domain.analysis import LOG_TEXT_CUT
@@ -105,7 +106,7 @@ from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswe
 from server.observability.budget_shape import budget_shape_var
 from server.observability.event_args import request_work_columns
 from server.settings import Settings, settings
-from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS, parse_probe_table
 from tests.unit import _unfiltered_statements, clickhouse_local
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_vector_leg import (
@@ -1728,11 +1729,43 @@ async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_p
     sent = store.candidate_settings(threads=4, min_rows=1000, query_id="q")
     found = await store.candidates(client, 1, ORG, sql, params, sent)
     assert sorted(h.doc_key8 for h in found.lexical) == [2, 4]
-    # Past the exact bound, the share of a sample that passes widens each leg's read, and
-    # each keeps the rows of documents that pass.
+    # Past the exact bound, the share of a sample that passes widens each leg's read. While
+    # the scan finds every passing document, each scan keeps their keys alone before its
+    # limit: doc 6's older head row passed, so it stays a candidate the page refuses.
     monkeypatch.setattr(store, "FILTER_EXACT_KEYS", 1)
+    passing = await narrowed(store.SearchFilter(tags=even))
+    assert (passing.exact, passing.shares, passing.unscanned) == (None, {NS: 0.4}, False)
+    assert sorted(postings.doc_key8(doc) for _, doc in passing.passing or ()) == [2, 4, 6]
+    found = await statement(passing)
+    assert sorted(postings.doc_key8(c.doc_key) for c in found.vector) == [2, 4, 6]
+    assert sorted(h.doc_key8 for h in found.lexical) == [2, 4, 6] and not found.scored
+    # Each leg keeps its own depth: no row outside the passing documents takes its place.
+    sql, params, _ = store.candidate_sql(
+        ORG,
+        [NS],
+        [Slice(NS, "m", 0)],
+        queries,
+        _scope(ANA),
+        [TermRead(NS, ALPHA)],
+        {ALPHA: 1.0},
+        10.0,
+        keep=3,
+        lexical=3,
+        coarse=64,
+        narrowed=passing,
+    )
+    assert (params["keep"], params["x_keep"], "x_vkeep" in params) == (3, 3, False)
+    # Past the documents the scan returns, each leg keeps the rows of documents whose newest
+    # head passes, of its plan read widened.
+    monkeypatch.setattr(store, "FILTER_SCAN_KEYS", 1)
     wide = await narrowed(store.SearchFilter(tags=even))
-    assert (wide.exact, wide.shares, wide.widen, wide.unscanned) == (None, {NS: 0.4}, 3, False)
+    assert (wide.exact, wide.passing, wide.shares, wide.widen, wide.unscanned) == (
+        None,
+        None,
+        {NS: 0.4},
+        3,
+        False,
+    )
     found = await statement(wide)
     assert sorted(postings.doc_key8(c.doc_key) for c in found.vector) == [2, 4]
     assert sorted(h.doc_key8 for h in found.lexical) == [2, 4] and not found.scored
@@ -1764,7 +1797,10 @@ async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_p
         return sorted(h.doc_key8 for h in found.lexical)
 
     assert await paired(None) == [1, 2, 3, 4, 5, 6]
-    assert await paired(await narrowed(store.SearchFilter(tags=even))) == [2, 4]
+    monkeypatch.undo()
+    exact = await narrowed(store.SearchFilter(tags=even))
+    assert exact.exact is not None and await paired(exact) == [2, 4]
+    assert await paired(passing) == [2, 4, 6]
     assert await paired(wide) == [2, 4]
 
 
@@ -1814,8 +1850,9 @@ async def test_a_shard_measures_each_namespaces_share_and_names_a_refused_scan(
     shard: SearchShard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Past the exact bound, each namespace's own sample measures the share that passes:
-    one namespace's share is not another's. A scan its row bound refuses reads the same
-    samples and is named as refused."""
+    one namespace's share is not another's. A scan cut at its limit, or one its row bound
+    refuses, reads the same samples and keeps no passing documents; a refused one is named
+    as refused."""
     other = NS + 1
     tagged = TagFilter(("kb",), "exact_any")
     shard.insert("heads", [_head(n, tags=["kb"]) for n in range(1, 5)])
@@ -1829,6 +1866,11 @@ async def test_a_shard_measures_each_namespaces_share_and_names_a_refused_scan(
     async def narrowed() -> store.Narrowed:
         return await store.narrowed(client, ORG, [NS, other], _scope(ANA), check, query_id="q")
 
+    # A scan cut at its limit found some of the passing documents alone: none is exact.
+    monkeypatch.setattr(store, "FILTER_SCAN_KEYS", 1)
+    cut = await narrowed()
+    assert (cut.exact, cut.passing, cut.shares) == (None, None, {NS: 1.0, other: 0.25})
+    monkeypatch.undo()
     monkeypatch.setattr(store, "FILTER_EXACT_KEYS", 1)
     wide = await narrowed()
     assert (wide.exact, wide.shares, wide.widen, wide.unscanned) == (
@@ -1844,9 +1886,15 @@ async def test_a_shard_measures_each_namespaces_share_and_names_a_refused_scan(
         "read_in_order_use_buffering": 0,
         "query_id": "q",
     }
+    assert len(wide.passing or ()) == 5
     monkeypatch.setattr(store, "FILTER_SCAN_ROWS", 1)
     refused = await narrowed()
-    assert (refused.exact, refused.shares, refused.unscanned) == (None, wide.shares, True)
+    assert (refused.exact, refused.passing, refused.shares, refused.unscanned) == (
+        None,
+        None,
+        wide.shares,
+        True,
+    )
 
 
 def test_a_filter_with_no_term_is_none() -> None:
@@ -2435,7 +2483,8 @@ class _Search:
     term statistics. A candidate statement returns the bitmaps' counts `counted` holds for
     its namespaces, and a follow-up answers with `follow_placed` for the `placement` rows it
     names. Each term's list in a namespace holds `lists[ns]` postings, 10,000 when not set,
-    within the default budget; the caller reads every namespace but `unreadable`."""
+    within the default budget; each slice has `trained` lists; the caller reads every
+    namespace but `unreadable`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, entries: Sequence[Entry]) -> None:
         self.entries = list(entries)
@@ -2453,6 +2502,7 @@ class _Search:
         self.offered_shards: list[list[int]] = []
         self.shares: dict[int, float] = {}
         self.lists: dict[int, int] = {}
+        self.trained = 0
         self.unreadable: set[int] = set()
         self.stats_reads = 0
         self.unembedded: dict[int, int] = {}
@@ -2490,7 +2540,7 @@ class _Search:
                 ns: SliceStats(
                     ns,
                     m,
-                    0,
+                    self.trained,
                     1000,
                     int(1000 * self.shares.get(ns, 1.0)),
                     unembedded=self.unembedded.get(ns, 0),
@@ -2729,6 +2779,82 @@ async def test_a_filtered_search_narrows_each_shard_first_and_checks_the_filters
     assert "narrow" not in {kind for kind, _ in fakes.asked}
     assert all("xk_versions" not in p and "x_vkeep" not in p for _, p in fakes.sent)
     assert fakes.offered == 1
+
+
+async def test_a_filtered_search_widens_each_namespace_of_a_shard_by_its_own_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two namespaces on one shard, a filter passing half of one and a hundredth of the
+    other: each slice probes at its own namespace's share and each namespace's lexical read
+    widens by its own, while the shard keeps its vector rows by the smaller share. A shard
+    that found every passing document keeps their keys in its scans at its own depth and
+    names no namespace."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("notes", NS + 1, 1)])
+    fakes.trained = 1023
+    fakes.lists = {NS: 100_000, NS + 1: 100_000}
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
+    shares = {NS: 0.5, NS + 1: 0.01}
+    passing: tuple[tuple[int, bytes], ...] | None = None
+
+    async def narrowed(
+        client: Any, org_id: int, ns_ids: Any, scope: Any, check: Any, **kw: Any
+    ) -> store.Narrowed:
+        return store.Narrowed(check.filters, passing=passing, shares=shares)
+
+    monkeypatch.setattr(store, "narrowed", narrowed)
+    f = store.SearchFilter(sessions=("s1",))
+    table = parse_probe_table(settings.content_probe_table)
+    probes = {ns: vl.probes(table, lists=1023, slice_count=2, share=s) for ns, s in shares.items()}
+    assert probes[NS] != probes[NS + 1]
+    keep = vector_leg.keep(1)
+
+    async def sent() -> tuple[dict[str, Any], list[LegCoverage]]:
+        fakes.sent.clear()
+        answer = await fakes.search(filters=f)
+        [(_, params)] = fakes.sent
+        assert dict(zip(params["ivf_ns"], params["ivf_p"], strict=True)) == probes
+        # A term of 100,000 postings: docs reads it to its cut, notes widened 8 times reads
+        # it whole.
+        assert params["x_whole_ns"] == [[NS + 1]]
+        assert params["x_run_ns"] and all(run == [NS] for run in params["x_run_ns"])
+        return params, answer.coverage
+
+    params, coverage = await sent()
+    assert (params["keep"], params["x_vkeep"]) == (8 * keep, keep)
+    [widened] = [c for c in coverage if c.reason == app.FILTER_WIDENED]
+    assert widened.namespaces == ["docs", "notes"]
+    passing = ((NS, _doc(1)), (NS + 1, _doc(2)))
+    params, coverage = await sent()
+    lexical = app.completion_count(fakes.entries)
+    assert (params["keep"], params["x_keep"], "x_vkeep" in params) == (keep, lexical, False)
+    assert params["xp"] == sorted(passing)
+    assert not [c for c in coverage if (c.reason or "").startswith("filter_")]
+
+
+async def test_a_refused_scan_and_a_widened_one_are_each_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shard whose filter's scan was refused and another whose scan found too many
+    documents are each named under their own reason, beside a lexical read cut short."""
+    fakes = _Search(
+        monkeypatch, [_entry("docs", NS, 1), _entry("notes", NS + 1, 2), _entry("kb", NS + 2, 3)]
+    )
+    fakes.lists = {NS: 100_000}
+
+    async def narrowed(
+        client: Any, org_id: int, ns_ids: Any, scope: Any, check: Any, **kw: Any
+    ) -> store.Narrowed:
+        if ns_ids == [NS + 2]:
+            return store.Narrowed(check.filters, exact=())
+        return store.Narrowed(check.filters, shares={ns_ids[0]: 0.5}, unscanned=ns_ids == [NS])
+
+    monkeypatch.setattr(store, "narrowed", narrowed)
+    answer = await fakes.search(filters=store.SearchFilter(sessions=("s1",)))
+    assert [(c.reason, c.namespaces) for c in answer.coverage] == [
+        (app.FILTER_UNSCANNED, ["docs"]),
+        (app.FILTER_WIDENED, ["notes"]),
+        ("lexical_capped", ["docs"]),
+    ]
 
 
 async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(

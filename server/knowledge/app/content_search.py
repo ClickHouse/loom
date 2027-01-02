@@ -149,7 +149,8 @@ SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose shard found too many documents passing the
-# search's filters to score them all, so each leg read a widened plan of the namespace.
+# search's filters to score them all or keep them in its scans, so each leg kept a sample of
+# the passing documents' rows from a widened plan of the namespace.
 FILTER_WIDENED: Final = "filter_widened"
 # The coverage reason of the namespaces whose shard could not find the documents passing
 # the search's filters within the heads its scan reads, so each leg read a widened plan.
@@ -1107,13 +1108,13 @@ def _filter_shares(narrowed: Mapping[int, Narrowed]) -> dict[int, float]:
 
 
 def _widened(scope: _Scope, *, unscanned: bool) -> list[str]:
-    """The namespaces whose shard read each leg's widened plan: those whose filter's scan
-    was refused (`unscanned`, `FILTER_UNSCANNED`), or else those whose scan found too many
-    documents to score them all (`FILTER_WIDENED`)."""
+    """The namespaces whose shard kept a sample of the passing documents' rows: those whose
+    filter's scan was refused (`unscanned`, `FILTER_UNSCANNED`), or else those whose scan
+    found more documents than its scans keep (`FILTER_WIDENED`)."""
     return [
         e.namespace
         for shard, n in scope.narrowed.items()
-        if n.exact is None and n.unscanned is unscanned
+        if n.sampled and n.unscanned is unscanned
         for e in scope.shards[shard].entries
     ]
 
@@ -1656,19 +1657,24 @@ def _coverage(
     leg's match; the term statistics, a shard's plan or statement failed, or a namespace's
     vector leg was lost (named); an early page left a shard unanswered; the page is short
     after its last refill round; the lexical leg's read of a term stopped at a namespace's
-    boundary (`cut`, named), which also marks the entry's `lexical` as capped; a shard read
-    a filter's widened plan of a namespace, its scan refused (`unscanned`, named) or
-    finding too many documents (`widened`, named)."""
+    boundary (`cut`, named), which also marks the entry's `lexical` as capped. Apart from
+    that entry, one each for the namespaces whose shard kept a sample of a filter's passing
+    documents, its scan refused (`unscanned`) or finding too many (`widened`)."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
         out.append(left)
-    if waiting:
-        out.append(
-            LegCoverage(
-                leg="knowledge", state="partial", reason=UNEMBEDDED, namespaces=sorted(waiting)
+    for reason, named_apart in (
+        (UNEMBEDDED, waiting),
+        (FILTER_UNSCANNED, unscanned),
+        (FILTER_WIDENED, widened),
+    ):
+        if named_apart:
+            out.append(
+                LegCoverage(
+                    leg="knowledge", state="partial", reason=reason, namespaces=sorted(named_apart)
+                )
             )
-        )
     named: list[str] | None = None
     timed_out = found.cut or found.stats_late or rescoring_cut or lost.cut or glossary_cut
     if (found.late and not early) or timed_out:
@@ -1683,12 +1689,6 @@ def _coverage(
     elif cut:
         reason = "lexical_capped"
         named = sorted(cut)
-    elif unscanned:
-        reason = FILTER_UNSCANNED
-        named = sorted(unscanned)
-    elif widened:
-        reason = FILTER_WIDENED
-        named = sorted(widened)
     else:
         return out
     lexical = "capped" if cut else None

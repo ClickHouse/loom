@@ -306,12 +306,14 @@ _CREATED_END: Final = datetime(2300, 1, 1)
 def _source_time(value: Any) -> datetime | None:
     """A time a source wrote in a version's metadata, text (`JSONExtractString` reads a text
     value alone), as naive UTC to the second, read as main's
-    `parseDateTime64BestEffortOrNull` reads it in its common forms: an ISO 8601 date and
-    time (`_iso_time`); an email date (RFC 2822); and Unix seconds of 9 or 10 digits, or
-    milliseconds of 13. None for any other text, of which main's parse reads a few forms
-    more: a day-first or compact date, a month's name, or a zone named other than UTC or
-    GMT. There a head's `dated_at` is its write time and its `created_at` none, where
-    main's row takes the source's time."""
+    `parseDateTime64BestEffortOrNull` reads it in its common forms, each to main's value:
+    a date, or a date and a time of hours and minutes at least, that
+    `datetime.fromisoformat` reads once the date's separators and its month, day and hour
+    are written as ISO 8601 writes them and a trailing " UTC" or " GMT" is read as +00:00
+    (`_iso_time`); an email date (RFC 2822); and Unix seconds of 9 or 10 digits, or
+    milliseconds of 13. None for any other text, though main's parse reads more forms.
+    There a head's `dated_at` is its write time and its `created_at` none, where main's row
+    takes the source's time."""
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()

@@ -26,9 +26,11 @@ that pass through the heads' key and skip indexes, a scan with `ch.SHARD_SCAN_RE
 fails past `FILTER_SCAN_ROWS` rows. When it finds at most `FILTER_EXACT_KEYS`, `exact_sql`
 checks their heads by key, and the candidate statement reads their chunks by key: their
 vectors (`vector_codes.exact_parts`), their `chunk_terms` rows (`_exact_rows`) and their
-segments. Otherwise `sampled_sql` reads a window of each namespace's heads in key order,
-and each leg reads its plan widened by the share that passed, then reads the heads of the
-documents it found by key and keeps those that pass (`_passed_codes`, `_passed_chunks`,
+segments. Otherwise `sampled_sql` reads a window of each namespace's heads in key order, and
+each leg reads its plan widened by the share that passed. When the scan found every passing
+document, at most `FILTER_SCAN_KEYS`, each scan of the plan keeps their keys alone before
+its limit (`_bind_passing`); when it found more, or was refused, each leg reads the heads of
+the documents it found by key and keeps those that pass (`_passed_codes`, `_passed_chunks`,
 which read the lexical rows' keys from `segments`).
 """
 
@@ -221,14 +223,18 @@ SAMPLED: Final = "/* content:search_sampled */"
 # (docs/architecture/content-shards.md#filters-and-orders). Sized by the narrowing's cost
 # beside the embeds, inside the search's 600 ms budget: on a test server of 4 cores over
 # 10^6 heads, the scan and the head check took 36 ms for 30 documents, 158 ms for 300 and
-# 427 ms for 1,000, each document a granule of heads read twice.
+# 427 ms for 1,000, each document a granule of heads read twice. At 256 documents the exact
+# candidate statement then took a median of 140 ms over 70,403 rows.
 FILTER_EXACT_KEYS: Final = 256  # not a setting: sized by the measured narrowing
 # The head rows the filter's scan reads at most, through the heads' key and skip indexes:
-# each passing document's granule of 256 rows, 65,792 rows for FILTER_EXACT_KEYS + 1, and
-# the granules a bloom filter passes in error, 0.11% of the scope's granules measured over
-# 10^6 heads. The rest of the bound holds those of a scope of about 1.8 * 10^8 head rows
-# on a shard; past it, or past the documents, the shard reads the widened plan instead.
+# each passing document's granule of 256 rows, since the key orders documents by a hash, and
+# the granules a bloom filter passes in error, measured over 10^6 heads at 0.11% of the
+# scope's granules for each value the filter names. Past it, the shard samples the share
+# that passes and reads the widened plan instead.
 FILTER_SCAN_ROWS: Final = 262_144  # not a setting: bounds the read, not the answer
+# The passing documents whose keys each scan of a search's plan keeps alone, a granule of
+# heads each in the filter's scan; a scan that finds one more keeps a sample instead.
+FILTER_SCAN_KEYS: Final = FILTER_SCAN_ROWS // 256
 # The documents of each namespace a shard judges, the first in key order, a hash of the
 # address, so a uniform sample, to measure the share a broad filter passes.
 FILTER_SAMPLE: Final = 1_024  # not a setting: the sample's size
@@ -342,13 +348,13 @@ def kept_sql(
     *,
     owned: Mapping[int, tuple[int, int]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """The filter's scan on one shard: the first `FILTER_EXACT_KEYS` + 1 documents of
+    """The filter's scan on one shard: the first `FILTER_SCAN_KEYS` + 1 documents of
     `ns_ids` (of a namespace spread over shards, those the shard owns) with a live head row
     that passes `filters`, found through the heads' key and skip indexes. It takes no term
     of the caller's access, and it is a statement of its own, so the row bound of
     `kept_settings` counts its scan alone."""
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids)}
-    params["k_limit"] = FILTER_EXACT_KEYS + 1
+    params["k_limit"] = FILTER_SCAN_KEYS + 1
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
     rows = ["heads.state = 'live'", *filter_terms(params, filters, alias="heads")]
     sql = (
@@ -386,11 +392,10 @@ def exact_sql(
         "(ns_id, doc_key)", sorted(keys), "xd", of="Tuple(UInt64, FixedString(16))"
     )
     params: dict[str, Any] = {"org_id": org_id, "ns": sorted({ns for ns, _ in keys}), **bound}
-    checked = [c for c in _HEAD_COLUMNS if c not in _SERVED_ONLY]
-    columns = (*_KEYS, *checked)
+    columns = (*_KEYS, *_HEAD_COLUMNS)
     read = (
         f"(SELECT groupArray(tuple({', '.join(columns)})) FROM (SELECT org_id, ns_id, doc_key, "
-        f"argMax(content_version, {_NEWEST}) AS content_version, {_newest_of(checked)} "
+        f"argMax(content_version, {_NEWEST}) AS content_version, {_newest_of(_HEAD_COLUMNS)} "
         "FROM heads PREWHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
         f"AND ({term}) WHERE heads.state != 'withdrawn' GROUP BY org_id, ns_id, doc_key)) "
         "AS _heads"
@@ -455,13 +460,22 @@ class Narrowed:
     """How one shard's candidate statement takes a search's `filters`: with `exact`, the
     (ns_id, doc_key, content_version) of each document that passes there, at most
     `FILTER_EXACT_KEYS`, whose chunks both legs score by key; with none, each namespace's
-    share of a sample that passes (`shares`), by which its plan widens, and whether the
-    filter's scan was refused (`unscanned`) rather than finding too many documents."""
+    share of a sample that passes (`shares`), by which its plan widens. With `passing`,
+    the (ns_id, doc_key) of each document with a live head row that passes, at most
+    `FILTER_SCAN_KEYS`, which each scan of the plan keeps alone; with none either, whether
+    the filter's scan was refused (`unscanned`) rather than finding too many documents."""
 
     filters: SearchFilter
     exact: tuple[tuple[int, bytes, int], ...] | None = None
+    passing: tuple[tuple[int, bytes], ...] | None = None
     shares: Mapping[int, float] = field(default_factory=dict)
     unscanned: bool = False
+
+    @property
+    def sampled(self) -> bool:
+        """Whether each leg keeps a sample of the documents that pass: those of the rows
+        its widened plan ranks first, not every one of the rows it reads."""
+        return self.exact is None and self.passing is None
 
     @property
     def widen(self) -> int:
@@ -485,10 +499,12 @@ async def narrowed(
 ) -> Narrowed:
     """How one shard's candidate statement takes the filters of `check`. When the filter's
     scan (`kept_sql`) finds at most `FILTER_EXACT_KEYS` documents, those of them that pass
-    the head check are exact (`exact_sql`). When it finds more, or its indexes leave more
-    than `FILTER_SCAN_ROWS` rows to read (`unscanned`), each namespace's share of the sample
-    `sampled_sql` reads that passes, at least one document of it. The path is chosen on the
-    filter's documents, readable or not, as a term's statistics are counted."""
+    the head check are exact (`exact_sql`). When it finds more, each namespace's share of
+    the sample `sampled_sql` reads that passes, at least one document of it, and the
+    documents it found are `passing` when they are at most `FILTER_SCAN_KEYS`; it is
+    `unscanned` when its indexes leave more than `FILTER_SCAN_ROWS` rows to read. The path
+    is chosen on the filter's documents, readable or not, as a term's statistics are
+    counted."""
     filters = check.filters
     if not filters:
         raise ValueError("only a filtered search is narrowed")
@@ -499,8 +515,10 @@ async def narrowed(
         if error_code(e) != TOO_MANY_ROWS_CODE:
             raise
         found = None
-    if found is not None and len(found) <= FILTER_EXACT_KEYS:
-        keys = [(int(r["ns_id"]), bytes.fromhex(str(r["doc_key_hex"]))) for r in found]
+    keys = [(int(r["ns_id"]), bytes.fromhex(str(r["doc_key_hex"]))) for r in found or ()]
+    # Whether the scan found every document that passes, short of its limit.
+    every = found is not None and len(keys) <= FILTER_SCAN_KEYS
+    if every and len(keys) <= FILTER_EXACT_KEYS:
         rows = []
         if keys:
             sql, params = exact_sql(org_id, keys, scope, check, shown=shown)
@@ -515,7 +533,8 @@ async def narrowed(
     shares = {
         int(r["ns_id"]): max(int(r["passing"]), 1) / max(int(r["sampled"]), 1) for r in sample
     }
-    return Narrowed(filters, shares=shares, unscanned=found is None)
+    passing = tuple(keys) if every else None
+    return Narrowed(filters, passing=passing, shares=shares, unscanned=found is None)
 
 
 def _passing(params: dict[str, Any], name: str, keys: str, filters: SearchFilter) -> str:
@@ -538,6 +557,30 @@ class _Exact:
 
     keys: str
     keys8: str
+
+
+@dataclass(frozen=True)
+class _Passing:
+    """A filter's passing documents as a candidate statement binds them (`_bind_passing`):
+    the term that holds for their (ns_id, doc_key), which the code scan keeps, and the one
+    that holds for their (ns_id, doc_key8), which the postings and pair reads keep."""
+
+    keys: str
+    keys8: str
+
+
+def _bind_passing(params: dict[str, Any], keys: Collection[tuple[int, bytes]]) -> _Passing:
+    term, bound = ch_params.one_of(
+        "(ns_id, doc_key)", sorted(keys), "xp", of="Tuple(UInt64, FixedString(16))"
+    )
+    term8, bound8 = ch_params.one_of(
+        "(ns_id, doc_key8)",
+        sorted({(ns, doc_key8(doc)) for ns, doc in keys}),
+        "xp8",
+        of="Tuple(UInt64, UInt64)",
+    )
+    params.update(bound, **bound8)
+    return _Passing(term, term8)
 
 
 def _bind_exact(params: dict[str, Any], keys: Collection[tuple[int, bytes, int]]) -> _Exact:
@@ -618,6 +661,7 @@ def lexical_sql(
     n: int = 0,
     pair_chunks: Mapping[int, int] | None = None,
     exact: _Exact | None = None,
+    keys8: str = "",
 ) -> str:
     """The lexical leg over `ns_ids` of one shard: its best `keep` chunk versions a group
     index by BM25, of the rows the planner's `reads` find in `postings` and its
@@ -626,9 +670,10 @@ def lexical_sql(
     group indexes after a permission change is two rows with one score. With the glossary
     leg's `synonyms`, the best `room` the names alone found come apart (`_glossary_sql`).
 
-    With a filter's `exact` documents, the leg reads their `chunk_terms` rows by key for
-    every word of `idfs`, with no cut (`_exact_rows`), and each pair read takes them before
-    its limit. How the reads become ranges:
+    With `keys8`, a term over (ns_id, doc_key8), each postings and pair read keeps the rows
+    it holds for before its limit. With a filter's `exact` documents, the leg reads their
+    `chunk_terms` rows by key for every word of `idfs`, with no cut (`_exact_rows`), in
+    place of the postings. How the reads become ranges:
     docs/architecture/content-shards.md#the-lexical-leg. Values bound in `params`."""
     on_shard = set(ns_ids)
     shard_reads = [r for r in reads if r.ns_id in on_shard]
@@ -644,6 +689,8 @@ def lexical_sql(
         x_keep=keep,
     )
     mine = vector_codes.owned_term(params, owned or {}, "doc_key8")
+    if keys8:
+        mine += f" AND {keys8}"
     if exact is not None:
         union = f"({_exact_rows(params, exact, sorted(scored))})"
     else:
@@ -660,7 +707,7 @@ def lexical_sql(
             n=n,
             pair_chunks=pair_chunks or {},
             owned=owned or {},
-            exact=exact,
+            keys8=keys8,
         )
         union = f"(SELECT *, {idf} AS idf, 0 AS pair FROM ({union})) UNION ALL ({rows})"
         idf = "idf"
@@ -747,16 +794,16 @@ def _pair_rows(
     n: int,
     pair_chunks: Mapping[int, int],
     owned: Mapping[int, tuple[int, int]],
-    exact: _Exact | None = None,
+    keys8: str = "",
 ) -> str:
     """The rows the pair `reads` of one shard find that the caller reads, each with its
     pair's IDF and marked as a pair's. Each read is its own scan of one (namespace, pair)
     to its limit, in the key range the shard owns (`owned`). The IDF comes from the rows
     the shard read of the pair, the scope's `n` and the pair's `pair_chunks`, bounded by
     the rarer word's (`rarer_idfs`) (docs/architecture/content-shards.md#the-lexical-leg).
-    With a filter's `exact` documents, each scan reads theirs alone before its limit;
-    those rows count no pair's frequency, so the IDF is the rarer word's bound. Values
-    bound in `params`."""
+    With `keys8`, a term over a filter's documents' (ns_id, doc_key8), each scan reads
+    theirs alone before its limit; those rows count no pair's frequency, so the IDF is the
+    rarer word's bound. Values bound in `params`."""
     at = {ns: i for i, ns in enumerate(ns_ids)}
     terms = sorted({r.term for r in reads})
     params.update(
@@ -778,8 +825,8 @@ def _pair_rows(
         if r.ns_id in owned:
             params[f"x_own_lo{i}"], params[f"x_own_hi{i}"] = owned[r.ns_id]
             mine = f" AND doc_key8 BETWEEN {{x_own_lo{i}:UInt64}} AND {{x_own_hi{i}:UInt64}}"
-        if exact is not None:
-            mine += f" AND {exact.keys8}"
+        if keys8:
+            mine += f" AND {keys8}"
         scans.append(
             f"(SELECT *, _pl[{j}] AS lim, bitmapContains(_r{i}, group_index) AS readable "
             f"FROM pair_postings WHERE org_id = {{org_id:UInt64}} AND ns_id = {{rn{i}:UInt64}} "
@@ -811,7 +858,7 @@ def _pair_rows(
     )
     bounded = f"least({bound}, {bm25.idf_sql('found', '{x_n:UInt64}')})"
     idf = f"if(cut OR found >= pair_chunks, {bounded}, {bm25.idf_sql('found', 'pair_chunks')})"
-    if exact is not None:
+    if keys8:
         idf = bounded
     return (
         "WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, "
@@ -925,19 +972,25 @@ def candidate_sql(
     Both legs keep the documents the shard owns (`owned`) alone. A follow-up past a
     shard's bound (`after`) reads the vector leg alone.
 
-    With a search's filters (`narrowed`): a shard that found their `exact` documents
-    scores those by key, their heads already checked, so it reads no bitmap and no plan;
-    otherwise each leg reads its plan `widen` times over and keeps the rows of documents
-    whose newest head passes."""
+    With a search's filters (`narrowed`): a shard that found their `exact` documents scores
+    those by key, their heads already checked, so its legs read no bitmap and no plan; one
+    that found every `passing` document keeps their keys alone in each scan of the plan,
+    before its limit; otherwise each leg reads its plan `widen` times over and keeps the
+    rows of documents whose newest head passes."""
     params: dict[str, Any] = {"org_id": org_id}
     items = vector_codes.readable_sql(params, scope, ns_ids, shown=shown)
-    filters = narrowed.filters if narrowed is not None else None
+    sampled = narrowed is not None and narrowed.sampled
+    widen = narrowed.widen if narrowed is not None and sampled else 1
     exact = None
-    widen = 1
+    # The (ns_id, doc_key) and (ns_id, doc_key8) terms each scan keeps, with every passing
+    # document found.
+    docs = keys8 = ""
     if narrowed is not None and narrowed.exact is not None:
         exact = _bind_exact(params, narrowed.exact)
-    elif narrowed is not None:
-        widen = narrowed.widen
+        keys8 = exact.keys8
+    elif narrowed is not None and narrowed.passing is not None:
+        passing = _bind_passing(params, narrowed.passing)
+        docs, keys8 = passing.keys, passing.keys8
     arms: list[str] = []
     run_with: dict[str, Any] = {}
     if slices and exact is not None:
@@ -959,6 +1012,7 @@ def candidate_sql(
             after=after,
             org_lists=org_lists,
             owned=owned,
+            docs=docs,
         )
         params.update(parts.params)
         items += parts.items
@@ -966,8 +1020,8 @@ def candidate_sql(
         # The codes are scanned, not read by key: their subquery reads with the server's
         # defaults whatever the statement's keyed-read settings say.
         scan = f"{parts.scan} SETTINGS {_settings(ch.SHARD_SCAN_READ)}"
-        if filters is not None:
-            scan = _passed_codes(params, items, scan, filters, keep)
+        if narrowed is not None and sampled:
+            scan = _passed_codes(params, items, scan, narrowed.filters, keep)
         arms.append(f"SELECT {_arm(_VECTOR_ARM)} FROM ({scan})")
     # A filter's exact documents read every query word, one the plan's df-share cap left
     # unread too.
@@ -987,13 +1041,14 @@ def candidate_sql(
             n=n,
             pair_chunks=pair_chunks,
             exact=exact,
+            keys8=keys8,
         )
-        if filters is not None and exact is None:
+        if narrowed is not None and sampled:
             found = _passed_chunks(
                 params,
                 items,
                 found,
-                filters,
+                narrowed.filters,
                 keep=lexical,
                 room=room,
                 named=synonyms is not None,
@@ -1631,18 +1686,6 @@ _HEAD_COLUMNS = (
     "created_at",
     "source_kind",
 )
-# The head columns the page serves that no term of its head check reads.
-_SERVED_ONLY: Final = frozenset(
-    {
-        "title",
-        "source_id",
-        "wrapped_key",
-        "key_no",
-        "access_checked_at",
-        "revision",
-        "hidden_visible",
-    }
-)
 _KEYS = ("org_id", "ns_id", "doc_key", "content_version")
 _CANDIDATE_TYPE = "Array(Tuple(UInt64, FixedString(16), UInt64, UInt32, UInt8, UInt64, UInt8))"
 # A segment as the page returns it, inside its candidate's row.
@@ -1814,6 +1857,7 @@ __all__ = [
     "EXACT",
     "FILTER_EXACT_KEYS",
     "FILTER_SAMPLE",
+    "FILTER_SCAN_KEYS",
     "FILTER_SCAN_ROWS",
     "KEPT",
     "PAGE",
