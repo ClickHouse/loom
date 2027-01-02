@@ -34,7 +34,7 @@ from typing import Final
 from server.auth import aliases
 from server.core import instances, keyed_hash
 from server.core.error_summary import error_summary
-from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
+from server.identity.app.namespace_ontology import load_entity_kinds
 from server.memory.app import entity_key, entity_read
 from server.memory.domain.entity_kinds import names_entity_address, parse_address, verified_join
 from server.memory.domain.person_identity import (
@@ -254,7 +254,7 @@ async def addresses(
     keyed = [i for i, identity in enumerate(identities) if identity.keys]
     if not keyed:
         return out
-    pairs = await _person_pairs(org)
+    pairs = await entity_read.person_kinds(org)
     keys = {k for i in keyed for k in identities[i].keys}
     index = await _HolderIndex.holding(org, pairs, keys, memo=holders)
     await index.extend(org, [identities[i].keys for i in keyed])
@@ -281,7 +281,7 @@ async def keys_of_address(org: str, address: str) -> PersonIdentity | None:
     ref = parse_address(address)
     if ref is None:
         return None
-    pairs = await _person_pairs(org)
+    pairs = await entity_read.person_kinds(org)
     nss = [ns for ns, kind in pairs if kind == ref.kind]
     if not nss:
         return None
@@ -330,17 +330,6 @@ async def identity_of(
     if names_entity_address(value):
         return await keys_of_address(org, value)
     return None
-
-
-async def _person_pairs(org: str) -> list[tuple[str, str]]:
-    """(namespace, kind) of each person kind of the org in a namespace the caller may
-    read; a namespace whose grant cannot be verified is left out and noted
-    (`identity: entity_reach_unverified`)."""
-    kinds = await person_kinds(org)
-    if not kinds:
-        return []
-    readable = set(await entity_read.readable_namespaces(org, {ns for ns, _ in kinds}))
-    return [(ns, kind) for ns, kind in kinds if ns in readable]
 
 
 async def _read_holders(

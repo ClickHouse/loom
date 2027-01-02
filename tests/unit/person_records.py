@@ -7,16 +7,21 @@ bound `history_days` before."""
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, fail_closed
 from server.core import instances
-from server.memory.app import entity_read, person_identity
+from server.identity.app import namespace_ontology
+from server.identity.store import ontology as ontology_store
+from server.memory.app import entity_read
 from server.memory.domain.entity_kinds import pair_ends
 from server.observability import metrics
 from tests.unit.ch_fake import RecordingCH
@@ -28,6 +33,8 @@ HOLDERS = "ARRAY JOIN arrayIntersect(person_keys"
 DECISIONS = "FROM loom.entity_pairs FINAL"
 RECORDS = "FROM loom.entity_records FINAL"
 ENDS = re.compile(r"ends(_\d+)?")
+# the spec an ontology row of a person kind stores
+PERSON_SPEC = json.dumps({"key_pattern": "[a-z0-9-]+", "person": True})
 
 
 @dataclass(frozen=True)
@@ -98,6 +105,9 @@ class People:
         default_factory=lambda: {"people": True, "people-hr": True}
     )
     counter: Counter = field(default_factory=Counter)
+    # the `after` of each read of the org's person kinds, and the namespaces its scope lists
+    kind_reads: list[tuple[str, str] | None] = field(default_factory=list)
+    kind_scopes: list[set[str] | None] = field(default_factory=list)
 
     def holders_reads(self) -> list[dict[str, Any]]:
         return [s.params for s in self.ch.statements(HOLDERS)]
@@ -186,17 +196,69 @@ def install(monkeypatch: pytest.MonkeyPatch) -> People:
     world.ch.on(HOLDERS, world._holders).on(DECISIONS, world._decisions)
     world.ch.on(RECORDS, world._records).install(monkeypatch)
 
-    async def person_kinds(org: str) -> tuple[tuple[str, str], ...]:
-        return tuple(world.kinds)
+    async def person_kind_specs(
+        org: str,
+        *,
+        limit: int,
+        after: tuple[str, str] | None = None,
+        scope_params: Mapping[str, Any] | None = None,
+        **kw: Any,
+    ) -> list[tuple[str, str, str]]:
+        parts = [v for k, v in (scope_params or {}).items() if k.startswith("kind_reach")]
+        listed = {ns for part in parts for ns in part} if parts else None
+        world.kind_reads.append(after)
+        world.kind_scopes.append(listed)
+        held = sorted(
+            (ns, kind)
+            for ns, kind in world.kinds
+            if (after is None or (ns, kind) > after) and (listed is None or ns in listed)
+        )
+        return [(ns, kind, PERSON_SPEC) for ns, kind in held[:limit]]
 
-    async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return world.reach.get(ns, False)
+
+    async def verdict(gate: Any, ns: str, role: Any, **kw: Any) -> bool | None:
+        return world.reach.get(ns, False)
+
+    async def grants(gate: Any, subject: str | None = None) -> Any:
+        return SimpleNamespace(ranks={})
+
+    async def resolve_my_namespaces(org: str, *a: Any, **kw: Any) -> list[str]:
+        # the gate's own check drops a namespace it could not verify, noting the read
+        if None in world.reach.values():
+            fail_closed.note_unreadable()
+        return sorted(ns for ns, ok in world.reach.items() if ok)
+
+    async def readable_collections(org: str) -> list[str]:
+        return []
+
+    async def inheriting_creator(org: str, subject: str, **kw: Any) -> str | None:
+        return None
+
+    async def org_readable_code_namespaces(org: str) -> set[str]:
+        return set()
+
+    directory = SimpleNamespace(
+        code_entry=lambda org, ns: None,
+        org_readable_code_namespaces=org_readable_code_namespaces,
+        inheriting_branches=lambda org, trunks: {},
+    )
 
     async def fleet_at_cached(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(person_identity, "person_kinds", person_kinds)
+    monkeypatch.setattr(ontology_store, "person_kind_specs", person_kind_specs)
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(entity_read, "row_reach", row_reach)
+    monkeypatch.setattr(authz.CachedGate, "verdict", verdict)
+    monkeypatch.setattr(authz.CachedGate, "grants", grants)
+    monkeypatch.setattr(entity_read, "resolve_my_namespaces", resolve_my_namespaces)
+    monkeypatch.setattr(entity_read, "readable_collections", readable_collections)
+    monkeypatch.setattr(entity_read, "inheriting_creator", inheriting_creator)
+    monkeypatch.setattr(entity_read, "directory", lambda: directory)
+    # no org-wide page a test before read is kept
+    namespace_ontology._person_pages.clear()
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(metrics, "_person_address", world.counter)

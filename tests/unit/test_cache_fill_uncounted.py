@@ -7,8 +7,9 @@ misses them fills: an org's vector index state (`index_state._state`,
 the memory copy (`patch_parts.patch_free`), which of an org's shadows a search reads
 through their copy (`shadow_copy._readable`), the serving state of an org's extractors
 (`link_audits.read_index`), the key kinds an org's source profiles declare
-(`key_outputs._declaring`), the namespaces of an org's entity kinds
-(`namespace_ontology.kind_namespaces`, `person_kinds`), an org's namespace kinds
+(`key_outputs._declaring`), the namespaces of an org's entity kinds and its person kinds
+within an org-wide scope (`namespace_ontology.readable_kind_namespaces`,
+`readable_person_kinds`), an org's namespace kinds
 (`namespace_kinds`, and its Postgres snapshot, `registry_snapshots.OrgSnapshots`), the
 people who left an org's directory (`decision_owners.inactive_keys`), every org's
 blacklist patterns (`blacklist_guard`), an org's code repository groups
@@ -340,6 +341,11 @@ def _bindings(monkeypatch: pytest.MonkeyPatch, store: _Store) -> None:
         monkeypatch.setattr(binding, name, getattr(binding, name))
 
 
+async def _every(names: list[str]) -> list[str]:
+    """The gate of a caller that reads every namespace."""
+    return names
+
+
 READS: dict[str, _Read] = {
     "slot_values": _Read("knowledge.add", lambda: index_state.slot_values(DOCUMENT_INDEX, ORG)),
     "fresh_slot_values": _Read(
@@ -373,9 +379,15 @@ READS: dict[str, _Read] = {
     ),
     "graph_support": _Read("facts.traverse", lambda: graph_support.applies(ORG, "team-a")),
     "kind_namespaces": _Read(
-        "knowledge.get", lambda: namespace_ontology.kind_namespaces(ORG, "person")
+        "knowledge.get",
+        lambda: namespace_ontology.readable_kind_namespaces(
+            ORG, "person", ("", {}), _every, cached=True
+        ),
     ),
-    "person_kinds": _Read("memory.list", lambda: namespace_ontology.person_kinds(ORG)),
+    "person_kinds": _Read(
+        "memory.list",
+        lambda: namespace_ontology.readable_person_kinds(ORG, ("", {}), _every, cached=True),
+    ),
     "namespace_kinds": _Read("memory.search", lambda: namespace_kinds.kind_map(ORG)),
     "namespace_kinds_postgres": _Read(
         "memory.search", lambda: namespace_kinds.kind_map(ORG), setup=_postgres

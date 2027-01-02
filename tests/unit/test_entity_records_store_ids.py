@@ -3,7 +3,9 @@ a store id finds the person keys of the served records of the asked kinds that o
 origin keyed by it, the union over the kinds; a record with names only, another
 origin's, another namespace's and one retired past the window give nothing; a `person`
 record's key is looked up case-folded. The person kinds read keeps only the accepted
-entity types whose spec marks people."""
+entity types whose spec marks people, and pages past the (namespace, kind) the page before
+ended on, a boundary inside one namespace included; it and the read of a kind's namespaces
+keep what a caller's scope admits."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_params import none_of, one_of
 from server.core.datetimes import naive_utc_now_ms
 from server.identity.store import ontology
 from server.memory.domain import entity_kinds as ek
@@ -135,3 +138,56 @@ async def test_the_person_kinds_read_keeps_the_accepted_types_marked_people(
     got = await ontology.person_kind_specs(ORG, limit=10, ch=ch)  # type: ignore[arg-type]
     assert got == [(NS, "employee", person), ("ops", "member", person)]
     assert await ontology.person_kind_specs(ORG, limit=1, ch=ch) == [(NS, "employee", person)]  # type: ignore[arg-type]
+
+
+async def test_the_person_kinds_page_past_a_kind_and_both_reads_keep_a_scope(
+    tmp_path: Path,
+) -> None:
+    """Fails when a page of the person kinds skips or repeats a kind of the namespace the
+    page before ended in, or when a caller's scope, listed or hidden, lets a namespace
+    past it."""
+    ch = rows.kept(tmp_path, ddl("namespace_ontology"))
+    person = json.dumps({"key_pattern": ".+", "person": True})
+    base = {"org": ORG, "kind": "entity_type", "status": "accepted", "entity_spec": person}
+    held = [("eng", "employee"), ("eng", "member"), ("eng", "staff"), ("ops", "employee")]
+    held.append(("qa", "member"))
+    await rows.insert(
+        ch, "loom.namespace_ontology", [{**base, "namespace": n, "name": k} for n, k in held]
+    )
+
+    async def kinds(limit: int, after: tuple[str, str] | None, *scope: Any) -> list[Any]:
+        got = await ontology.person_kind_specs(
+            ORG,
+            limit=limit,
+            after=after,
+            scope=scope[0] if scope else "",
+            scope_params=scope[1] if scope else None,
+            ch=ch,
+        )
+        return [(n, k) for n, k, _spec in got]
+
+    assert await kinds(2, None) == held[:2]
+    assert await kinds(2, ("eng", "member")) == held[2:4]
+    assert await kinds(2, ("ops", "employee")) == held[4:]
+    assert await kinds(10, ("eng", "employee")) == held[1:]
+    assert await kinds(10, ("qa", "member")) == []
+    listed, listed_params = one_of("namespace", ["eng", "qa"], "kind_reach")
+    assert await kinds(10, ("eng", "member"), f" AND {listed}", listed_params) == [
+        ("eng", "staff"),
+        ("qa", "member"),
+    ]
+
+    async def namespaces(*scope: Any) -> list[str]:
+        return await ontology.entity_kind_namespaces(
+            ORG,
+            "employee",
+            limit=10,
+            scope=scope[0] if scope else "",
+            scope_params=scope[1] if scope else None,
+            ch=ch,
+        )
+
+    hidden, hidden_params = none_of("namespace", ["eng"], "ns_hidden")
+    assert await namespaces() == ["eng", "ops"]
+    assert await namespaces(f" AND {listed}", listed_params) == ["eng"]
+    assert await namespaces(f" AND {hidden}", hidden_params) == ["ops"]

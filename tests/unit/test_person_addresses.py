@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params, keyed_hash
-from server.memory.app import person_identity
+from server.memory.app import entity_read, person_identity
 from server.memory.domain.person_identity import (
     HOLDERS_MAX,
     IDENTITIES_MAX,
@@ -293,13 +293,32 @@ async def test_an_unverifiable_reach_reads_nothing_and_says_so(
     assert noted == [("identity", "entity_reach_unverified")]
 
 
+async def test_a_readable_person_kind_past_the_first_of_the_org_serves_with_no_note(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """150 namespaces hold a person kind and the caller reads one that sorts past the
+    first 100: its record is a candidate as when the others do not exist, and no answer
+    says a list was cut. Fails when the org's person kinds are cut before the caller's
+    reach is applied."""
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda plane, what: noted.append((plane, what)))
+    people.kinds = [(f"team{n:03}", "person") for n in range(150)]
+    people.reach = {"team120": True}
+    ana = Rec("team120", "ana", "stream:chat", 0, ("k-ana",))
+    people.records.append(ana)
+    assert await _addresses(("k-ana",)) == [ana.address]
+    assert [r["pairs"] for r in people.holders_reads()] == [[("team120", "person")]]
+    assert people.kind_scopes == [{"team120"}]
+    assert noted == []
+
+
 async def test_identities_with_no_key_make_no_read(
     people: People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def never(org: str) -> tuple[tuple[str, str], ...]:
+    async def never(org: str) -> list[tuple[str, str]]:
         raise AssertionError("no key, no read")
 
-    monkeypatch.setattr(person_identity, "person_kinds", never)
+    monkeypatch.setattr(entity_read, "person_kinds", never)
     assert await person_identity.addresses(ORG, [PersonIdentity(), PersonIdentity()]) == [
         None,
         None,
@@ -332,11 +351,19 @@ async def test_a_retired_holder_stays_the_address_until_it_leaves_the_window(
     assert [read["history_days"] for read in people.holders_reads()] == [window, 30]
 
 
-async def test_no_caller_bound_reads_nothing(people: People) -> None:
+async def test_no_caller_bound_reads_nothing(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
     people.records.append(Rec("people", "ana", "stream:chat", 0, ("k-ana",)))
     with acting_as(None):
         assert await _addresses(("k-ana",)) == [None]
     assert people.ch.calls == []
+    # with sign-in on, not even the org's person kinds are read: none could be kept
+    people.kind_reads.clear()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
+    with acting_as(None):
+        assert await _addresses(("k-ana",)) == [None]
+    assert people.ch.calls == [] and people.kind_reads == []
 
 
 @pytest.fixture
