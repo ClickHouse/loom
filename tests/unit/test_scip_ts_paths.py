@@ -612,6 +612,33 @@ def test_a_config_checked_out_after_a_killed_pass_is_the_one_restored(
     assert unchanged()
 
 
+@pytest.mark.parametrize("left", ["no-alias", "unreadable-chain"])
+def test_a_later_pass_with_no_alias_to_add_drops_a_killed_pass_s(tmp_path: Path, left: str) -> None:
+    """A killed pass leaves `web/tsconfig.json` patched with an alias. By the next pass the
+    package exports nothing, or a config `web`'s extends is gone, so the pass adds no alias:
+    it puts the project's config back, which the compiler then reads, where a dry run writes
+    nothing."""
+    _workspace(tmp_path)
+    tsconfig, base = tmp_path / "web" / "tsconfig.json", tmp_path / "tsconfig.base.json"
+    base.write_text("{}")
+    tsconfig.write_text('{"extends": "../tsconfig.base.json"}\n')
+    original = tsconfig.read_bytes()
+    _run(tmp_path)
+    patched = tsconfig.read_bytes()
+    assert "@acme/shared" in _options(tsconfig)["paths"]
+    if left == "no-alias":
+        package = tmp_path / "packages" / "shared" / "package.json"
+        package.write_text(json.dumps({"name": "@acme/shared"}))
+    else:
+        base.unlink()
+
+    assert "patched 0 tsconfig(s)" in _run(tmp_path, "--dry-run")
+    assert tsconfig.read_bytes() == patched
+    assert "patched 0 tsconfig(s)" in _run(tmp_path)
+    assert tsconfig.read_bytes() == original
+    assert list((tmp_path / "web").glob("*.scip-bak")) == []
+
+
 def test_the_compiler_reads_a_patched_config_with_no_diagnostic(
     tmp_path: Path, ts_compiler: str
 ) -> None:

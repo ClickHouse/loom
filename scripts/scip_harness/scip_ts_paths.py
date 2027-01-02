@@ -1021,7 +1021,11 @@ def main() -> int:
         if args.restore:
             changed += _restore(tsconfig)
         elif tsconfig.exists():
-            changed += _patch(tsconfig, root, packages, args.dry_run)
+            if _patch(tsconfig, root, packages, args.dry_run):
+                changed += 1
+            elif not args.dry_run:
+                # a killed pass's patch, whose aliases the compiler would still read
+                _restore(tsconfig)
     print(f"{'restored' if args.restore else 'patched'} {changed} tsconfig(s)")
     return 0
 
