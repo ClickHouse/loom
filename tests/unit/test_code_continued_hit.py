@@ -50,7 +50,7 @@ def _page() -> tuple[_SearchState, list[CodeUnit], CodeUnit]:
         }
     )
     helper = CodeUnit(
-        path="lib/feature.js",
+        path="benchmark/feature.js",
         symbol="lib.feature::count",
         kind="function",
         unit_id="side",
@@ -121,6 +121,11 @@ async def test_a_repeated_read_and_later_check_keep_both_sides_of_the_split() ->
         "used between pieces",
         "used in template",
         "another call",
+        "unresolved alias",
+        "other argument",
+        "destructured callback",
+        "destructured assignment",
+        "benchmark request",
         "shadowed",
         "reassigned",
         "expired",
@@ -171,6 +176,20 @@ async def test_do_not_trade_source_without_an_exact_continuation_and_option(reas
         tail.body = tail.body.replace("records[0]", "`${count(records)}`")
     elif reason == "another call":
         query = _QUERY.replace("api.combine", "api.split")
+    elif reason == "unresolved alias":
+        helper.path = "lib/feature.js"
+        tail.body = tail.body.replace("records[0]", "size(records)")
+    elif reason == "other argument":
+        first.body = first.body.replace("options.mode", "records.mode")
+        tail.body = tail.body.replace("options.mode", "records.mode")
+    elif reason == "destructured callback":
+        tail.body = tail.body.replace("if (", "records.map(({options}) => { if (").replace(
+            "records[0]; }", "records[0]; } });"
+        )
+    elif reason == "destructured assignment":
+        tail.body = tail.body.replace("copy(input);", "({options} = record);", 1)
+    elif reason == "benchmark request":
+        query = "In the benchmark " + _QUERY
     elif reason == "shadowed":
         tail.body = tail.body.replace("if (", "return function (options) { if (").replace(
             "records[0]; }", "records[0]; } };"
@@ -249,7 +268,7 @@ async def test_a_numbered_preview_keeps_the_first_piece_and_a_helper_body() -> N
     whole.body = first.body + tail.body.removeprefix(_MARKER)
     other = helper.model_copy(
         update={
-            "path": "samples/output.js",
+            "path": "benchmarks/output.js",
             "symbol": "output::print",
             "unit_id": "extra",
             "body": "function print(x) {\n" + "    log(x);\n" * 6 + "}\n",
@@ -281,7 +300,7 @@ async def test_no_room_for_the_decision_leaves_the_original_page_intact() -> Non
         helper.model_copy(
             update={
                 "unit_id": "extra",
-                "path": "other.js",
+                "path": "benchmarks/other.js",
                 "symbol": "unrelated",
                 "body": "function unrelated() {}\n",
                 "end_line": 1,

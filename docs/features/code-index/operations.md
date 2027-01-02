@@ -863,9 +863,9 @@ Follow `next` for the full method.
 When the first result is part of a function, a bounded search can join
 consecutive pieces of that function already in the results. For a
 JavaScript or TypeScript call with an option, a numbered preview can show
-the first piece and a later check of the option while keeping a helper's
-body. The line numbers can skip intervening code. Include only visible
-lines in `delivered_ranges`.
+the first piece and a later check of the option. An unrelated benchmark
+can appear as a location to make room. The line numbers can skip
+intervening code. Include only visible lines in `delivered_ranges`.
 
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a

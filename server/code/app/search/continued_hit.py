@@ -2,20 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from typing import Any
 
-from server.code.app.search.priors import _source_mention, is_generated_file
+from server.code.app.search.priors import (
+    _BENCH_INTENT,
+    _source_mention,
+    is_generated_file,
+    query_names_file,
+)
 from server.code.app.search.ranked_python import adjacent_source
 from server.code.app.search.related_methods import _eligible
-from server.code.app.search.script_evidence import _MAX_BODY, _MAX_UNITS, _NON_CODE, _production
+from server.code.app.search.script_evidence import (
+    _CALL,
+    _MAX_BODY,
+    _MAX_UNITS,
+    _production,
+    parse_script,
+)
 from server.code.app.search.script_options import _FUNCTION_HEAD, _option_names, _parameters
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.lang_typescript_nodes import _grammar_for
+from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.extract.ts_call_sites import _FUNCTIONS, ScriptCalls
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
 
 _READ = re.compile(r"(?<![\w$.])([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)")
-_CONDITION = re.compile(r"\bif\s*\(([^{};\n]{1,256})\)\s*\{")
 
 
 def _extension(st: _SearchState, ranked: list[CodeUnit], hit: CodeUnit) -> CodeUnit | None:
@@ -48,48 +63,90 @@ def _extension(st: _SearchState, ranked: list[CodeUnit], hit: CodeUnit) -> CodeU
     )
 
 
-def _option_branch(hit: CodeUnit, source: str, keys: set[str], query: str) -> set[int]:
-    """Find a later check of the same option in the named script operation."""
-    if not keys or not _production(hit):
-        return set()
-    calls = re.findall(r"(?<![\w$])([a-zA-Z_$][\w$]*)(?:\s*\(|\s+with\s*\{)", query)
-    if len(calls) != 1 or not re.match(
-        rf"^{re.escape(calls[0])}(?:$|[A-Z_$])", bare_name(hit.symbol)
+def _owner(hit: CodeUnit, query: str, keys: set[str]) -> str:
+    signature = _FUNCTION_HEAD.match(hit.body)
+    if (
+        not signature
+        or not (params := _parameters(signature[0]))
+        or len(set(params)) != len(params)
     ):
+        return ""
+    name = bare_name(hit.symbol)
+    if "(" in query:
+        calls = list(_CALL.finditer(query))
+        if len(calls) != 1 or query.count("(") != 1 or calls[0][2] != name:
+            return ""
+        args = re.fullmatch(r"\s*(?:([\w$]+)\s*,\s*)?(\{[^{}]*\})\s*", calls[0][3])
+        if not args or keys != _option_names(args[2]):
+            return ""
+        index = int(bool(args[1]))
+        return params[index] if index < len(params) else ""
+    # In prose the argument position is unknown. Require a named options
+    # parameter and either the operation or its worker in the same module.
+    targets = re.findall(r"\b(\w+)\s+with\s*\{", query)
+    if len(targets) != 1 or "options" not in params:
+        return ""
+    target = targets[0]
+    stem = hit.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    if target == name or (target == stem and re.match(rf"^{re.escape(target)}[A-Z_$]", name)):
+        return "options"
+    return ""
+
+
+def _condition(site: Any) -> Any:
+    node = site.parent
+    for _ in range(32):
+        if not node or node.type in _FUNCTIONS:
+            break
+        if node.type == "if_statement":
+            test = node.child_by_field_name("condition")
+            if test and test.start_byte <= site.start_byte < test.end_byte:
+                return test
+        node = node.parent
+    return None
+
+
+def _option_branch(hit: CodeUnit, source: str, keys: set[str], owner: str) -> set[int]:
+    """Require both reads to resolve to the same parameter across the split."""
+    data = source.encode()
+    tree = parse_script(hit.path, data)
+    if not tree or tree.root_node.has_error:
         return set()
-    # Mask literals across the boundary. Comment text in a later piece
-    # can otherwise look like a decision on the input.
-    text = _NON_CODE.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), source)
-    first, rest = text[: len(hit.body)], text[len(hit.body) :]
-    if not (signature := _FUNCTION_HEAD.match(first)):
+    calls = ScriptCalls(
+        ParsedFile(path=hit.path, lang=_grammar_for(hit.path), tree=tree, source=data)
+    )
+    refs = calls._occurrences(owner.encode())
+    if not refs or calls._written(refs[0]):
         return set()
-    arguments = set(_parameters(signature[0]))
-    if not 1 <= len(arguments) <= 16:
+    param = refs[0]
+    if param.parent.type == "required_parameter":
+        param = param.parent
+    if param.parent.type != "formal_parameters":
         return set()
-    reads = set(_READ.findall(first))
-    body = text[signature.end() :]
-    for owner in tuple(arguments):
-        escaped = re.escape(owner)
-        # Nested parameters and local declarations can shadow the outer
-        # options object without assigning to it.
-        if re.search(
-            rf"(?<![\w$.]){escaped}\s*=(?!=)|\b(?:var|let|const)\s+{escaped}\b|"
-            rf"\b(?:function\s*[\w$]*|catch)\s*\([^(){{}}]*\b{escaped}\b|"
-            rf"\([^(){{}}]*\b{escaped}\b[^(){{}}]*\)\s*=>",
-            body,
+    boundary = len(hit.body.encode())
+    seen: set[bytes] = set()
+    for site in refs[1:]:
+        member = site.parent
+        if (
+            member.type != "member_expression"
+            or member.child_by_field_name("object") != site
+            or not (field := member.child_by_field_name("property"))
+            or field.text.decode() not in keys
+            or calls._binding(site) != param
         ):
-            arguments.discard(owner)
-    for test in _CONDITION.finditer(rest):
-        for owner, name in _READ.findall(test[1]):
-            if name in keys and owner in arguments and (owner, name) in reads:
-                return _decision_lines(text, len(first) + test.start(), test[1], owner, keys)
+            continue
+        if member.end_byte <= boundary:
+            seen.add(field.text)
+        elif field.text in seen and (test := _condition(site)) and test.start_byte >= boundary:
+            return _decision_lines(
+                source, test.parent.start_point[0], test.text.decode(), owner, keys
+            )
     return set()
 
 
-def _decision_lines(text: str, offset: int, test: str, owner: str, keys: set[str]) -> set[int]:
+def _decision_lines(text: str, start: int, test: str, owner: str, keys: set[str]) -> set[int]:
     """Keep the branch to the end, plus reads and declarations it depends on."""
     names = set(re.findall(r"[\w$]+", test))
-    start = text.count("\n", 0, offset)
     return {
         i
         for i, line in enumerate(text.split("\n"))
@@ -123,8 +180,8 @@ def _preview(whole: CodeUnit, hit: CodeUnit, lines: set[int], limit: int) -> Cod
 
 
 def _keep(page: list[CodeUnit], whole: CodeUnit, query: str, keys: set[str]) -> tuple[int, ...]:
-    # A helper can supply a value before the test or inside a template
-    # expression. Masking literals would hide those uses.
+    # The importing file can rename a helper outside this chunk. Only
+    # an incidental benchmark can give up its body for an option check.
     mentioned = set(re.findall(r"[\w$]+", query + " " + whole.body))
     return tuple(
         i
@@ -132,6 +189,7 @@ def _keep(page: list[CodeUnit], whole: CodeUnit, query: str, keys: set[str]) -> 
         if u.body
         and (
             u.path == whole.path
+            or not _BENCH_INTENT.intersection(u.path.split("/")[:-1])
             or u.granularity != "unit"
             or bare_name(unnumbered(u.symbol)) in mentioned
             or any(key in u.body for key in keys)
@@ -139,7 +197,7 @@ def _keep(page: list[CodeUnit], whole: CodeUnit, query: str, keys: set[str]) -> 
     )
 
 
-def fit_continuation(
+async def fit_continuation(
     st: _SearchState, ranked: list[CodeUnit], question: str, budget: int
 ) -> tuple[list[CodeUnit], int] | None:
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
@@ -174,12 +232,21 @@ def fit_continuation(
     ):
         return None
     keys = _option_names(query)
-    decisions = _option_branch(hit, whole.body, keys, query)
+    decisions: set[int] = set()
+    if keys and _production(hit) and (owner := _owner(hit, query, keys)):
+        decisions = await asyncio.to_thread(_option_branch, hit, whole.body, keys, owner)
+        if st.result.budget is not None and not st.result.budget.left_ms():
+            return None
     if not decisions and not re.search(
         rf"(?<![\w$.:\>]){re.escape(bare_name(hit.symbol))}\s*\(", query
     ):
         return None
-    keep = _keep(page, whole, query, keys) if decisions else tuple(range(len(page)))
+    trade = (
+        decisions
+        and not query_names_file(query)
+        and not _BENCH_INTENT.intersection(re.findall(r"\w+", query.lower()))
+    )
+    keep = _keep(page, whole, query, keys) if trade else tuple(range(len(page)))
     proposed, cost = budget_units([whole, *page[1:]], budget, body_group=keep)
     if (
         len(proposed) == len(page)

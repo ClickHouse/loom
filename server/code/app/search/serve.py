@@ -281,7 +281,7 @@ async def _serve_page(
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
                 or await fit_called_methods(repo, org, ns, st, ranked, question, token_budget)
-                or fit_continuation(st, ranked, question, token_budget)
+                or await fit_continuation(st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
         if defer_body and (group or preferred is not None):
