@@ -126,6 +126,13 @@ class HarborCharts(unittest.TestCase):
         self.assertEqual(data["attempt_budget_usd"], "0.6")
         self.assertIs(data["attempts"][0]["budget_stopped"], True)
 
+    def test_the_plugin_version_reaches_the_chart_data(self):
+        data = chart_data(self.protocol, self.entries, self.views)
+        self.assertIsNone(data["loom_plugin_version"])
+        self.protocol["loom_plugin"] = {"version": "1.2.3"}
+        data = chart_data(self.protocol, self.entries, self.views)
+        self.assertEqual(data["loom_plugin_version"], "1.2.3")
+
     def test_invalid_cost_is_unknown_and_grading_errors_are_not_successes(self):
         self.entries[0]["result"].update(
             harbor_reward_valid=False,

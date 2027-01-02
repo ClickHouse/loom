@@ -57,10 +57,11 @@ def public_reproduction(lock, protocol):
         **public_reproduction_base(lock, protocol),
         "study_role": lock["study_role"],
         "memory_treatment": {
-            "availability": "Code-only arms have no historical memory namespace "
-            "or memory write permission; "
-            "the two memory arms receive historical facts and optional memory tools",
-            "delivery": "Optional native memory tools and code-linked lessons; no prompt injection",
+            "availability": "Code-only arms run the Loom plugin on its code plane, with no "
+            "historical memory namespace or memory write permission; "
+            "the two memory arms receive historical facts and the plugin's memory plane",
+            "delivery": "The Loom plugin at its defaults, as a user runs it, with session "
+            "memory off: its optional tools and the hooks it enables by default",
             "measures": (
                 "Historical knowledge and native memory capability versus code indexing alone; "
                 "not linking in isolation"

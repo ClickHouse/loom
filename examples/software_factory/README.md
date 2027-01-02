@@ -1,7 +1,7 @@
 # Software factory evaluations
 
 Use the [Claude Code setup recipe](SETUP.md) to configure your own factory with
-the same direct Loom MCP connection and source instructions used in the benchmark.
+the same Loom plugin and source instructions used in the benchmark.
 
 Run the Python E2E example with a local Docker daemon:
 
@@ -11,12 +11,13 @@ python3 -m examples.software_factory plan --pilot-task pallets__flask-4230
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --max-spend-usd 30 --output ./factory-pilot
 ```
 
-Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows
-shared project instructions and chooses its tool calls, edits, test commands and
-stopping point, unless a per-attempt budget cap ends the session first. The
-evaluator supplies the original issue, a shared submission note, and the
-environment, then grades the submitted implementation in a separate container. It
-adds no coding loop, custom source tools, retrieval hooks or completion review.
+Harbor runs Claude Code in a normal checkout. Claude follows shared project
+instructions and chooses its tool calls, edits, test commands and stopping point,
+unless a per-attempt budget cap ends the session first. The evaluator supplies the
+original issue, a shared submission note, and the environment, then grades the
+submitted implementation in a separate container. It adds no coding loop, custom
+source tools or completion review. The Loom arms run Loom's Claude Code plugin as a
+user installs it, hooks and skills included, except that session memory is off.
 
 The comparison has five arms:
 
@@ -30,29 +31,42 @@ Every repetition completes all five arms in this order for each scenario
 before the next repetition starts.
 
 All arms use the same model, pinned Claude Code version, issue, base checkout,
-resources and hidden verifier. Loom-enabled arms use the native MCP server and
-scoped credentials. Code-only arms have no memory namespace. Each memory attempt
-has its own writable namespace seeded with the same 30 historical facts, 14
-linked to code. Facts come from public sources before the issue's base revision;
-none are inserted into the issue prompt. The memory contrast measures both access
-to historical knowledge and native memory capability, rather than linking alone.
+resources and hidden verifier. Loom-enabled arms load the plugin, which brings
+its own MCP server, with scoped credentials. Code-only arms run it on the code
+plane alone and have no memory namespace. Each memory attempt has its own
+writable namespace seeded with the same 30 historical facts, 14 linked to code.
+Facts come from public sources before the issue's base revision; the issue
+prompt holds none, and the plugin may add recalled ones beside it. The memory
+contrast measures both access to historical knowledge and native memory
+capability, rather than linking alone.
 
-All arms start from the same agent image. The four Loom arms add one image
-layer with [project instructions](harbor/project-guidance.md) in
+All arms start from the same agent image, which carries Node for the plugin's
+hooks. The four Loom arms add two image layers: the plugin checkout and
+[project instructions](harbor/project-guidance.md) in
 `/workspace/CLAUDE.md`. The guide describes indexed definitions, callers,
 tests and linked history. Claude chooses its tools. The baseline uses the
 common image and local tools. The protocol freezes the instruction text and
 hash. Published runs retain the guidance from their serving revision.
 
-This example uses MCP directly; it does not install the Loom plugin or its hooks.
-The server supplies initialization guidance. Reports record startup connection
-state, advertised Loom tools and loaded Loom skills separately from selected calls.
+Every arm runs one solver: the factory's subclass of Harbor's Claude Code agent, which
+loads the plugin with `--plugin-dir` when the attempt's task env holds the plugin's
+`--settings` text. A Loom attempt's env names the server, the attempt's token, its org
+and, for a memory arm, its memory namespace; the baseline's task holds none. The plugin
+runs at its defaults, as a user runs it, except that session memory is off ([what the
+hooks do](../../docs/features/integrations/claude-code.md#what-the-hooks-do)). Reports
+record startup connection state, advertised Loom tools, the plugin, its Loom skills and
+its startup context separately from selected calls.
 
-Setup verifies that the scoped MCP server returns source from the frozen index.
-The fairness audit checks the scheduled configuration and native startup receipt.
+Setup checks, with a separate credential that has the same grants, that the plugin
+finds the attempt's code scope and that its MCP endpoint returns source from the
+frozen index. The fairness audit checks the scheduled configuration, the plugin's
+settings and tree, and the native startup receipt.
 Harbor scores every completed attempt, including sessions that receive no Loom
 source. The comparison reports source delivery and selected tool calls alongside
-the outcome. Local search remains available to every arm.
+the outcome; source delivery counts Loom tool results, not source the plugin's hooks
+add. Local search remains available to every arm, except that in the Loom arms the
+plugin's code hook answers a whole-file read of a large indexed file, or a one-file
+symbol search, from the index.
 
 Three public issues, five arms and three repeats produce 45 coding sessions.
 Six base/reference controls qualify the grader without model calls. Nine blind
@@ -71,7 +85,7 @@ the selection frozen in the launch record.
 Run the callback-order pilot with provider prompt caching disabled:
 
 ```bash
-python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --loom-schema-profile compact --disable-prompt-caching --max-spend-usd 30 --output ./factory-uncached
+python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --disable-prompt-caching --max-spend-usd 30 --output ./factory-uncached
 ```
 
 For fresh provider cache starts, set `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST` to the
