@@ -509,6 +509,163 @@ def test_bridge_closes_active_subscription_on_eof_and_forwards_json_errors() -> 
     assert any(r.get("id") == "bad-sub" and r["error"]["code"] == -32602 for r in replies)
 
 
+def test_bridge_caps_concurrent_listeners_and_keeps_serving_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Excess `subscriptions/listen` requests past `_MAX_LISTENERS` return a JSON-RPC
+    error while active listeners stay open and subsequent normal requests keep working."""
+    monkeypatch.setattr(_lite_stdio, "_MAX_LISTENERS", 2)
+    ack_count = 0
+    both_acked = threading.Event()
+    excess_replied = threading.Event()
+    normal_replied = threading.Event()
+    frames_lock = threading.Lock()
+    all_frames: list[dict[str, Any]] = []
+    closed_events: list[threading.Event] = []
+    listen_calls = 0
+
+    class _StreamOut:
+        def write(self, data: bytes) -> int:
+            nonlocal ack_count
+            for ln in data.decode("utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                msg = json.loads(ln)
+                with frames_lock:
+                    all_frames.append(msg)
+                    if msg.get("method") == "notifications/subscriptions/acknowledged":
+                        ack_count += 1
+                        if ack_count == 2:
+                            both_acked.set()
+                    elif msg.get("id") == "sub-3":
+                        excess_replied.set()
+                    elif msg.get("id") == "req-4":
+                        normal_replied.set()
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+    class _QueueInput:
+        def __init__(self) -> None:
+            self._q: queue.Queue[bytes] = queue.Queue()
+
+        def push(self, line: bytes) -> None:
+            self._q.put(line)
+
+        def readline(self) -> bytes:
+            return self._q.get()
+
+    class _HeldStream(httpx.SyncByteStream):
+        def __init__(self, sub_id: str, closed: threading.Event) -> None:
+            self._sub_id = sub_id
+            self._closed = closed
+
+        def __iter__(self) -> Any:
+            payload = {
+                "jsonrpc": "2.0",
+                "method": "notifications/subscriptions/acknowledged",
+                "params": {
+                    "notifications": {"toolsListChanged": True},
+                    "_meta": {"io.modelcontextprotocol/subscriptionId": self._sub_id},
+                },
+            }
+            yield f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
+            self._closed.wait(timeout=10.0)
+
+        def close(self) -> None:
+            self._closed.set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal listen_calls
+        body = json.loads(request.content)
+        if body.get("method") == "subscriptions/listen":
+            listen_calls += 1
+            closed = threading.Event()
+            closed_events.append(closed)
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                stream=_HeldStream(str(body["id"]), closed),
+            )
+        return httpx.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": []}},
+        )
+
+    stdin_q = _QueueInput()
+    transport = httpx.MockTransport(handler)
+    result_code: list[int] = []
+
+    def _run() -> None:
+        result_code.append(
+            _lite_stdio.bridge_stdio(
+                "http://127.0.0.1:7777",
+                stdin_lines=_lite_stdio.StdinLines(stdin_q),
+                rpc_out=_StreamOut(),
+                client_factory=lambda **kw: httpx.Client(transport=transport, **kw),
+            )
+        )
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    stdin_q.push((json.dumps(_listen_request("sub-1")) + "\n").encode("utf-8"))
+    stdin_q.push((json.dumps(_listen_request("sub-2")) + "\n").encode("utf-8"))
+    assert both_acked.wait(timeout=5.0)
+
+    # Third concurrent listener exceeds the cap and gets a JSON-RPC error without hitting HTTP.
+    stdin_q.push((json.dumps(_listen_request("sub-3")) + "\n").encode("utf-8"))
+    assert excess_replied.wait(timeout=5.0)
+
+    # Normal requests still succeed while both allowed listeners stay open.
+    normal_req = {"jsonrpc": "2.0", "id": "req-4", "method": "tools/list", "params": {}}
+    stdin_q.push((json.dumps(normal_req) + "\n").encode("utf-8"))
+    assert normal_replied.wait(timeout=5.0)
+
+    stdin_q.push(b"")
+    worker.join(timeout=5.0)
+    assert not worker.is_alive() and result_code == [0]
+    assert listen_calls == 2
+    assert len(closed_events) == 2 and all(ev.is_set() for ev in closed_events)
+
+    with frames_lock:
+        by_id = {f["id"]: f for f in all_frames if "id" in f}
+    assert by_id["sub-3"]["error"]["code"] == -32000
+    assert "concurrent subscriptions" in by_id["sub-3"]["error"]["message"]
+    assert by_id["req-4"]["result"] == {"tools": []}
+
+
+def test_bridge_survives_listener_thread_start_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When `Thread.start()` raises `RuntimeError`, the failed listener is not tracked,
+    returns a JSON-RPC error, and subsequent requests plus clean EOF shutdown succeed."""
+    orig_start = threading.Thread.start
+
+    def _fail_listener_start(self: threading.Thread) -> None:
+        if self.name == "loom-lite-stdio-listen":
+            raise RuntimeError("can't start new thread")
+        orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _fail_listener_start)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"ok": True}}
+        )
+
+    code, replies = _run_bridge(
+        [
+            json.dumps(_listen_request("sub-fail")),
+            json.dumps({"jsonrpc": "2.0", "id": "req-ok", "method": "tools/list", "params": {}}),
+        ],
+        handler,
+    )
+    assert code == 0
+    assert len(replies) == 2
+    assert replies[0]["id"] == "sub-fail" and replies[0]["error"]["code"] == -32000
+    assert replies[1] == {"jsonrpc": "2.0", "id": "req-ok", "result": {"ok": True}}
+
+
 # ---------------------------------------------------------------------------
 # 3. Real-process end-to-end tests (cold start, proxy to running Lite, boot EOF)
 # ---------------------------------------------------------------------------

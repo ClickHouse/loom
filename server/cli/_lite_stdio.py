@@ -48,6 +48,7 @@ _POOL_TIMEOUT_S = 10.0  # not a setting: loopback pool bound for the stdio bridg
 # Stateless (2026-07-28) methods whose `Mcp-Name` header repeats a body field.
 _MODERN_NAMED_BY = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
 _LISTEN_METHOD = "subscriptions/listen"
+_MAX_LISTENERS = 8  # not a setting: cap on concurrent subscriptions/listen worker threads
 
 
 @dataclass(frozen=True)
@@ -341,16 +342,30 @@ class _Bridge:
 
     def _start_listen(
         self, stripped: bytes, parsed: Any, headers: dict[str, str], *, modern: bool
-    ) -> None:
+    ) -> bool:
         self._threads = [t for t in self._threads if t.is_alive()]
+        if len(self._threads) >= _MAX_LISTENERS:
+            return self._emit_error(
+                parsed,
+                f"Too many concurrent subscriptions (limit {_MAX_LISTENERS}); close one and retry",
+            )
         thread = threading.Thread(
             target=self._run_listen,
             args=(stripped, parsed, headers, modern),
             name="loom-lite-stdio-listen",
             daemon=True,
         )
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            print(
+                f"! loom lite --stdio: cannot start subscription worker: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return self._emit_error(parsed, f"Cannot start subscription listener: {exc}")
         self._threads.append(thread)
-        thread.start()
+        return True
 
     def _run_listen(
         self, stripped: bytes, parsed: Any, headers: dict[str, str], modern: bool
@@ -397,8 +412,7 @@ class _Bridge:
             token=self.token,
         )
         if _is_listen_request(parsed):
-            self._start_listen(stripped, parsed, headers, modern=modern)
-            return True, False
+            return self._start_listen(stripped, parsed, headers, modern=modern), False
         try:
             with client.stream("POST", self.endpoint, content=stripped, headers=headers) as resp:
                 if not modern and (sid := resp.headers.get("mcp-session-id")):
@@ -430,7 +444,7 @@ class _Bridge:
         for thread in list(self._threads):
             thread.join(timeout=_STREAM_CLOSE_JOIN_S)
 
-    def close_session(self, client: httpx.Client) -> None:
+    def close_http_session(self, client: httpx.Client) -> None:
         if not self.session_id:
             return
         close_headers = {"Mcp-Session-Id": self.session_id}
@@ -482,4 +496,4 @@ def bridge_stdio(
                     return code
         finally:
             bridge.shutdown_streams(drain=drain)
-            bridge.close_session(client)
+            bridge.close_http_session(client)
