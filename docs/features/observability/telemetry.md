@@ -569,7 +569,7 @@ history rules of the namespace a handler admitted the caller on judge `audit.lis
 repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
 repository the call names. A call the handler admitted on no
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
-scope, past its retention or gone), one answered from a stored result that records no
+scope, past its expiry or gone), one answered from a stored result that records no
 namespace, and the row of a call that ended with no answer (`REQUEST_INTERRUPTED`) are
 recorded where the gate admitted them: under `-` for an op whose input has no `namespace`
 field or that skips the gate's namespace check. A call by a row's id, and `memory.verify` by

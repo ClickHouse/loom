@@ -563,15 +563,15 @@ async def statuses_by_ids(
 
 
 # `_STATUSES_SQL`'s read for the newest version alone: the same groups in the same
-# order (`_PICKED_FIRST`), cut to the same one entry an id. `lapsed` is a `high` row
-# past its retention, which a read by id serves to nobody.
+# order (`_PICKED_FIRST`), cut to the same one entry an id. `expired` is a row past
+# its expiry, which a read by id serves to nobody.
 _LIVE_VERSIONS_SQL = (
     """
         SELECT toString(memory_id) AS id,
                max(version) AS newest,
                argMax(tombstoned_at IS NOT NULL, version) AS deleted,
-               argMax(sensitivity = 'high' AND ifNull(expires_at <= now(), 0), version)
-                   AS lapsed/*newest_label*//*newest_writer*/"""
+               argMax(ifNull(expires_at <= now(), 0), version)
+                   AS expired/*newest_label*//*newest_writer*/"""
     + _NEWEST_BY_IDS_TAIL
 )
 
@@ -581,14 +581,14 @@ async def versions_by_ids(
 ) -> dict[str, int]:
     """The newest version of each id among `ids` whose row the namespace holds live inside
     `scope`, read strongly: a tombstoned id, one outside the scope or the request's label
-    scope and a `high` row past its retention are absent, as a read by id finds none of
-    them. Each mode reads the store `get_by_id` reads, so a version compares with one read
-    by id. An id held under more than one key, of the namespace, of its derived shadow or
-    of both, answers with the row that read picks: the newest undeleted one, at one
-    version the namespace's own. An id whose row a write of the same key replaced under
-    another id is absent under the Postgres authority, which reads a key's head alone,
-    and under the ClickHouse authority answers with its own last version until a merge
-    replaces it (`statuses_by_ids`)."""
+    scope and a row past its expiry are absent, as a read by id finds none of them. Each
+    mode reads the store `get_by_id` reads, so a version compares with one read by id. An
+    id held under more than one key, of the namespace, of its derived shadow or of both,
+    answers with the row that read picks: the newest undeleted one, at one version the
+    namespace's own. An id whose row a write of the same key replaced under another id is
+    absent under the Postgres authority, which reads a key's head alone, and under the
+    ClickHouse authority answers with its own last version until a merge replaces it
+    (`statuses_by_ids`)."""
     label = await label_scope.scope(org, [namespace])
     await request_work.withhold_store_parts_under(org, label)
     if pg.enabled():
@@ -597,12 +597,12 @@ async def versions_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     sql = _newest_by_ids_sql(_LIVE_VERSIONS_SQL, label, scope, params)
     # One row an id, the entry the statement picks (`_PICKED_FIRST`): a deleted one
-    # where the id has no undeleted entry, a lapsed one where a read by id picks a
-    # lapsed row. Either leaves the id out, with no other entry to answer for it.
+    # where the id has no undeleted entry, an expired one where a read by id picks an
+    # expired row. Either leaves the id out, with no other entry to answer for it.
     return {
         str(r["id"]): int(r["newest"])
         for r in await query_all_sliced(ch, sql, params, "ids")
-        if not (r["deleted"] or r["lapsed"])
+        if not (r["deleted"] or r["expired"])
     }
 
 

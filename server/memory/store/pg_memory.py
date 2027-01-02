@@ -4812,11 +4812,11 @@ async def live_versions_by_ids(
     org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
 ) -> dict[str, int]:
     """The version of the head `head_by_id` picks for each id inside `scope`, keyed by
-    the id, in one statement. An id with no head, whose head is a `high` row past its
-    retention, or whose head the request's label scope leaves out, is absent: a read by
-    id serves none of them, and an older copy of the id under another key does not stand
-    in for the lapsed head, nor does its shadow's head at the version of the namespace's
-    own (`head_by_id`'s order)."""
+    the id, in one statement. An id with no head, whose head is past its expiry, or
+    whose head the request's label scope leaves out, is absent: a read by id serves none
+    of them, and an older copy of the id under another key does not stand in for the
+    expired head, nor does its shadow's head at the version of the namespace's own
+    (`head_by_id`'s order)."""
     ids = [UUID(mid) for mid in memory_ids]
     if not ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
@@ -4827,12 +4827,11 @@ async def live_versions_by_ids(
     )
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
-        "SELECT DISTINCT ON (memory_id) memory_id, version, "
-        f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
+        f"SELECT DISTINCT ON (memory_id) memory_id, version, {_EXPIRED} AS expired "
         f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC, namespace",
         *args,
     )
-    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["lapsed"]}
+    return {str(r["memory_id"]): int(r["version"]) for r in rows if not r["expired"]}
 
 
 async def _newest_in_scope(

@@ -67,8 +67,12 @@ def store(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> dict[
         "vector_heads": {},
     }
 
-    async def get_by_key(*_a: Any, **_k: Any) -> MemoryRow:
-        return state["row"]
+    async def get_by_key(*_a: Any, **sent: Any) -> MemoryRow | None:
+        row = state["row"]
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        past = row.expires_at is not None and row.expires_at.replace(tzinfo=None) <= NOW
+        return None if past and not sent.get("include_expired", True) else row
 
     async def sources(*args, **kwargs):
         row = state["row"]
@@ -257,7 +261,6 @@ async def test_a_definition_comes_from_its_namespace_wide_row_only(
         {"status": "rejected"},
         {"status": "conflicted"},
         {"invalid_at": datetime(2026, 9, 1)},  # retired by a supersession
-        {"expires_at": NOW.replace(tzinfo=UTC) - timedelta(seconds=1)},
         {"valid_to": NOW.replace(tzinfo=UTC) - timedelta(seconds=1)},
     ],
 )
@@ -266,6 +269,15 @@ async def test_a_source_that_is_not_live_is_not_promoted(
 ) -> None:
     store["row"] = _row(**over)
     assert await _refusal(store) == "DEFINITION_PROMOTION_REFUSED"
+
+
+async def test_a_source_past_its_expiry_answers_as_a_missing_key(store: dict[str, Any]) -> None:
+    """A definition's row past its expiry is not read: the promotion answers as it does
+    for a key no row holds, and takes no claim. Fails when the promotion reads a row past
+    its expiry and answers the definition's own refusal."""
+    store["row"] = _row(expires_at=NOW.replace(tzinfo=UTC) - timedelta(seconds=1))
+    assert await _refusal(store) == "RESOURCE_NOT_FOUND"
+    assert store["claims"] == []
 
 
 @pytest.mark.parametrize("field", ["expires_at", "valid_to"])
