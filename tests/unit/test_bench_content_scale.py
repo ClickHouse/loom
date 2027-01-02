@@ -2957,6 +2957,8 @@ async def test_rung_ls_results_hold_the_layout_and_the_sections_counted_last(
     # The most parts a code partition of the run's namespaces holds, read after the load,
     # and recorded whatever the merges left.
     assert found["vector_layout"] == {"parts_per_partition": 7}
+    # The load's figures, none of them kept by document.
+    assert set(found["loaded"]) == {"documents", "chunks", "refused", "vectors_dropped", "seconds"}
     assert saved[-1] is found
     checks = {c.name: c for c in gates.vector_growth(found, gates.Model()).checks}
     assert (checks["parts a partition"].verdict, checks["parts a partition"].detail) == (

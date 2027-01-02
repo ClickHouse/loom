@@ -54,6 +54,7 @@ from server.core import content_directory, pg
 from server.embedding import content as content_embedding
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import vector_training
+from server.knowledge.domain.content_seal import doc_address
 from server.settings import settings
 from tests._inner_run import run_inner
 from tests.unit._docs_tables import ROOT
@@ -121,6 +122,7 @@ def _found(documents: int = 1, **more: Any) -> dict[str, Any]:
         "copies": 0,
         "loader": {"in_flight": 2, "longest_block_s": 0.1, "lag_p99_s": 0.0, "peak_rss_mb": 100},
         "lag_ms": {0: 1},
+        "unlanded": {},
         **more,
     }
 
@@ -366,14 +368,19 @@ async def test_the_real_corpus_is_chunked_as_drawn_and_embeds_only_what_the_load
         # Each of its buckets' records saved as sent before anything of it was embedded.
         assert events.index("embedded") == events.count("saved") == len(keys)
         assert sum(loaders.read_record(folder, k).sent for k in keys) == 2
-        await batches[0].landed()
+        # The writer refused the third document.
+        await batches[0].landed({3: "refused"})
 
     assert asked == ["first document", "third document"]
     assert [(d.index, d.directory) for d in docs] == [(1, "repo/d1"), (3, "repo/d3")]
     want = corpus.unit(np.asarray([unit_vector("first document", 8)], dtype=np.float32))
     assert np.allclose(docs[0].vectors, want)
-    # The batch is told as landed once its records say so.
+    # The batch is told as landed once its records say so, the refused document recorded in
+    # its bucket's.
     assert told == [2]
+    third = (load.namespace_of(3), 0)
+    found = {k: loaders.read_record(folder, k).unlanded for k in keys}
+    assert found == {k: {"refused": [3]} if k == third else {} for k in keys}
 
 
 async def test_a_reader_counts_each_documents_chunks_as_its_batch_draws_them() -> None:
@@ -434,12 +441,15 @@ async def test_a_buckets_record_counts_a_batch_written_once_every_batch_before_i
         await records.save([key])
         assert loaders.read_record(tmp_path, key) == loaders.Record(written=0, rows=0, sent=5)
 
-        progress.land(second)  # a write may still hold the first batch
+        # A write may still hold the first batch: the documents the second did not land
+        # whole are recorded once the first landed, with its own.
+        progress.land(second, {6: "refused"})
         await records.save([key])
         assert loaders.read_record(tmp_path, key) == loaders.Record(0, 0, 5)
-        progress.land(first)
+        progress.land(first, {1: "vectors_dropped"})
         await records.save([key])
-        assert loaders.read_record(tmp_path, key) == loaders.Record(5, 11, 5)
+        lost = {"vectors_dropped": [1], "refused": [6]}
+        assert loaders.read_record(tmp_path, key) == loaders.Record(5, 11, 5, lost)
 
         # A batch sent and never known to land.
         progress.send(2, 3)
@@ -447,12 +457,13 @@ async def test_a_buckets_record_counts_a_batch_written_once_every_batch_before_i
     # Each save ran in a thread of its own: the loop never waits on the disk.
     assert len(threads) == 1 and threading.get_ident() not in threads
 
-    # The next loader writes it again.
+    # The next loader writes it again, and records what it did not land whole of it.
     with contextlib.closing(loaders.Records(tmp_path, [key])) as again:
-        assert again.buckets[key].record == loaders.Record(5, 11, 7)
-        again.buckets[key].caught_up(3)
+        assert again.buckets[key].record == loaders.Record(5, 11, 7, lost)
+        again.buckets[key].caught_up(3, {8: "refused"})
         await again.save([key])
-    assert loaders.read_record(tmp_path, key) == loaders.Record(7, 14, 7)
+    lost["refused"].append(8)
+    assert loaders.read_record(tmp_path, key) == loaders.Record(7, 14, 7, lost)
     assert [p.name for p in tmp_path.iterdir()] == [loaders.record_path(tmp_path, key).name]
     assert loaders.read_record(tmp_path, (FIXED, 2)) == loaders.Record()
 
@@ -477,6 +488,14 @@ async def test_a_bucket_resumes_only_when_its_live_documents_lie_within_its_reco
         live[0] = n
         with pytest.raises(RuntimeError, match=f"holds {n} live documents, its record 5 written"):
             await loaders.resumed(entry, 1, record)
+    # A document the record says the writer refused has no live version; one whose vector
+    # dropped does.
+    record.unlanded = {"refused": [2], "vectors_dropped": [3]}
+    live[0] = 4
+    await loaders.resumed(entry, 1, record)
+    live[0] = 3
+    with pytest.raises(RuntimeError, match="holds 3 live documents, its record 5 written"):
+        await loaders.resumed(entry, 1, record)
 
 
 # --- the loaders and their marks ----------------------------------------------------------
@@ -646,11 +665,23 @@ def test_a_loader_keeps_its_malloc_arenas_few_however_many_of_its_threads_alloca
     assert arenas("capped") <= loaders.ARENAS < arenas("uncapped")
 
 
-def _write(log: list[tuple[Any, ...]], kind: str) -> Any:
+def _write(log: list[tuple[Any, ...]], kind: str, lost: Mapping[int, str]) -> Any:
+    """A write that lands each document of its batch whole but those of `lost` in the
+    ladder's org, which it reports with their cause, counting none it refused as landed, as
+    `load.write_batch` does."""
+
     async def write(entry: Any, batch: Any, layout: Any) -> load.Loaded:
         assert layout == hosted.layouts(40)[entry.namespace]
         log.append((kind, entry.org, entry.namespace, [d.index for d in batch]))
-        return load.Loaded(documents=len(batch), chunks=sum(len(d.texts) for d in batch))
+        mine = {d.index: lost[d.index] for d in batch if entry.org == "o" and d.index in lost}
+        unlanded = {doc_address(d.uri): mine[d.index] for d in batch if d.index in mine}
+        landed = [d for d in batch if mine.get(d.index) != "refused"]
+        return load.Loaded(
+            documents=len(landed),
+            chunks=sum(len(d.texts) for d in landed),
+            refused=len(batch) - len(landed),
+            unlanded=unlanded,
+        )
 
     return write
 
@@ -667,10 +698,15 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
     dealt = {k: [i for i, _ in loaders.dealt_pairs(tmp_path, k)] for k in mine}
     first = dealt[mine[0]]
     fixed = [i for k in mine[:2] for i in dealt[k]]
-    # An earlier run landed the first bucket's first two documents and sent its third.
+    # An earlier run landed the first bucket's first two documents, the second not whole,
+    # and sent its third.
     landed = len(docs[first[0]].texts) + len(docs[first[1]].texts)
-    record = {"written": 2, "rows": landed, "sent": 3}
+    record = {"written": 2, "rows": landed, "sent": 3, "unlanded": {"refused": [first[1]]}}
     loaders.record_path(tmp_path, mine[0]).write_text(json.dumps(record))
+    # The third, written again, drops a vector, and the writer refuses a document of the
+    # second namespace.
+    refused = dealt[mine[2]][1]
+    lost = {first[2]: "vectors_dropped", refused: "refused"}
     share = sum(len(docs[i].texts) for i in fixed) // 2
     log: list[tuple[Any, ...]] = []
     trainer = SimpleNamespace(training=None)
@@ -682,8 +718,8 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
     async def at_mark(i: int, rows: int) -> None:
         log.append(("mark", i, rows))
 
-    monkeypatch.setattr(load, "write_again", _write(log, "again"))
-    monkeypatch.setattr(load, "write_batch", _write(log, "write"))
+    monkeypatch.setattr(load, "write_again", _write(log, "again", lost))
+    monkeypatch.setattr(load, "write_batch", _write(log, "write", lost))
     monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
     monkeypatch.setattr(cw, "held_bucket", lambda org, ns, b: trainer)
     monkeypatch.setattr(cw, "release", release)
@@ -709,8 +745,12 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
 
     assert counted_in and threading.get_ident() not in counted_in
     everything = [i for k in mine for i in dealt[k]]
+    # A document the writer refused, recorded by the earlier run or refused now, holds no
+    # rows and is not counted as landed, as a load with no resume counts none; one with a
+    # vector dropped is.
+    live = [i for i in everything if i not in (first[1], refused)]
     rows = {
-        ns: sum(len(docs[i].texts) for k in mine if k[0] == ns for i in dealt[k]) for ns, _ in mine
+        ns: sum(len(docs[i].texts) for i in live if load.namespace_of(i) == ns) for ns, _ in mine
     }
     # The window sent and not known to land is written again, its copy too; the rest once
     # each, none of the documents that landed before.
@@ -727,20 +767,31 @@ async def test_a_loader_counts_what_landed_writes_again_what_may_not_have_then_t
     marks = [entry for entry in log if entry[0] in ("release", "mark")]
     assert marks[0] == ("release",) and marks[1][:2] == ("mark", 0) and len(marks) == 2
     assert marks[1][2] >= share
-    assert found["loaded"]["documents"] == len(everything)
-    assert found["loaded"]["written"] == len(everything) - 3
-    assert found["loaded"]["chunks"] == sum(len(docs[i].texts) for i in everything)
+    assert found["loaded"]["documents"] == len(live)
+    assert found["loaded"]["written"] == len(everything) - 3 - 1
+    assert found["loaded"]["chunks"] == sum(len(docs[i].texts) for i in live)
     assert found["rows"] == rows
     assert told[-1] == found["loaded"]["chunks"] and told == sorted(told)
     # Each neighbour counts a copy of every document below the mark, landed before or not.
     below = [i for i in everything if i < 12]
     assert found["mirrored"] == {neighbour: len(below)}
     assert found["copies"] == sum(len(docs[i].texts) for i in below)
-    for key in mine:
+    # Each bucket records the documents not landed whole, the earlier run's too.
+    unlanded = [
+        {"refused": [first[1]], "vectors_dropped": [first[2]]},
+        {},
+        {"refused": [refused]},
+    ]
+    for key, lost_there in zip(mine, unlanded, strict=True):
         n = len(dealt[key])
         chunks = sum(len(docs[i].texts) for i in dealt[key])
-        assert loaders.read_record(tmp_path, key) == loaders.Record(n, chunks, n)
-    # What the legs read of the load, as the one process's load counts it.
+        assert loaders.read_record(tmp_path, key) == loaders.Record(n, chunks, n, lost_there)
+    assert {c: sorted(indices) for c, indices in found["unlanded"].items()} == {
+        "refused": sorted([first[1], refused]),
+        "vectors_dropped": [first[2]],
+    }
+    # What the legs read of the load, as the one process's load counts it, the refused
+    # documents too.
     counted = _run()
     counted.layouts = hosted.layouts(40)
     for i in everything:
@@ -759,7 +810,7 @@ async def test_a_capped_loader_takes_no_document_of_its_namespace_past_its_cap(
     dealt = [i for i, _ in loaders.dealt_pairs(tmp_path, key)]
     docs = {i: corpus.document(SPEC, i) for i in dealt}
     log: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(load, "write_batch", _write(log, "write"))
+    monkeypatch.setattr(load, "write_batch", _write(log, "write", {}))
     monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
     monkeypatch.setattr(cw, "held_bucket", lambda org, ns, b: None)
     # Past the first document's rows: the second is sent, the rest left out.
@@ -861,6 +912,7 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         ended=[(9, "a")],
         mirrored={"n1": 2},
         copies=4,
+        unlanded={"refused": [40, 7]},
     )
     two = _found(
         loaded={"documents": 2, "chunks": 4, "refused": 1, "vectors_dropped": 0, "left_out": 1},
@@ -871,6 +923,7 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         ended=[(3, None)],
         mirrored={"n1": 1, "n2": 1},
         copies=2,
+        unlanded={"refused": [12], "vectors_dropped": [3]},
     )
     one["loaded"] |= {"written": 2, "cpu_s": 1.0}
     two["loaded"] |= {"written": 2, "cpu_s": 0.5}
@@ -905,6 +958,7 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
         "lag_bound_s": settings.pg_statement_timeout_ms / 2000,
         "peak_rss_mb": 900,
         "by_loader": [one["loader"], two["loader"]],
+        "unlanded": {"refused": [7, 12, 40], "vectors_dropped": [3]},
     }
     assert run.rows == Counter({FIXED: 10, "x": 3}) and run.chunks == 13
     assert run.group_rows[FIXED] == Counter({0: 5, 1: 3})
@@ -913,6 +967,15 @@ def test_the_loaders_figures_add_up_as_the_legs_read_them(monkeypatch) -> None:
     assert (run.mirrored, run.copies) == (Counter(n1=3, n2=1), 6)
     # The lowest-numbered groups of them all, as one process's load keeps them.
     assert dict(run.directories) == {2: Counter(b=2)} and run.sampled == [-2]
+
+
+def test_the_landed_row_counts_the_documents_the_load_sent_its_writers() -> None:
+    # The caps left 180 of the 1,000 dealt out, as only H2's do: the writers never saw them.
+    deal = {"corpus": "real", "sizes": [["a", 0, 600], ["b", 0, 400]]}
+    loaded = {"left_out": 180, "unlanded": {"refused": [3], "vectors_dropped": [5, 9]}}
+    assert loaders.documents_sent(deal, loaded) == 820
+    row = {"corpus": "real", "documents": 820, "refused": 1, "vectors_dropped": 2}
+    assert loaders.landed_row(deal, loaded) == row
 
 
 # --- the load -----------------------------------------------------------------------------
@@ -981,6 +1044,7 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
                 directories={job.number: {"d": 1}},
                 gets=[job.number],
                 ended=[(job.number, "d")],
+                unlanded={"refused": [40 - job.number]},
             )
             for job in jobs
         ]
@@ -1024,6 +1088,9 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
         assert job.entries[FIXED].writer_buckets == 6 and job.caps == {}
         assert (job.folder, job.spec, job.total, job.batch) == (str(folder), SPEC, 40, 4)
     assert (loaded["loaders"], loaded["documents"]) == (4, 4)
+    assert loaded["unlanded"] == {"refused": [37, 38, 39, 40], "vectors_dropped": []}
+    landed = [{"corpus": "generator", "documents": 40, "refused": 4, "vectors_dropped": 0}]
+    assert run.results["landed"] == landed
     legs_read = _legs_read(run)
 
     # A resume after the load ended reads its figures back, with no loader started and no
@@ -1043,6 +1110,7 @@ async def test_the_load_deals_its_buckets_over_the_loaders_and_a_resume_keeps_th
 
     assert await loaders.load_over_processes(resumed, 40, [5, 50], _no_mark) == loaded
     assert started == [] and _legs_read(resumed) == legs_read
+    assert resumed.results["landed"] == landed
     assert "the load ended before the resume" in capsys.readouterr().err
 
     # The run stopped before the loaders were done, its first bucket's rows past the first

@@ -85,6 +85,10 @@ def _chain(steps: Sequence[str], p99_ms: float) -> dict[str, Any]:
     }
 
 
+# The migration suite's rows copied, by what each step copies of its fixture.
+MIGRATION_COPIED = dict(zip(gates.MIGRATION_COPIED, (100, 110, 120, 900, 1, 10, 1), strict=True))
+
+
 def passing_results() -> dict[str, Any]:
     """A rung L whose every gate passes."""
     searches = [
@@ -229,7 +233,18 @@ def passing_results() -> dict[str, Any]:
             "stale_cache_keys": 0,
             "merge_rates": {"vectors": 1.0e6},
         },
-        "migration": {"hours": 20.0, "trained": True, "codes_written": True},
+        "migration": {
+            "hours": 20.0,
+            "backup_s": 600.0,
+            "drop_s": 900.0,
+            "copied": dict(MIGRATION_COPIED),
+            "trained": True,
+            "codes_written": True,
+        },
+        "landed": [
+            {"corpus": "real", "documents": 10**8, "refused": 3, "vectors_dropped": 1},
+            {"corpus": "generator", "documents": 10**8, "refused": 0, "vectors_dropped": 0},
+        ],
         "org_fanout": {"shards": 8, "points": [_org_point(n) for n in ORG_CHUNKS]},
         "restore": {
             "serving_s": 3 * 3600.0,
@@ -2399,7 +2414,7 @@ def test_visibility_names_the_drain_only_for_a_late_vector(vector_p99_s, then) -
                 "listing_rate": 50.0,
             },
         ),
-        ("migration", "migration", {"hours": 30.0, "trained": True, "codes_written": True}),
+        ("migration", "migration", {**passing_results()["migration"], "hours": 30.0}),
         ("restore", "restore", {**passing_results()["restore"], "serving_s": 5 * 3600.0}),
         ("restore", "restore", {**passing_results()["restore"], "acknowledged_lost": 1}),
         ("restore", "restore", {**passing_results()["restore"], "replica_serving_s": 900.0}),
@@ -2823,10 +2838,72 @@ def test_judge_h1_on_its_own_lines_with_the_spend_beside_them() -> None:
     assert "spend" not in {r.gate for r in gates.judge(gates.RUNGS["L"], passing_h1(), model)}
 
 
+MODEL = gates.Model.from_json(passing_model())
+
+
+@pytest.mark.parametrize("step", gates.MIGRATION_COPIED)
+@pytest.mark.parametrize("left", ["none", "missing"])
+def test_migration_fails_a_step_that_copied_none_of_its_rows_as_not_measured(step, left) -> None:
+    section = passing_results()["migration"]
+    section["copied"] = {**MIGRATION_COPIED, step: 0}
+    if left == "missing":
+        del section["copied"][step]
+
+    found = gates.migration({"migration": section}, MODEL)
+
+    assert found.verdict == "fail"
+    failed = [c for c in found.checks if c.verdict == "fail"]
+    assert [(c.name, c.detail) for c in failed] == [(f"{step} copied", "not measured")]
+
+
+def test_migration_records_steps_8_and_9_and_fails_without_them_or_the_copied_rows() -> None:
+    section = passing_results()["migration"]
+
+    found = gates.migration({"migration": section}, MODEL)
+
+    assert found.verdict == "pass"
+    recorded = {c.name: c.detail for c in found.checks if c.verdict == "recorded"}
+    assert recorded == {"step 8, the shards' backups": "600 s", "step 9": "900 s"}
+    for key, failing in (("backup_s", 1), ("drop_s", 1), ("copied", len(MIGRATION_COPIED))):
+        cut = {k: v for k, v in section.items() if k != key}
+        found = gates.migration({"migration": cut}, MODEL)
+        assert found.verdict == "fail"
+        details = [c.detail for c in found.checks if c.verdict == "fail"]
+        assert details == ["not measured"] * failing
+
+
+def test_each_runs_load_lands_all_but_a_hundred_thousandth_of_its_documents_whole() -> None:
+    rows = passing_results()["landed"]
+
+    found = gates.landed({"landed": rows}, MODEL)
+
+    assert found.verdict == "pass"
+    assert [(c.name, c.detail) for c in found.checks] == [
+        (
+            "the real corpus's load",
+            "4 of 100,000,000 documents not landed whole (3 refused, 1 vectors_dropped), "
+            "at most 1,000",
+        ),
+        (
+            "the generator corpus's load",
+            "0 of 100,000,000 documents not landed whole (0 refused, 0 vectors_dropped), "
+            "at most 1,000",
+        ),
+    ]
+    # At the bound it passes; one past it, either run's load fails.
+    rows[0] |= {"refused": 999, "vectors_dropped": 1}
+    assert gates.landed({"landed": rows}, MODEL).verdict == "pass"
+    rows[1]["vectors_dropped"] = 1_001
+    found = gates.landed({"landed": rows}, MODEL)
+    assert found.verdict == "fail" and "writer defect" in found.then
+    assert [c.name for c in found.checks if c.verdict == "fail"] == ["the generator corpus's load"]
+    assert [c.detail for c in gates.landed({}, MODEL).checks] == ["not measured"]
+
+
 def test_h1_fails_its_permissions_erasure_passes_and_migration_until_they_are_measured() -> None:
     model = gates.Model.from_json(passing_model())
     results = passing_h1()
-    unmeasured = ("permissions", "erasure_passes", "migration")
+    unmeasured = ("permissions", "erasure_passes", "migration", "landed")
     for name in unmeasured:
         del results[name]
 

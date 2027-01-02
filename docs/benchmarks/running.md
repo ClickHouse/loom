@@ -2686,11 +2686,15 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
 (
     export LOOM_PG_DSN=<fresh-dsn> LOOM_CH_HOST=<insert-host> LOOM_CH_PORT=8443 \
         LOOM_CH_USER=<user> LOOM_CH_PASSWORD=<password> LOOM_CH_DATABASE=loom_migration \
-        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry
+        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry \
+        LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> \
+        LOOM_CONTENT_CLOUD_ORGANIZATION=<org-id> \
+        LOOM_DOCUMENT_OBJECT_STORE=s3 LOOM_DOCUMENT_S3_BUCKET=<bucket>
     PYTHONPATH=$PWD .venv/bin/python -m server.cli migrate
     PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite migration \
-        --results bench/out/content_scale/h1.json --texts corpus.jsonl --batch 2000 \
-        --hours <estimate> --spend-file bench/out/content_scale/h1-answers.json \
+        --results bench/out/content_scale/h1.json --texts corpus.jsonl --processes 10 \
+        --cloud-service <insert-id> --hours <estimate> \
+        --spend-file bench/out/content_scale/h1-answers.json \
         --out bench/out/content_scale/h1-migration.json
 )
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
@@ -2745,23 +2749,57 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     another: `listing_rate` is its files a second.
   - `migration`, with a fresh, migrated `LOOM_PG_DSN` of its own, since the cutover places
     its org by the directory, and main's tables in a database of their own on the kept
-    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The first
-    `--documents` documents of `--texts` that the load landed, 10^8 by default, are written
-    into main's document tables as an org of their own: each document's text and chunks from
-    this host, and each chunk's vector copied inside ClickHouse from the one the load landed
-    on the kept shard, followed by normal noise of its spread to the served width, so a row
-    takes as many bytes as a provider's vector, on a plain column as under the vector codec
-    (6,540 at 3,072 dimensions). So nothing is embedded again, no vector crosses the
-    network, and the copy cuts out the landed vector. On local stores, with documents of
-    12,000 characters, the writes take 0.4 ms of one core a document here and the copy about
-    112 µs of the writer's CPU a chunk, 37 µs of it drawing the noise, so at 10^8 documents
-    the seeding holds the kept writer service about 10 more hours, bound by this one
-    process, while the writer spends about 27 CPU-hours over the writes in flight
-    (`--in-flight`); `drop` logs those hours at the writer's price. The cutover copy then
-    copies the org into a content database of its own (`--database`) on the kept writer
-    service, timed from its start to its last namespace verified: `hours`, with the
+    writer service, which `LOOM_CH_HOST` and `LOOM_CH_PORT` must name. The documents the
+    run's load left live, or the first `--documents` of them, are written into main's tables
+    as an org of their own, in batches through the row builders and stores `knowledge.add`
+    and `knowledge.delete` write through (`bench/content_scale_main.py`), by `--processes`
+    processes. The suite finds them in the load's deal (`--deal-dir`, beside `--results` by
+    default), which holds each document's line of `--texts` and its offset, so the blank
+    lines and lines with no text that the load skipped count as none. It leaves out the
+    documents the run's erasure leg deleted (`erasure_ends`) and those the load recorded as
+    not landed whole (`unlanded` in its `loaded` figures): refused by the writer (`refused`)
+    or with a vector dropped (`vectors_dropped`). `skipped` counts those that come before
+    the last document written, each once under its first cause: `deleted`, then `refused`,
+    then `vectors_dropped`. It needs a run whose load of the real corpus ended with no
+    document left out at a shard's cap (`left_out`, which only rung `H2` has), and is
+    refused when the load recorded more than 10^-5 of the documents it sent its writers,
+    those it dealt less any left out (1,000 at 10^8), the bound the load's `landed` gate
+    holds it to. It stops before any write when a file of the deal is missing or holds other
+    than the documents the run recorded, or when fewer documents are left than
+    `--documents`. A document it does not leave out whose live version the load did not land
+    whole, which the load did not record, stops the suite at the batch that holds it. Each
+    process writes one run of those documents, the runs' lengths within one of each other,
+    and reads only its own run of `--texts`. The org holds every kind of row the copy
+    carries, in each namespace at its share: one document in ten with a superseded version
+    (its text without its last window), one in 100 deleted, one in ten with a row in each
+    per-document table the guard names, one in ten an upload whose original is in the bucket
+    (`LOOM_DOCUMENT_OBJECT_STORE=s3` and `LOOM_DOCUMENT_S3_BUCKET` must name it), one in
+    1,000 under a document hold, one namespace under a source hold, and a user erasure of
+    each of the 100 users the held documents are filed under, waiting on their holds. Holds
+    and erasures go through their ops. A write whose commit's lease ended before its rows
+    were published is committed and counted (`publication_pending`), and before the copy the
+    product's knowledge delivery publishes every such write (`delivery_s`); one it parks
+    fails the suite. Nothing is embedded: each chunk's vector is copied inside ClickHouse
+    from the one the load landed of its document's chunk on the kept shard, followed by
+    normal noise of its spread to the served width, so a row takes as many bytes as a
+    provider's vector and no vector crosses the network. Then the cutover's run
+    (`content_cutover_run.run`) copies the org into a content database of its own
+    (`--database`) on the kept writer service, whose warehouse names the ClickHouse Cloud
+    service `--cloud-service`: step 8 waits for that service's backup through the Cloud API,
+    with a key of the ladder's organization that can view it (`LOOM_CONTENT_CLOUD_API_KEY`,
+    `LOOM_CONTENT_CLOUD_ORGANIZATION`). `hours` runs from the run's start to its last
+    namespace verified; `backup_s` and `drop_s` are steps 8 and 9, recorded; `copied` counts
+    the rows each of its seven steps copied of the fixture, a step missing or that copied
+    none failing as not measured; `shares` the documents of each kind as written; with the
     namespaces whose slice it trained (`trained`) and the code rows it wrote
-    (`codes_written`).
+    (`codes_written`), beside the chunks main held (`chunks`) and the live ones among them
+    (`live_chunks`). A process writes about 160 documents a second at the default `--batch`
+    and `--in-flight`, bound by its own CPU (measured locally: 9.0 ms of the process's CPU a
+    document over 6.2 ms of wall, and 4.7 ms of ClickHouse's), so at 10^8 documents and 10
+    processes the fixture holds the kept writer service about 17 to 20 hours, then the 100
+    erasures run over the whole org, and step 8 may wait up to two backup intervals of the
+    writer service for a backup that started after the copy ended. `drop` logs the hours the
+    writer service stays kept at its price.
   - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
     `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
     `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.
@@ -2912,24 +2950,29 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   loader with the fewest documents so far. Each loader reads each document's line at its
   offset, writes its buckets' documents in the corpus's order as described above, embeds its
   own batches as text stored in the ladder's org, so the org's `content` embedding route
-  carries them, and keeps a record for each bucket of the documents it sent and those that
-  landed, flushed to the disk at each change in a thread, so its loop never waits on the
-  disk; a batch is written once its records say it was sent. At rung `H2` a loader takes no
-  more of a namespace's documents once its batches hold its share of a full shard's rows, as
-  its share of the namespace's documents, and copies each of the load's first
-  `--neighbour-documents` into each neighbour org. A checkpoint of the first namespace is a
-  barrier: each loader that holds documents of it stops at its share of the mark once its
-  writes drained, and lets go of the bucket whose writer trains the slice; the run takes
-  that bucket, measures the point, lets it go again, and then lets the loaders go on. The
-  results record the deal (the digest and length of the bytes of `--texts` it read, or the
-  generator's spec, the documents, queries, seed and services, each namespace's buckets and
-  each bucket's documents) and the loaders' CPU seconds a document they wrote afresh
-  (`cpu_s_a_document`), and for each loader its writes in flight, the longest its second
-  batch held its loop at a time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and
-  its peak RSS (`peak_rss_mb`). Once every loader is done, the load's figures are saved
-  whole in the deal folder (`loaded.json`), with the load's window from its deal to its end.
-  A fresh run refuses a `--deal-dir` that holds an earlier run's files: remove it or name
-  another; a deal that fails removes the files it wrote.
+  carries them, and keeps a record for each bucket of the documents it sent, those that
+  landed and, by index and cause, those the writer refused or dropped a vector of, flushed
+  to the disk at each change in a thread, so its loop never waits on the disk; a batch is
+  written once its records say it was sent. At rung `H2` a loader takes no more of a
+  namespace's documents once its batches hold its share of a full shard's rows, as its share
+  of the namespace's documents, and copies each of the load's first `--neighbour-documents`
+  into each neighbour org. A checkpoint of the first namespace is a barrier: each loader
+  that holds documents of it stops at its share of the mark once its writes drained, and
+  lets go of the bucket whose writer trains the slice; the run takes that bucket, measures
+  the point, lets it go again, and then lets the loaders go on. The results record the deal
+  (the digest and length of the bytes of `--texts` it read, or the generator's spec, the
+  documents, queries, seed and services, each namespace's buckets and each bucket's
+  documents) and the loaders' CPU seconds a document they wrote afresh (`cpu_s_a_document`),
+  and for each loader its writes in flight, the longest its second batch held its loop at a
+  time (`longest_block_s`), its loop's lag p99 (`lag_p99_s`) and its peak RSS
+  (`peak_rss_mb`). The load's figures hold each document the buckets' records name as not
+  landed whole, by cause (`unlanded`), and the results' `landed` row counts them beside the
+  documents the load sent its writers, those it dealt less those left out at a shard's cap:
+  the `landed` gate fails a load that recorded more than 10^-5 of them, which is a writer
+  defect, not noise. Once every loader is done, the load's figures are saved whole in the
+  deal folder (`loaded.json`), with the load's window from its deal to its end. A fresh run
+  refuses a `--deal-dir` that holds an earlier run's files: remove it or name another; a
+  deal that fails removes the files it wrote.
 - A loader, the visibility leg's drain and holder, and a neighbour org's load each run in a
   process that exits once the run's process is gone. Stop a run by killing its process group
   (`kill -- -<pgid>`), and wait out the writers' lease (`content_writer_lease_ttl_seconds`)
@@ -2939,16 +2982,16 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   with the same seed, documents and queries; `run` refuses a file whose bytes the deal read
   changed, or any other change, and takes lines added past them. Before any loader starts,
   each bucket's documents with a live version are counted, and a bucket with fewer than its
-  record says landed, or more than it says were sent, is refused. Each loader counts the
-  documents that landed, writes again those sent and not known to have landed, sending only
-  the vectors that did not land, and then writes the rest. A growth, org or sweep mark whose
-  measure the run it resumes saved is not measured again; one the records' rows passed with
-  no measure saved is measured once the loaders go on, at the rows then. A load that ended
-  before the resume is read back from `loaded.json`, with no loader started, and a leg that
-  writes into the store and saved its section once it ended (`visibility`, `statements`,
-  `erasure`) is not run again. The erasure leg saves the versions it ends before it ends
-  them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
-  to resume with the leg, which needs a fresh load. The
+  record says landed, less those it says the writer refused, or more than it says were sent,
+  is refused. Each loader counts the documents that landed, writes again those sent and not
+  known to have landed, sending only the vectors that did not land, and then writes the
+  rest. A growth, org or sweep mark whose measure the run it resumes saved is not measured
+  again; one the records' rows passed with no measure saved is measured once the loaders go
+  on, at the rows then. A load that ended before the resume is read back from `loaded.json`,
+  with no loader started, and a leg that writes into the store and saved its section once it
+  ended (`visibility`, `statements`, `erasure`) is not run again. The erasure leg saves the
+  versions it ends before it ends them, so a resumed leg ends those still live; once its
+  masking pass started, `run` refuses to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
   hours that run kept its services, at their prices, or, when it was killed before it logged
   its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the

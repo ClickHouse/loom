@@ -1287,9 +1287,15 @@ def parser() -> argparse.ArgumentParser:
         "--documents",
         type=int,
         help="permissions: the copies the feed changes, one namespace's at H1 by default; "
-        "migration: the corpus's documents copied, the rung's by default",
+        "migration: how many of the documents the run's load left live are written and "
+        "copied, the first of them in the deal's order; all of them by default",
     )
     s.add_argument("--texts", help="migration: the corpus the run loaded")
+    s.add_argument(
+        "--deal-dir",
+        help="migration: the run's --deal-dir, whose deal names the load's documents; "
+        "beside --results by default",
+    )
     s.add_argument(
         "--database",
         default="content_migration",
@@ -1307,6 +1313,18 @@ def parser() -> argparse.ArgumentParser:
         "--spend-file",
         action="append",
         help="another results file whose spend counts toward the cap, such as the answers'",
+    )
+    s.add_argument(
+        "--processes",
+        type=int,
+        default=8,
+        help="migration: the processes that write main's tables, each one run of the "
+        "load's documents",
+    )
+    s.add_argument(
+        "--cloud-service",
+        help="migration: the ClickHouse Cloud id of the kept writer service, whose backup "
+        "the cutover's step 8 waits for",
     )
     s = sub.add_parser("growth")
     s.add_argument("--points", action="append", required=True)

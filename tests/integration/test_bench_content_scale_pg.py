@@ -368,6 +368,27 @@ async def test_a_directory_layout_lands_a_directorys_documents_in_one_readers_gr
     assert stats[entry.ns_id].readable == want < stats[entry.ns_id].rows
 
 
+async def test_a_write_names_each_document_it_did_not_land_whole_with_its_cause(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "ladder-unlanded")
+    monkeypatch.setattr(load, "ORG", entry.org)
+    spec = corpus.Spec(seed=3, dims=load.width(entry), topics=4, words=20)
+    layout = corpus.Layout(8, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+    docs = list(corpus.documents(spec, 0, 8))
+    assert (await load.write_batch(entry, docs[:4], layout)).unlanded == {}
+    # A vector of a version a delete has ended since is dropped, and a first write at an
+    # address that holds a live head is refused.
+    [version] = (await load.live_versions(entry, [1])).values()
+    assert await load.end_versions(entry, {docs[1].uri}) == 1
+    stale = load.embedded(entry, doc_address(docs[1].uri), version, docs[1].vectors)[:1]
+
+    got = await load.write_batch(entry, [docs[0], *docs[4:]], layout, again=stale)
+
+    assert load.unlanded_of(docs, got) == {0: "refused", 1: "vectors_dropped"}
+    assert (got.documents, got.refused, got.vectors_dropped) == (4, 1, 1)
+
+
 async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:

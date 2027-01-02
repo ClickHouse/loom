@@ -314,8 +314,9 @@ def width(entry: content_directory.Entry) -> int:
 @dataclass
 class Loaded:
     """What a load put in the store: documents and chunks, written now or by the run it
-    resumed, documents refused, vectors dropped, its seconds, and each document's chunks
-    by index."""
+    resumed, documents refused, vectors dropped, its seconds, each document's chunks by
+    index, and the documents it did not land whole, by address, each with its cause:
+    `refused` by the writer, or a vector of it dropped (`vectors_dropped`)."""
 
     documents: int = 0
     chunks: int = 0
@@ -323,12 +324,21 @@ class Loaded:
     vectors_dropped: int = 0
     seconds: float = 0.0
     counts: list[int] = field(default_factory=list)
+    unlanded: dict[bytes, str] = field(default_factory=dict)
 
     def add(self, other: Loaded) -> None:
         self.documents += other.documents
         self.chunks += other.chunks
         self.refused += other.refused
         self.vectors_dropped += other.vectors_dropped
+        self.unlanded |= other.unlanded
+
+
+def unlanded_of(docs: Iterable[corpus.Document], got: Loaded) -> dict[int, str]:
+    """The documents of `docs` that `got`, their write, did not land whole, by index, each
+    with its cause."""
+    index = {doc_address(d.uri): d.index for d in docs}
+    return {index[key]: cause for key, cause in got.unlanded.items()}
 
 
 async def bounded(
@@ -480,11 +490,17 @@ async def write_batch(
 
     vectors = await asyncio.to_thread(rows)
     landed_vectors = await cw.submit_vectors(entry, vectors) if vectors else []
+    wrote = {d.index for d in landed}
+    unlanded = {doc_address(d.uri): "refused" for d in docs if d.index not in wrote}
+    for v, ok in zip(vectors, landed_vectors, strict=True):
+        if not ok:
+            unlanded[v.doc_key] = "vectors_dropped"
     return Loaded(
         documents=len(landed),
         chunks=sum(len(d.texts) for d in landed),
         refused=len(docs) - len(landed),
         vectors_dropped=landed_vectors.count(False),
+        unlanded=unlanded,
     )
 
 

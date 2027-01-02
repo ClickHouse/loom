@@ -250,6 +250,23 @@ FEED_DRAIN_S = 3600.0
 MASKING_BAND = 0.5
 MERGE_RATE_BAND = 0.5
 MIGRATION_HOURS = 24.0
+# The causes a hosted rung's load records a document it did not land whole under: the writer
+# refused it, or dropped a vector of it. Of the documents it sent its writers, a load may
+# record at most `UNLANDED_SHARE` (1,000 at 10^8); more is a writer defect, not noise.
+UNLANDED = ("refused", "vectors_dropped")
+UNLANDED_SHARE = 1e-5
+# What the migration suite counts the cutover copied of its fixture, by step: the documents,
+# their versions and the guarded tables' rows (step 2), the code rows (step 4), and the held
+# versions' keys, the originals and the erasure waits (step 6).
+MIGRATION_COPIED = (
+    "documents",
+    "versions",
+    "carried",
+    "codes",
+    "held_keys",
+    "originals",
+    "hold_waits",
+)
 # Rung H2's lines. The mixes the load runs at the 3x peak: E6's, and whole-org searches at
 # 30% of them; a mix's classes are set beside the contention model's two estimates.
 MIXES = {
@@ -1267,6 +1284,30 @@ def erasure_lookup(results: Results, model: Model) -> GateResult:
 
 
 # --- the hosted rungs ---------------------------------------------------------------------
+def landed(results: Results, model: Model) -> GateResult:
+    """Each hosted run's load, a row a run: the documents it recorded as not landed whole,
+    by cause (`UNLANDED`), at most `UNLANDED_SHARE` of those it sent its writers: those it
+    dealt, less those its caps left out (`content_scale_loaders.documents_sent`). The suites
+    that read the load leave those out. A rung with no row fails as not measured."""
+    rows = results.get("landed") or []
+    if not rows:
+        return outcome("landed", [_missing("the load's documents not landed whole")])
+    checks = []
+    for row in rows:
+        total = sum(row[cause] for cause in UNLANDED)
+        bound = UNLANDED_SHARE * row["documents"]
+        causes = ", ".join(f"{row[cause]:,} {cause}" for cause in UNLANDED)
+        checks.append(
+            _check(
+                f"the {row['corpus']} corpus's load",
+                total <= bound,
+                f"{total:,} of {row['documents']:,} documents not landed whole ({causes}), "
+                f"at most {bound:,.0f}",
+            )
+        )
+    return outcome("landed", checks, ["find the writer defect that refused or dropped them"])
+
+
 def filtered_draws(share: float, model: Model) -> int | None:
     """The draws a share's point needs: the rig's spread gives each wide share's, rung L's
     the narrowest's (from the model, None where it gives none)."""
@@ -1760,12 +1801,15 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
 
 
 def migration(results: Results, model: Model) -> GateResult:
-    """The content tier's migration copy of a 10^8-document org: its rows copied, sealed and
-    verified within `MIGRATION_HOURS`, its slices' centres trained and code rows written
-    in the copy."""
+    """The content tier's cutover run over a 10^8-document org with every kind of row the
+    copy carries: steps 1-7 within `MIGRATION_HOURS` from the run's start to its last
+    namespace verified, its slices' centres trained and code rows written in the copy, and
+    each step's rows of the fixture copied (`MIGRATION_COPIED`), a step missing or that
+    copied none failing as not measured; steps 8 and 9 recorded."""
     section = results.get("migration")
     if not section:
-        return outcome("migration", [_missing("the migration copy")])
+        return outcome("migration", [_missing("the cutover run")])
+    copied = section.get("copied") or {}
     checks = [
         _check(
             "copy, seal and verify",
@@ -1777,6 +1821,17 @@ def migration(results: Results, model: Model) -> GateResult:
             bool(section.get("trained") and section.get("codes_written")),
         ),
     ]
+    checks += [
+        _check(f"{name} copied", True, f"{copied[name]:,}")
+        if copied.get(name)
+        else _missing(f"{name} copied")
+        for name in MIGRATION_COPIED
+    ]
+    for key, name in (("backup_s", "step 8, the shards' backups"), ("drop_s", "step 9")):
+        seconds = section.get(key)
+        checks.append(
+            _missing(name) if seconds is None else Check(name, "recorded", f"{seconds:,.0f} s")
+        )
     return outcome(
         "migration",
         checks,
@@ -2488,6 +2543,7 @@ LINES: dict[str, Line] = {
     "faults": faults,
     "erasure_lookup": erasure_lookup,
     "filtered_rows": filtered_rows,
+    "landed": landed,
     "visibility": visibility,
     "permissions": permissions,
     "erasure_passes": erasure_passes,
@@ -2540,7 +2596,7 @@ BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.conte
 PERMISSION_FEEDS = Need("permission feeds with evidence", "server.knowledge.app.permission_feeds")
 # The compaction pass belongs to MASKING, so org deletion on content shards marks this one.
 ERASURE_AT_SCALE = Need("erasure at petabyte scale", "server.erasure.app.org_delete_content")
-CUTOVER_COPY = Need("the content tier's migration copy", "server.knowledge.app.content_cutover")
+CUTOVER_COPY = Need("the content tier's cutover run", "server.knowledge.app.content_cutover_run")
 # No op routes a search to the content shards yet; the change that routes them names its
 # module here.
 CUTOVER = Need("the content tier serving searches", None)
@@ -2584,6 +2640,7 @@ GATES = {
         Gate("dimensions", ("L",), elsewhere="bench/prefix_dims.py"),
         Gate("vocabulary", ("L",), elsewhere="bench/glossary_retrieval.py"),
         Gate("filtered_rows", ("H1", "H2")),
+        Gate("landed", ("H1", "H2")),
         Gate("visibility", ("H1",)),
         Gate("permissions", ("H1",), (PERMISSION_FEEDS,)),
         Gate("erasure_passes", ("H1",), (MASKING, ERASURE_AT_SCALE)),

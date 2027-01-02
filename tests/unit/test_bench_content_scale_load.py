@@ -133,9 +133,16 @@ async def test_a_batch_writes_each_document_then_its_vectors_of_record(writers) 
     want_groups = [load.access_group(_entry(), layout.group_of(d.index)) for d in docs]
     assert [e.group for e in entries] == want_groups
     written = [d for d in docs if d is not docs[1]]
+    # The writer refused the second document and dropped the last one's last vector.
+    lost = {docs[1].uri: "refused", docs[4].uri: "vectors_dropped"}
     assert got == load.Loaded(
-        documents=4, chunks=sum(len(d.texts) for d in written), refused=1, vectors_dropped=1
+        documents=4,
+        chunks=sum(len(d.texts) for d in written),
+        refused=1,
+        vectors_dropped=1,
+        unlanded={doc_address(uri): cause for uri, cause in lost.items()},
     )
+    assert load.unlanded_of(docs, got) == {1: "refused", 4: "vectors_dropped"}
     first = writers.vectors[0]
     values, scales = corpus.int8_rows(written[0].vectors)
     assert (first.doc_key, first.content_version, first.chunk, first.model) == (
@@ -386,6 +393,12 @@ async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch
     assert counts == {d.index: len(d.texts) for d in docs}
     assert got.documents == 4
     assert got.chunks == sum(len(d.texts) for d in docs)
+    # The writer dropped the last vector sent, document 3's.
+    assert load.unlanded_of(docs, got) == {3: "vectors_dropped"}
+
+    # Written again, the vector of document 1 that did not land drops once more.
+    again = await load.write_again(entry, docs[:2], corpus.Layout(4, wide_every=NO_WIDE))
+    assert load.unlanded_of(docs[:2], again) == {1: "vectors_dropped"}
 
 
 @pytest.mark.parametrize("rows", [[], [{"ended": 1}]])

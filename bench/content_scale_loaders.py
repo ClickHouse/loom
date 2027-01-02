@@ -376,12 +376,18 @@ def caps(rung: str, sizes: Mapping[BucketKey, int], keys: Sequence[BucketKey]) -
 # --- a bucket's record --------------------------------------------------------------------
 @dataclass
 class Record:
-    """A writer bucket's load: its first `written` documents landed, with `rows` chunks,
-    and none past its first `sent` handed to a write."""
+    """A writer bucket's load: its first `written` documents landed, with `rows` chunks, and
+    none past its first `sent` handed to a write; of its first `written`, those not landed
+    whole, by cause (`content_scale_gates.UNLANDED`)."""
 
     written: int = 0
     rows: int = 0
     sent: int = 0
+    unlanded: dict[str, list[int]] = field(default_factory=dict)
+
+    def add_unlanded(self, unlanded: Mapping[int, str]) -> None:
+        for i, cause in unlanded.items():
+            self.unlanded.setdefault(cause, []).append(i)
 
 
 def record_path(folder: Path, key: BucketKey) -> Path:
@@ -398,12 +404,15 @@ class _Sent:
     end: int  # the bucket's documents sent once this batch was
     rows: int
     landed: bool = False
+    unlanded: Mapping[int, str] = field(default_factory=dict)
 
 
 class Progress:
     """A bucket's record as its batches are sent and land: `sent` moves as a batch is sent,
-    and `written` and `rows` as it lands once every batch sent before it has too, so the
-    record never counts a document a write may still hold. `Records` saves it."""
+    and `written`, `rows` and `unlanded` as it lands once every batch sent before it has
+    too, so the record never counts a document a write may still hold, and a resumed load,
+    which writes again those it may, records again those it does not land whole. `Records`
+    saves it."""
 
     def __init__(self, folder: Path, key: BucketKey) -> None:
         self.path = record_path(folder, key)
@@ -416,15 +425,17 @@ class Progress:
         self.open.append(sent)
         return sent
 
-    def land(self, sent: _Sent) -> None:
-        sent.landed = True
+    def land(self, sent: _Sent, unlanded: Mapping[int, str]) -> None:
+        sent.landed, sent.unlanded = True, unlanded
         while self.open and self.open[0].landed:
             done = self.open.pop(0)
             self.record.written, self.record.rows = done.end, self.record.rows + done.rows
+            self.record.add_unlanded(done.unlanded)
 
-    def caught_up(self, rows: int) -> None:
+    def caught_up(self, rows: int, unlanded: Mapping[int, str]) -> None:
         """The documents sent before this process took the bucket, written now."""
         self.record.written, self.record.rows = self.record.sent, self.record.rows + rows
+        self.record.add_unlanded(unlanded)
 
 
 class Records:
@@ -471,9 +482,11 @@ def saved_whole(path: Path, text: str) -> None:
 
 async def resumed(entry: content_directory.Entry, bucket: int, record: Record) -> None:
     """Refuse to resume bucket `bucket` of `entry`'s namespace when its documents with a
-    live version are fewer than its record says landed, or more than it says were sent."""
+    live version are fewer than its record says landed, less those it says were refused, or
+    more than it says were sent."""
     live = await load.live_heads(entry, bucket)
-    if not record.written <= live <= record.sent:
+    refused = len(record.unlanded.get("refused", ()))
+    if not record.written - refused <= live <= record.sent:
         raise RuntimeError(
             f"bucket {bucket} of {entry.namespace} holds {live:,} live documents, its record"
             f" {record.written:,} written and {record.sent:,} sent: another run wrote it"
@@ -572,10 +585,14 @@ async def _sent_first(
 
 
 async def _landed(
-    records: Records, sent: Mapping[BucketKey, _Sent], told: Callable[[], None]
+    records: Records,
+    sent: Mapping[BucketKey, _Sent],
+    buckets: Mapping[int, BucketKey],
+    told: Callable[[], None],
+    unlanded: Mapping[int, str],
 ) -> None:
     for key, one in sent.items():
-        records.buckets[key].land(one)
+        records.buckets[key].land(one, {i: c for i, c in unlanded.items() if buckets[i] == key})
     await records.save(sent)
     told()
 
@@ -591,7 +608,7 @@ async def _job_batches(
     """The job's buckets' documents left to write, in the corpus's order, those the load
     wants alone (`wanted`), `--batch` at a time, each batch read and chunked in a thread,
     recorded as sent as it is drawn, saved before its documents are drawn, and as written
-    once it landed, saved before `told` is called."""
+    once it landed, with those of them not landed whole, saved before `told` is called."""
     merged = heapq.merge(*(zip(s, itertools.repeat(key)) for key, s in streams.items()))
     while taken := list(itertools.islice(merged, job.batch)):
         if not (kept := [(pair, key) for pair, key in taken if wanted(pair[0])]):
@@ -603,10 +620,11 @@ async def _job_batches(
         for (i, _), key in kept:
             rows[key].append(len(chunks[i]))
         sent = {key: records.buckets[key].send(len(n), sum(n)) for key, n in rows.items()}
+        buckets = {i: key for (i, _), key in kept}
         yield replace(
             batch,
             documents=functools.partial(_sent_first, records, list(sent), batch),
-            landed=functools.partial(_landed, records, sent, told),
+            landed=functools.partial(_landed, records, sent, buckets, told),
         )
 
 
@@ -624,19 +642,24 @@ def _counted(reader: Reader, pairs: Iterator[Pair]) -> list[tuple[int, str | Non
 
 async def _caught_up(
     job: Job, reader: Reader, run: hosted.Run, ns: str, stream: Iterator[Pair], record: Record
-) -> tuple[int, load.Loaded]:
+) -> tuple[int, load.Loaded, dict[int, str]]:
     """The documents of a bucket of namespace `ns` an earlier run handed to a write, as its
     `record` gives them: those that landed counted, in a thread so the loop renews the
     leases this process holds meanwhile, not written again, and those not known to have
     landed written again, only what did not land (`load.write_again`), their copies too. How
-    many were counted and what was written again."""
+    many were counted, what was written again, and those of them it did not land whole. A
+    document the record says the writer refused holds no rows: the legs count it
+    (`Run.count`), as `load_corpus` does, but not as landed."""
     counted, again = 0, load.Loaded()
+    unlanded: dict[int, str] = {}
+    refused = set(record.unlanded.get("refused", ()))
     landed = itertools.islice(stream, record.written)
     while found := await asyncio.to_thread(_counted, reader, landed):
         for d, directory, chunks in found:
             run.count(ns, d, directory, chunks)
-            run.rows[ns] += chunks
-            counted += 1
+            if d not in refused:
+                run.rows[ns] += chunks
+                counted += 1
             if d < job.copy_below:
                 for org in job.neighbours:
                     run.mirrored[org] += 1
@@ -646,6 +669,7 @@ async def _caught_up(
     ):
         docs = await (await asyncio.to_thread(reader.batch, part)).documents()
         got = await load.write_again(job.entries[ns], docs, run.layouts[ns])
+        unlanded |= load.unlanded_of(docs, got)
         copies = [d for d in docs if d.index < job.copy_below]
         for org, entries in job.neighbours.items() if copies else ():
             copy = await load.write_again(entries[ns], copies, run.layouts[ns])
@@ -655,7 +679,7 @@ async def _caught_up(
             run.count(ns, doc.index, doc.directory, len(doc.texts))
         run.rows[ns] += got.chunks
         again.add(got)
-    return counted, again
+    return counted, again, unlanded
 
 
 async def load_buckets(
@@ -666,7 +690,9 @@ async def load_buckets(
     them (`Run.count`). After each batch landed, `told` is told the chunks the job's
     buckets hold. At each of the job's shares, once its writes drained, the first
     namespace's trainer bucket is let go if this process holds it, for the coordinator's
-    checkpoint, and `at_mark` runs with the mark's number and the namespace's rows."""
+    checkpoint, and `at_mark` runs with the mark's number and the namespace's rows. Its
+    figures hold the documents its buckets' records hold as not landed whole, by cause, an
+    earlier run's included (`unlanded`)."""
     folder = Path(job.folder)
     streams = {key: dealt_pairs(folder, key) for key in job.buckets}
     args = argparse.Namespace(in_flight=job.in_flight)
@@ -691,8 +717,8 @@ async def load_buckets(
         counted, again = 0, load.Loaded()
         for key, stream in streams.items():
             progress = records.buckets[key]
-            n, got = await _caught_up(job, reader, run, key[0], stream, progress.record)
-            progress.caught_up(got.chunks)
+            n, got, lost = await _caught_up(job, reader, run, key[0], stream, progress.record)
+            progress.caught_up(got.chunks, lost)
             await records.save([key])
             counted += n
             again.add(got)
@@ -713,6 +739,10 @@ async def load_buckets(
     # The checks its writers started, at the catalog's growth, end before it lets them go.
     copies = [e for entries in job.neighbours.values() for e in entries.values()]
     await hosted.checks_ended([*job.entries.values(), *copies], job.training_wait)
+    unlanded: defaultdict[str, list[int]] = defaultdict(list)
+    for progress in records.buckets.values():
+        for cause, indices in progress.record.unlanded.items():
+            unlanded[cause] += indices
     return {
         "loaded": {
             "documents": counted + again.documents + fresh["documents"],
@@ -732,6 +762,7 @@ async def load_buckets(
         "mirrored": dict(run.mirrored),
         "copies": run.copies,
         "loader": {"in_flight": fresh["in_flight"], "longest_block_s": fresh["longest_block_s"]},
+        "unlanded": dict(unlanded),
     }
 
 
@@ -962,12 +993,16 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
     """What the loaders loaded, in `run` as the legs read it and as the load's figures: with
     each loader's writes in flight, second batch's longest loop block, lag p99 and peak RSS
     (`by_loader`), the lag p99 over every loader's wakes beside its bound, the largest peak
-    RSS, and the fewest writes in flight."""
+    RSS, the fewest writes in flight, and each document the loaders' records hold as not
+    landed whole, by cause (`unlanded`)."""
     loaded: Counter[str] = Counter()
     late: Counter[int] = Counter()
+    unlanded: defaultdict[str, list[int]] = defaultdict(list)
     run.rows, run.mirrored, run.copies = Counter(), Counter(), 0
     for f in found:
         loaded.update(f["loaded"])
+        for cause, indices in f["unlanded"].items():
+            unlanded[cause] += indices
         late.update(f["lag_ms"])
         run.rows.update(f["rows"])
         run.wide_rows.update(f["wide_rows"])
@@ -999,6 +1034,24 @@ def tallied(run: hosted.Run, found: Sequence[Mapping[str, Any]], seconds: float)
         "lag_bound_s": hosted.lag_bound_s(),
         "peak_rss_mb": max((b["peak_rss_mb"] for b in by_loader), default=None),
         "by_loader": by_loader,
+        "unlanded": {cause: sorted(unlanded[cause]) for cause in gates.UNLANDED},
+    }
+
+
+def documents_sent(deal: Mapping[str, Any], loaded: Mapping[str, Any]) -> int:
+    """The documents a run's load sent its writers: those it dealt, less those its caps left
+    out."""
+    return sum(int(n) for *_, n in deal["sizes"]) - int(loaded["left_out"])
+
+
+def landed_row(deal: Mapping[str, Any], loaded: Mapping[str, Any]) -> dict[str, Any]:
+    """The `landed` gate's row of a run's load: its corpus, the documents it sent its
+    writers (`documents_sent`) and how many of them it recorded as not landed whole, by
+    cause (`content_scale_gates.landed`)."""
+    return {
+        "corpus": deal["corpus"],
+        "documents": documents_sent(deal, loaded),
+        **{cause: len(loaded["unlanded"][cause]) for cause in gates.UNLANDED},
     }
 
 
@@ -1101,11 +1154,14 @@ async def load_over_processes(
     of the first namespace's rows a barrier (`barriers`), one the records' rows passed run
     as the loaders go on. A load that ended is read back (`restored`). What the loaders
     loaded is in `run`, and the figures returned (`tallied`) with the load's window, from
-    its deal to its end, saved in the deal folder (`LOADED`)."""
+    its deal to its end, saved in the deal folder (`LOADED`); the `landed` gate's row of
+    them is in the run's results (`landed_row`)."""
     args, folder = run.args, deal_folder(run.args)
     if args.resume and (folder / LOADED).exists():
         print("the load ended before the resume: read back", file=sys.stderr)
-        return restored(run, json.loads((folder / LOADED).read_text()))
+        loaded = restored(run, json.loads((folder / LOADED).read_text()))
+        run.results["landed"] = [landed_row(run.results["deal"], loaded)]
+        return loaded
     await (_dealt_before(run) if args.resume else _dealt(run, total))
     deal = run.results["deal"]
     sizes = {(ns, int(b)): n for ns, b, n in deal["sizes"]}
@@ -1136,4 +1192,5 @@ async def load_over_processes(
     loaded = tallied(run, found, time.monotonic() - started)
     loaded["window"] = [deal["started"], time.time()]
     saved_whole(folder / LOADED, json.dumps(saved_load(run, loaded)))
+    run.results["landed"] = [landed_row(deal, loaded)]
     return loaded
