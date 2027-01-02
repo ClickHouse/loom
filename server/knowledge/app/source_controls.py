@@ -952,7 +952,7 @@ async def handle_knowledge_source_set_retention(
     # they are answered is decided before the first statement, by the label state alone.
     await served_counts.held_back(input.org)
     withheld = not await served_counts.counts_whole(
-        input.org, input.namespace, op="knowledge.source.set_retention"
+        input.org, input.namespace, op="knowledge.source.set_retention", records_entries=True
     )
     # Its audit row records the counts whoever the caller (`served_counts.answered`).
     out = served_counts.answered(await _retention_call(input, name, withheld=withheld))

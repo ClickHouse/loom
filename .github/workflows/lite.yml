@@ -527,6 +527,9 @@ jobs:
           engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # The cl100k file into tiktoken's cache: a unit session does not start without it.
+      - name: Fetch the cl100k encoding
+        run: make cl100k
       # The unit job has no chDB: the engine's own cases (kills, streams, the guard) and
       # the harness's on the engine run here.
       - name: pytest the chDB engine's and the Lite harness's unit cases
