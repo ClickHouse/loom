@@ -154,17 +154,17 @@ register that omits `entity` keeps the stored spec, and `null` clears it. The sp
 (`EntitySpec` in `server/memory/domain/entity_kinds.py`) holds patterns and field names, never a
 value:
 
-| Field                 | Meaning                                                                                                            |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `key_pattern`         | The RE2 pattern every key of the kind matches in full.                                                             |
-| `names`               | The record fields that hold display names.                                                                         |
-| `match_keys`          | The verified keys records are joined by, each `name` and `contact`; a contact key is an email-like identifier.     |
-| `context`             | The attributes a tie between records is broken by.                                                                 |
-| `identity_attributes` | The other attributes that identify a record. A record stores these and `context`, nothing else.                    |
-| `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. |
-| `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                           |
-| `person`              | The kind's records are people.                                                                                     |
-| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.    |
+| Field                 | Meaning                                                                                                                                                                                                                                                                                                  |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key_pattern`         | The RE2 pattern every key of the kind matches in full.                                                                                                                                                                                                                                                   |
+| `names`               | The record fields that hold display names.                                                                                                                                                                                                                                                               |
+| `match_keys`          | The verified keys records are joined by, each `name` and `contact`; a contact key is an email-like identifier.                                                                                                                                                                                           |
+| `context`             | The attributes a tie between records is broken by.                                                                                                                                                                                                                                                       |
+| `identity_attributes` | The other attributes that identify a record. A record stores these and `context`, nothing else.                                                                                                                                                                                                          |
+| `tie_rule`            | `context`, one of the context attributes, and `window_s`, the lead in seconds the newest tied record needs to win. With no pick they also decide the leads: the records matching the item's context, when any does, then those at most `window_s` older than the newest; a `window_s` of 0 does neither. |
+| `suggest_min_score`   | The lowest name score a suggestion is made at, 0.5 to 1.                                                                                                                                                                                                                                                 |
+| `person`              | The kind's records are people.                                                                                                                                                                                                                                                                           |
+| `live`                | `registration`, `operation` and `key_param`: the live operation a read of a record carries as the call to make.                                                                                                                                                                                          |
 
 A register checks the whole spec and answers 422 with the first refusal's `reason` and `field`
 and every refusal in `refusals`: `key_pattern_invalid`, `field_name_invalid`, `duplicate_name` (a
@@ -503,9 +503,18 @@ Each link then resolves in this order:
    is the mentioning item's facet of the field the rule names, such as `partition`: an item with
    no value of it, or with several, gives none, and the rule falls to recency. A pick is `strong`,
    its rule `context:<attribute>` or `recency:<seconds>`, `exact` or `verified` by how the record
-   was reached. No pick leaves every record a `lead`, `tied`. Records in several namespaces are
-   never tie-broken: two admins' catalogues are separate authorities, and a key two namespaces
-   hold is two records, its address named once.
+   was reached. With no pick, the leads (`lead`, `tied`) are the records the rule keeps: those
+   whose context attribute equals the item's value, when at least one does, then, of those, the
+   ones no more than `window_s` older than the newest of them; a `window_s` of 0 drops none. One
+   record left would be the pick, so the rule keeps two or more, and a two-way tie it does not
+   break keeps both. The resolution's rule names what removed a record, comma-separated in that
+   order (`context:<attribute>,recency:<seconds>`), and is unset when nothing did. Of three
+   records tied under one address, two in region `eu` and one in `us`, an item in `eu` whose two
+   `eu` records are seen within the window lists those two, its rule `context:region`. The rule
+   reads only the records the caller reaches in that namespace, so a record the caller cannot
+   read moves no lead in or out. Records in several namespaces are never tie-broken, and each is
+   a lead: two admins' catalogues are separate authorities, and a key two namespaces hold is two
+   records, its address named once.
 5. **Names.** An address no alias or record answers is a name-only mention. It never resolves to a
    record: it is `suggested` when an open suggestion names it in a readable namespace, else
    `unresolved`. Suggestions are stored for a namespace admin, and no answer names their records.

@@ -991,8 +991,8 @@ def _chunk_primary_hit(
     rank_score = chunk_rank_score(
         distance, boost, density_bonus, lexical=_lex, alpha=alpha, parity=parity
     )
-    # Trim the excerpt to the query-relevant turn(s); ranking already
-    # scored content_full above, so this is display-only.
+    # A chunk that fits the context budget stays whole. A longer one is cut
+    # on record boundaries. Ranking already scored content_full above.
     return SearchHit(
         memory_key=r["memory_key"],
         memory_type=str(r["memory_type"]),
@@ -1071,7 +1071,8 @@ async def _chunk_anchor_windows(
 
 def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -> SearchHit:
     """A neighbour chunk as a hit: cosine + density only (no entity boost), so
-    neighbours rank below the anchors they were pulled in by."""
+    neighbours rank below the anchors they were pulled in by. The excerpt
+    stays whole when it fits the context budget."""
     overlap = len(q_tokens & _chunk_query_tokens(r.get("content_full") or ""))
     density_bonus = min(0.10, 0.02 * overlap)
     distance = float(r["distance"])

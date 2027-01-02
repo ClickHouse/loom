@@ -105785,6 +105785,15 @@ impl RecentMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryAskInputCitations {
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryAskInput {
@@ -106128,6 +106137,12 @@ pub struct MemoryAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citations: Option<MemoryAskInputCitations>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -106192,6 +106207,7 @@ impl MemoryAskInput {
             recent_messages: None,
             observation_date: None,
             gh_items_fallback: None,
+            citations: None,
             include_per_item: None,
         }
     }
@@ -106529,6 +106545,10 @@ impl MemoryAskInput {
     }
     pub fn gh_items_fallback_null(mut self) -> Self {
         self.gh_items_fallback = Some(None);
+        self
+    }
+    pub fn citations(mut self, citations: MemoryAskInputCitations) -> Self {
+        self.citations = Some(citations);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

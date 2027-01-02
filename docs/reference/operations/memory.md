@@ -276,6 +276,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `citations` | `Literal['inline', 'none']` | `'inline'` | Where the answer writes citation markers. "inline" (the default) rewrites each marker to [key]. "none" removes markers from the answer; the keys stay in memory_keys. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

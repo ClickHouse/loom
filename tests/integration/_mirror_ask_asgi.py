@@ -21,6 +21,7 @@ _SUCCESS = "CHECKED_ASK_ASGI_COMPLETE"
 def _environment() -> dict[str, str]:
     from server.core import embedding_space
     from server.settings import settings
+    from tests.integration._spawn import BACKUP_DESTINATION
 
     assert settings.jwt_secret, "The owned profile needs its test signing configuration"
     assert settings.embedding_model.startswith("fake-")
@@ -49,6 +50,7 @@ def _environment() -> dict[str, str]:
         LOOM_STORAGE_AUTHORITY=settings.storage_authority,
         LOOM_PG_DSN=settings.pg_dsn,
         LOOM_BACKGROUND_WORKERS="off",
+        LOOM_CONTENT_BACKUP_DESTINATION=BACKUP_DESTINATION,
         LOOM_SHUTDOWN_READY_DELAY_S="0",
         LOOM_INSTANCE_LABEL="it:checked-ask:" + uuid4().hex,
         LOOM_LLM_PROVIDER="fake",

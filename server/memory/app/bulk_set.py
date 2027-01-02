@@ -1403,6 +1403,86 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
     )
 
 
+def _revert_row(state: _BulkWriteState, key: str) -> dict[str, Any] | None:
+    """The inserted undo row for `key`, not a later entry of the same key."""
+    undo_id = ""
+    for res in state.results:
+        if res.memory_key == key and res.conflict_verdict == "reverts" and res.memory_id:
+            undo_id = res.memory_id
+            break
+    if not undo_id:
+        return None
+    for row in state.memory_rows:
+        if str(row.get("memory_id") or "") == undo_id:
+            return row
+    return None
+
+
+def _clear_failed_revert(state: _BulkWriteState, key: str) -> None:
+    """The undo text stayed stored: the result must not say the previous value is back."""
+    for res in state.results:
+        if res.memory_key == key and res.conflict_verdict == "reverts":
+            res.conflict_verdict = "clear"
+            res.next = set_next_hint("clear", [])
+
+
+async def _settle_reverts(
+    input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
+) -> None:
+    """Restore each undo's superseded value and name that row on the entry's result.
+
+    The undo text was inserted with the batch. A restore retires it along with the
+    live row, so one value stays. A restore that misses leaves the text stored and
+    answers `clear`, as memory.set does.
+    """
+    if not plan.reverts:
+        return
+    from server.memory.app.conflicts import apply_revert
+    from server.memory.domain.conflicts import ConflictPeer
+
+    for key, verdict in plan.reverts:
+        peer = getattr(verdict, "restore_peer", None)
+        if peer is None:
+            _clear_failed_revert(state, key)
+            continue
+        retire = list(getattr(verdict, "refined_peers", None) or [])
+        undo = _revert_row(state, key)
+        if undo is not None:
+            retire.append(
+                ConflictPeer(
+                    memory_id=str(undo.get("memory_id") or ""),
+                    memory_key=key,
+                    similarity=1.0,
+                    pinned=False,
+                    canonical="",
+                    value=str(undo.get("value") or ""),
+                    agent=str(undo.get("agent") or ""),
+                    user_id=str(undo.get("user_id") or ""),
+                    session_id=str(undo.get("session_id") or ""),
+                    namespace=str(undo.get("namespace") or input.namespace),
+                )
+            )
+        try:
+            version = await apply_revert(
+                org=input.org,
+                namespace=input.namespace,
+                restore=peer,
+                retire=retire,
+            )
+        except Exception as e:  # noqa: BLE001 — the undo text stays stored; the history stays
+            log.warning("bulk_set: revert failed for %s: %s", key, e)
+            _clear_failed_revert(state, key)
+            continue
+        if version is None:
+            _clear_failed_revert(state, key)
+            continue
+        for res in state.results:
+            if res.memory_key == key and res.conflict_verdict == "reverts":
+                res.memory_id = str(peer.memory_id)
+                res.version = int(version)
+                break
+
+
 async def _bulk_settle_verdicts(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
@@ -1428,6 +1508,7 @@ async def _bulk_settle_verdicts(
                     new_memory_key=new_key,
                     refined_peers=refined,
                     ch=ch,
+                    reason=plan.refine_reasons.get(new_id, ""),
                     record_into=refined_out,
                     refused=refused,
                     replaced=replaced,
@@ -1447,6 +1528,7 @@ async def _bulk_settle_verdicts(
                 reason=reason,
                 agent=input.agent,
             )
+    await _settle_reverts(input, state, plan)
     # After the retirements: a row one entry replaced is no side of another's conflict.
     if plan.conflict_marks:
         from server.memory.app.conflicts import mark_peers_conflicted
