@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -30,14 +31,20 @@ from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     ErasureUnfinished,
+    NotFoundError,
     ValidationError,
 )
 from server.core.hashing import served_row_value, sha256_value
+from server.memory.app import change_requests as change_request_app
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.protection import RefusedChange
 from server.memory.store import (
+    change_requests,
     embeddings,
     entities,
     inserts,
     pg_memory,
+    reads,
     refusals,
     shared,
     vector_index,
@@ -485,6 +492,81 @@ async def test_under_clickhouse_alone_a_content_send_keeps_its_fence(
     policy = refusals.content_policy_row(row, refusals._raw_content_values(row))
     assert fence["slots"] == refusals.fence_slots([policy])
     assert world.log == ["insert"] and world.rows == {}
+
+
+@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
+async def test_an_ask_reads_its_memory_again_once_its_write_holds_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """An ask (`memory.suggest_change`) reads its memory's head again once its write holds
+    its place, before the refusal checks: under Postgres once its content delivery row
+    committed, holding no pooled connection, and under ClickHouse alone inside the fence
+    over its stripe. A decision move's purge deletes the head there, under Postgres before
+    it waits for the sends whose row committed, and under ClickHouse alone inside the fence
+    that takes every stripe. Fails when the read runs anywhere else, when the row is
+    versioned before it (`change_requests.put` draws the version, so no caller can send one
+    drawn before its write held its place), or when an ask whose head it finds gone lands
+    in the store the decision left, where nobody would see it: it answers 404, sends
+    nothing and, under Postgres, discards its row."""
+    memory_id = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10"
+    heads: dict[str, list[Any]] = {memory_id: [object()]}
+
+    def drawn() -> int:
+        world.log.append("version")
+        return 7
+
+    async def settling(org: str, namespace: str, ids: list[str], *, strong: bool) -> dict:
+        world.log.append("head")
+        assert strong and world.held == 0
+        return {i: heads[i] for i in ids if i in heads}
+
+    @asynccontextmanager
+    async def fenced_many(names: list[str], **kwargs: Any) -> AsyncIterator[Any]:
+        world.log.append("fence")
+        try:
+            yield lambda _v: None
+        finally:
+            world.log.append("release")
+
+    async def admit() -> None:
+        await change_request_app._head_stands("o", "ns", memory_id)
+
+    monkeypatch.setattr(reads, "settling_heads_by_ids", settling)
+    monkeypatch.setattr(change_requests, "next_version", drawn)
+    if authority == "clickhouse":
+        monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+        monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    ask = change_requests.ask_row(
+        RefusedChange("o", "ns", memory_id, "deploy/freeze", 3, "text", "no deploys on Fridays"),
+        fingerprint="f" * 64,
+        requester="r1",
+        identity={"agent": "a", "user_id": "u", "session_id": "s"},
+        reason="",
+        base_sha256="",
+        asked_by="process:bot",
+        asked_agent="bot",
+        asked_session="",
+        now=datetime(2026, 12, 3, 9, 30),
+        label=LabelSet((), (), "bot", "agent"),
+    )
+    assert "version" not in ask
+    await change_requests.put([ask], ch=_CH(world), admit=admit)
+    if authority == "postgres":
+        assert world.log == [
+            *("open", "head", "version", "BEGIN", "lock", "check"),
+            *("insert", "close", "COMMIT"),
+        ]
+    else:
+        assert world.log == ["fence", "head", "version", "insert", "release"]
+    assert world.landed == [{**ask, "version": 7}]
+    heads.clear()
+    world.log.clear()
+    with pytest.raises(NotFoundError):
+        await change_requests.put([ask], ch=_CH(world), admit=admit)
+    assert world.log == (
+        ["open", "head", "discard"] if authority == "postgres" else ["fence", "head", "release"]
+    )
+    assert len(world.landed) == 1 and world.rows == {}
 
 
 # The statements, each by the primary key or a prefix of it

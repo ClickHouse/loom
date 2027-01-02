@@ -14480,6 +14480,9 @@ fn default_knowledge_source_bot_threads_keep_channels() -> Vec<String> {
 fn default_knowledge_source_bot_threads_keep_authors() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_bot_threads_keep_channel_prefixes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_bot_threads() -> Option<KnowledgeSourceBotThreads> {
     serde_json::from_str("null").expect("schema default")
 }

@@ -10833,6 +10833,49 @@ async def test_a_rollback_is_the_authoritys_head_above_the_one_it_replaces(
     assert owed == 0
 
 
+async def test_a_rollback_to_before_an_anonymize_expiry_writes_the_expirys_version(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """namespace.rollback under Postgres: a key under an `anonymize` expiry, written again
+    once the expiry fired, goes back to the version the expiry wrote. The authority's head
+    holds that version's marker value, reason and time above the head it replaces, and
+    `memory.history` serves no text of the key."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    timed = {**_set(ns, "k", "a private note"), "ttl_seconds": 2, "on_expire": "anonymize"}
+    first = await call("memory.set", timed)
+    assert first.status_code == 200, first.text
+
+    async def _anonymized() -> dict[str, Any] | None:
+        # The sweep takes the key once its expiry has passed and its scan sees the row.
+        swept = await call("memory.sweep_expired", {"namespace": ns})
+        assert swept.status_code == 200, swept.text
+        head = await _head_row(pg_conn, org, ns, "k")
+        return head if head.get("redaction_reason") == "expired:anonymize" else None
+
+    expired = await eventually(
+        _anonymized, max_wait=30.0, interval=1.0, description="the expiry anonymized the key"
+    )
+    again = await call("memory.set", _set(ns, "k", "the note, written again"))
+    assert again.status_code == 200, again.text
+    changed = int((await _head_row(pg_conn, org, ns, "k"))["version"])
+    as_of = _time_of(str(first.json()["version"]))
+    rolled = await call("namespace.rollback", {"namespace": ns, "as_of": as_of, "dry_run": False})
+    assert rolled.status_code == 200, rolled.text
+    assert (rolled.json()["reinstate"], rolled.json()["remove"]) == (1, 0), rolled.text
+    head = await _head_row(pg_conn, org, ns, "k")
+    assert (head["value"], head["redaction_reason"]) == ('"[EXPIRED]"', "expired:anonymize")
+    assert int(head["version"]) > changed and head["redacted_at"] == expired["redacted_at"]
+
+    async def _listed() -> httpx.Response | None:
+        listed = await call("memory.history", {"namespace": ns, "agent": "a", "memory_key": "k"})
+        assert listed.status_code == 200, listed.text
+        return listed if len(listed.json()["rows"]) >= 4 else None
+
+    history = await eventually(_listed, description="the history lists the rollback's version")
+    assert {r["value"] for r in history.json()["rows"]} == {None}, history.text
+    assert "a private note" not in history.text and "written again" not in history.text
+
+
 async def test_a_rollback_to_a_high_version_retires_the_embedded_heads_vectors(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:

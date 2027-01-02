@@ -1,9 +1,10 @@
 """namespace.rollback — return a namespace's memory heads to an instant.
 
 Head-state rollback over loom.memory_versions: for every key whose live head differs from
-the highest version stamped at or before `as_of`, that older version is re-inserted as a new
-head (every column carried forward, at a version above the key's head so it wins FINAL); a
-key that did not exist at `as_of` is tombstoned. The namespace's derived shadow is rolled
+its version at `as_of` (the highest stamped at or before it, or the newest version above it
+that carries an `anonymize` expiry's `redaction_reason`), that version is re-inserted as a
+new head (every column carried forward, at a version above the key's head so it wins FINAL);
+a key that did not exist at `as_of` is tombstoned. The namespace's derived shadow is rolled
 back the same way, so a labelled or kept version comes back with exactly the entries it
 carried, and nothing of the caller's own reads labels or refuses it. Embedding rows are
 written as `embedding_dim = 0` stubs carrying the reinstated text, which the embedding
@@ -147,8 +148,9 @@ def _count_applied(
     caller's reads (`seen_reinstate`), which the pass writes. A key erased, deleted or
     protected since the plan was left as the plan leaves one, and so was a key of a name
     whose rows the caller may not read whole (`namespace_rollback.leaves_out`), to
-    reinstate or to remove, whose head was written since, whatever its label or removals:
-    gone already."""
+    reinstate or to remove, whose head was written since, whatever its label or removals,
+    and a key of either kind of name whose head an `anonymize` expiry wrote since: gone
+    already."""
     out.skipped_no_head += (
         out.reinstate
         - seen_reinstate

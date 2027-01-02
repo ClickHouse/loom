@@ -444,7 +444,9 @@ def test_one_card_a_memory_the_last_asked_first() -> None:
 
 
 def test_each_row_sets_every_column() -> None:
-    """A row that left one out would store its DEFAULT over the version before it."""
+    """A row that left one out would store its DEFAULT over the version before it. The
+    version of every row but a `closed` decision is `put`'s to draw, once the write holds
+    its place: a row built with one could be sent with a version drawn before that."""
     ask = store.ask_row(
         RefusedChange("o", "n", _MID, "deploy/freeze", _VERSION, "text", _NEW),
         fingerprint="f" * 64,
@@ -458,17 +460,41 @@ def test_each_row_sets_every_column() -> None:
         now=_AT,
         label=_READ_NOTHING,
     )
-    decision = store.decision_row("o", "n", _group(_MID, "f" * 64, _AT), "closed")
-    assert set(ask) == set(decision) == set(columns("memory_change_requests"))
+    group = _group(_MID, "f" * 64, _AT)
+    decision = store.decision_row("o", "n", group, "closed")
+    person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann")
+    assert set(decision) == set(columns("memory_change_requests"))
+    assert set(ask) == set(person) == set(decision) - {"version"}
 
 
-def test_a_closed_row_stands_below_a_persons_decision() -> None:
+async def test_a_closed_row_stands_below_a_persons_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `closed` row keeps the version of the change's last ask; a person's decision is
+    versioned by `put` once its write holds its place, newer."""
+    sent: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
+        await admit()
+        yield
+
+    class Sent:
+        async def insert(self, table: str, rows: Any, **_: Any) -> None:
+            sent.extend(rows)
+
+    monkeypatch.setattr(store.refusals, "publication", publication)
     group = _group(_MID, "f" * 64, _AT)
     closed = store.decision_row("o", "n", group, "closed")
     assert (closed["version"], closed["decided_at"]) == (group.last_version, _AT)
     person = store.decision_row("o", "n", group, "rejected", decided_by="human:ann",
                                 decided_at=_LATER)  # fmt: skip
-    assert person["version"] > closed["version"] and person["requester"] == ""
+    await store.put([closed, person], ch=Sent())
+    assert sent[0] == closed and "version" not in person
+    assert sent[1] == {**person, "version": sent[1]["version"]}
+    assert sent[1]["version"] > closed["version"] and person["requester"] == ""
     assert person["suggested_value"] == person["reason"] == ""
 
 
@@ -479,9 +505,12 @@ async def test_a_row_is_judged_in_the_memorys_session_and_in_the_askers(
     judged: list[Any] = []
 
     @asynccontextmanager
-    async def publication(_ch: Any, rows: Any, *, content: bool) -> AsyncIterator[None]:
+    async def publication(
+        _ch: Any, rows: Any, *, content: bool, admit: Any = None
+    ) -> AsyncIterator[None]:
         assert content
         judged.extend((r["user_id"], r["session_id"], json.loads(r["value"])) for r in rows)
+        await admit()
         yield
 
     class Sent:
@@ -520,7 +549,7 @@ async def test_a_lagging_read_closes_nothing(monkeypatch: pytest.MonkeyPatch) ->
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [unpin, gone]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     _stored_heads(monkeypatch, lambda: [_head(pinned=sequential_reads_active())])
@@ -553,7 +582,7 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
         counts.append(sequential_reads_active())
         return list(waiting), {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         waiting.extend(_group(_MID, r["fingerprint"], r["asked_at"]) for r in rows)
 
     monkeypatch.setattr(app, "require_fleet_cached", passes)
@@ -782,7 +811,7 @@ def _waiting_change(
         await asyncio.sleep(0)
         return ([] if stored else [_group(_MID, "f" * 64, _AT)]), {}
 
-    async def put(rows: list[dict[str, Any]]) -> None:
+    async def put(rows: list[dict[str, Any]], **_: Any) -> None:
         await asyncio.sleep(0)
         stored.extend(rows)
         asked.insert(0, _decided(rows[0]["state"]))
@@ -979,7 +1008,7 @@ async def test_a_change_is_asked_of_a_pin_stored_in_the_shadow_its_caller_reads(
     async def passes(*_: Any, **__: Any) -> None:
         return None
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
@@ -1071,7 +1100,7 @@ async def test_a_change_is_judged_shown_and_decided_on_the_shared_version_beside
         revised.append(head)
         return SimpleNamespace(updated=True)
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1142,7 +1171,7 @@ async def test_a_change_stays_open_while_both_names_hold_a_shared_head(
     async def page(*_: Any, **__: Any) -> list[domain.Group]:
         return [change]
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         put.extend(rows)
 
     monkeypatch.setattr(store, "open_page", page)
@@ -1178,7 +1207,7 @@ async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_reader
     async def open_changes(*_: Any) -> Any:
         return [], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     _stored_heads(monkeypatch, lambda: [_head(reach_removed=(_REMOVAL,))])
@@ -1210,7 +1239,7 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     async def waiting(*_: Any, **__: Any) -> Any:
         return [_group(_MID, "f" * 64, _AT)], {}
 
-    async def keep(rows: Any) -> None:
+    async def keep(rows: Any, **_: Any) -> None:
         return None
 
     emitted: list[dict[str, Any]] = []
