@@ -76,6 +76,30 @@ async def test_an_implicit_expansion_skips_the_unreadable_branch(
     assert skipped == [{"namespace": "code-clickhouse-26-9", "reason": "not_readable"}]
 
 
+@pytest.mark.asyncio
+async def test_under_an_audience_a_skip_is_named_only_where_the_audience_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer is for an audience narrower than the caller. `code.repos` lists 26.9 and
+    26.6 to the caller; reach, narrowed to the audience, keeps 26.8 and 26.7. The audience
+    reads 26.9 but not 26.6, which the caller reads: only 26.9 is named. Fails when a
+    skip is named by the caller's listing alone, telling the audience of 26.6."""
+    import server.auth.authz as authz
+
+    _patch_readable(monkeypatch, {_ns("26.8"), _ns("26.7")})
+    _configured(monkeypatch, {_ns("26.9"), _ns("26.6")})
+
+    async def withholds(org: str, namespace: str) -> bool:
+        return namespace == _ns("26.6")
+
+    monkeypatch.setattr(authz, "audience_withholds", withholds)
+    kept, skipped = await code_backport.branches_in_reach(
+        "clickhouse", "code-clickhouse", [], op="code.backport_gap"
+    )
+    assert [b for b, _ in kept] == [_ns("26.8"), _ns("26.7")]
+    assert skipped == [{"namespace": _ns("26.9"), "reason": "not_readable"}]
+
+
 def _ns(version: str) -> str:
     return "code-clickhouse-" + version.replace(".", "-")
 

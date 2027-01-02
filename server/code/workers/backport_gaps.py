@@ -10,8 +10,8 @@ caller reads.
 Paced under the QA budgets: one fix per `pace_s` (its tracker reads all go
 through the source layer — predicate, budget, breaker, cache), at most
 `prs_per_pass` fixes a trunk per pass, never computed first and then the
-stalest, and a fix whose every branch row is settled (covered / not_affected
-exact) is skipped until its window closes. The leg stops cleanly at
+stalest, and a fix with a settled row (covered / not_affected exact) on each branch the
+pass computes is skipped until its window closes. The leg stops cleanly at
 `budget_s` and says where; a QA miss on one fix, or a read its answer fell
 back on, writes nothing for it (a night of `unknown` rows would overwrite a
 day of verdicts) and the next fix runs. A read that made only notes
@@ -104,27 +104,19 @@ async def run_pass() -> BackportGapsResult:
     return result
 
 
-def trunks() -> list[tuple[Any, list[Any]]]:
-    """[(trunk config, its release-branch configs)] — the standard trunks
-    (`master` / `main`) that have at least one release branch configured."""
+def trunks() -> list[Any]:
+    """The configs of the standard trunks (`master` / `main`) with at least one release
+    branch configured (`resolve_branches`), the branches a pass computes."""
+    from server.code.app.backport import resolve_branches
     from server.code.domain.index.repos import TRUNK_BRANCHES, configured_repos
 
-    repos = configured_repos()
-    out: list[tuple[Any, list[Any]]] = []
-    for cfg in repos:
-        if cfg.git_branch not in TRUNK_BRANCHES or cfg.classification != "standard":
-            continue
-        sibs = [
-            r
-            for r in repos
-            if r.repo == cfg.repo
-            and r.org == cfg.org
-            and r.namespace != cfg.namespace
-            and r.classification == "standard"
-        ]
-        if sibs:
-            out.append((cfg, sibs))
-    return out
+    return [
+        cfg
+        for cfg in configured_repos()
+        if cfg.git_branch in TRUNK_BRANCHES
+        and cfg.classification == "standard"
+        and resolve_branches(cfg.org, cfg.namespace, [])
+    ]
 
 
 async def _run(
@@ -153,10 +145,8 @@ async def _run(
     with derived_once():
         # A workers pod in Postgres mode reports the trunks its shard owns: it holds their
         # mirrors, which the history leg reads.
-        owned = await shards.owned(
-            trunks(), key=lambda t: shards.mirror_key(t[0]), namespace=lambda t: t[0].namespace
-        )
-        for cfg, _ in org_registry.taken(owned, refused, lambda t: t[0].org):
+        owned = await shards.owned(trunks())
+        for cfg in org_registry.taken(owned, refused, lambda c: c.org):
             try:
                 if await awaits_first_index(cfg, code_repo):
                     continue
@@ -213,8 +203,9 @@ def order_fixes(
     branch_count: int,
 ) -> tuple[list[int], int]:
     """(the fixes to compute, never computed first — newest merge first — then
-    the stalest; the settled fixes skipped). A fix is settled when every
-    branch has a row and every row is settled."""
+    the stalest; the settled fixes skipped). A fix is settled when it has a row on each
+    of the `branch_count` branches the pass computes, which alone its stamp counts
+    (`fix_stamps`), and every such row is settled."""
     todo: list[tuple[int, datetime, int]] = []
     settled = 0
     for pr, f in fixes.items():
@@ -464,7 +455,7 @@ async def refresh_namespace(
         source_factory=source_factory,
     )
     result.fixes_seen += len(fixes)
-    stamps = await repo.fix_stamps(cfg.org, cfg.namespace)
+    stamps = await repo.fix_stamps(cfg.org, cfg.namespace, branches=branches)
     result.statements += 1
     todo, settled = order_fixes(fixes, stamps, branch_count=len(branches))
     result.fixes_settled += settled

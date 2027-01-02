@@ -356,8 +356,9 @@ class CodeBackportGapInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInp
 
 
 class CodeBackportGapOutput(AudienceEcho):
-    # Configured release branches this caller cannot read and `code.repos` lists to it,
-    # skipped: [{namespace, reason}]; a hidden one is not named. Empty when branches were named.
+    # Configured release branches this caller cannot read, skipped, that `code.repos` lists
+    # to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named.
+    # Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
@@ -440,8 +441,9 @@ class CodeBackportGapsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceIn
 
 
 class CodeBackportGapsOutput(AudienceEcho):
-    # Configured release branches this caller cannot read and `code.repos` lists to it,
-    # skipped: [{namespace, reason}]; a hidden one is not named. Empty when branches were named.
+    # Configured release branches this caller cannot read, skipped, that `code.repos` lists
+    # to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named.
+    # Empty when branches were named.
     skipped_branches: list[dict[str, str]] = Field(default_factory=list)
     # the branch asked for ('' = none named)
     branch: str = ""
@@ -601,8 +603,8 @@ class CodeBlameRangeOutput(AudienceEcho):
     # most 20.
     unmapped_commits: list[str] = Field(default_factory=list)
     # {blame{status, warm, ms, window_commits, graph_truncated},
-    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable
-    #  and `code.repos` lists it to the caller},
+    #  ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable,
+    #  `code.repos` lists it to the caller and any `audience` reads it},
     #  introduced{status ok|skipped, ms, git_calls, demoted, promoted, blameless}}
     legs: dict[str, Any] = Field(default_factory=dict)
     # How `first_release` was derived; "" when the mirror has no branch-cut tags.

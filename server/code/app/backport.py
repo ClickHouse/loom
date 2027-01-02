@@ -74,9 +74,9 @@ from server.tracker.domain import patch_presence as pp
 logger = logging.getLogger(__name__)
 
 MAX_BRANCHES = 8
-# not a setting: the configured release branches, newest first, that a read naming none
-# chooses from and the nightly pass computes; the pass reads a fix on them MAX_BRANCHES at a
-# time, so this bounds one fix to eight reads
+# The configured release branches, newest first, that a read naming none chooses from and
+# the nightly pass computes, a fix MAX_BRANCHES a read.
+# not a setting: the API replicas that list branches and the worker that computes them agree
 PASS_BRANCHES = 64
 _MAX_FIXES = 8
 _HISTORY_GIT_PROCS = 4

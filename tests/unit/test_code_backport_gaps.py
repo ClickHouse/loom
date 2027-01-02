@@ -35,6 +35,7 @@ from server.settings import settings
 from server.tracker.app import patch_history as ph
 from server.tracker.domain import backport as bp
 from server.tracker.domain import patch_presence as pp
+from tests.unit.clickhouse_local import CLICKHOUSE
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 
@@ -1166,7 +1167,8 @@ class _GapsRepo:
         self.stamps = stamps or {}
         self.inserted: list[list[dict[str, Any]]] = []
 
-    async def fix_stamps(self, org, ns):
+    async def fix_stamps(self, org, ns, *, branches):
+        self.stamped_on = list(branches)
         return dict(self.stamps)
 
     async def insert_rows(self, rows):
@@ -1294,12 +1296,15 @@ def worker_cfg(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return cfgs
 
 
-def test_trunks_are_standard_masters_with_release_siblings(worker_cfg) -> None:
-    got = wk.trunks()
-    assert [c.namespace for c, _ in got] == [NS]
-    assert sorted(s.namespace for s in got[0][1]) == sorted(
-        BRANCHES
-    )  # the restricted trunk is skipped
+def test_trunks_are_standard_masters_with_release_branches(worker_cfg, monkeypatch) -> None:
+    """The restricted trunk is skipped, and so is a trunk whose only other branch is no
+    release: the pass would compute no branch there."""
+    import server.code.domain.index.repos as repos
+
+    docs = {"repo": "ClickHouse/docs", "git_dir": "var/code_repos/docs.git"}
+    cfgs = [*worker_cfg, _Cfg("code-docs", "master", **docs), _Cfg("code-docs-x", "x", **docs)]
+    monkeypatch.setattr(repos, "configured_repos", lambda: cfgs)
+    assert [c.namespace for c in wk.trunks()] == [NS]
 
 
 def test_order_fixes_puts_never_computed_first_then_stalest_and_skips_settled() -> None:
@@ -1433,6 +1438,7 @@ async def test_a_pass_computes_every_configured_branch_eight_named_a_read(
     newest = [f"code-clickhouse-26-{i}" for i in range(12, 4, -1)]
     oldest = [f"code-clickhouse-26-{i}" for i in range(4, 0, -1)]
     assert calls == [(102, newest), (102, oldest), (101, newest), (101, oldest)]
+    assert repo.stamped_on == newest + oldest  # the stamps count those branches' rows
     assert result.fixes_settled == 0 and result.fixes_computed == 2
     written = {(r["pr_number"], r["branch_namespace"]) for batch in repo.inserted for r in batch}
     assert written == {(pr, b) for pr in (101, 102) for b in twelve}
@@ -2062,6 +2068,86 @@ async def test_the_pass_stats_read_binds_the_branches() -> None:
     (read,) = ch.statements("FROM loom.code_backport_gaps")
     assert "branch_namespace IN {branches:Array(String)}" in read.sql
     assert read.params == {"org": ORG, "ns": NS, "branches": ["code-clickhouse-26-6"]}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.asyncio
+async def test_the_table_reads_count_only_the_branches_asked(tmp_path: Path) -> None:
+    """On clickhouse-local. Fix 7 is settled on 26.1 to 26.8, and the configuration then
+    drops 26.1 for 25.8: the stamps over the branches the pass computes count seven rows,
+    so the fix is computed again and 25.8 gets its row. Fails when the stamps count the
+    row 26.1 left behind: the fix stays settled and 25.8 never gets a row. The report's
+    stats read each covered branch's newest row back by its namespace, none of 26.1."""
+    from tests.unit.clickhouse_local import KeptCH, ddl
+
+    repo = gr.CodeBackportGapsRepo(KeptCH(tmp_path / "ch", ddl("code_backport_gaps")))
+    names = {v: "code-clickhouse-" + v.replace(".", "-") for v in ["25.8", *_RELEASES]}
+    day, late = NOW - timedelta(days=1), NOW - timedelta(hours=2)
+    settled = {"verdict": "covered", "epistemic": "exact", "settled": 1, "computed_at": day}
+    rows = [_gap(names[v], v, 7, **settled) for v in _RELEASES]
+    rows.append(_gap(names["26.8"], "26.8", 8, verdict="gap", computed_at=late, version=2))
+    await repo.insert_rows(rows)
+    computed = [names["25.8"], *(names[v] for v in _RELEASES[1:])]
+    stamps = await repo.fix_stamps(ORG, NS, branches=computed)
+    assert (stamps[7].rows, stamps[7].settled) == (7, True)
+    todo, skipped = wk.order_fixes({7: {"merged_at": day}}, stamps, branch_count=len(computed))
+    assert (todo, skipped) == ([7], 0)
+    assert (await repo.fix_stamps(ORG, NS, branches=list(names.values())))[7].rows == 8
+    stats = await repo.namespace_stats(ORG, NS, branches=computed)
+    assert (stats.fixes, stats.rows, stats.last_computed) == (2, 8, late)
+    assert stats.branch_last == {
+        **{names[v]: day for v in _RELEASES[1:-1]},
+        names["26.8"]: late,
+    }
+
+
+_RELEASES = [f"26.{i}" for i in range(1, 9)]
+
+
+def _gap(branch_ns: str, branch: str, pr: int, **kw: Any) -> gr.GapRow:
+    return gr.build_gap_row(
+        org=ORG,
+        code_namespace=NS,
+        branch_namespace=branch_ns,
+        pr_number=pr,
+        branch=branch,
+        **{"version": 1, **kw},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["raises", "falls_back"])
+async def test_a_fix_whose_later_read_fails_writes_no_row(fails: str) -> None:
+    """Twelve branches, read eight then four: the second read raises, or falls back on
+    both tries. The fix writes none of its rows, the first read's eight included, as a
+    fix whose one read failed writes none."""
+    from types import SimpleNamespace
+
+    twelve = [f"code-clickhouse-26-{i}" for i in range(12, 0, -1)]
+    reads: list[list[str]] = []
+
+    async def _runner(req):
+        reads.append(list(req.branches))
+        if "code-clickhouse-26-1" in req.branches:
+            if fails == "raises":
+                raise ConnectionError("read failed")
+            degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
+        return _Out(branches=[{"namespace": b} for b in req.branches], fix={}, causes=[])
+
+    degradations.begin()
+    result = wk.BackportGapsResult()
+    rows = await wk.compute_fix(
+        SimpleNamespace(org=ORG, namespace=NS),
+        7,
+        {},
+        runner=_runner,
+        result=result,
+        stamp=NOW,
+        version=1,
+        branches=twelve,
+    )
+    assert rows == [] and (result.fixes_unavailable, result.fixes_computed) == (1, 0)
+    assert reads[:2] == [twelve[:8], twelve[8:]]
 
 
 def test_op_is_registered_for_viewers_with_defaults_that_need_no_argument() -> None:

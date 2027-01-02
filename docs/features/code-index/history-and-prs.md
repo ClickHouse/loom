@@ -420,7 +420,7 @@ ledger's file lists in the window (a floor) with `git blame -w -M -L` on the mir
 each blamed commit mapped to its PR. On a release-branch namespace it also reads the
 trunk namespace's ledger, only when the caller may read the trunk; otherwise the
 trunk's rows are left out, and `legs.ledger.skipped` names the trunk when `code.repos`
-lists it to the caller. A release version
+lists it to the caller and, under an `audience`, the audience reads it. A release version
 resolves to its branch namespace's indexed head when the caller may read that
 namespace, else through the mirror's branch or `-new` tag. A window end read from the
 mirror (a sha, a tag, a branch) resolves only
@@ -1639,10 +1639,10 @@ testing agent must reproduce the issue and test the ranked candidates.
 answers per release-branch namespace of the same repository, or per branch you name in
 `branches` (namespaces or versions such as `26.4`, each authorized first, failing
 closed). With none named, it answers for the eight newest release branches you can read
-among the 64 newest configured: a configured branch you cannot read takes no place among
-them, and `skipped_branches` names it only when `code.repos` lists it to you. Three legs
-meet: the backport
-record (the tracker's `is_backport_pr`, `upstream_pr_number` and `base_branch`, beside the
+among the 64 newest configured: a configured branch you cannot read takes none of the
+eight places (the 64 counts every configured branch), and `skipped_branches` names it only
+when `code.repos` lists it to you and, for an answer given an `audience`, the audience
+reads it. Three legs meet: the backport record (the tracker's `is_backport_pr`, `upstream_pr_number` and `base_branch`, beside the
 branch ledger's merged backports), the fix's first release (a branch cut at or after it
 carries the fix), and whether the functions the fix's hunks touch exist on each branch.
 
@@ -1673,8 +1673,10 @@ with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table. `wanted_only: fal
 includes unlabelled fixes. A `branch` you name is authorized before it is read, failing
 closed; with none named, the report covers the branches `code.backport_gap` would, the
 eight newest you can read among those the worker computes. A release branch older than the
-64 newest configured is not computed: the report does not list it, and named it has no
-rows. `computed` (the pass's counts and stamps) and `stale` come from the rows of the
+64 newest configured is not computed: the report does not list it, and named, it serves the
+rows earlier passes left, `stale` once they are older than two intervals. A fix counts as
+settled, and is skipped until its window closes, only while it has a settled row on each
+branch the worker computes. `computed` (the pass's counts and stamps) and `stale` come from the rows of the
 branches covered: `stale` is true when one of them has no row or its newest row is older
 than two worker intervals, so a caller who can read no release branch gets zero counts,
 empty stamps and `stale: true`. The worker skips a trunk bound to a
@@ -1741,7 +1743,7 @@ refuses the call, as in every named fan-out. `overlaps: true` adds the other nam
 the same repository that change a definition `namespace` changes against the same
 `against`; a candidate the caller cannot read, or that has no index yet, is skipped and
 named in `overlaps_skipped`, an unreadable one only when `code.repos` lists it to the
-caller. At most 16 readable candidates are compared; an unreadable one takes no slot.
+caller and, under an `audience`, the audience reads it. At most 16 readable candidates are compared; an unreadable one takes no slot.
 Each list is cut at `limit`
 (default 100, at most 500). Only the file lists (`files_added_total`, `files_removed_total`,
 `files_changed_total`) and the definition lists (`definitions_total`, and each overlap's own

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, TypedDict, cast
 
 from server.core.ch import CHClient, get_client
@@ -203,20 +203,24 @@ class CodeBackportGapsRepo:
         )
         return cast(list[GapRow], rows)
 
-    async def fix_stamps(self, org: str, code_ns: str) -> dict[int, FixStamp]:
-        """pr_number → its `FixStamp`: when each fix was last computed
-        and whether every branch row is settled — the pass's order (never
-        computed first, then stalest) and its skip list, one statement over
-        the namespace prefix."""
+    async def fix_stamps(
+        self, org: str, code_ns: str, *, branches: list[str]
+    ) -> dict[int, FixStamp]:
+        """pr_number → its `FixStamp` on `branches` (the branch namespaces the pass
+        computes): when each fix was last computed there, how many of them hold its row
+        and whether every such row is settled — the pass's order (never computed first,
+        then stalest) and its skip list, one statement over the key prefix. A row of a
+        branch the pass no longer computes counts for nothing."""
         rows = await self._ch.query_all(
             f"""
             SELECT pr_number, max(computed_at) AS latest, min(settled) AS all_settled,
                    count() AS branch_rows
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
+              AND branch_namespace IN {{branches:Array(String)}}
             GROUP BY pr_number
             """,
-            {"org": org, "ns": code_ns},
+            {"org": org, "ns": code_ns, "branches": list(branches)},
         )
         out: dict[int, FixStamp] = {}
         for r in rows:
@@ -237,7 +241,7 @@ class CodeBackportGapsRepo:
             f"""
             SELECT uniqExact(pr_number) AS fixes, count() AS branch_rows,
                    max(computed_at) AS last_computed, min(computed_at) AS first_computed,
-                   maxMap([branch_namespace], [computed_at]) AS branch_last
+                   maxMap([branch_namespace], [toUnixTimestamp(computed_at)]) AS branch_last
             FROM {TABLE} FINAL
             WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
               AND branch_namespace IN {{branches:Array(String)}}
@@ -246,6 +250,7 @@ class CodeBackportGapsRepo:
         )
         row = row or {}
         last, first = row.get("last_computed"), row.get("first_computed")
+        # unix seconds a branch: a number reads the same through every driver
         names, stamps = row.get("branch_last") or ([], [])
         return GapStats(
             fixes=int(row.get("fixes") or 0),
@@ -253,7 +258,8 @@ class CodeBackportGapsRepo:
             last_computed=last if isinstance(last, datetime) else None,
             first_computed=first if isinstance(first, datetime) else None,
             branch_last={
-                str(b): at for b, at in zip(names, stamps, strict=True) if isinstance(at, datetime)
+                str(b): datetime.fromtimestamp(int(at), UTC).replace(tzinfo=None)
+                for b, at in zip(names, stamps, strict=True)
             },
         )
 
