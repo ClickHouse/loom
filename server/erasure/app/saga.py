@@ -113,7 +113,8 @@ _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
 # answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
 # be read, a write another unfinished erasure holds back, a ClickHouse replica that did not
-# answer, a wait for a mutation its pass's deadline cut): one warning line, no traceback.
+# answer, a wait for a mutation its pass's deadline cut, documents on content shards a legal
+# hold names): one warning line, no traceback.
 _TRANSIENT_FAILURES = (
     ErasureBackendError,
     *pg.STORE_NOT_NOW,
@@ -121,6 +122,7 @@ _TRANSIENT_FAILURES = (
     ErasureUnfinished,
     erasure_mutations.ReplicaUnreachable,
     erasure_mutations.WaitCut,
+    SpeakerShardsHeld,
 )
 
 

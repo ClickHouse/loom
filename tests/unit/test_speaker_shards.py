@@ -7,6 +7,7 @@ own."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -50,6 +51,7 @@ from tests.unit import speaker_world as sw
 URI = "kb://eng/m1"
 OTHER = "kb://eng/m2"
 KEY = "a" * 64
+MIRROR = "acl-0123456789abcdef0123abcd"
 ENTRY = SimpleNamespace(org=sw.ORG, namespace=sw.NS)
 SPEAKER_KEY = SpeakerKey(os.urandom(32))
 
@@ -266,16 +268,18 @@ async def test_the_step_rewrites_and_ends_what_each_plan_names(
 async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The step writes the rest and completes, so main's later steps run. The census counts
-    the held document apart (`SHARD_HELD`), whose step it reopens, and a census with nothing
-    else left fails the saga with SpeakerShardsHeld, which spends no attempt. A restore's
-    replay, which runs no census, fails once it has written the rest."""
+    """The step writes the rest and completes, so main's later steps run, and the run keeps
+    the held count (`shards_held`). The census counts the held document apart
+    (`SHARD_HELD`), whose step it reopens, and a census with nothing else left fails the
+    saga with SpeakerShardsHeld, which spends no attempt."""
     shard = Shard(
         monkeypatch,
         {URI: _doc(["live"], ANAS), OTHER: _doc(["live", "live"], ANAS_OTHER, uri=OTHER)},
     )
     shard.held = {URI}
-    assert await speaker_saga._rewrite_shards(_run()) == 1
+    run = _run()
+    assert await speaker_saga._rewrite_shards(run) == 1
+    assert run.shards_held == 1
     assert shard.rewritten == [OTHER]
     assert shard.ended == [([(OTHER, 1), (OTHER, 2)], {OTHER})]
     # The census after it: the rewritten document is done, the held one counted apart.
@@ -285,11 +289,56 @@ async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
     assert out == {speaker_saga.SHARD_HELD: 1}
     assert census.steps_to_reopen(out, "speaker") == {"speaker.rewrite"}
 
-    shard.docs[OTHER] = _doc(["live", "live"], ANAS_OTHER, uri=OTHER)
-    shard.rewritten, shard.ended = [], []
-    with pytest.raises(saga_steps.SpeakerShardsHeld, match="names 1 of the documents"):
-        await speaker_saga._rewrite_shards(_run(restored=True))
-    assert shard.rewritten == [OTHER] and shard.ended == [([(OTHER, 1), (OTHER, 2)], {OTHER})]
+
+async def test_a_replay_runs_every_step_past_a_held_shard_document_then_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restore's replay runs no census: main's later steps run, then the replay fails at
+    `speaker.rewrite` with SpeakerShardsHeld, and the step writes no Postgres mark, so a
+    later replay runs it again. With nothing held the step is marked and the replay ends."""
+    shard = Shard(
+        monkeypatch,
+        {URI: _doc(["live"], ANAS), OTHER: _doc(["live", "live"], ANAS_OTHER, uri=OTHER)},
+    )
+    shard.held = {URI}
+    marks: list[str] = []
+    after: list[str] = []
+
+    async def mark(run: speaker_saga.SpeakerRun, name: str) -> None:
+        marks.append(name)
+
+    async def purge_versions(run: speaker_saga.SpeakerRun) -> None:
+        after.append("speaker.purge_versions")
+
+    @contextlib.asynccontextmanager
+    async def claim(org: str, erasure_id: str) -> AsyncIterator[None]:
+        yield
+
+    run = _run(restored=True)
+    run.namespaces = ()  # the shards' part of the step alone
+
+    async def start_run(*_a: Any, **_kw: Any) -> speaker_saga.SpeakerRun:
+        return run
+
+    monkeypatch.setattr(speaker_saga, "_mark_pg_step", mark)
+    monkeypatch.setattr(speaker_saga, "saga_claim", claim)
+    monkeypatch.setattr(speaker_saga, "start_run", start_run)
+    steps = [
+        ("speaker.rewrite", speaker_saga.step_rewrite),
+        ("speaker.purge_versions", purge_versions),
+    ]
+    with pytest.raises(saga_steps.ErasureStepError) as failed:
+        await speaker_saga.replay_steps(sw.ORG, sw.ERASURE_ID, "{}", {}, steps)  # type: ignore[arg-type]
+    assert failed.value.step == "speaker.rewrite"
+    assert isinstance(failed.value.cause, saga_steps.SpeakerShardsHeld)
+    assert "names 1 of the documents" in str(failed.value)
+    assert shard.rewritten == [OTHER] and after == ["speaker.purge_versions"]
+    assert marks == []
+
+    shard.held, shard.rewritten = set(), []
+    await speaker_saga.replay_steps(sw.ORG, sw.ERASURE_ID, "{}", {}, steps)  # type: ignore[arg-type]
+    assert URI in shard.rewritten and run.shards_held == 0
+    assert marks == ["speaker.rewrite"]
 
 
 async def test_a_census_that_finds_only_held_shard_documents_gives_the_attempt_back(
@@ -312,6 +361,7 @@ async def test_a_census_that_finds_only_held_shard_documents_gives_the_attempt_b
     assert holder["per_table"] == left and holder["count"] == 2
     step = saga_steps.ErasureStepError("verify.residue", held.value)
     assert saga._gives_back_attempt(step)
+    assert isinstance(step.cause, saga._TRANSIENT_FAILURES)  # one warning line a retry
     assert str(step).startswith("verify.residue: SpeakerShardsHeld: an active legal hold names 2")
     # Anything else left is residue, whose attempt counts.
     left["loom.discussion_turns"] = 1
@@ -428,18 +478,30 @@ async def test_a_confirmation_stores_the_shard_keys_of_the_request_and_of_the_fo
 ) -> None:
     """Her email's and Slack member id's HMACs, with those the record holds of the ids the
     preview found in the scope's namespaces; none when a namespace's block recorded none
-    (an earlier build's, or one written with no speaker key), or with no speaker key now."""
+    (an earlier build's, or one written with no speaker key), or with no speaker key now,
+    while no namespace of the request is on a shard, and `preview_stale` once one is, an
+    included mirror too, before any step runs."""
     recorded = {sw.NS: ["c" * 64], "ops": ["d" * 64, "c" * 64]}
+    on_shards: list[str] = []
+    asked_placed: list[Sequence[str]] = []
 
     async def read(org: str, preview_id: str, namespaces: Sequence[str]) -> dict[str, list[str]]:
         assert preview_id == sw.PREVIEW_ID
         return {ns: recorded[ns] for ns in namespaces if ns in recorded}
 
+    async def placed(org: str, namespaces: Sequence[str]) -> list[Any]:
+        asked_placed.append(tuple(namespaces))
+        return [SimpleNamespace(namespace=ns) for ns in namespaces if ns in on_shards]
+
     monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: True)
     monkeypatch.setattr(speaker_items, "read_shard_keys", read)
     monkeypatch.setattr(content_speaker, "shard_keys", _hmacs)
+    monkeypatch.setattr(content_speaker, "placed", placed)
     request = sw.request(
-        preview_id=sw.PREVIEW_ID, slack_ids=["U0123ABCD"], namespaces=[sw.NS, "ops"]
+        preview_id=sw.PREVIEW_ID,
+        slack_ids=["U0123ABCD"],
+        namespaces=[sw.NS, "ops"],
+        mirrors={MIRROR: "include"},
     )
     scope = scopes.parse_speaker_scope(json.dumps(request))
     asked = await _hmacs(
@@ -448,15 +510,26 @@ async def test_a_confirmation_stores_the_shard_keys_of_the_request_and_of_the_fo
     assert await speaker_saga._stored_shard_keys(sw.ORG, scope) == sorted(
         {*asked.values(), "c" * 64, "d" * 64}
     )
+    assert asked_placed == []
     del recorded["ops"]
     assert await speaker_saga._stored_shard_keys(sw.ORG, scope) is None
+    assert asked_placed == [(sw.NS, "ops", MIRROR)]
+    on_shards.append(MIRROR)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await speaker_saga._stored_shard_keys(sw.ORG, scope)
+    assert refused.value.extra.get("reason") == "preview_stale"
+    assert "Preview again" in str(refused.value)
 
     async def no_key(org: str, keys: Collection[str]) -> None:
         return None
 
+    on_shards.clear()
     recorded["ops"] = []
     monkeypatch.setattr(content_speaker, "shard_keys", no_key)
     assert await speaker_saga._stored_shard_keys(sw.ORG, scope) is None
+    on_shards.append("ops")
+    with pytest.raises(PreconditionFailedError):
+        await speaker_saga._stored_shard_keys(sw.ORG, scope)
 
 
 # -- what a rewrite answers -----------------------------------------------------------------

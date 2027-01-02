@@ -232,6 +232,10 @@ _CONFIRMED_WITHOUT_SHARD_KEYS = (
     "This erasure was confirmed without the keys that find the person's turns in the "
     "namespaces on content shards. Preview again and confirm."
 )
+_PREVIEW_WITHOUT_SHARD_KEYS = (
+    "This preview was made without the keys that find the person's turns in the namespaces "
+    "on content shards. Preview again; your choices are kept."
+)
 _NO_PREVIEW_ID = (
     "This request carries no preview_id: the client that built it is older than this "
     "server. Reload the dashboard, or upgrade the Loom CLI or SDK, then preview again."
@@ -372,6 +376,9 @@ class SpeakerRun:
     chosen: tuple[str, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]] | None = field(
         default=None, repr=False
     )
+    # The documents on content shards a legal hold left at this run's `speaker.rewrite`
+    # (`_rewrite_shards`), which a restore's replay fails for once every step ran.
+    shards_held: int = 0
 
     @property
     def counts(self) -> dict[str, int]:
@@ -790,7 +797,9 @@ async def _stored_shard_keys(org: str, scope: SpeakerScope) -> list[str] | None:
     record holds (`speaker_items.PREVIEW_SHARD_KEYS`): the stored scope keeps only hashes of
     both. None under ClickHouse alone, for an org with no speaker key, which no shard holds
     a turn of, and for a record a namespace of which holds no such row: written by an
-    earlier build, or before the org's first placement made its key."""
+    earlier build, or before the org's first placement made its key. `preview_stale` for
+    no keys once a namespace of the request is on a shard: the rewrite would refuse the
+    scope (`_shard_keys`) after the earlier steps ran."""
     if not pg.enabled():
         return None
     from server.knowledge.app import content_speaker  # Postgres mode only
@@ -802,9 +811,13 @@ async def _stored_shard_keys(org: str, scope: SpeakerScope) -> list[str] | None:
         *(speaker_key("uid", u) for u in scope.upstream_ids),
     }
     asked = await content_speaker.shard_keys(org, keys - {""})
-    if asked is None or set(found) != set(scope.namespaces):
-        return None
-    return sorted({*asked.values(), *(k for ns_keys in found.values() for k in ns_keys)})
+    if asked is not None and set(found) == set(scope.namespaces):
+        return sorted({*asked.values(), *(k for ns_keys in found.values() for k in ns_keys)})
+    # The namespaces the saga's run covers; a placement after the confirmation is the
+    # rewrite's to refuse.
+    if await content_speaker.placed(org, (*scope.namespaces, *scope.included_mirrors)):
+        raise _stale_without_record(_PREVIEW_WITHOUT_SHARD_KEYS, scope)
+    return None
 
 
 async def _recorded_person_keys(org: str, preview_id: str) -> list[str] | None:
@@ -2148,7 +2161,10 @@ async def step_rewrite(run: SpeakerRun) -> int:
     run.counts["name_only_not_erased"] = min(names, NAME_ONLY_SCAN)
     await run.save()
     written += await _rewrite_shards(run)
-    await _mark_pg_step(run, "speaker.rewrite")
+    if not run.shards_held:
+        # A document a hold left on a shard leaves the step unfinished: a restore taken
+        # after it runs the step again.
+        await _mark_pg_step(run, "speaker.rewrite")
     return written
 
 
@@ -2235,8 +2251,9 @@ async def _rewrite_shards(run: SpeakerRun) -> int:
     row read page by page (`_shard_pages`), each document changed by `shard_plan`, the
     rewrite through the content writer and the versions ended with `erased` heads, which the
     masking pass takes with their rows. The documents written. A document an active legal
-    hold names is left, and the census counts it (`SHARD_HELD`); a restore's replay, which
-    runs no census, fails with SpeakerShardsHeld once it has written the rest."""
+    hold names is left, and the census counts it (`SHARD_HELD`); the run keeps how many
+    (`shards_held`), which a restore's replay, which runs no census, fails for once every
+    step ran (`replay_steps`)."""
     if not pg.enabled():
         return 0
     from server.knowledge.app import content_speaker  # Postgres mode only
@@ -2258,10 +2275,7 @@ async def _rewrite_shards(run: SpeakerRun) -> int:
             w, h = await _rewrite_shard_page(run, entry, key, sel, page)
             written += w
             held += h
-    if held and run.restored:
-        from server.erasure.app.saga_steps import SpeakerShardsHeld  # it imports this module
-
-        raise SpeakerShardsHeld({SHARD_HELD: held})
+    run.shards_held = held
     return written
 
 
@@ -3578,8 +3592,10 @@ async def replay_steps(
     rewritten if it holds the person again, the person's code rows stripped again,
     versions below each recorded head purged. With `discover`, the steps run as a first
     run does, the decisions found again: the restore took back the items the saga
-    recorded (`replay.replay`)."""
-    from server.erasure.app.saga_steps import ErasureStepError
+    recorded (`replay.replay`). Documents on content shards a legal hold left
+    (`shards_held`) fail the replay at `speaker.rewrite` once every step ran, so the
+    replay waits for a reconcile after the hold's release."""
+    from server.erasure.app.saga_steps import ErasureStepError, SpeakerShardsHeld
 
     async with saga_claim(org, erasure_id):
         run = await start_run(org, erasure_id, scope_value, row, replay=not discover, restored=True)
@@ -3594,6 +3610,9 @@ async def replay_steps(
                     await step(run)
                 except Exception as e:  # any step error is reported as that step's
                     raise ErasureStepError(name, e) from e
+        if run.shards_held:
+            held = SpeakerShardsHeld({SHARD_HELD: run.shards_held})
+            raise ErasureStepError("speaker.rewrite", held)
 
 
 # ============================================================
