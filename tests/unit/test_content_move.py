@@ -1077,15 +1077,15 @@ def test_a_splits_statements_read_its_buckets_rows_alone() -> None:
     blobs = moves.Table("document_blobs", ("sha256", "hold_no", "part", "ins_time"))
     times = "ins_time >= {lo:DateTime64(3)} AND ins_time < {hi:DateTime64(3)}"
     named = (
-        "sha256 GLOBAL IN (SELECT toFixedString(content_sha256, 64) FROM `src`.`heads` WHERE "
-        f"org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {keys} AND content_sha256 "
-        "GLOBAL IN (SELECT toString(sha256) FROM `src`.`document_blobs` WHERE "
+        "sha256 GLOBAL IN (SELECT toFixedString(sha, 64) FROM `src`.`heads` ARRAY JOIN "
+        f"originals AS sha WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {keys} "
+        "AND sha GLOBAL IN (SELECT toString(sha256) FROM `src`.`document_blobs` WHERE "
         f"org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {times}))"
     )
     copied = moves.copy_sql(blobs, moves.Source("src"), buckets=BUCKETS)
     assert copied.count(named) == 1 and copied.index(named) < copied.index("GLOBAL NOT IN")
     assert named in moves.check_sql(blobs, moves.Source("src"), BUCKETS)
-    assert "content_sha256" not in moves.copy_sql(blobs, moves.Source("src"))
+    assert "originals" not in moves.copy_sql(blobs, moves.Source("src"))
     # Through `remote`, every set goes from the target: no credential leaves in a
     # statement the source runs.
     far = moves.Source("src", "far:9440", "u", "p", secure=True)
@@ -1109,21 +1109,21 @@ def test_a_splits_drop_deletes_its_buckets_rows_and_never_a_whole_table() -> Non
 
 
 def test_a_splits_drop_deletes_the_originals_its_documents_alone_name() -> None:
-    """An original the moved documents' heads name, unless a head of the rest names it too:
-    documents of the same bytes share it. The other documents' heads read are those that
-    name one of the moved ones', so no set is larger than the moved range's. The drop
-    deletes only the originals inserted before its `before`, a split's flip's
+    """An original the moved documents' heads name (`originals`), unless a head of the rest
+    names it too: documents of the same bytes share it. The other documents' heads read are
+    those that name one of the moved ones', so no set is larger than the moved range's. The
+    drop deletes only the originals inserted before its `before`, a split's flip's
     `drop_before`."""
     ns = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
-    heads = f"SELECT toFixedString(content_sha256, 64) FROM heads WHERE {ns} AND "
+    heads = f"SELECT toFixedString(sha, 64) FROM heads ARRAY JOIN originals AS sha WHERE {ns} AND "
     inside = f"{KEY8} BETWEEN {{key_lo:UInt64}} AND {{key_hi:UInt64}}"
-    held = f"content_sha256 IN (SELECT toString(sha256) FROM document_blobs WHERE {ns})"
+    held = f"sha IN (SELECT toString(sha256) FROM document_blobs WHERE {ns})"
     moved = f"{heads}{inside} AND {held}"
     since = "ins_time < {before:DateTime64(3)}"
     assert moves.drop_blobs_sql() == (
         f"/* content:move_drop */ DELETE FROM document_blobs WHERE {ns} AND {since} "
         f"AND sha256 IN ({moved}) "
-        f"AND sha256 NOT IN ({heads}NOT ({inside}) AND content_sha256 IN ({moved}))"
+        f"AND sha256 NOT IN ({heads}NOT ({inside}) AND sha IN ({moved}))"
     )
 
 

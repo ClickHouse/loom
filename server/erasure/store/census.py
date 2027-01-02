@@ -1520,17 +1520,19 @@ _CENSUS: tuple[Substrate, ...] = (
 # with its shards' drop of the namespace (`content.drop`), which the masking pass finishes;
 # a user's versions are deleted by key by the masking pass (`content.mask`,
 # `CONTENT_MASKS`), their postings and pairs by its daily step (`content.daily_mask`,
-# `CONTENT_DAILY_MASKS`). A user's rows of a table keyed by version are those of the user's
-# heads, read within the org's range of them, since tenants share a shard: postings, pairs,
-# vectors and vector codes carry no identity, and a read of segments names the versions it
-# reads, as its key leads with them. Term counts, centres and access bitmaps hold no
-# document, so no user count finds one in them. A posting or a pair names its document by
-# the first 8 bytes of the key (`content_postings.doc_key8`), so both are read by the user's
-# heads' keys cut to them.
+# `CONTENT_DAILY_MASKS`), and the user's upload originals by the user step itself
+# (`CONTENT_USER`), once no live version names them. A user's rows of a table keyed by
+# version are those of the user's heads, read within the org's range of them, since tenants
+# share a shard: postings, pairs, vectors and vector codes carry no identity, and a read of
+# segments names the versions it reads, as its key leads with them. Term counts, centres and
+# access bitmaps hold no document, so no user count finds one in them. A posting or a pair
+# names its document by the first 8 bytes of the key (`content_postings.doc_key8`), so both
+# are read by the user's heads' keys cut to them.
 CONTENT_NS = "ns_id = {ns_id:UInt64}"
 CONTENT_DROP = "content.drop"
 CONTENT_MASK = "content.mask"
 CONTENT_DAILY_MASK = "content.daily_mask"
+CONTENT_USER = "content_shards.erase_by_user"
 _OF_USER_HEADS = (
     "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
     f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
@@ -1608,9 +1610,21 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     ),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
-    # Sealed originals, whose rows every upload of the same bytes shares, so no user
-    # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
-    _content_row("document_blobs", None),
+    # Sealed originals: an upload's rows (`hold_no` 0) name who stored it, and the user step
+    # deletes the user's once no live version names them, while one a live version names
+    # stays, whoever stored it, as the same bytes are that version's too. The masking pass
+    # deletes every original no namespace needs any more, under main's sweep's guards
+    # (docs/architecture/content-shards.md#originals).
+    dataclasses.replace(
+        _content_row("document_blobs", f"{UID} AND hold_no = 0"),
+        user_step=CONTENT_USER,
+        not_residue=(
+            "(ns_id, sha256) IN (SELECT ns_id, toFixedString(sha, 64) FROM (SELECT ns_id, "
+            "argMax(originals, head_version) AS named FROM heads "
+            "WHERE org_id = {org_id:UInt64} GROUP BY ns_id, doc_key, content_version "
+            "HAVING argMax(state, head_version) = 'live') ARRAY JOIN named AS sha)"
+        ),
+    ),
     *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
     # The terms each hour's count inserts changed, which the term statistics refresh reads.
     _content_row("term_changes", None),
@@ -1661,8 +1675,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
 # the org lists' sums lose a version's members before the delete that takes them, and a
 # restore landing between the two would leave them short. A table with no entry here or in
-# `CONTENT_DAILY_MASKS` loses a namespace's rows only with the namespace's drop;
-# `sync_entries` is one until a head names its entry.
+# `CONTENT_DAILY_MASKS` loses a namespace's rows only with the namespace's drop, but
+# `document_blobs`, keyed by digest and not by version, whose originals the pass deletes
+# once no namespace needs them (`content_originals`); `sync_entries` is one until a head
+# names its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {

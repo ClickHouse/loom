@@ -50,6 +50,8 @@ from server.knowledge.store import chunks as chunks_store
 from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import (
     erasure_hold,
+    pg_uploads,
+    shard_blobs,
     shard_originals,
     shard_segments,
     shard_sync,
@@ -747,7 +749,8 @@ async def take_back(row: Mapping[str, Any], over: int, *, erased: bool) -> None:
     """A move's take-back of its copy (`move._remove_copy`): the versions of `row`'s
     revision and text written past version `over`, taken back while one is the document's
     head, its rows left on the shard unserved. With `erased` (a tombstone refused with one
-    of `MOVE_ERASED`) each is erased instead, so the masking pass deletes its rows."""
+    of `MOVE_ERASED`) each is erased instead, so the masking pass deletes its rows, and the
+    originals the copy stored go at once unless something keeps them (`_drop_originals`)."""
     org, namespace, uri = str(row["org"]), str(row["namespace"]), str(row["source_uri"])
     entry = await _entry(org, namespace)
     own = (await _stored(entry, [uri])).get(doc_address(uri), [])
@@ -757,6 +760,8 @@ async def take_back(row: Mapping[str, Any], over: int, *, erased: bool) -> None:
     ]
     if erased:
         await _erase(entry, uri, written)
+        if written:
+            await _drop_originals(entry, uri, cc.originals(row))
         return
     head = cb.current(own)
     current = None if head is None else head.content_version
@@ -772,6 +777,25 @@ async def take_back(row: Mapping[str, Any], over: int, *, erased: bool) -> None:
     ]
     if back:
         await content_writer.submit(entry, back)
+
+
+async def _drop_originals(entry: content_directory.Entry, uri: str, shas: Sequence[str]) -> None:
+    """Delete the originals `shas` that an erased move's copy of `uri` stored in `entry`'s
+    namespace, but those a live version names, a version of a document an active hold names
+    names, or an open ingestion job or unexpired upload of the namespace needs. While the
+    holds cannot be read they all stay: the masking pass deletes them once nothing keeps
+    them."""
+    if not shas:
+        return
+    shard = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
+    try:
+        holds = await content_holds.read(entry)
+    except HoldsUnreadableError:
+        return
+    held = await content_holds.held_originals(shard, entry, holds, shas)
+    needed = await pg_uploads.shard_keeps(entry.org, [entry.namespace])
+    doomed = [sha for sha in shas if sha not in held and (entry.namespace, sha) not in needed]
+    await shard_blobs.delete_taken_back(shard, entry.org_id, entry.ns_id, doomed)
 
 
 async def drop_restored(org: str, namespace: str, source_uri: str, content_version: int) -> None:

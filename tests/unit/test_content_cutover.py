@@ -300,6 +300,7 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "hidden_visible": [segments.passage_id(passage)],
         "protected_at": datetime(2026, 1, 1, 10),
         "hidden_checked": 1,
+        "originals": [],
     }
     # The description and the change note, which no segment holds, are sealed too.
     assert cc.sealed_fields(row) == {
@@ -310,8 +311,23 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "change_note": "fixed typo",
     }
     assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
-        "protected_at": datetime(2026, 1, 1, 10)
+        "protected_at": datetime(2026, 1, 1, 10),
+        "originals": [],
     }
+
+
+def test_a_head_names_the_originals_its_version_serves_plain() -> None:
+    """Fails when a head leaves out its upload or its extraction artifact, names one twice,
+    or names an upload an erasure took: the masking pass would delete an original a live
+    version serves, or keep one nothing serves."""
+    upload, artifact = "a" * 64, "b" * 64
+    assert cc.originals({"blob_path": upload, "artifact_sha256": artifact}) == [upload, artifact]
+    assert cc.originals({"blob_path": upload, "artifact_sha256": upload}) == [upload]
+    assert cc.originals({"blob_path": "", "artifact_sha256": artifact}) == [artifact]
+    taken = {"blob_path": upload, "artifact_sha256": artifact, "blob_erased_at": AT}
+    assert cc.originals(taken) == [artifact]
+    assert cc.originals({}) == []
+    assert cc.head_columns({"blob_path": upload})["originals"] == [upload]
 
 
 def test_the_content_hash_is_mains_of_the_title_and_text() -> None:

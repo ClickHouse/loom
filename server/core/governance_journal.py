@@ -741,7 +741,8 @@ _PATHS: dict[str, PathRule] = {
         ),
     ),
     # The content shards' masking pass (`server/erasure/app/content_masking.py`): its
-    # deletes of the rows of ended versions, by key, and of a dropped namespace, whole.
+    # deletes of the rows of ended versions, by key, of a dropped namespace, whole, and of
+    # the originals no namespace needs any more (`content_originals`).
     "content.masking": PathRule(
         "housekeeping",
         _SHARD_CONTENT,
@@ -750,7 +751,21 @@ _PATHS: dict[str, PathRule] = {
             "deletes the rows of versions whose newest head ended them, which the head check "
             "already refuses to every read, and every row of a namespace an erasure gave a "
             "fresh id, which no directory row names, or an org deletion set dropping; the "
-            "head, erasure, deletion and drop that ended them were recorded"
+            "head, erasure, deletion and drop that ended them were recorded; and, as the "
+            "originals sweep does, the originals no live version, open job, unexpired upload "
+            "or active hold needs, which no reader is served"
+        ),
+    ),
+    # A move's take-back on an erased source (`content_documents._drop_originals`): the
+    # originals its copy stored in the target namespace.
+    "content.take_back": PathRule(
+        "housekeeping",
+        frozenset({"content.document_blobs"}),
+        "op",
+        reason=(
+            "deletes the originals a move's copy stored once the take-back erased the copy's "
+            "versions, its source being erased, but one a live version names or an active "
+            "hold, open job or unexpired upload needs; the source's erasure was recorded"
         ),
     ),
     # The retired-version purge on content shards

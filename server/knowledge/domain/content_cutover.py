@@ -290,9 +290,18 @@ def _time(value: Any) -> datetime | None:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
+def originals(row: Mapping[str, Any]) -> list[str]:
+    """The originals a version of main's row `row` serves, as `document_blobs` keys them:
+    its upload or transcript (`blob_path`) but one an erasure took (`blob_erased_at`), and
+    its extraction artifact (`artifact_sha256`)."""
+    upload = "" if row.get("blob_erased_at") is not None else str(row.get("blob_path") or "")
+    return [s for s in dict.fromkeys((upload, str(row.get("artifact_sha256") or ""))) if s]
+
+
 def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     """The plain head columns of main's head row `row`, typed as the shard's columns."""
     out: dict[str, Any] = {c: str(row[c]) for c in _CARRIED if row.get(c) is not None}
+    out["originals"] = originals(row)
     out |= {c: int(row[c] or 0) for c in _COUNTS if c in row}
     out |= {c: [str(v) for v in row[c] or ()] for c in _LISTS if c in row}
     out |= {c: _time(row[c]) for c in _TIMES if c in row}

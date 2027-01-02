@@ -1195,6 +1195,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # shard's database (`content_passes.DROPPED`), none of which carries a projection.
         ("server/knowledge/store/content_moves.py", "drop_sql"): 1,
         ("server/knowledge/store/content_moves.py", "drop_blobs_sql"): 1,
+        # A content namespace's originals no live version needs, module constants, on
+        # `document_blobs`, a table of the shard's database, which carries no projection:
+        # the masking pass's, a user erasure's and a move's take-back's.
+        ("server/knowledge/store/shard_blobs.py", ""): 3,
         # A deleted access group's rows and members, on `access_groups` and
         # `access_members`, tables of the shard's database, neither of which carries a
         # projection.

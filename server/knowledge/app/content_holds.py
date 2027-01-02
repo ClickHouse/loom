@@ -45,7 +45,7 @@ from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import content_directory, content_placement, leases, org_registry, pg
+from server.core import ch, content_directory, content_placement, leases, org_registry, pg
 from server.core.ch_errors import is_throw_if_refusal
 from server.core.content_directory import Entry, ShardRange
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
@@ -71,7 +71,13 @@ from server.knowledge.domain.legal_holds import (
     held_set_in,
     hold_from_row,
 )
-from server.knowledge.store import content_moves, hold_keys, pg_legal_holds, source_keys
+from server.knowledge.store import (
+    content_moves,
+    hold_keys,
+    pg_legal_holds,
+    shard_blobs,
+    source_keys,
+)
 from server.knowledge.store import shard_holds as store
 from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.hold_keys import KeptKey
@@ -142,6 +148,21 @@ async def read(entry: Entry) -> Holds:
         raise
     except Exception as e:
         raise unreadable(entry.namespace) from e
+
+
+async def held_originals(
+    c: ch.ContentShardClient, entry: Entry, holds: Holds, shas: Sequence[str]
+) -> set[str]:
+    """Of the upload originals `shas` of `entry`'s namespace on the shard behind `c`, those
+    a version of a document `holds` names names, unless the version is erased or withdrawn,
+    which no hold keeps (`shard_blobs.naming`)."""
+    if not holds.any():
+        return set()
+    naming = await shard_blobs.naming(c, entry.org_id, entry.ns_id, shas)
+    named = await store.named(
+        c, entry.org_id, entry.ns_id, holds.shard, {doc_key for doc_key, _ in naming}
+    )
+    return {sha for doc_key, sha in naming if doc_key in named}
 
 
 # -- step 1: the held_keys rows a document target lacks ----------------------------------
@@ -592,6 +613,7 @@ __all__ = [
     "apply_rule",
     "erasure_id",
     "forget_done_waits",
+    "held_originals",
     "kept_source_keys",
     "lacking_rows",
     "owner_of",

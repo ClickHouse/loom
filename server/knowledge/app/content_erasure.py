@@ -13,7 +13,11 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   there, as the `document_people.scrub` step does for documents in Postgres. A document an
   active legal hold names is skipped, with a `hold_waits` row per hold that its bucket's
   writer writes (`cb.Op.CARRY`), so the batch log a restore replays holds it, and the
-  release leg runs the step on it once no active hold names it (`finish_waits`).
+  release leg runs the step on it once no active hold names it (`finish_waits`). Once a
+  shard's versions are erased, the step deletes there the upload originals the user stored
+  that no live version names, but those a held document's version names and those another
+  user's open ingestion job or unexpired upload needs (`_erase_originals`), before it
+  returns, so the acknowledgement waits on them.
 - A namespace step (`drop_namespaces`) takes every writer lease of a namespace and marks its
   key step while it reads the holds. With no active hold target that applies to it, it
   marks its `placement` rows `dropping` one generation up, then in one Postgres
@@ -77,6 +81,8 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import (
     content_moves,
     permission_feeds,
+    pg_uploads,
+    shard_blobs,
     shard_erasure,
     shard_holds,
     shard_writes,
@@ -165,8 +171,46 @@ async def _erase_user_on(
                 holds[ns_id] = await content_holds.read(entry)
             written += await _erase_versions(entry, shard, holds[ns_id], versions, user_id, erasure)
         if len(page) < limit:
-            return written
+            break
         after = page[-1].key
+    await _erase_originals(shard, entries, user_id, holds)
+    return written
+
+
+async def _erase_originals(
+    shard: ch.ContentShardClient,
+    entries: Sequence[Entry],
+    user_id: str,
+    holds: dict[int, content_holds.Holds],
+) -> None:
+    """Once the user's versions on the shard behind `shard` are erased, delete the upload
+    originals the user stored in `entries`' namespaces there that no live version names, but
+    those a version of a document an active hold names names
+    (`content_holds.held_originals`), and those another user's open ingestion job or
+    unexpired upload needs (`pg_uploads.shard_keeps`). `holds` holds each namespace's holds
+    the step read; the others are read here."""
+    by_id = {e.ns_id: e for e in entries}
+    mine: dict[int, list[str]] = defaultdict(list)
+    for ns_id, sha in await shard_blobs.users_originals(
+        shard, entries[0].org_id, list(by_id), user_id
+    ):
+        mine[ns_id].append(sha)
+    if not mine:
+        return
+    kept: set[tuple[int, str]] = set()
+    for ns_id, shas in sorted(mine.items()):
+        entry = by_id[ns_id]
+        if ns_id not in holds:
+            holds[ns_id] = await content_holds.read(entry)
+        held = await content_holds.held_originals(shard, entry, holds[ns_id], shas)
+        kept |= {(ns_id, sha) for sha in held}
+    names = {by_id[ns_id].namespace: ns_id for ns_id in mine}
+    others = await pg_uploads.shard_keeps(entries[0].org, sorted(names), other_than=user_id)
+    kept |= {(names[namespace], sha) for namespace, sha in others}
+    # After the reads and before the delete, so what they read was the owner's.
+    for ns_id in sorted(mine):
+        await _check_still_placed(by_id[ns_id])
+    await shard_blobs.delete_users(shard, entries[0].org_id, sorted(mine), user_id, sorted(kept))
 
 
 async def _erase_versions(

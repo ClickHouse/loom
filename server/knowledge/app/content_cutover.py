@@ -645,7 +645,8 @@ def _head(
             return None
     else:
         assert old is not None
-        plain |= old.columns
+        # Its chunk rows name no original: it names none, the head's alone.
+        plain |= {**old.columns, "originals": []}
         revision, sha, written = old.revision, cc.text_hash(doc.row, text), old.at
         metadata.pop("change_note", None)
     enc = ""

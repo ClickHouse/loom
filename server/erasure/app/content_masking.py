@@ -11,8 +11,8 @@ Each run of a shard, on its writer service:
    more (its erasure gave the name a fresh id), or, on a pooled shard, one of an org being
    deleted (its deletion's content key step set it `dropping`), is dropped whole, and so is
    one a move left on its source, whose directory row places it on another shard, its
-   cell's rows kept; an org deletion drops a dedicated shard's database instead. The pass
-   reads no legal holds: a hold never keeps an erased or withdrawn version, and of a
+   cell's rows kept; an org deletion drops a dedicated shard's database instead. Steps 1 to
+   5 read no legal holds: a hold never keeps an erased or withdrawn version, and of a
    superseded or deleted one the run deletes only its index rows;
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
    rows were inserted since each namespace's watermark and up to the recount's settle time
@@ -31,7 +31,13 @@ Each run of a shard, on its writer service:
    a run with nothing to stage does too; hands the run's keys over to the daily step when
    it staged an ended version (`content_passes.hand_over`), whose postings and pairs no
    delete of the run names, or else drops the run's partition, and only then advances the
-   watermarks.
+   watermarks;
+6. deletes the originals (`document_blobs`) no namespace of the run needs any more, under
+   main's sweep's guards: an upload's once no live version names it, no active legal hold
+   of its namespace keeps it, no open ingestion job or unexpired upload needs it and
+   `document_blob_min_age_seconds` passed since its last write, and a copy a hold kept once
+   the hold is released (`content_originals`, which reads the holds and Postgres for these
+   alone).
 
 The daily step (`mask_postings`) deletes the postings and pairs of the handed runs' ended
 versions (`census.CONTENT_DAILY_MASKS`) a page of keys at a time, and drops a page's runs'
@@ -91,7 +97,7 @@ from server.erasure.store.content_passes import (
     TRAINING,
     Window,
 )
-from server.knowledge.app import content_holds, org_lists, vector_training
+from server.knowledge.app import content_holds, content_originals, org_lists, vector_training
 from server.knowledge.domain.org_lists import SummedVersion
 from server.settings import settings
 from server.workers import pass_context
@@ -129,6 +135,8 @@ class Result:
     # deleted with it while reclaim is off.
     daily_runs: int = 0
     waits: int = 0
+    # Originals no namespace of a run needs any more, which step 6's deletes named.
+    originals: int = 0
     # The shards whose daily step failed once their keys had waited for it past the
     # compaction interval plus a day (`late_after`).
     late: list[int] = field(default_factory=list)
@@ -302,7 +310,7 @@ async def _window(
 
 
 async def mask_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 5)."""
+    """One run of shard `shard_id` (steps 1 to 6)."""
     ch.set_query_tag("content_masking")
     c = await content_directory.writer_client(shard_id)
     # Rows below a `dropped` row that a run cut short after its insert left.
@@ -317,7 +325,8 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     if not masked and not gone:
         return
     result.namespaces += len(masked)
-    upto = await store.now(c) - timedelta(seconds=settings.knowledge_content_recount_settle_s)
+    now = await store.now(c)
+    upto = now - timedelta(seconds=settings.knowledge_content_recount_settle_s)
     # The staging insert takes the markers at or before the cutoff whose restore did not
     # land, and a delete counts only those inserted after it.
     cutoff = store.marker_cutoff(upto, lag_s)
@@ -376,6 +385,10 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             if m.advance
         ],
     )
+    # Step 6, once the run's work is done: a failure here leaves it in place.
+    grace = timedelta(seconds=settings.document_blob_min_age_seconds)
+    with within():
+        result.originals += await content_originals.sweep(c, [m.entry for m in masked], now - grace)
 
 
 class LateStep(RuntimeError):

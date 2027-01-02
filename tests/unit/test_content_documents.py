@@ -37,7 +37,7 @@ from server.core.errors import (
     RateLimitedError,
 )
 from server.core.pg_cursors import Row
-from server.knowledge.app import content_documents, content_quotas, content_writer
+from server.knowledge.app import content_documents, content_holds, content_quotas, content_writer
 from server.knowledge.app.content_documents import Text
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_metering as cm
@@ -54,7 +54,14 @@ from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import erasure_hold, shard_originals, shard_segments, shard_sync
+from server.knowledge.store import (
+    erasure_hold,
+    pg_uploads,
+    shard_blobs,
+    shard_originals,
+    shard_segments,
+    shard_sync,
+)
 from server.knowledge.store.documents import NO_ORIGINAL, build_document_row
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
@@ -944,24 +951,37 @@ def _versions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 async def test_a_take_back_takes_back_the_copy_while_it_is_the_head_or_erases_each_version(
-    _versions: dict[str, Any],
+    _versions: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The versions of the copy's revision and text past the one read: an older one, or
-    one already erased, is left; another text is not the copy's."""
-    copy = _doc("doc://a", revision=1)
+    one already erased, is left; another text is not the copy's. An erased copy's
+    originals go with it (`_drop_originals`), and none goes while no version of it
+    landed."""
+    dropped: list[list[str]] = []
+
+    async def drop(_entry: Directory, _uri: str, shas: list[str]) -> None:
+        dropped.append(list(shas))
+
+    monkeypatch.setattr(content_documents, "_drop_originals", drop)
+    upload, artifact = "b" * 64, "c" * 64
+    copy = _doc("doc://a", revision=1, blob_path=upload, artifact_sha256=artifact)
     _versions["heads"] = [_version(4, "deleted"), _version(6, "erased"), _version(7, "live")]
     await content_documents.take_back(copy, 4, erased=False)
     [back] = _versions["sent"]
     assert (back.op, back.content_version, back.over) == (Op.TAKE_BACK, 7, Read(7, 9))
+    assert dropped == []
     _versions["sent"].clear()
     await content_documents.take_back(copy, 4, erased=True)
     [erased] = _versions["sent"]
     assert (erased.op, erased.content_version, erased.erasure) == (Op.ERASE, 7, True)
+    assert dropped == [[upload, artifact]]
     # A later write of the address is its head: nothing is taken back.
     _versions["sent"].clear()
     _versions["heads"] = [_version(7, "superseded"), _version(8, "live", sha="sha-b")]
     await content_documents.take_back(copy, 4, erased=False)
     assert _versions["sent"] == []
+    await content_documents.take_back(copy, 7, erased=True)
+    assert _versions["sent"] == [] and dropped == [[upload, artifact]]
 
 
 async def test_a_restores_undo_under_an_erasure_erases_the_version_it_made_live(
@@ -1154,3 +1174,55 @@ async def test_a_sync_state_sends_what_changed_and_what_is_gone_then_its_head_al
         ("turn", {("files", "b"): "new", ("files", "d"): "added", ("pages", "c"): ""}),
         ("head", Row(source_id=source, value="v", detail="{}")),
     ]
+
+
+_PLAN_SHA = hashlib.sha256(b"plan").hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "held", "needed", "deleted"),
+    [
+        (False, set(), set(), [(7, 11, (_PLAN_SHA,))]),
+        (True, set(), set(), []),
+        (False, {_PLAN_SHA}, set(), []),
+        (False, set(), {("team", _PLAN_SHA)}, []),
+    ],
+    ids=["nothing-keeps-it", "holds-unreadable", "held", "upload-or-job"],
+)
+async def test_an_erased_take_backs_original_stays_while_anything_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+    unreadable: bool,
+    held: set[str],
+    needed: set[tuple[str, str]],
+    deleted: list[tuple[int, int, tuple[str, ...]]],
+) -> None:
+    """An original a move's copy stored goes once the take-back erased the copy, but while
+    a held document's version names it, an open job or unexpired upload of the namespace
+    needs it, or the namespace's holds cannot be read: the masking pass deletes it then."""
+    gone: list[tuple[int, int, tuple[str, ...]]] = []
+
+    async def client(_shard_id: int) -> str:
+        return "shard"
+
+    async def read(_entry: Directory) -> object:
+        if unreadable:
+            raise HoldsUnreadableError("cut off")
+        return object()
+
+    async def held_originals(_c: Any, _e: Directory, _h: Any, shas: list[str]) -> set[str]:
+        return {sha for sha in shas if sha in held}
+
+    async def shard_keeps(_org: str, _namespaces: list[str]) -> set[tuple[str, str]]:
+        return needed
+
+    async def delete(_c: Any, org_id: int, ns_id: int, shas: list[str]) -> None:
+        if shas:
+            gone.append((org_id, ns_id, tuple(shas)))
+
+    monkeypatch.setattr(content_directory, "writer_client", client)
+    monkeypatch.setattr(content_holds, "read", read)
+    monkeypatch.setattr(content_holds, "held_originals", held_originals)
+    monkeypatch.setattr(pg_uploads, "shard_keeps", shard_keeps)
+    monkeypatch.setattr(shard_blobs, "delete_taken_back", delete)
+    await content_documents._drop_originals(DIRECTORY, "doc://plan", [_PLAN_SHA])
+    assert gone == deleted
