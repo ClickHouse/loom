@@ -147,11 +147,13 @@ async def test_metadata_only_head_version_can_keep_older_serving_chunks(world):
     await checked.check()
 
 
-@pytest.mark.parametrize("change", ["revision", "chunks_version", "chunks_revision", "deleted"])
+@pytest.mark.parametrize("change", ["revision", "chunks_version", "head_revision", "deleted"])
 async def test_constructor_requires_an_initially_served_chunk_relationship(world, change):
     first = world[1][0]
     if change == "revision":
         bad = replace(first, candidate={**first.candidate, "revision": 99})
+    elif change == "head_revision":
+        bad = replace(first, serving=first.serving._replace(revision=99))
     else:
         bad = replace(
             first, serving=first.serving._replace(**{change: True if change == "deleted" else 99})
@@ -162,6 +164,19 @@ async def test_constructor_requires_an_initially_served_chunk_relationship(world
     assert checked.invalid
     world[0].check.assert_not_awaited()
     store.chunk_keys.assert_not_awaited()
+
+
+async def test_a_head_that_records_no_chunks_proves_every_chunk_of_its_revision(world):
+    """A head `loom authority migrate` copied records no chunks: each live chunk of its
+    revision is served, whatever its version (`test_source_unrecorded_chunks.py`)."""
+    first = world[1][0]
+    migrated = replace(first, serving=Serving(False, 0, None, None))
+    world[0].check.side_effect = None
+    world[0].check.return_value = [migrated]
+    older = replace(migrated, candidate={**first.candidate, "doc_version": 7})
+    checked = proof(world, [migrated, older])
+    await checked.check()
+    assert not checked.invalid
 
 
 async def test_inconsistent_document_evidence_never_chooses_the_last_identity(world):
