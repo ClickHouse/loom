@@ -352,10 +352,12 @@ pass with the boot's answer (`embedder.start_refusal`), where the pass would hol
 item, and `loom code backfill --embed` before it indexes, where it would store every chunk
 as a stub. They and any other `loom` command that meets the refusal, such as
 `loom reembed`, print its message, which names `TIKTOKEN_CACHE_DIR`, and exit with code 2.
-A save of such an embedder in Settings → Models & keys where the file does not load
-answers `unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no
-file. A batch's counts are taken on a worker thread, and a span estimates a cache hit's
-tokens at four characters a token.
+After a deferred replay that met the refusal, the extraction worker probes the embedder,
+and while the probe goes unanswered its later replays go back with no extraction call. A
+save of such an embedder in Settings → Models & keys where the file does not load answers
+`unsupported_provider`, naming `TIKTOKEN_CACHE_DIR`. The fake embedder reads no file. A
+batch's counts are taken on a worker thread, and a span estimates a cache hit's tokens at
+four characters a token.
 
 - **Refused.** `embed_many` refuses an input past the limit with `EmbedderInputTooLarge`
   before any call, never cutting it. A provider's answer to a request of one input whose
