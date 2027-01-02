@@ -415,7 +415,9 @@ class Entry:
     inserts after its heads; a `SYNC` carries them alone, its `source_uri` only choosing its
     writer bucket. `changed_at`: when the upstream last changed a write's document, which
     its org's embedding cap reads (`embed_controls`); None for a direct write, changed when
-    it is written."""
+    it is written. `retiring`: the live documents its op deletes after it (a move's copy,
+    its source), which the documents quota counts against what it adds, as main's
+    `org_quota.retiring` does."""
 
     source_uri: str
     op: Op
@@ -436,6 +438,7 @@ class Entry:
     rows: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     erasure: bool = False
     changed_at: datetime | None = None
+    retiring: int = 0
 
     def __post_init__(self) -> None:
         unknown = set(self.head) - HEAD_COLUMNS
@@ -1038,6 +1041,7 @@ def entry_to_wire(e: Entry) -> Any:
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
             "changed_at": e.changed_at,
+            "retiring": e.retiring,
         }
     )
 
@@ -1119,4 +1123,5 @@ def entry_from_wire(value: Any) -> Entry:
         rows={str(t): tuple(found) for t, found in d["rows"].items()},
         erasure=bool(d["erasure"]),
         changed_at=d["changed_at"],
+        retiring=int(d["retiring"]),
     )
