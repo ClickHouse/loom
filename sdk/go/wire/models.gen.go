@@ -14944,9 +14944,10 @@ type KnowledgeSourceBlockIssue struct {
 
 // KnowledgeSourceBotThreads is a model used by Loom operations.
 type KnowledgeSourceBotThreads struct {
-	Exclude      *bool     `json:"exclude,omitempty"`
-	KeepChannels *[]string `json:"keep_channels,omitempty"`
-	KeepAuthors  *[]string `json:"keep_authors,omitempty"`
+	Exclude             *bool     `json:"exclude,omitempty"`
+	KeepChannels        *[]string `json:"keep_channels,omitempty"`
+	KeepAuthors         *[]string `json:"keep_authors,omitempty"`
+	KeepChannelPrefixes *[]string `json:"keep_channel_prefixes,omitempty"`
 }
 
 // KnowledgeSourceChannel is a model used by Loom operations.

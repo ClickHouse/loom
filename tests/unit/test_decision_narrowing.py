@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import control_state, pg
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
 from server.knowledge.app import assigned_sources, source_narrowing
@@ -50,6 +50,7 @@ from server.memory.store.decision_moves import CitedVersion, KeyHistory
 from server.memory.store.records import KindRecord
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.test_decision_moves import _Control
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,6 +77,14 @@ def link_holders(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(item_links_read, "lineage_holders", lineage_holders)
     return holders
+
+
+@pytest.fixture(autouse=True)
+def control(monkeypatch: pytest.MonkeyPatch) -> _Control:
+    """The control state a move keeps its stamps in (`decision_moves._keep_stamps`)."""
+    held = _Control()
+    monkeypatch.setattr(control_state, "control_state", lambda ch=None: held)
+    return held
 
 
 @pytest.fixture(autouse=True)
