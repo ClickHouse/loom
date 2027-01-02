@@ -112,7 +112,12 @@ def _pool(
     head, continuation = [row for row in chunks if row["scope"] == "src.meter::Meter"]
     *earlier, outline = [row for row in chunks if row["scope"] == "src.meter::Meter#2"]
     assert len(earlier) == int(split_class)
-    methods = [unit_from_chunk(row) for row in chunks if row["kind"] == "function"]
+    methods = [
+        unit_from_chunk(row)
+        for row in chunks
+        if row["kind"] == "function"
+        or (row["kind"] == "class_skeleton" and row["scope"] == "src.meter::meterLimits")
+    ]
     if imported:
         checks = parse_typescript("src/checks.ts", imported.encode())
         methods.extend(
@@ -456,6 +461,34 @@ async def test_a_constructor_check_keeps_its_position_and_body(
     assert check in st.result.units[6].body
     if rank > 5:
         assert ranked[1].symbol.endswith("::record")
+
+
+@pytest.mark.parametrize("limit", [2, 4])
+async def test_a_constructor_can_read_its_limit_from_an_exported_object(limit: int) -> None:
+    check = "if (factor > meterLimits.maxFactor) throw new RangeError()"
+    source = _SOURCE.replace("this.#source = source", f"{check}\n    this.#source = source")
+    source += (
+        f"export const meterLimits = {{ maxFactor: {limit}, maxBucket: 128, "
+        "maxEntries: 1024, maxSamples: 128 }\n"
+    )
+    st, hits = _pool(source, early=("meterLimits",))
+    assert hits[2].kind == "class_skeleton"
+    ranked = await _order(st, hits, _QUERY, k=8)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=8,
+        bodies="auto",
+        token_budget=2048,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert f"maxFactor: {limit}" in st.result.units[1].body
+    assert check in st.result.units[6].body
 
 
 @pytest.mark.parametrize(

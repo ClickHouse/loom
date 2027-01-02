@@ -31,6 +31,7 @@ from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.extract.ts_config import strip_comments
 from server.code.domain.units import CodeUnit
 
+_TYPE_DECLARATION = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:interface|type|declare)\s")
 _BINDING = re.compile(
     r"`\s*const\s+([a-z]\w*)\s*=\s*new\s+([A-Z]\w*)\s*\(\s*(\{[^`]*\})\s*\)\s*;?\s*`"
 )
@@ -317,10 +318,19 @@ def _receiver_calls(body: Any, *, installer: bool = False, helper: bool = False)
     return calls
 
 
+def _runtime_source(unit: CodeUnit) -> bool:
+    if unit.kind != "class_skeleton":
+        return unit.kind == "function"
+    # An exported object can hold constructor limits. Interfaces have no values.
+    return _production_path(unit.path) and (
+        len(unit.body) > _MAX_BODY or not _TYPE_DECLARATION.match(strip_comments(unit.body))
+    )
+
+
 def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> set[str]:
     """A check can run through a field, a local alias or a callback."""
-    functions = [u for u in pool[:_POOL_KEEP] if u.kind == "function"]
-    names = {bare_name(unnumbered(u.symbol)) for u in functions}
+    sources = [u for u in pool[:_POOL_KEEP] if _runtime_source(u)]
+    names = {bare_name(unnumbered(u.symbol)) for u in sources}
     headers = [u.body for u in pool if u.path == cls.path and u.kind == "file_header"]
     if sum(map(len, headers)) > _MAX_BODY:
         return names
@@ -335,7 +345,7 @@ def _helper_names(pool: list[CodeUnit], cls: CodeUnit, *methods: _Function) -> s
                 paths = set(import_candidates(cls.path, binding.spec))
                 aliases.update(
                     (bare_name(unnumbered(u.symbol)), local)
-                    for u in functions
+                    for u in sources
                     if u.path in paths
                     for local in defaults
                 )
@@ -573,10 +583,10 @@ async def installed_methods(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
         if i not in selected
-        and u.kind == "function"
+        and i not in owners
         and (
-            (u.path == cls.path and u.symbol.startswith(prefix))
-            or bare_name(unnumbered(u.symbol)) in helpers
+            (u.kind == "function" and u.path == cls.path and u.symbol.startswith(prefix))
+            or (bare_name(unnumbered(u.symbol)) in helpers and _runtime_source(u))
         )
     )
     # Named slots already keep both declarations in place. Only an outline
