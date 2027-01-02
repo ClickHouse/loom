@@ -22,6 +22,7 @@ from clickhouse_connect.driver.binding import format_bind_value
 
 import server.erasure.app.saga as h
 import server.memory.store as memory_repo
+from server.core.audit_label import unread_labels_sql
 from server.core.ch_params import FIELD_BYTES, folded_names, spelled
 from server.core.naming import shadow_of
 from server.erasure.app import owner_notices
@@ -666,6 +667,18 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "
         f"concat(substringUTF8(f, 1, 199), '…'), f), {forms})), lowerUTF8(v))"
     )
+    # A row's labels name the user when a string of their JSON is such a spelling. Labels
+    # an erasure rewrote hold the entry no reader is served, and are not taken again.
+    unread = unread_labels_sql()
+    labels_name_user = (
+        f"row_labels != '' AND row_labels != {unread} AND arrayExists(f -> "
+        f"position(lowerUTF8(row_labels), concat('\"', f, '\"')) > 0, {forms})"
+    )
+    # A row with a column an erasure rewrote beside labels it kept is taken for its labels.
+    labels_left = (
+        f"row_labels != '' AND row_labels != {unread} AND (user_id = '<erased>' "
+        "OR subject = '<erased>' OR audience = '<erased>' OR impersonated_by = '<erased>')"
+    )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
     ):
@@ -691,7 +704,13 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
         assert f")) OR ({entry}) OR k = '_sha256') AND v != '', '<erased>', v)), args), " in sql
         assert (
             f"WHERE (org = {{org:String}} AND ({by_column} "
-            f"OR mapExists((k, v) -> {entry}, args)))" in sql
+            f"OR mapExists((k, v) -> {entry}, args) OR {labels_name_user} OR {labels_left}))" in sql
+        )
+        # A row a column selects loses its labels with what it pointed at; a row its labels
+        # select loses them and the digest of its arguments.
+        assert (
+            f"row_labels = if(row_labels != '' AND ({by_column} OR {labels_name_user} "
+            f"OR {labels_left}), {unread}, row_labels)" in sql
         )
         assert f"subject = if(subject = {{p:String}} OR {by_subject}, '<erased>', subject)" in sql
         assert f"impersonated_by = if({carried_by}, '<erased>', impersonated_by)" in sql
