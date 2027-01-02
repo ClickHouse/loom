@@ -3380,9 +3380,9 @@ read in one org answers 503 for the whole read, and so does a restricted set or 
 state a diagnostic cannot read in an org it reads; `workers.status` leaves its
 repositories out instead and answers the rest. It also leaves out the repositories a
 diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
-whose default label it does not hold. The document anchor and memory link workers' pass
-outcomes count the repositories they skipped and name none of them; the server log names
-them.
+whose default label it does not hold. The document anchor, memory link and vocabulary ref
+workers' pass outcomes count the repositories they skipped and name none of them; the
+server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds

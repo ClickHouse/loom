@@ -1319,14 +1319,15 @@ def test_worker_status_cuts_the_text_where_a_namespace_is_hidden_from_the_caller
     one of them out for, a restricted one or one whose default label it does not hold, or
     while that set cannot be read; when such a read answers anything but a 200; when the cut
     changes a state or a count; or when the link pass's skipped repositories are not a
-    count the cut keeps. The hidden set is asked of every org."""
+    count the cut keeps. The hidden set is asked of every org, one with no trunk included."""
     from server.auth.namespace_labels import LabelStateUnavailable
 
     stored = (
         *_globex_passes(monkeypatch, registry),
         _stored_pass(monkeypatch, "memory_code_links", _link_pass),
     )
-    _passes(monkeypatch, _TWO_ORGS, stored=stored)
+    # `initech` is a directory org with no trunk: the repositories never ask of it.
+    _passes(monkeypatch, _TWO_ORGS, stored=stored, directory=("acme", "globex", "initech"))
     whole = _workers(_client().get("/v1/admin/workers.status", headers=_as_admin()))
     asked: list[list[str]] = []
 
@@ -1345,7 +1346,7 @@ def test_worker_status_cuts_the_text_where_a_namespace_is_hidden_from_the_caller
     for name, entry in whole.items():
         for key in _SERVED_TO_ALL:
             assert workers[name].get(key) == entry.get(key), (name, key)
-    assert ["acme", "globex"] in asked
+    assert ["acme", "globex", "initech"] in asked
     links = json.loads(workers["memory_code_links"]["detail"])
     assert (links["skipped"], links["rechecked"]) == (1, 3)
 
