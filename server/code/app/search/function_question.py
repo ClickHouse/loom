@@ -582,10 +582,22 @@ _CONTENTS = re.compile(
 
 def _collection_result(query: str) -> str:
     """A question about container contents needs an operation and a point in time."""
+    from server.code.domain.facets import extract_code_facets
+
     if not (request := _CONTENTS.search(query)):
+        return ""
+    # Inspect the original target, including quoted paths and conventional
+    # extensionless filenames, before masking arguments to the example.
+    if (
+        query_names_file(query)
+        or extract_code_facets(query)[0]
+        or _source_lookup(request[0].replace("`", ""))
+    ):
         return ""
     example = query[: request.start()]
     setup = _QUOTED_INPUT.sub("it", example)
+    if any(_REQUEST.match(s) for s in re.split(r"(?<=[.?!;])\s+|\n+", setup)):
+        return ""
     if "?" in setup or not (
         re.search(r"\bafter it,?\s*$", setup, re.I) or re.search(r"\bafterwards?\?$", query, re.I)
     ):
