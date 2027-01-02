@@ -5098,6 +5098,14 @@ carry its head's label:
   digest's scan reads the namespace's facts by its name, those a removal hides too, so
   `profile.structured` holds its store figures back in an org that may hold a labelled row
   (`request_work.withhold_store_parts_in`).
+- The entity suggestion pass stores one row per pair of entity addresses, with the count of
+  items that mention both, and serves it to every admin of the namespace, and the worklist
+  counts those rows. It reads the mentions and co-mentions of the namespace's own items that
+  carry no label set and no removal entry alone, on the newest version of each link
+  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`). A removal in force can lapse when a
+  grant or setting changes ([lapsed removals](#lapsed-removals)), and no pass restates a pair
+  then, so an item that carries one opens no suggestion and counts in none, even while every
+  reader reads it ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
