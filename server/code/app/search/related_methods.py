@@ -458,10 +458,10 @@ async def _place_installed(
         return ranked
     selected, subject, owners = match
     reserved = _named_slots(ranked, query, selected)
-    # A constructor check can decide the answer before either method
-    # runs. Keep the order stable across budgets and cursor retries.
+    # A constructor can also transform an input without throwing.
+    # Keep the order stable across budgets and cursor retries.
     setup = next((i for i in owners if bare_name(ranked[i].symbol) == "constructor"), None)
-    if setup is not None and "throw" in ranked[setup].body:
+    if setup is not None:
         preview = _order(ranked, selected, subject, 1, reserved=owners + reserved)
         if not preview or not protects_setup(ranked, preview, setup):
             return ranked

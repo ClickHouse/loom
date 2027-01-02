@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Any, cast
 from unittest.mock import Mock
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
@@ -88,7 +89,7 @@ export class Meter {
 
 
 def _pool(
-    source: str = _SOURCE, *, split_class: bool = False
+    source: str = _SOURCE, *, split_class: bool = False, short_cards: bool = False
 ) -> tuple[_SearchState, list[CodeUnit]]:
     parsed = parse_typescript("src/meter.ts", source.encode())
     assert not parsed.tree.root_node.has_error
@@ -104,11 +105,19 @@ def _pool(
     # A short pool can refill from duplicates. Only a stable prefix permits parsing.
     noise = [
         CodeUnit(
-            unit_id=f"item-{i}",
-            path=f"lib/item{i}.ts",
-            symbol=f"lib.item{i}::show",
+            unit_id=f"item-{i}" if short_cards else str(uuid5(NAMESPACE_URL, f"item-{i}")),
+            path=f"lib/item{i}.ts" if short_cards else f"src/ui/measurements/panel/channel{i}.ts",
+            symbol=(
+                f"lib.item{i}::show"
+                if short_cards
+                else f"src.ui.measurements.panel.channel{i}::MeasurementPanel::show"
+            ),
             kind="function",
-            body="export function show() {}\n",
+            body=(
+                "export function show() {}\n"
+                if short_cards
+                else "show() { this.element.hidden = false; this.render(this.value) }\n"
+            ),
             start_line=1,
             end_line=1,
         )
@@ -295,6 +304,35 @@ async def test_an_arrow_can_run_while_constructing_the_receiver(step: str) -> No
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        "const factor = getFactor()",
+        "const read = () => getFactor(); const factor = read()",
+        "const read = getFactor; const factor = read()",
+        "const factor = [1].map(getFactor)[0]",
+    ],
+)
+async def test_an_installer_can_call_a_local_arrow_that_rejects_the_input(step: str) -> None:
+    source = _SOURCE.replace(
+        "  #install() {",
+        "  #validate() { if (this.#factor > 2) throw new RangeError(); return this.#factor }\n\n"
+        "  #install() {",
+    ).replace("const factor = this.#factor", f"const getFactor = () => this.#validate(); {step}")
+    st, hits = _pool(source, split_class=True)
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:-1]]
+    assert not st.body_group
+
+
+async def test_an_installer_can_store_a_callback_for_later() -> None:
+    source = _SOURCE.replace(
+        "const factor = this.#factor",
+        "const getFactor = () => this.record('blue'); const factor = this.#factor",
+    ).replace("const current = this.#source.read()", "const current = getFactor()")
+    st, hits = _pool(source)
+    assert (await _order(st, hits, _QUERY))[1].symbol.endswith("::record")
+
+
 @pytest.mark.parametrize("visible", [False, True])
 async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None:
     source = _SOURCE.replace("this.#install()", "this.#install()\n      this.#reset()").replace(
@@ -328,7 +366,7 @@ async def test_a_larger_page_keeps_the_constructor_validation(top_k: int, budget
         "if (factor !== 0)",
         'if (factor > 2) throw new RangeError("factor too large")\n    if (factor !== 0)',
     )
-    st, hits = _pool(source)
+    st, hits = _pool(source, short_cards=True)
     previous = [hits[0], *hits[2:]]
     ranked = await _order(st, hits, _QUERY)
     await _serve_page(
@@ -346,6 +384,27 @@ async def test_a_larger_page_keeps_the_constructor_validation(top_k: int, budget
     )
     index = next(i for i, u in enumerate(previous) if u.symbol.endswith("::constructor"))
     assert "factor too large" in st.result.units[index].body
+
+
+async def test_extra_card_cost_cannot_hide_a_constructor_transformation() -> None:
+    source = _SOURCE.replace("this.#factor = factor", "this.#factor = factor * 2")
+    st, hits = _pool(source, short_cards=True)
+    ranked = await _order(st, hits, _QUERY)
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=8,
+        bodies="auto",
+        token_budget=680,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    assert any("factor * 2" in u.body for u in st.result.units)
+    assert any("return this.#values.get" in u.body for u in st.result.units)
 
 
 @pytest.mark.parametrize("call", ["this.#disable()", "this.#disable?.()"])

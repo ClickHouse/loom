@@ -256,17 +256,29 @@ def _stable(
 
 
 def _executed(body: Any, *, installer: bool) -> Iterator[Any]:
-    # An arrow passed to forEach or invoked directly can run during
-    # construction. Only skip a stored implementation in a setup method.
+    # A setup method can keep a callback for later in an installed method
+    # or call it during construction. Follow local uses in either source order.
+    waiting: dict[bytes, list[Any]] = {}
+    used: set[bytes] = set()
     pending = list(body.named_children)
     while pending:
         node = pending.pop()
+        if installer and node.type in {"identifier", "shorthand_property_identifier"}:
+            if (
+                node.parent.type != "variable_declarator"
+                or node.parent.child_by_field_name("name") != node
+            ):
+                used.add(node.text)
+                pending.extend(waiting.pop(node.text, ()))
         if node.type == "arrow_function":
             parent = node.parent
             while parent.type in {"ternary_expression", "parenthesized_expression"}:
                 parent = parent.parent
             if installer and parent.type == "variable_declarator":
-                continue
+                name = parent.child_by_field_name("name")
+                if name.type == "identifier" and name.text not in used:
+                    waiting.setdefault(name.text, []).append(node)
+                    continue
             if parent.type == "assignment_expression":
                 left = parent.child_by_field_name("left")
                 if (
@@ -445,7 +457,7 @@ def _trace(
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
-        or _receiver_calls(init.body, installer=True) != set()
+        or _receiver_calls(init.body, installer=True, helper=True) != set()
         or _receiver_calls(entry.method.body) != {private}
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
