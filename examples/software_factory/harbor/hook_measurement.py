@@ -30,6 +30,7 @@ from statistics import fmean
 from .engagement import injections
 from .fake_api import user_text
 from .native_environment import attempt_env
+from .native_metrics import initialization, is_loom_tool
 from .neutral_guidance import cut, source
 from .plugin_agent import FactoryClaudeCode
 from .project_guidance import task_instruction
@@ -45,7 +46,7 @@ TOLERANCE = 0.02
 # Harbor's own setup and command (ClaudeCode.run), with the fake API started first.
 SCRIPT = """set -eu
 d="$FACTORY_MEASURE_DIR"
-mkdir -p "$d"
+mkdir -p "$d/agent"
 for folder in debug projects/-app shell-snapshots statsig todos skills; do
   mkdir -p "$CLAUDE_CONFIG_DIR/$folder"
 done
@@ -54,7 +55,7 @@ while [ ! -e "$d/ready" ]; do sleep 0.2; done
 instruction=$FACTORY_MEASURE_INSTRUCTION
 unset FACTORY_MEASURE_API FACTORY_MEASURE_INSTRUCTION
 export PATH="$HOME/.local/bin:$PATH"
-exec >"$d/claude-code.txt" 2>&1
+exec >"$d/agent/claude-code.txt" 2>&1
 printf "%s" "$instruction" | claude --verbose --output-format=stream-json {flags} --print || true
 touch "$d/exited"
 exec sleep 600
@@ -83,13 +84,14 @@ def request_chars(body: dict) -> int:
     )
 
 
-def first_request(folder: Path, instruction: str, model: str) -> dict:
+def first_request(folder: Path, instruction: str, model: str, *, loom: bool = False) -> dict:
     """The size of the one main request the fake API saved in `folder`, with the hook
     context the session transcript shows. Refuses anything but exactly one request for
-    `model` that carries the instruction and the solver's tools."""
+    `model` that carries the instruction and the solver's tools and, for a `loom` arm's
+    session, one that loaded the Loom plugin and sent the Loom server's tools."""
     found = sorted(folder.glob("main-*.json"))
     if len(found) != 1:
-        log = folder / "claude-code.txt"
+        log = folder / "agent/claude-code.txt"
         tail = log.read_text()[-500:] if log.is_file() else "no session output"
         raise PermissionError(
             f"The measured session made {len(found)} main requests, not one: {tail}"
@@ -98,6 +100,14 @@ def first_request(folder: Path, instruction: str, model: str) -> dict:
     body = json.loads(raw)
     if instruction not in user_text(body) or body.get("model") != model or not body.get("tools"):
         raise PermissionError("The saved request is not the session's main request")
+    # Without the plugin or the Loom server's tools the session adds less than the arm's
+    # attempts do, and the baseline would be cut short; a live attempt like it is a
+    # failed treatment.
+    if loom and not (
+        initialization(folder)["loom_plugin_loaded"] is True
+        and any(is_loom_tool(str(tool.get("name"))) for tool in body["tools"])
+    ):
+        raise PermissionError("The measured Loom session shows no loaded plugin or Loom tools")
     side = folder / "side-requests"
     return {
         "request_chars": request_chars(body),
@@ -189,7 +199,8 @@ class HookMeasurement:
             folder=folder,
             timeout=WAIT_S,
         )
-        return {"image": image, **first_request(folder, instruction, env["ANTHROPIC_MODEL"])}
+        row = first_request(folder, instruction, env["ANTHROPIC_MODEL"], loom=slot is not None)
+        return {"image": image, **row}
 
     def match(self, task_id, images, build_baseline):
         """Measure the task's common image and Loom arms, build the baseline image with
