@@ -40486,7 +40486,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_consolidate_per_item_counts.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1486. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
+1489. **An audit row of one document's removal, deferral, purge, rewrite or held erasure
       goes only to a reader whose label scope leaves no row of its namespace out, and a
       listing of one namespace says when it left them out** (no migration, no setting, no
       stored form; `documents_withheld` on `AuditListOutput` in
