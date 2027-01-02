@@ -78,13 +78,14 @@ Loom use in any attempt as uninformative about Loom, and a Loom attempt whose se
 shows no loaded plugin as a failed treatment, not a result.
 
 `COMPARISON.md` also has a baseline length match section. Its first table holds, per
-scenario, the characters of the system prompt and messages the Loom arms' sessions
-sent in their first request and the baseline's with its neutral `CLAUDE.md`, and of
-each one's tool definitions, as `hook-measurement.json` recorded them before the run.
-Its second sets each baseline attempt's first-prompt input tokens beside each Loom
-arm's mean for the scenario and marks a difference over 15% as unmatched. The
-provider's count includes the tool definitions, so a Loom arm's also counts the Loom
-server's tools. `comparison.json` keeps those rows as `baseline_length_match`.
+scenario, the Loom arms' mean of the characters of the system prompt and messages
+their measured sessions sent in their first request, the baseline's with its neutral
+`CLAUDE.md`, and the characters of each one's tool definitions, as
+`hook-measurement.json` recorded them before the run. Its second sets each baseline
+attempt's first-prompt input tokens beside each Loom arm's own mean over its attempts
+for the scenario and marks a difference over 15% as unmatched. The provider's count
+includes the tool definitions, so a Loom arm's also counts the Loom server's tools.
+`comparison.json` keeps those rows as `baseline_length_match`.
 
 `diagnostics/attempt-NN-code-traces.json` preserves the existing code-search trace
 rows named by that attempt's returned trace ids, scoped to its source namespace.
