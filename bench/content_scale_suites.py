@@ -782,12 +782,10 @@ def live_documents(results: Mapping[str, Any]) -> int:
     return loaders.documents_sent(results["deal"], results["loaded"]) - len(skipped(results))
 
 
-def skipped_by_cause(results: Mapping[str, Any], runs: Sequence[Piece]) -> dict[str, int]:
-    """The documents the run left out (`skipped`) before the last of `runs` ends, each
-    counted once under the first of its causes: deleted by the erasure leg, then each cause
-    the load recorded (`gates.UNLANDED`) in turn. Those before the first run's first
-    document count too: the window the runs write starts at the deal's first."""
-    end = runs[-1].end
+def skipped_by_cause(results: Mapping[str, Any], end: int) -> dict[str, int]:
+    """The documents before `end` the run left out (`skipped`), each counted once under the
+    first of its causes: deleted by the erasure leg, then each cause the load recorded
+    (`gates.UNLANDED`) in turn."""
     causes = {"deleted": deleted(results)}
     causes |= {cause: set(results["loaded"]["unlanded"][cause]) for cause in gates.UNLANDED}
     counts: dict[str, int] = {}
@@ -1113,7 +1111,8 @@ async def migration(services: Kept, args: argparse.Namespace) -> dict[str, Any]:
         "trained": int(trained["n"]),
         "codes_written": int(codes["n"]),
         "documents": documents,
-        "skipped": skipped_by_cause(results, runs),
+        # Those before the first run count too: the window starts at the deal's first.
+        "skipped": skipped_by_cause(results, runs[-1].end),
         "chunks": written.chunks,
         "live_chunks": written.live_chunks,
         "namespaces": len(report.copied),

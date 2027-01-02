@@ -298,13 +298,14 @@ async def test_the_migration_suite_refuses_a_short_deal_before_any_write(
 
 
 @pytest.mark.parametrize(
-    ("documents", "end", "skipped"),
+    ("documents", "end", "per_run", "skipped"),
     [
-        # By default, every document the run left live. Each one left out counts once: 30,
-        # deleted and with a vector dropped, under `deleted`; 0, before the first run, too.
-        (None, 50, {"deleted": 3, "refused": 1, "vectors_dropped": 0}),
-        # The first 20 end at document 22: none left out past it counts.
-        (20, 23, {"deleted": 2, "refused": 1, "vectors_dropped": 0}),
+        # By default, every document the run left live, in runs [1, 26) and [26, 50). Each
+        # one left out counts once: 30, deleted and with a vector dropped, under `deleted`;
+        # 0, before the first run, too.
+        (None, 50, [[7, 12], [30]], {"deleted": 3, "refused": 1, "vectors_dropped": 0}),
+        # The first 20, in runs [1, 13) and [13, 23): none left out past 22 counts.
+        (20, 23, [[7, 12], []], {"deleted": 2, "refused": 1, "vectors_dropped": 0}),
     ],
 )
 async def test_the_migration_suite_writes_the_documents_left_live_and_counts_each_left_out_once(
@@ -312,6 +313,7 @@ async def test_the_migration_suite_writes_the_documents_left_live_and_counts_eac
     monkeypatch: pytest.MonkeyPatch,
     documents: int | None,
     end: int,
+    per_run: list[list[int]],
     skipped: dict[str, int],
 ) -> None:
     path = _corpus(tmp_path, 100)
@@ -329,12 +331,10 @@ async def test_the_migration_suite_writes_the_documents_left_live_and_counts_eac
     read = [i for run in _read(path, runs) for i in run if i not in gone]
     assert read == [i for i in range(end) if i not in gone]
     assert runs[0].first == 1
-    assert [sorted(p.skipped) for p in runs] == [
-        [d for d in gone if p.first <= d < p.end] for p in runs
-    ]
+    assert [sorted(p.skipped) for p in runs] == per_run
     assert registered == [suites.MIGRATION_SOURCE]
     # The section's documents and those it counts as left out add up to the window's.
-    counted = suites.skipped_by_cause(results, runs)
+    counted = suites.skipped_by_cause(results, end)
     assert counted == skipped
     assert len(read) + sum(counted.values()) == end
 
