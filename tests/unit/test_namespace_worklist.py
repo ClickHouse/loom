@@ -573,16 +573,12 @@ def _open_row(n: int) -> OpenRow:
 
 @pytest.fixture(autouse=True)
 def no_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace's pending link and kind suggestions, as the suggestion store counts
-    and pages them: none."""
-
-    async def count(org: str, namespace: str, **_: Any) -> int:
-        return 0
+    """The namespace's pending link and kind suggestions, as the suggestion store pages
+    them: none."""
 
     async def page(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         return []
 
-    monkeypatch.setattr(suggestions_store, "pending_count", count)
     monkeypatch.setattr(suggestions_store, "pending_page", page)
 
 
@@ -6668,10 +6664,10 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     # A count of other kinds alone does not read it, nor does a kind that could not be read.
     _run(kinds=["proposal"], count_only=True)
 
-    async def fails(org: str, namespace: str, **_: Any) -> int:
+    async def fails(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
         raise BackendUnavailableError("the store is away")
 
-    monkeypatch.setattr(suggestions_store, "pending_count", fails)
+    monkeypatch.setattr(suggestions_store, "pending_page", fails)
     unread = _run(kinds=[LINK_SUGGESTION], count_only=True)
     assert (unread.kinds, [n.kind for n in unread.not_listed]) == ([], [LINK_SUGGESTION])
     assert len(asked) == 3

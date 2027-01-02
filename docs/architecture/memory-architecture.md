@@ -5125,6 +5125,19 @@ The flow has three tables ([storage layout](storage-layout.md)):
    and its retention never shortens. A rejection writes its fingerprint to
    `loom.memory_suggestion_rejections`, which the pass reads by primary key.
 
+**The review list.** `memory.suggestions` and the worklist's `link_suggestion` kind judge
+every pending suggestion their filters keep on each call (`link_suggestions._walk`):
+newest first, `LIST_READ` (5,000) stored suggestions a read, each read followed by one
+read of their ends by id in the caller's read scope. A suggestion counts, and can be
+listed, only while both ends are read at the revisions it was made from, served or held
+where the caller sees the held row. The count is of those alone, the page is the first
+`limit` of them after the cursor, and the cursor, sealed, is set only when another
+follows; so no answer tells of a suggestion whose rows the caller cannot read: a row of
+another user, one the caller's labels leave out (a row stored in the derived shadow has no
+head by id there) or one another writer's capture holds for review. A call that has read
+`SCAN_MAX` (50,000) without reaching the end refuses rather than count or page part of
+the list.
+
 **The cap.** The pass is the namespace's lowest-priority spender. Every check of it, the
 `paused_reason` of `memory.suggestions` included, passes the same arguments
 (`link_suggestions.cap_args`): over when its own spend

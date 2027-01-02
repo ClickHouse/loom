@@ -6,9 +6,12 @@ link layout: per chunk, or compact per session), `loom.session_summaries` or
 the namespace is refused. A chunk, a digest or a typed link follows the rows it names: one
 of a row the caller does not read is left out, and so is a chunk's link to such a row
 (`hidden_keys`, `withheld_writer_keys`) and a typed link to a session digest the export
-leaves out (`link_ends.judged_ends`). A page reads on past the items it leaves out until
-it holds `limit` items or the listing ends, and its cursor names the last item it serves
-(`filled_pages.filled`), so nothing in a page tells of an item left out. The run's record
+leaves out (`link_ends.judged_ends`). A page reads on past the items it leaves out, the
+chunks held back as high among them, until it holds `limit` items or the listing ends, and
+its cursor names the last item it serves (`filled_pages.filled`), so nothing in a page
+tells of an item left out. A chunk cursor is sealed and bound to its caller and filters: a
+page with `include_high` may stop at a chunk a page without it holds back, and a chunk's
+address holds its hash (`_chunk_cursor`). The run's record
 takes what a page serves: each chunk with its row's label columns, a digest as a row of
 the namespace, and a typed link as a row of the namespace beside the rows read at its
 ends (`judged_ends`), whose writer may have drawn its explanation from them.
@@ -40,8 +43,9 @@ from server.auth import machines
 from server.core import audit_label, instances, label_scope, per_item_scope, request_work
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
+from server.core.cursors import open_bound, seal_bound
 from server.core.datetimes import naive_utc_now, parse_iso_dt
-from server.core.errors import AuthInsufficientError, CursorInvalidError
+from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
 from server.core.naming import is_shadow, named, shadow_name_sql
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
@@ -91,31 +95,55 @@ IMPORT_FROM_ITEMS_TEXT: Final = (
 )
 
 
-def _encode_cursor(*parts: str | int) -> str:
-    """A page's cursor: a chunk's address, or a link's `(from_key,
-    to_key, relation)`."""
-    raw = json.dumps(list(parts)).encode()
+def _encode_edge_cursor(at: tuple[str, str, str]) -> str:
+    """A link page's cursor: the `(from_key, to_key, relation)` of the last link it serves."""
+    raw = json.dumps(list(at)).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str) -> ChunkAddress | None:
-    if not cursor:
+# What a chunk page's cursor is sealed for (`_chunk_cursor`).
+_CHUNK_CURSOR: Final = "evidence-chunk-cursor"
+
+
+def _chunk_cursor_scope(input: MemoryExportEvidenceInput) -> list[str]:
+    """What a chunk cursor is bound to: the op, the caller as it is in the org
+    (`context.caller_in`), the namespace and every argument that decides the chunks."""
+    from server.auth.context import caller_in
+
+    return [
+        "memory.export_evidence",
+        "chunks",
+        caller_in(input.org),
+        input.org,
+        input.namespace,
+        input.session_id if named(input.session_id) else "",
+        "include_high" if input.include_high else "",
+    ]
+
+
+def _chunk_cursor(input: MemoryExportEvidenceInput, at: ChunkAddress) -> str:
+    """The cursor of the page after the chunk at `at`, sealed: it holds the chunk's hash,
+    and with `include_high` the chunk may be one a page without it holds back."""
+    return seal_bound(_CHUNK_CURSOR, _chunk_cursor_scope(input), list(at))
+
+
+def _chunk_after(input: MemoryExportEvidenceInput) -> ChunkAddress | None:
+    """The address `_chunk_cursor` sealed under this request's caller and filters. Any
+    other text (the previous build's readable cursor, one issued under other filters or to
+    another caller, an edited one) is refused, 422 `CURSOR_INVALID`: returning page one
+    can keep a client paging forever across builds."""
+    if not input.cursor:
         return None
     try:
-        pad = "=" * (-len(cursor) % 4)
-        parts = json.loads(base64.urlsafe_b64decode(cursor + pad).decode())
-        if not isinstance(parts, list):
-            raise ValueError
-        sid, idx, owner, sha, apart = parts
-        if apart not in (0, 1):
-            raise ValueError
+        (sid, idx, owner, sha, apart), _ = open_bound(
+            _CHUNK_CURSOR, _chunk_cursor_scope(input), input.cursor
+        )
         return str(sid), int(idx), str(owner), str(sha), int(apart)
-    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
-        # Returning page one can keep a client paging forever across different builds.
+    except (ValidationError, TypeError, ValueError):
         raise CursorInvalidError(
             "The chunk cursor is invalid on this server. Please restart the export.",
             field="cursor",
-        ) from exc
+        ) from None
 
 
 def _text(v: Any) -> str:
@@ -220,7 +248,7 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     return MemoryExportEvidenceOutput(
         edges=edges,
         has_more=last is not None,
-        next_cursor=_encode_cursor(*last) if last else "",
+        next_cursor=_encode_edge_cursor(last) if last else "",
         own=input.own,
     )
 
@@ -346,13 +374,20 @@ async def _export_chunks(
     """`kind: chunks`: the live chunks `where` admits, paged by session, index, importer, hash
     and whether the chunk is stored in the derived shadow (`ChunkAddress`), each with its
     links to the keys the caller reads a row of, read under the name the chunk is stored in
-    (a labelled chunk's in the derived shadow)."""
+    (a labelled chunk's in the derived shadow). Without `include_high` a chunk held back as
+    high is left out as one of a hidden row is, so the page reads on past it and its
+    cursor never stands at it; `held_high` counts those before the page's last chunk, or
+    all it read when the listing ended."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
     links: dict[LinkAddress, list[str]] = {}
     admitted: dict[Position, set[str]] = {}
     hidden: set[str] = set()
+    # Each chunk served, as exported and whether it is held back as high, by address; and
+    # the addresses of those held back, left out without `include_high`.
+    built: dict[ChunkAddress, tuple[EvidenceChunk, bool]] = {}
+    held_back: list[ChunkAddress] = []
 
     async def read_chunks(after: ChunkAddress | None, size: int) -> list[dict[str, Any]]:
         clauses, bound = list(where), {**params, "lim": size}
@@ -414,46 +449,53 @@ async def _export_chunks(
             input.org, input.namespace, parents, {k for v in found.values() for k in v}
         )
         hidden.update(judged.keys.hidden)
-        return [r for r, parent in zip(rows, parents, strict=True) if judged.follows(parent)]
+        kept = [r for r, parent in zip(rows, parents, strict=True) if judged.follows(parent)]
+        chunks = [_evidence_chunk(r, keys_of(r)) for r in kept]
+        # A chunk stored without a vector holds a high shape, or the head or tail of one cut
+        # at a chunk boundary, which its own text does not show.
+        held = await _judged(
+            input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in kept], hidden
+        )
+        served: list[dict[str, Any]] = []
+        for r, chunk, high in zip(kept, chunks, held, strict=True):
+            if high and not input.include_high:
+                held_back.append(_chunk_at(r))
+            else:
+                built[_chunk_at(r)] = (chunk, high)
+                served.append(r)
+        return served
 
     shown, last = await filled(
-        read_chunks,
-        serve,
-        _chunk_at,
-        _decode_cursor(input.cursor),
-        input.limit,
-        op="memory.export_evidence",
+        read_chunks, serve, _chunk_at, _chunk_after(input), input.limit, op="memory.export_evidence"
     )
-    chunks = [
-        EvidenceChunk(
-            session_id=str(r["session_id"]),
-            chunk_index=int(r["chunk_index"]),
-            content=_text(r.get("content")),
-            content_sha256=_text(r.get("content_sha256")),
-            agent=str(r.get("agent") or ""),
-            user_id=str(r.get("user_id") or "-"),
-            parent_memory_key=str(r.get("parent_memory_key") or ""),
-            memory_keys=keys_of(r),
-            line_start=int(r.get("line_start") or 0),
-            line_end=int(r.get("line_end") or 0),
-            created_at=_iso(r.get("created_at")),
-            source_url=str(r.get("source_url") or ""),
-        )
-        for r in shown
-    ]
-    # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
-    # a chunk boundary, which its own text does not show.
-    kept = await _exported(
-        input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown], hidden
-    )
+    exported = [built[_chunk_at(r)] for r in shown]
+    if input.include_high and exported:
+        await _released(input, [chunk for chunk, high in exported if high])
     # The run's record takes each chunk served with the label columns of its own row.
-    served = {id(c) for c in kept}
-    note_served_rows(r for r, c in zip(shown, chunks, strict=True) if id(c) in served)
+    note_served_rows(shown)
     return MemoryExportEvidenceOutput(
-        chunks=kept,
+        chunks=[chunk for chunk, _ in exported],
         has_more=last is not None,
-        next_cursor=_encode_cursor(*last) if last else "",
-        held_high=len(chunks) - len(kept),
+        next_cursor=_chunk_cursor(input, last) if last else "",
+        held_high=sum(1 for at in held_back if last is None or at < last),
+    )
+
+
+def _evidence_chunk(row: dict[str, Any], memory_keys: list[str]) -> EvidenceChunk:
+    """A chunk row as the export serves it, linked to `memory_keys`."""
+    return EvidenceChunk(
+        session_id=str(row["session_id"]),
+        chunk_index=int(row["chunk_index"]),
+        content=_text(row.get("content")),
+        content_sha256=_text(row.get("content_sha256")),
+        agent=str(row.get("agent") or ""),
+        user_id=str(row.get("user_id") or "-"),
+        parent_memory_key=str(row.get("parent_memory_key") or ""),
+        memory_keys=memory_keys,
+        line_start=int(row.get("line_start") or 0),
+        line_end=int(row.get("line_end") or 0),
+        created_at=_iso(row.get("created_at")),
+        source_url=str(row.get("source_url") or ""),
     )
 
 
@@ -471,22 +513,32 @@ def _trace(item: Any) -> str:
     return item.source_url if isinstance(item, EvidenceChunk) else ""
 
 
-async def _exported(
+async def _exported(input: MemoryExportEvidenceInput, items: list[Any]) -> list[Any]:
+    """The `items` that are exported (`_judged`): all but those held back as high, or with
+    `include_high` every item, each one that would have been held back audited
+    (`_released`)."""
+    held = await _judged(input, items)
+    if not input.include_high:
+        return [item for item, h in zip(items, held, strict=True) if not h]
+    if items:
+        await _released(input, [item for item, h in zip(items, held, strict=True) if h])
+    return items
+
+
+async def _judged(
     input: MemoryExportEvidenceInput,
     items: list[Any],
     stored_held: list[bool] | None = None,
     hidden: Collection[str] = frozenset(),
-) -> list[Any]:
-    """The `items` that are exported, each naming its class (`okf_evidence.evidence_class`):
-    all but those `okf_evidence.evidence_is_high` keeps back, given which of their linked
-    keys were ever 'high', and those `stored_held` marks (a chunk stored without a vector),
-    from one read of their linked keys (`evidence_marks`). With `include_high` every item is
-    exported, and each one that would have been kept back is audited as a key read of a
-    'high' row is. A chunk is held back by every key it is linked to, `hidden` (keys the
-    caller reads no row of) included, and then names, in the answer and its audit row, only
-    the others."""
+) -> list[bool]:
+    """Which of `items` are held back as high, each named with its class
+    (`okf_evidence.evidence_class`): those `okf_evidence.evidence_is_high` keeps back,
+    given which of their linked keys were ever 'high', and those `stored_held` marks (a
+    chunk stored without a vector), from one read of their linked keys (`evidence_marks`).
+    A chunk is held back by every key it is linked to, `hidden` (keys the caller reads no
+    row of) included, and then names, in the answer and its audit row, only the others."""
     if not items:
-        return items
+        return []
     linked = [k for item in items for k in evidence_keys(item) if k]
     marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
     for item in items:
@@ -498,8 +550,12 @@ async def _exported(
         # parent key is hidden is already left out.
         for item in items:
             item.memory_keys = [k for k in item.memory_keys if k not in hidden]
-    if not input.include_high:
-        return [item for item, h in zip(items, held, strict=True) if not h]
+    return held
+
+
+async def _released(input: MemoryExportEvidenceInput, released: list[Any]) -> None:
+    """Audit each item `include_high` releases that would have been held back, as a key
+    read of a 'high' row is."""
     await _audit.emit_many(
         "memory.sensitive_read",
         org=input.org,
@@ -512,11 +568,9 @@ async def _exported(
                 **({"chunk_index": item.chunk_index} if input.kind == "chunks" else {}),
                 "memory_keys": [k for k in evidence_keys(item) if k],
             }
-            for item, h in zip(items, held, strict=True)
-            if h
+            for item in released
         ],
     )
-    return items
 
 
 def _importer_user(input: MemoryImportEvidenceInput) -> str | None:

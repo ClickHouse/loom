@@ -9946,7 +9946,6 @@ fb8dea9a9ae6	SELECT count() AS n FROM loom.knowledge_source_push WHERE org = {or
 fb8eec6a049a	SELECT namespace, name, seq, act, revision, content_sha256, description, listed FROM loom.skills WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND (act IN {every:Array(String)} OR (ac
 fb911912824f	DELETE FROM loom.decision_proposals WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} AND base_record_id IN {ids:Array(String)} SETTINGS lightweight_deletes_sync = ?
 fb94cedcea9e	SELECT uniqExact(memory_key) AS n FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND ( tombstoned_at IS NULL
-fb9c39d79262	SELECT count() AS n FROM loom.memory_suggestions FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = ? AND expires_at > {now:DateTime64(?)} LIMIT ?
 fba148f37522	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 fba54a06da68	DELETE FROM loom.run_reads WHERE (org = {org:String} AND hasAny(subjects, {spellings:Array(String)})) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) AND ({loom_mutation_mark:Strin
 fba86c2f65b5	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

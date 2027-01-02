@@ -43733,7 +43733,6 @@ class MemorySuggestionsOutput(TypedDict, total=False):
     suggestions: NotRequired[list["Suggestion"]]
     total: NotRequired[int]
     next_cursor: NotRequired[str]
-    hidden: NotRequired[int]
     paused_reason: NotRequired[Optional[str]]
 
 

@@ -4408,11 +4408,6 @@ fn memory_suggestions() {
         "memory.suggestions:next_cursor"
     );
     assert_eq!(
-        encoded["hidden"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "memory.suggestions:hidden"
-    );
-    assert_eq!(
         encoded["paused_reason"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.suggestions:paused_reason"

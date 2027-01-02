@@ -2669,8 +2669,12 @@ request bound below it, as `memory.backlinks` does. It serves a typed link or a 
 beside the rows it names, with nothing that says it left one out, and `memory.backlinks`
 lists a link the same way. A page reads on past the items it leaves out until it holds
 `limit` items or the listing ends, and its cursor names the last item it serves, so neither
-a short page that says more follow nor the cursor, which any client can decode, tells of an
-item left out. A page still short after its scan budget refuses rather than answer short.
+a short page that says more follow nor the cursor tells of an item left out. A chunk page
+also reads on past the chunks it holds back as `high`, and its cursor is sealed and bound
+to the caller, the namespace, the session and `include_high`: a page with `include_high`
+may stop at a chunk one without it holds back, and a chunk's address holds its hash. A
+link page's cursor names the last link it serves, which any client can decode. A page
+still short after its scan budget refuses rather than answer short.
 Each list of links of `memory.backlinks`, newest first, reads on the same way
 (`filled_pages.filled`), so it holds `limit` links while the caller reads that many, and
 so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways

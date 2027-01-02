@@ -1,9 +1,10 @@
 """`memory.suggestions` over suggestions put through the store, as the suggestion pass
-writes them: it lists each pending suggestion whose ends it can read, with the ends' text
-and the hash an accept sends back, counts as its page does, answers a viewer, and answers
-a namespace with no suggestion with nothing. At the most a namespace's table holds, 44
-days of a busy namespace's suggestions, a page and a count hold their latency budgets and
-make a fixed number of statements. Needs LOOM_BASE_URL (and LOOM_CH_HOST for the store)."""
+writes them: it lists and counts each pending suggestion whose ends it can read, with the
+ends' text and the hash an accept sends back, counts as its page does, answers a viewer,
+and answers a namespace with no suggestion with nothing. At the most a namespace's table
+holds, 44 days of a busy namespace's suggestions, a page and a count hold their latency
+budgets and make a fixed number of statements. Needs LOOM_BASE_URL (and LOOM_CH_HOST for
+the store)."""
 
 from __future__ import annotations
 
@@ -118,8 +119,9 @@ def test_list_answers_seeded_suggestions(control_plane_url: str, mint_test_token
         _expected(stored[0], rows[0], rows[1]),
         _expected(stored[1], rows[2], None),
     ]
-    # The link to a row that is not there is counted and never named.
-    assert (answer["total"], answer["hidden"], answer["next_cursor"]) == (3, 1, "")
+    # The link to a row that is not there is neither named nor counted.
+    assert (answer["total"], answer["next_cursor"]) == (2, "")
+    assert "hidden" not in answer
     assert "gone" not in r.text
 
 
@@ -135,10 +137,9 @@ def test_count_only_matches_the_page_total(control_plane_url: str, mint_test_tok
         "suggestions": [],
         "total": page["total"],
         "next_cursor": "",
-        "hidden": 0,
         "paused_reason": page["paused_reason"],
     }
-    assert page["total"] == 3 and len(page["suggestions"]) == 1 and page["next_cursor"]
+    assert page["total"] == 2 and len(page["suggestions"]) == 1 and page["next_cursor"]
 
 
 def test_viewer_may_list(control_plane_url: str, mint_test_token: Any) -> None:
@@ -159,7 +160,7 @@ def test_unknown_namespace_is_empty(control_plane_url: str, mint_test_token: Any
         assert r.status_code == 200, r.text
         answer = r.json()
         paused.add(answer.pop("paused_reason"))
-        assert answer == {"suggestions": [], "total": 0, "next_cursor": "", "hidden": 0}
+        assert answer == {"suggestions": [], "total": 0, "next_cursor": ""}
     assert len(paused) == 1
 
 
@@ -224,7 +225,7 @@ async def test_list_holds_its_budget_at_the_44_day_bound() -> None:
                 started = time.perf_counter()
                 out = await handle_memory_suggestions(first.model_copy(update={"cursor": cursor}))
                 took = (time.perf_counter() - started) * 1000
-                assert (len(out.suggestions), out.total, out.hidden) == (100, LIVE, 0)
+                assert (len(out.suggestions), out.total) == (100, LIVE)
                 # A first page, then the page after it, in turn.
                 cursor = "" if cursor else out.next_cursor
                 started = time.perf_counter()
@@ -257,10 +258,13 @@ async def test_list_holds_its_budget_at_the_44_day_bound() -> None:
     budget = OP_BUDGETS_P99_MS["memory.suggestions"] * multiplier
     assert p99["page"] <= budget, taken
     assert p99["count_only"] <= budget, taken
-    # The page, its count and the kind suggestions its links need; the ends by id.
-    assert len(suggestion_reads) == 3, suggestion_reads
+    # One read of the live suggestions, which counts and pages them, and the kind
+    # suggestions its links need; the ends by id. A count reads the suggestions and their
+    # ends alike.
+    assert LIVE <= domain.LIST_READ
+    assert len(suggestion_reads) == 2, suggestion_reads
     assert len(memory_reads) <= 2, memory_reads
     (scan,) = [s for s in suggestion_reads if "fingerprint DESC" in s["query"]]
-    assert scan["result_rows"] <= domain.LIST_SCAN
+    assert scan["result_rows"] == LIVE
     assert len(_on(count_statements, "loom.memory_suggestions")) == 1, count_statements
-    assert _on(count_statements, "loom.memory") == [], count_statements
+    assert len(_on(count_statements, "loom.memory")) <= 2, count_statements

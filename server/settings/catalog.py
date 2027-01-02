@@ -12082,8 +12082,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # read and two for the heads), one insert with its fence and policy reads (six) and the
     # audit row: fifteen statements at a 40 ms statement p99.
     "memory.suggest_change": 600,
-    # One FINAL read of at most 500 pending suggestions, their count beside the two reads
-    # of their ends by id, then the kind suggestions an evidence link needs.
+    # The FINAL read of every pending suggestion the filters keep, 5,000 a read, each
+    # beside the reads of their ends by id, then the kind suggestions an evidence link
+    # needs: one read at the table's bound of 14 days at 300 a day.
     "memory.suggestions": 300,
     # For up to 50 ids: the suggestions and their ends by id, the live edges, one kind write,
     # two edge inserts and one status recompute (about 10 sequential statements), then the

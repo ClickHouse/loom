@@ -99,7 +99,6 @@ async def test_final_keeps_the_newest_version(local: KeptCH) -> None:
     [by_id] = await store.by_ids("o", "team", [domain.wire_id(fp)], ch=local)
     assert hash_text(by_id["fingerprint"]) == fp and by_id["state"] == "rejected"
     assert await store.pending_page("o", "team", now=NOW, ch=local) == []
-    assert await store.pending_count("o", "team", now=NOW, ch=local) == 0
     assert await store.pending_for_rows("o", "team", ["m-1"], ch=local) == []
 
 
@@ -117,7 +116,6 @@ async def test_pending_page_cursor_order(local: KeptCH) -> None:
         after = (page[-1]["suggested_at"], hash_text(page[-1]["fingerprint"]))
     newest_first = sorted(rows, key=lambda r: (r["suggested_at"], r["fingerprint"]), reverse=True)
     assert walked == [r["fingerprint"] for r in newest_first]
-    assert await store.pending_count("o", "team", now=NOW, ch=local) == len(rows)
     # Either end names a key.
     named = await store.pending_for_keys("o", "team", ["t2"], now=NOW, ch=local)
     assert [r["from_key"] for r in named] == ["k2"]

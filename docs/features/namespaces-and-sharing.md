@@ -2477,8 +2477,8 @@ is listed to every viewer; a writer accepts a suggestion, which writes the kind 
 edge, or rejects it, which stops it coming back (`settle_op: memory.suggestion_decide`,
 `settle_role: writer`). `total` counts them as `memory.suggestions` does with
 `count_only`: a suggestion on a session memory held for review is counted only for a
-caller who sees every held row, and the count can hold a suggestion whose rows the
-caller cannot read or that changed since.
+caller who sees every held row, and one whose rows the caller cannot read, or that
+changed since, is not counted.
 
 Each one is an entry, newest first, as `memory.suggestions` lists them: `target_kind` is
 `memory`, `target_key` the key the suggestion is listed under, `ref` the suggestion's
@@ -2487,10 +2487,9 @@ by its kind and status (`experiment (done)`) and a link by its relation's words 
 key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
 the row). `waiting_since` is when the suggestion was made or last refreshed. A
 suggestion the caller may not be shown, because a row it names is unreadable or changed,
-is counted and never listed. The entries are the first `limit` the caller may be shown
-among the newest 500 pending suggestions: an older one is counted and not listed, and
-`memory.suggestions` reads on to it from its `next_cursor`. An entry carries no text of
-either row, nor the model's reason or quote.
+is neither counted nor listed. The entries are the first `limit` the caller may be shown,
+and `memory.suggestions` reads on past them from its `next_cursor`. An entry carries no
+text of either row, nor the model's reason or quote.
 
 An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same

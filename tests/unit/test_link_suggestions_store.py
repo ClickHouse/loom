@@ -257,7 +257,6 @@ def _reads() -> list[tuple[str, Callable[[RecordingCH], Any]]]:
         ("rejected", lambda ch: store.rejected("o", "team", [FP], ch=ch)),
         ("by_ids", lambda ch: store.by_ids("o", "team", ["0123456789abcdef"], ch=ch)),
         ("pending_page", lambda ch: store.pending_page("o", "team", now=NOW, ch=ch)),
-        ("pending_count", lambda ch: store.pending_count("o", "team", now=NOW, ch=ch)),
         ("pending_for_keys", lambda ch: store.pending_for_keys("o", "team", keys, now=NOW, ch=ch)),
         ("pending_for_rows", lambda ch: store.pending_for_rows("o", "team", ["m-1"], ch=ch)),
         (

@@ -510,25 +510,19 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     ]
     # The page read on to the listing's end short of five chunks: it says no more follow.
     assert not page.has_more and page.next_cursor == ""
-    # Two a page: the first reads on past the chunks left out, and its cursor names the last
-    # chunk it holds, the one held back as high, which the caller reads.
+    # Two a page: the first reads on past the chunks left out, the one held back as high
+    # among them, and its cursor names the last chunk it serves.
     first = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=2)
     )
-    assert [c.chunk_index for c in first.chunks] == [0] and first.held_high == 1
-    assert first.has_more and evidence_transfer._decode_cursor(first.next_cursor) == (
-        "s",
-        1,
-        "",
-        "",
-        0,
+    assert [c.chunk_index for c in first.chunks] == [0, 4] and first.held_high == 1
+    following = MemoryExportEvidenceInput(
+        org="o", namespace="team", kind="chunks", limit=2, cursor=first.next_cursor
     )
-    rest = await evidence_transfer.handle_memory_export_evidence(
-        MemoryExportEvidenceInput(
-            org="o", namespace="team", kind="chunks", limit=2, cursor=first.next_cursor
-        )
-    )
-    assert [c.chunk_index for c in rest.chunks] == [4, 5] and not rest.has_more
+    assert first.has_more and evidence_transfer._chunk_after(following) == ("s", 4, "", "", 0)
+    rest = await evidence_transfer.handle_memory_export_evidence(following)
+    assert [c.chunk_index for c in rest.chunks] == [5] and not rest.has_more
+    assert rest.held_high == 0
     # Released on request, the chunk linked to the high hidden row names only its parent
     # key, in the answer and in the audit row of its release.
     every = await evidence_transfer.handle_memory_export_evidence(

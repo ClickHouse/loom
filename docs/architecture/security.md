@@ -5669,8 +5669,9 @@ rewritten:
 - `memory.export_evidence` leaves out the chunks and digests linked to a key with any `high`
   version, those whose text reads as high and chunks stored without a vector (which
   includes a chunk holding only part of a key), unless asked with `include_high` (each one
-  it then releases is audited). `bodies: "source"` leaves out a passage whose text
-  reads as high.
+  it then releases is audited). A chunk page reads on past the chunks it leaves out so,
+  and its cursor is sealed, so neither names a held chunk's hash or place.
+  `bodies: "source"` leaves out a passage whose text reads as high.
 
 Other raw text is served to readers of the namespace, or sent to a model, as it is: a
 caller-labelled `high` value that shares a chunk with a plain row (a chunk is held back by

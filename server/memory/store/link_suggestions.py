@@ -21,7 +21,7 @@ from server.memory.domain.link_suggestions import (
     JOB_KEEP,
     JOB_WINDOW,
     JOBS_TABLE,
-    LIST_SCAN,
+    LIST_READ,
     MAX_OWNERS,
     MAX_PER_REPLY,
     PROMPT_VERSION,
@@ -525,11 +525,11 @@ async def pending_page(
     workstream: str = "",
     include_held: bool = True,
     after: tuple[datetime, str] | None = None,
-    scan: int = LIST_SCAN,
+    scan: int = LIST_READ,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `scan` live pending suggestions, newest first, after the cursor `after`
-    (`suggested_at`, fingerprint) of the page before."""
+    """Up to `scan` live pending suggestions, newest first, after the position `after`
+    (`suggested_at`, fingerprint) of the last one the read before took."""
     where, params = _pending_where(
         now=now,
         owner=owner,
@@ -550,34 +550,6 @@ async def pending_page(
         """,
         params={"org": org, "ns": namespace, "scan": scan, **params},
     )
-
-
-async def pending_count(
-    org: str,
-    namespace: str,
-    *,
-    now: datetime,
-    owner: str | None = None,
-    since: datetime | None = None,
-    keys: Sequence[str] = (),
-    workstream: str = "",
-    include_held: bool = True,
-    ch: _CHClient | None = None,
-) -> int:
-    """How many live pending suggestions `pending_page`'s filters keep."""
-    where, params = _pending_where(
-        now=now,
-        owner=owner,
-        since=since,
-        keys=keys,
-        workstream=workstream,
-        include_held=include_held,
-    )
-    row = await (ch or _default_client()).query_one(
-        f"SELECT count() AS n FROM loom.memory_suggestions FINAL WHERE {where} LIMIT 1",
-        params={"org": org, "ns": namespace, **params},
-    )
-    return int(row["n"]) if row else 0
 
 
 async def pending_for_keys(

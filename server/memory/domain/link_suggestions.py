@@ -63,8 +63,13 @@ JOB_WINDOW: Final = timedelta(days=1)
 JOB_KEEP: Final = timedelta(days=3)
 # Lapsed jobs one stale sweep reads.
 STALE_SWEEP: Final = 200
-# Rows one page read scans before it filters by scope.
-LIST_SCAN: Final = 500
+# The review list is judged whole on every call, so its count and its cursor stand on
+# the suggestions the caller may be shown alone: each read takes LIST_READ stored
+# suggestions, one read for the pending suggestions of a namespace at the table's bound
+# (14 days at 300 a day), and a call that has read SCAN_MAX without reaching the end
+# refuses.
+LIST_READ: Final = 5000
+SCAN_MAX: Final = 50_000
 # Characters of a row's text a listed suggestion shows.
 EXCERPT_CHARS: Final = 160
 # Hex characters of the fingerprint every op names a suggestion by.

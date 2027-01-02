@@ -146,9 +146,12 @@ person).
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
   decided once the memory is kept; rejecting the memory drops its suggestions.
 
-A suggestion is not listed when the caller cannot read one of its memories, or when one
-changed or was deleted since the suggestion was made; the list counts it in `hidden` and
-names none.
+A suggestion is neither listed nor counted when the caller cannot read one of its
+memories, or when one changed or was deleted since the suggestion was made, and no page's
+cursor says one follows: `total` counts the suggestions the filters match that the list
+shows the caller. Every list and count reads all the pending suggestions its filters
+match, 5,000 a read, and refuses once it has read 50,000 without reaching the end; `mine`,
+`since`, `workstream` or `memory_keys` narrow it.
 
 ## Lifetime
 

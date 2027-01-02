@@ -40942,6 +40942,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **`memory.suggestions` counts and pages only the suggestions its caller may be
+      shown, and `memory.export_evidence` seals its chunk cursor** (no migration, no
+      setting, no stored form; wire change: `memory.suggestions` no longer sends
+      `hidden`). N reads every pending suggestion the filters keep, 5,000 a read, judges
+      each by its ends as the list shows it, and refuses with 503 a call that reads
+      50,000 without reaching the end of the list (`link_suggestions._walk`). Its `total`,
+      with `count_only` too, and the count of the worklist's `link_suggestion` kind hold
+      only the suggestions the caller may be shown; its `next_cursor` stands at the last
+      suggestion the page lists and is set only when another the caller may be shown
+      follows; the worklist lists the first `limit` of them. N-1 counts every pending
+      suggestion the filters match, reads the newest 500 after the cursor for a page,
+      sends in `hidden` those of them it read past, sets a cursor at the last one it read
+      when more may follow, and lists the worklist's entries from those 500. Both builds
+      seal the suggestions cursor with one purpose and one form, so each reads on from
+      the other's. N pages an export's chunks past those it holds back as high, so a page
+      that has a next one holds `limit` chunks and `held_high` counts the held chunks
+      before its last served one; its chunk cursor is sealed under a purpose of its own
+      and bound to the caller, the org, the namespace, `session_id` and `include_high`
+      (`evidence_transfer._chunk_cursor`). N-1 takes `limit` chunks the caller may read,
+      then leaves the held ones out of the page, and writes its cursor as the plain
+      address of the last chunk it took.
+      Each build answers the other's chunk cursor 422 `CURSOR_INVALID`, so a client paging
+      one export across both builds starts it again; the edges cursor is unchanged. During
+      the upgrade an answer is that of the replica that serves it. Neither build stores
+      anything new, so a rollback needs no step. `tests/unit/test_suggestions_list.py`,
+      `tests/unit/test_worklist_link_suggestion.py` and
+      `tests/unit/test_export_evidence_holds_high.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

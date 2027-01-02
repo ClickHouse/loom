@@ -1,10 +1,11 @@
-"""`memory.suggestions` lists a pending suggestion only while the caller can read both its
-ends, by id, at the text it was made from, served or held where the caller sees the held
-row; every other suggestion it reads is counted in `hidden` and named nowhere. A key the
-caller cannot read counts nothing. The answer names who said the rows from the caller's
-side, which way a link runs, what its target is, and the kind suggestions an evidence
-link needs accepted with it. A cursor reads on after the last suggestion a page examined,
-names none, and reads back only in the read scope it was issued to."""
+"""`memory.suggestions` lists and counts a pending suggestion only while the caller can read
+both its ends, by id, at the text it was made from, served or held where the caller sees
+the held row; every other suggestion is neither named nor counted, and no cursor stands at
+it or says it follows. A key the caller cannot read counts nothing. The answer names who
+said the rows from the caller's side, which way a link runs, what its target is, and the
+kind suggestions an evidence link needs accepted with it. A cursor reads on after the last
+suggestion a page serves, names none, and reads back only in the read scope it was issued
+to."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 
 from server.core import request_work
 from server.core.ch import sequential_reads_var
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_suggestions import MemorySuggestionsInput, MemorySuggestionsOutput
 from server.memory.app import capture_review, link_suggestions, suggestions_ops
@@ -145,10 +146,6 @@ class World:
         ]
         return rows[: kw["scan"]]
 
-    async def pending_count(self, org: str, namespace: str, **kw: Any) -> int:
-        self.reads.append(("count", kw))
-        return len(self._pending(kw["include_held"]))
-
     async def pending_for_keys(
         self,
         org: str,
@@ -185,7 +182,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     """A server with sign-in, the caller Ana, in a namespace that is not hers."""
     w = World()
-    for name in ("pending_page", "pending_count", "pending_for_keys"):
+    for name in ("pending_page", "pending_for_keys"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(reads, "own_heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(reads, "get_many_by_keys", w.get_many_by_keys)
@@ -213,7 +210,9 @@ async def page(**kw: Any) -> MemorySuggestionsOutput:
     )
 
 
-async def test_unreadable_end_counts_hidden(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_an_unreadable_end_is_neither_listed_nor_counted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mine = head("m-1", "auth/login", user_id="ana")
     theirs = head("m-2", "auth/tokens", user_id="bo")
     team = head("m-3", "auth/session")
@@ -221,32 +220,31 @@ async def test_unreadable_end_counts_hidden(world: World, monkeypatch: pytest.Mo
     world.rows = [stored(mine, theirs, 0), stored(mine, team, 1)]
     narrowed(monkeypatch, "ana")
     out = await page()
-    assert [s.target_key for s in out.suggestions] == []
-    assert (out.total, out.hidden) == (2, 2)
+    assert (out.suggestions, out.total, out.next_cursor) == ([], 0, "")
     # Bo's row is never named, nor is the team row an own-user token cannot read.
     assert "auth/tokens" not in out.model_dump_json()
     narrowed(monkeypatch, "bo")
     out = await page()
-    assert (out.suggestions, out.hidden) == ([], 2)
+    assert (out.suggestions, out.total) == ([], 0)
 
 
-async def test_changed_end_counts_hidden(world: World) -> None:
+async def test_a_changed_or_deleted_end_is_neither_listed_nor_counted(world: World) -> None:
     a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
     world.add(a, b)
     world.rows = [stored(a, b, 0, target_sha256="sha-before")]
     out = await page()
-    assert (out.suggestions, out.total, out.hidden) == ([], 1, 1)
-    # A deleted end reads as absent and is hidden the same way.
+    assert (out.suggestions, out.total) == ([], 0)
+    # A deleted end reads as absent, as an unreadable one does.
     world.rows = [stored(a, b, 0)]
     del world.heads["m-2"]
     out = await page()
-    assert (out.suggestions, out.hidden) == ([], 1)
+    assert (out.suggestions, out.total) == ([], 0)
 
 
 async def test_a_decision_retired_behind_its_successor_stays_listed(world: World) -> None:
     # A `supersedes` accept that failed after the older decision left behind the new one:
     # the suggestion stays listed, so the same accept can be sent again. Behind any other
-    # decision the older end changed, and the suggestion is hidden.
+    # decision the older end changed, and the suggestion is not listed.
     new = head("m-1", "decision:1111111111111111", memory_type="decision")
     old = head(
         "m-2",
@@ -261,7 +259,7 @@ async def test_a_decision_retired_behind_its_successor_stays_listed(world: World
     assert [(s.relation, s.target_key) for s in out.suggestions] == [("supersedes", old.memory_key)]
     world.add(old.model_copy(update={"superseded_by": "m-9"}))
     out = await page()
-    assert (out.suggestions, out.hidden) == ([], 1)
+    assert (out.suggestions, out.total) == ([], 0)
 
 
 async def test_key_filter_on_an_unreadable_key_counts_nothing(world: World) -> None:
@@ -271,7 +269,7 @@ async def test_key_filter_on_an_unreadable_key_counts_nothing(world: World) -> N
     for count_only in (False, True):
         world.reads.clear()
         out = await page(memory_keys=["auth/tokens"], count_only=count_only)
-        assert (out.suggestions, out.total, out.hidden, out.next_cursor) == ([], 0, 0, "")
+        assert (out.suggestions, out.total, out.next_cursor) == ([], 0, "")
         # No count and no page is read for a key the caller cannot read.
         assert [name for name, _ in world.reads] == ["keys_readable"]
     world.readable = {"auth/tokens"}
@@ -289,7 +287,7 @@ async def test_same_key_in_two_identities_reads_the_bound_row(world: World) -> N
     world.rows = [stored(a, bound, 0)]
     out = await page()
     assert [s.target_excerpt for s in out.suggestions] == ["the text of auth/tokens"]
-    assert out.hidden == 0
+    assert out.total == 1
     # The ends are read by id, never by key.
     assert ("heads", ["m-1", "m-2"]) in world.reads
 
@@ -316,7 +314,7 @@ async def test_held_row_seen_only_by_who_sees_it(
     world.rows = [stored(held, b, 0, held=1)]
     # Ana does not see every held row: neither her page nor her count reads it.
     out = await page()
-    assert (out.suggestions, out.total, out.hidden) == ([], 0, 0)
+    assert (out.suggestions, out.total) == ([], 0)
     (filters,) = [kw for name, kw in world.reads if name == "page"]
     assert filters["include_held"] is False
     # Whoever sees every held row sees it, and reads its held state from the row: once
@@ -556,22 +554,21 @@ async def test_chain_read_needs_kind_reads_kinds_beyond_its_keys(world: World) -
     assert all(s.needs_kind == [as_hypothesis["id"]] for s in shown)
 
 
-async def test_cursor_advances_past_a_scan_without_a_full_page(
+async def test_a_page_reads_on_past_the_suggestions_it_may_not_show(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(domain, "LIST_SCAN", 3)
+    monkeypatch.setattr(domain, "LIST_READ", 3)
     a = head("m-1", "auth/login")
     gone = [head(f"g-{n}", f"gone/{n}") for n in range(3)]
     live = [head(f"l-{n}", f"live/{n}") for n in range(2)]
     world.add(a, *live)
     world.rows = [stored(a, t, n) for n, t in enumerate([*gone, *live])]
     first = await page(limit=2)
-    assert (first.suggestions, first.hidden, first.total) == ([], 3, 5)
-    assert first.next_cursor
-    second = await page(limit=2, cursor=first.next_cursor)
-    assert [s.target_key for s in second.suggestions] == ["live/0", "live/1"]
-    assert (second.hidden, second.next_cursor) == (0, "")
-    # A full page below the scan reads on after its last suggestion.
+    assert [s.target_key for s in first.suggestions] == ["live/0", "live/1"]
+    assert (first.total, first.next_cursor) == (2, "")
+    # Each read takes `LIST_READ` suggestions.
+    assert [kw["scan"] for name, kw in world.reads if name == "page"] == [3, 3]
+    # A full page reads on after its last suggestion.
     world.rows = [stored(a, t, n) for n, t in enumerate(live)]
     one = await page(limit=1)
     assert [s.target_key for s in one.suggestions] == ["live/0"]
@@ -582,19 +579,20 @@ async def test_cursor_advances_past_a_scan_without_a_full_page(
 async def test_cursor_names_no_suggestion_and_reads_back_only_in_its_scope(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(domain, "LIST_SCAN", 2)
+    monkeypatch.setattr(domain, "LIST_READ", 2)
     a = head("m-1", "auth/login")
-    gone = [head(f"g-{n}", f"gone/{n}") for n in range(3)]
-    world.add(a)
-    world.rows = [stored(a, t, n) for n, t in enumerate(gone)]
-    first = await page()
-    assert (first.suggestions, first.hidden) == ([], 2)
-    # The last suggestion examined is hidden: the cursor holds neither its keys nor its
+    live = [head(f"l-{n}", f"live/{n}") for n in range(3)]
+    world.add(a, *live)
+    world.rows = [stored(a, t, n) for n, t in enumerate(live)]
+    first = await page(limit=1)
+    assert [s.target_key for s in first.suggestions] == ["live/0"]
+    # The cursor holds neither the keys of the suggestion it reads on after nor its
     # fingerprint, which hashes them.
     opened = base64.urlsafe_b64decode(first.next_cursor).decode()
-    assert "gone/" not in opened
+    assert "live/" not in opened
     assert not any(r["fingerprint"].decode() in opened for r in world.rows)
-    assert (await page(cursor=first.next_cursor)).hidden == 1
+    rest = await page(cursor=first.next_cursor)
+    assert [s.target_key for s in rest.suggestions] == ["live/1", "live/2"]
     narrowed(monkeypatch, "ana")
     with pytest.raises(ValidationError) as refused:
         await page(cursor=first.next_cursor)
@@ -617,8 +615,9 @@ async def test_count_only_excludes_held_for_a_member(
     world.rows = [stored(a, b, 0)]
     out = await page(count_only=True, mine=True, since=datetime(2026, 11, 1, tzinfo=UTC))
     assert (out.total, out.suggestions) == (1, [])
-    ((name, filters),) = world.reads
-    assert name == "count"
+    # The count reads the suggestions and their ends, and no kind suggestion a page names.
+    assert [name for name, _ in world.reads] == ["page", "heads"]
+    filters = world.reads[0][1]
     assert (filters["include_held"], filters["owner"], filters["since"]) == (
         False,
         ANA,
@@ -651,8 +650,7 @@ async def test_a_fresh_read_is_sequential(
 
         monkeypatch.setattr(store, name, run)
 
-    for name in ("pending_page", "pending_count"):
-        watched(name)
+    watched("pending_page")
     a, b = head("m-1", "auth/login"), head("m-2", "auth/tokens")
     world.add(a, b)
     world.rows = [stored(a, b, 0)]
@@ -700,3 +698,78 @@ async def test_every_answer_says_why_suggestions_are_paused(
 
     monkeypatch.setattr(link_suggestions, "paused_reason", paused)
     assert (await page(**ask)).paused_reason == "cost_cap"
+
+
+def _unshown(world: World, n: int, why: str) -> MemoryRow:
+    """An end a caller narrowed to Ana may not be shown, for `why`: another user's row, a row
+    the caller's label scope leaves out (its head by id reads as absent, as a row stored in
+    the derived shadow does), or a row another writer's capture holds for review."""
+    if why == "label_hidden":
+        return head(f"u-{n}", f"labelled/{n}", user_id="ana")
+    end = (
+        head(f"u-{n}", f"theirs/{n}", user_id="bo")
+        if why == "other_user"
+        else head(f"u-{n}", f"held/{n}", user_id="ana", status="proposed", actor=BO)
+    )
+    world.add(end)
+    return end
+
+
+@pytest.mark.parametrize("why", ["other_user", "label_hidden", "held_by_another"])
+async def test_the_list_answers_as_when_the_suggestions_it_may_not_show_are_absent(
+    world: World, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Fails when the count, a page's bounds or its cursor depends on a suggestion the
+    caller may not be shown: `total` counting it, a count of them in the answer, or a
+    cursor after the last suggestion served while only such suggestions follow, which
+    tells that they exist. Paged one at a time across reads of two, the answers of the
+    namespace with and without them are the same."""
+    monkeypatch.setattr(domain, "LIST_READ", 2)
+    narrowed(monkeypatch, "ana")
+    mine = head("m-0", "auth/login", user_id="ana")
+    shown = [head(f"s-{n}", f"shown/{n}", user_id="ana") for n in range(3)]
+    world.add(mine, *shown)
+    unshown = [_unshown(world, n, why) for n in range(5)]
+    # Newest first, with unshown suggestions first, between and last.
+    order = [unshown[0], shown[0], unshown[1], unshown[2], shown[1], unshown[3], shown[2]]
+    order.append(unshown[4])
+    rows = [stored(mine, end, n) for n, end in enumerate(order)]
+
+    async def pages(listed: list[dict[str, Any]]) -> list[Any]:
+        world.rows = listed
+        answers, cursor = [], ""
+        for _ in range(len(listed) + 1):
+            out = await page(limit=1, cursor=cursor)
+            rest = out.model_dump(exclude={"suggestions", "next_cursor"})
+            answers.append(([s.target_key for s in out.suggestions], bool(out.next_cursor), rest))
+            cursor = out.next_cursor
+            if not cursor:
+                return answers
+        raise AssertionError("the list never ended")
+
+    alone = await pages([r for r, end in zip(rows, order, strict=True) if end in shown])
+    assert [keys for keys, _, _ in alone] == [["shown/0"], ["shown/1"], ["shown/2"]]
+    assert [more for _, more, _ in alone] == [True, True, False]
+    assert all(rest["total"] == 3 for _, _, rest in alone)
+    assert await pages(rows) == alone
+    for count_only in (False, True):
+        out = await page(count_only=count_only)
+        assert out.total == 3 and "hidden" not in out.model_dump()
+
+
+async def test_a_list_read_past_its_scan_bound_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list that reads its scan bound short of the list's end answers: its
+    count and whether more follow would stand on part of the list."""
+    monkeypatch.setattr(domain, "LIST_READ", 2)
+    monkeypatch.setattr(domain, "SCAN_MAX", 4)
+    a = head("m-1", "auth/login")
+    world.add(a)
+    world.rows = [stored(a, head(f"g-{n}", f"gone/{n}"), n) for n in range(5)]
+    for ask in ({}, {"count_only": True}):
+        with pytest.raises(BackendUnavailableError):
+            await page(**ask)
+    # A list that ends inside the bound answers.
+    world.rows = world.rows[:3]
+    assert (await page()).total == 0
