@@ -51,9 +51,9 @@ heads (org, namespace) AS (
         ORDER BY h.org, h.namespace LIMIT 1
     ) n
 )"""
-# The namespaces of an org the cutover places beside those its sync state names: the
-# registered ones, and any a document head names, found as `_HEAD_NAMESPACES` finds every
-# org's: one primary key probe a namespace, not a read of the org's heads.
+# An org's registered namespaces and those its document heads name, beside those its sync
+# state names. The heads are walked as `_HEAD_NAMESPACES` walks every org's, one primary key
+# probe a namespace, so the read grows with the org's namespaces, not its heads.
 _NAMESPACES = """
 WITH RECURSIVE heads (namespace) AS (
     (SELECT namespace FROM loom.knowledge_heads WHERE org = $1 ORDER BY namespace LIMIT 1)

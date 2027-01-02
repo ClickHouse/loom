@@ -132,6 +132,7 @@ from server.memory.store import learnings
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._pg_database import own_connection
 from tests.integration._pg_plans import plan_nodes, record_statements
 from tests.integration._resources import unique_org
 from tests.unit.embedder_tokens import window_spec
@@ -1868,37 +1869,37 @@ async def test_unverified_names_the_namespaces_main_holds_rows_of_with_no_mark(
 
 
 async def test_an_orgs_namespaces_are_found_one_probe_a_namespace(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An org's namespaces, the registered ones and those its heads name, are found by one
-    primary key probe a namespace, plus one that finds none, under the custom and the
-    generic plan: not by a read of the org's heads."""
-    org, other = unique_org("cutover-names"), unique_org("cutover-names")
+    primary key probe a namespace under the custom and the generic plan: the statement
+    reads a few buffers, not the org's heads."""
     heads = (
         "INSERT INTO loom.knowledge_heads "
         "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
         "SELECT $1, $2 || (i % 4), 'doc://' || i, 1, 1, false, 'ana', '{}' "
         "FROM generate_series(1, $3) AS i"
     )
-    await pg.execute(heads, org, "ns", 50_000)
-    await pg.execute(heads, other, "only", 1)
-    await pg.execute(
-        "INSERT INTO loom.namespaces (org, namespace) VALUES ($1, $2)", org, "registered"
-    )
-    await pg.execute("ANALYZE loom.knowledge_heads")
-    async with pg.dedicated() as conn:
+    async with own_connection() as conn:
+        await conn.execute(heads, "acme", "ns", 50_000)
+        await conn.execute(heads, "other", "only", 1)
+        await conn.execute(
+            "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'registered')"
+        )
+        await conn.execute("ANALYZE loom.knowledge_heads")
         sent = record_statements(conn, monkeypatch)
-        assert await store.namespaces(org) == ["ns0", "ns1", "ns2", "ns3", "registered"]
-        assert await store.namespaces(other) == ["only1"]
-        assert await store.namespaces(unique_org("cutover-names")) == []
+        assert await store.namespaces("acme") == ["ns0", "ns1", "ns2", "ns3", "registered"]
+        assert await store.namespaces("other") == ["only1"]
+        assert await store.namespaces("none") == []
         for plan in ("force_custom_plan", "force_generic_plan"):
             nodes = await plan_nodes(conn, sent[0], plan)
             scans = [n for n in nodes if n.get("Relation Name") == "knowledge_heads"]
             assert scans and all(n["Node Type"] != "Seq Scan" for n in scans), (plan, scans)
-            # Postgres 16 rounds each loop's rows, so the last probe, which finds none, may
-            # count one.
-            read = sum(n["Actual Rows"] * n["Actual Loops"] for n in scans)
-            assert read <= 5, (plan, read)
+            # Bound the pages read, not the rows returned: a probe that walks the org's
+            # range and filters on the namespace still returns one row.
+            root = nodes[0]
+            buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
+            assert buffers <= 40, (plan, buffers)
 
 
 def _shard_writes(monkeypatch: pytest.MonkeyPatch) -> None:
