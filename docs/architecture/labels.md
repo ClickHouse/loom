@@ -641,11 +641,12 @@ admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
 included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
 namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
-diagnostics (`admin_routes.hidden_namespaces`: `/v1/admin/events.tail`,
-`budget.violations`, `consumers`, `fleet.cost`, `audit.summary` and
-`vector_search.report`), before a group, a sum or a limit. In another org than its
-token's, a platform admin holds a namespace a label names only through a platform grant
-there, so it reads no figure of a labelled namespace there without one on each. Each one the gate would
+diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
+`/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
+`vector_search.report` before a group, a sum or a limit, and the repositories of
+`workers.status` before its cap. In another org than its token's, a platform admin holds
+a namespace a label names only through a platform grant there, so it reads no figure of a
+labelled namespace there without one on each. Each one the gate would
 refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
 `namespace.join`, which the gate does not check, answers such a namespace in the words of
 one that does not exist, to a member too, as `namespace.list_mine` does not list it.

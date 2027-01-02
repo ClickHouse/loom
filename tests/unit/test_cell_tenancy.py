@@ -1080,6 +1080,8 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
         lambda out: {r["key"].split("-")[0] for r in out["rows"]},
     ),
 }
+# The reads above that read the orgs of their window before their own statements.
+_ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
 # The listings outside `_EVERY_ORG_READS` that read every org, or each org their body
 # names: the case of `test_admin_listings_keep_to_admitted_orgs.py` that lists each with
 # an org refusing the admin.
@@ -1222,7 +1224,7 @@ def test_a_fleet_cost_grouped_by_org_or_agent_leaves_out_an_org_that_refuses_the
     ]
 
 
-@pytest.mark.parametrize("route", sorted(_EVERY_ORG_READS))
+@pytest.mark.parametrize("route", _ORGS_READ_FIRST)
 def test_a_platform_admin_refused_in_every_org_reads_nothing_past_the_orgs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, route: str
 ) -> None:

@@ -2027,16 +2027,21 @@ exist:
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members.
-- The platform-admin diagnostics (`/v1/admin/events.tail`, `budget.violations`,
-  `consumers`, `fleet.cost` in every grouping and `audit.summary`, whether or not it
-  names a namespace) leave the namespace's rows out in their statements for each caller
-  the gate refuses at viewer, before a group, a sum or a limit, and `events.tail` or
-  `audit.summary` naming it answers as for a namespace with no rows. `fleet.cost` grouped
-  by org and `audit.summary` naming no namespace count the namespaces the caller may
-  read: a count that took the others would tell theirs beside the counts of the
-  namespaces it may read. They leave out a namespace whose default label the caller does
-  not hold the same way ([labels](labels.md)). When the restricted set or the label state
-  of an org they read cannot be read, they answer 503.
+- The platform-admin diagnostics that name a namespace, an agent or a request
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping) leave the namespace's rows out in their statements for each caller the gate
+  refuses at viewer, before a group, a sum or a limit, and `events.tail` naming it
+  answers as for a namespace with no events. `fleet.cost` grouped by org counts the
+  namespaces of each org the caller may read: a row that took the others would tell
+  their cost beside the rows grouped by namespace. The counts of `audit.summary` naming
+  no namespace include its rows, while `audit.summary` naming it counts none of them.
+  When the restricted set of an org they read cannot be read, the reads that leave rows
+  out, and `audit.summary` naming a namespace, answer 503; `audit.summary` naming no
+  namespace does not ask for it. `events.tail`, `budget.violations`, `consumers`,
+  `fleet.cost`, `vector_search.report` and the repositories of `workers.status` leave
+  out a namespace whose default label the caller does not hold the same way, and answer
+  503, or leave the repositories out, when an org's label state cannot be read
+  ([labels](labels.md)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
   for a code read an answer that is no error), and a code read that names no namespace
@@ -3370,9 +3375,11 @@ of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
 operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a row is the
 org's whose bot its key or its revoker names. An `sa:` subject that is no registered
 bot's, such as a person's own token, names no org and is listed. A decision it cannot
-read in one org answers 503 for the whole read, and so does a restricted set a diagnostic
-cannot read in an org it reads; `workers.status` leaves its repositories out instead and
-answers the rest.
+read in one org answers 503 for the whole read, and so does a restricted set or a label
+state a diagnostic cannot read in an org it reads; `workers.status` leaves its
+repositories out instead and answers the rest. It also leaves out the repositories a
+diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
+whose default label it does not hold.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds

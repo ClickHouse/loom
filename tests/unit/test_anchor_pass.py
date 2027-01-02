@@ -146,7 +146,7 @@ async def test_repository_rows_with_no_callback_list_every_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no callback (`workers.status` with auth off) every org's trunks are listed; a
-    callback keeps the trunks of the orgs it answers."""
+    callback is asked the `(org, code namespace)` pairs and keeps those it answers."""
     stored = PassDetail(outcome="ok", head=NEW, checked=NEW)
 
     async def rows(keys: Any, **_: Any) -> Any:
@@ -156,9 +156,9 @@ async def test_repository_rows_with_no_callback_list_every_org(
     async def counts(pairs: Any, *, since_s: int) -> dict[Any, Any]:
         return {}
 
-    async def only_acme(orgs: Any) -> list[str]:
-        assert set(orgs) == {ORG, "globex"}
-        return [ORG]
+    async def only_acme(trunks: Any) -> list[tuple[str, str]]:
+        assert sorted(trunks) == [(ORG, CNS), ("globex", "globex-app")]
+        return [(ORG, CNS)]
 
     monkeypatch.setattr(code, "state_rows_for_keys", rows)
     monkeypatch.setattr(anchor_pass, "repo_for_namespace", lambda org, cns: None)

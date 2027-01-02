@@ -295,7 +295,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 
 | Method and path | Needs | What it is |
 | --- | --- | --- |
-| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window over the namespaces the caller may read, in the orgs it may read; with a namespace in the body, over that namespace alone. |
+| `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
 | `POST /v1/admin/bots.list` | `org_admin or platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`), its use over the last day (`use`) and whether it answered people it could not match to a Loom account over the last 30 days (`answers_unmapped`). |
@@ -350,7 +350,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/tenant_quota.list` | `platform_admin` | Each named org's limits beside what it holds, of the orgs the caller may read (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/tenant_quota.set` | `platform_admin` | Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/token.mint` | `org_admin` | Mint a Loom JWT. |
-| `POST /v1/admin/vector_search.report` | `platform_admin` | `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out. |
+| `POST /v1/admin/vector_search.report` | `platform_admin` | `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each namespace the caller cannot read, a restricted one or one whose default label it does not hold, as `fleet.cost` leaves them out; a restricted set or a label state that cannot be read answers 503. |
 | `GET /v1/admin/workers.status` | `platform_admin` | Each background worker's configuration, state and most recent pass. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: admin_routes -->

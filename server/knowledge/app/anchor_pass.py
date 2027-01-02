@@ -710,12 +710,13 @@ async def _cited_names(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf, l
 
 
 async def repository_rows(
-    readable: Callable[[Iterable[str]], Awaitable[Iterable[str]]] | None = None,
+    readable: Callable[[list[tuple[str, str]]], Awaitable[Iterable[tuple[str, str]]]] | None = None,
 ) -> list[dict[str, Any]]:
     """One row per trunk with a pass detail for `workers.status`: failing first, then by
     lag, at most REPOSITORY_ROWS_MAX, with the marks raised and cleared in a day. With
-    `readable`, only the trunks of the orgs it answers for the orgs of the pass details:
-    the others are dropped before the cut, so it and the mark counts cover listed rows."""
+    `readable`, only the trunks it answers of the `(org, code namespace)` pairs of the pass
+    details: the others are dropped before the cut, so it and the mark counts cover listed
+    rows."""
     rows, _ = await code.state_rows_for_keys([PASS_KEY])
     now = naive_utc_now()
     listed: list[dict[str, Any]] = []
@@ -742,8 +743,8 @@ async def repository_rows(
         )
     listed.sort(key=lambda r: (r["state"] != "failed", -r["lag_s"]))
     if readable is not None:
-        kept = set(await readable({r["org"] for r in listed}))
-        listed = [r for r in listed if r["org"] in kept]
+        kept = set(await readable([(r["org"], r["code_namespace"]) for r in listed]))
+        listed = [r for r in listed if (r["org"], r["code_namespace"]) in kept]
     listed = listed[:REPOSITORY_ROWS_MAX]
     counts = await document_marks.repository_counts(
         [(r["org"], r["repo_id"]) for r in listed if r["repo_id"]], since_s=86_400
