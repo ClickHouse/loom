@@ -252,6 +252,9 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "I use a Parser named decoder. ",
         "I use a Parser called `decoder`. ",
         "I use a Parser<?> named decoder. ",
+        "I use a Parser<?> as my decoder. ",
+        "I use a Parser<String> as my decoder. ",
+        "I use a `MAP<?> decoder` with a fallback. ",
         "I use a RecordDecoder<String> primary and a Parser<?> named decoder. ",
         "I use a RecordDecoder<?> primary and a Parser<Foo<Bar>> decoder. ",
         "I use a RecordDecoder<Foo<Bar>> primary and a MAP<?> decoder; ",
@@ -390,18 +393,43 @@ async def test_only_the_conditional_return_uses_the_setting_in_a_branch(
 
 
 @pytest.mark.parametrize("reassign", [False, True])
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "if (filter.accepts()) return filter.result();",
+        "if (filter.accepted) return filter.result;",
+        "if (filter.state.accepted) return filter.result;",
+    ],
+)
 async def test_a_branch_can_use_a_local_constructed_with_the_field(
-    monkeypatch: pytest.MonkeyPatch, reassign: bool
+    monkeypatch: pytest.MonkeyPatch, reassign: bool, branch: str
 ) -> None:
     code = _CODE.replace(
         "if (value.isEmpty()) return clean(replacement);",
         "Filter filter = new Filter(value, this.replacement);\n"
         + ("        filter = other();\n" if reassign else "")
-        + "        if (filter.accepts()) return filter.result();",
+        + "        "
+        + branch,
     )
     repo, st, rows = _case(monkeypatch, code)
     order = await _order(repo, st, rows, _QUERY, 5)
     assert any(u.unit_id == "apply" for u in order) is not reassign
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["filter.ready = true", "filter.state.ready = true", "filter.count++", "audit(other.filter)"],
+)
+async def test_writing_a_local_member_is_not_a_read(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    code = _CODE.replace(
+        "if (value.isEmpty()) return clean(replacement);",
+        f"Filter filter = new Filter(value, this.replacement); if (ready()) {action};",
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
 
 
 @pytest.mark.parametrize(

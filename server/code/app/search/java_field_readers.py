@@ -136,10 +136,16 @@ def _uses(node: Any, source: bytes, field: str) -> bool:
         if part.type != "identifier" or (name := node_text(part, source)) not in names:
             continue
         target = part
-        if part.parent.type == "field_access":
-            target = part.parent
-            if node_text(target, source) != "this." + field:
+        # Follow a member read on the stored value or its local consumer.
+        # A matching member name on some other object is unrelated.
+        while target.parent.type == "field_access":
+            access = target.parent
+            if (
+                access.child_by_field_name("object") != target
+                and node_text(access, source) != "this." + field
+            ):
                 return False
+            target = access
         parent = target.parent
         if parent.type == "method_invocation":
             if parent.child_by_field_name("object") != target:
