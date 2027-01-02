@@ -420,6 +420,9 @@ async def _tables(entry: content_directory.Entry) -> dict[str, list[Any]]:
                 **_document(
                     h, _PLACED | _BATCH | (_DERIVED if h["state"] == "superseded" else set())
                 ),
+                # When its deleting head landed, by the writer's clock or main's: whether
+                # one did.
+                "deleted_at": h["deleted_at"].year > 1970,
                 "group": groups[bytes(h["access_group"])],
             }
             for h in heads

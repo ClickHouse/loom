@@ -5228,10 +5228,10 @@ settings:
   # namespaces' own lists scan (docs/architecture/content-shards.md#org-lists). [live]
   # knowledge_content_org_lists_min_share: 0.15
 
-  # Heads one `knowledge.list` statement reads on a content shard, in key order from its
-  # cursor, before it answers: a page whose heads the caller cannot read answers short,
-  # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
-  # [live]
+  # Heads one `knowledge.list` statement reads on a content shard, from its cursor in
+  # the list's order, before it answers: a page whose heads the caller cannot read
+  # answers short, with a cursor
+  # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
   # knowledge_content_list_scan_heads: 5000
 
   # Documents grep's narrowing statement finds on one content shard before the pages

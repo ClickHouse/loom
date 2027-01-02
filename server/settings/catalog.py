@@ -4617,9 +4617,10 @@ class KnowledgeSettings(BaseModel):
     # scan more rows of namespaces the caller does not read than the namespaces' own lists
     # scan (docs/architecture/content-shards.md#org-lists).
     knowledge_content_org_lists_min_share: Annotated[float, LIVE] = Field(default=0.15, ge=0, le=1)
-    # Heads one `knowledge.list` statement reads on a content shard, in key order from its
-    # cursor, before it answers: a page whose heads the caller cannot read answers short,
-    # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    # Heads one `knowledge.list` statement reads on a content shard, from its cursor in the
+    # list's order, before it answers: a page whose heads the caller cannot read answers
+    # short, with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not
+    # measured.
     knowledge_content_list_scan_heads: Annotated[int, LIVE] = Field(default=5000, ge=1, le=100_000)
     # Documents grep's narrowing statement finds on one content shard before the pages read
     # their text; a grep that reads past them narrows again from the last

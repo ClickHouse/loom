@@ -1894,6 +1894,12 @@ async def _head_change(
     # row of it would sort above the head its batch left in place.
     if h.state == cb.WITHDRAWN:
         state = cb.WITHDRAWN
+    if state == "deleted" and h.state != "deleted":
+        extra["deleted_at"] = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    elif state != "deleted":
+        # A restore's head, or any other that leaves the deleted state, as the cutover
+        # copies one.
+        extra["deleted_at"] = cb.HEAD_DEFAULTS["deleted_at"]
     built.rows["heads"].append(_moved(b, h, version, state, extra))
     if h.state == "live" and state != "live":
         built.recount = True

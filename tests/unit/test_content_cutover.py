@@ -133,6 +133,62 @@ def test_a_head_holds_the_chunks_its_commit_recorded_else_the_newest_below_it() 
     }
 
 
+def test_a_heads_dates_kind_and_format_are_derived_as_mains_documents_columns_are() -> None:
+    """To the second: the write time; the source's last change inside [1970, 2100), else
+    the write time; the creation the source recorded, or none; the source kind and the
+    format. A time is read in the forms main's best-effort parse reads most often, and
+    any other text is no time."""
+    written = datetime(2026, 3, 4, 5, 6, 7, 890_000)
+    meta = {
+        "source_modified_at": "2026-02-01T10:00:00.5+02:00",
+        "source_created_at": "2025-12-31T23:59:59Z",
+        "source_kind": "meeting",
+    }
+    row = {"ingested_at": written.isoformat(), "metadata": json.dumps(meta), "format": "md"}
+    assert cc.head_dates(row) == {
+        "ingested_at": datetime(2026, 3, 4, 5, 6, 7),
+        "dated_at": datetime(2026, 2, 1, 8, 0, 0),
+        "created_at": datetime(2025, 12, 31, 23, 59, 59),
+        "source_kind": "meeting",
+        "format": "md",
+    }
+    for modified in ("2100-01-01T00:00:00Z", "1969-12-31T23:59:59Z", "yesterday", 12):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": modified}})
+        assert dates["dated_at"] == datetime(2026, 3, 4, 5, 6, 7)
+    for created in ("1899-12-31T23:59:59Z", "2300-01-01T00:00:00Z", "yesterday", 12):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_created_at": created}})
+        assert dates["created_at"] is None
+    # An email date, a date with slashes or unpadded parts, a zone named UTC or GMT, Unix
+    # seconds and milliseconds read as main's do.
+    for text in (
+        "Fri, 01 Mar 2024 10:00:00 GMT",
+        "Fri, 01 Mar 2024 12:00 +0200",
+        "1709287200",
+        "1709287200123",
+        "2024/03/01 10:00",
+        "2024/3/1 10:00:00",
+        "2024-03-01 10:00:00 UTC",
+        "2024-03-01T12:00:00 +0200",
+    ):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": text}})
+        assert (text, dates["dated_at"]) == (text, datetime(2024, 3, 1, 10))
+    # Forms main's parse reads and this one does not: the head keeps its write time.
+    for text in ("01/03/2024", "March 1, 2024", "20240301"):
+        dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": text}})
+        assert dates["dated_at"] == datetime(2026, 3, 4, 5, 6, 7)
+    early = {**meta, "source_created_at": "1969-07-20T20:17:40Z"}
+    assert cc.head_dates({**row, "metadata": early})["created_at"] == datetime(
+        1969, 7, 20, 20, 17, 40
+    )
+    assert cc.head_dates({"ingested_at": written}) == {
+        "ingested_at": datetime(2026, 3, 4, 5, 6, 7),
+        "dated_at": datetime(2026, 3, 4, 5, 6, 7),
+        "created_at": None,
+        "source_kind": "",
+        "format": "",
+    }
+
+
 def test_a_document_is_sealed_under_the_source_its_tags_or_address_name() -> None:
     """Fails when a mirrored copy, tagged `source-id:<id>` in its namespace's mirror, or an
     inactive source's document is filed under the direct writes' source."""
@@ -330,6 +386,10 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "hidden_visible": [segments.passage_id(passage)],
         "protected_at": datetime(2026, 1, 1, 10),
         "hidden_checked": 1,
+        "source_link": "",
+        # With no write time the head's dates are the epoch (`head_dates`).
+        **cb.HEAD_DATES,
+        "format": "md",
     }
     # The description and the change note, which no segment holds, are sealed too.
     assert cc.sealed_fields(row) == {
@@ -340,8 +400,14 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "change_note": "fixed typo",
     }
     assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
-        "protected_at": datetime(2026, 1, 1, 10)
+        "protected_at": datetime(2026, 1, 1, 10),
+        "source_link": "",
+        **cb.HEAD_DATES,
     }
+    # Main's `source_link` column reads the version's metadata, whatever the row holds.
+    linked = {"source_link": "x", "metadata": '{"source_link": "https://example.com/a"}'}
+    assert cc.head_columns(linked)["source_link"] == "https://example.com/a"
+    assert cc.head_columns({"metadata": '{"source_link": 1}'})["source_link"] == ""
 
 
 def test_the_content_hash_is_mains_of_the_title_and_text() -> None:

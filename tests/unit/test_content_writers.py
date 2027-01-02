@@ -1064,7 +1064,7 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
     assert await cw.run(_bucket(), _mixed_writes()) == [None] * 4
     [log] = _logs(fakes)
     inserted = [(name, rows) for name, rows in fakes.calls if name in cb.INSERT_ORDER]
-    assert _digest(log.payload) == "5197609dcd3f1b62"
+    assert _digest(log.payload) == "c1c1a92ba359c56e"
     assert [(name, _digest(_canonical(rows))) for name, rows in inserted] == [
         ("segments", "8455f39369e0b549"),
         ("chunk_terms", "88d07ae96a7d0856"),
@@ -1081,7 +1081,7 @@ async def test_a_batchs_rows_sealed_values_and_log_stay_byte_for_byte(
         ("term_df", "80367462f7a5d19b"),
         ("term_df", "76cab11b893b6bbd"),
         ("term_df", "1b180d4a0a61b7c5"),
-        ("heads", "a2484a45ed64192b"),
+        ("heads", "30b5908bff2c8fa1"),
     ]
 
 
@@ -1752,6 +1752,40 @@ async def test_a_batch_meters_its_live_documents_and_the_bytes_it_writes(
     restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 1)), content_version=100)
     assert await cw.run(b, [restore]) == [None]
     assert _metered(fakes) == {cm.DOCUMENTS: 1}
+
+
+async def test_a_deleting_head_records_when_it_landed_and_later_head_changes_keep_it(
+    fakes: _Fakes,
+) -> None:
+    """A list of deleted documents orders them by when they were deleted, which a later
+    change of the deleted version, such as a metadata edit, does not move. A restore clears
+    it, as the cutover copies a live head."""
+    b = _bucket()
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    delete = Entry(URI, Op.DELETE, over=Read(100, cb.head_version(1, 1)), content_version=100)
+    assert await cw.run(b, [delete]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert head["state"] == "deleted" and head["deleted_at"] >= before
+    fakes.calls.clear()
+    gone = datetime(2026, 1, 5, 10)
+    fakes.heads = [_head(100, cb.head_version(1, 2), "deleted", deleted_at=gone)]
+    edit = Entry(
+        URI,
+        Op.METADATA,
+        over=Read(100, cb.head_version(1, 2)),
+        content_version=100,
+        head={"title": "t"},
+    )
+    assert await cw.run(b, [edit]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["state"], head["deleted_at"]) == ("deleted", gone)
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 3), "deleted", deleted_at=gone)]
+    restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 3)), content_version=100)
+    assert await cw.run(b, [restore]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["state"], head["deleted_at"]) == ("live", cb.HEAD_DEFAULTS["deleted_at"])
 
 
 async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(

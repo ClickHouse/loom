@@ -15,10 +15,11 @@ Postgres."""
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import astuple
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,10 +33,12 @@ from server.core.errors import (
     ErasureRunningError,
     NamespaceRestoring,
 )
+from server.core.tag_sql import list_tag_filter
 from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
 from server.knowledge.app import shard_reads as app
 from server.knowledge.app.copy_freshness import StampsUnread
+from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain import segments as sg
@@ -52,15 +55,17 @@ from server.knowledge.domain.access_groups import (
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.content_seal import doc_address, new_document_key
+from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.segments import Segment, passage_id
 from server.knowledge.domain.shard_reads import Window
-from server.knowledge.store import shard_heads
+from server.knowledge.store import shard_heads, shard_parses
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.observability import metrics
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.embedder_tokens import window_spec
 from tests.unit.test_content_search import (
     G_ANA,
@@ -70,7 +75,7 @@ from tests.unit.test_content_search import (
     _segment,
     needs_ch,
 )
-from tests.unit.test_vector_leg import ANA, BOB, NS, ORG, _bitmaps, _doc
+from tests.unit.test_vector_leg import _QUERY_LOG, ANA, BOB, NS, ORG, _bitmaps, _doc
 
 
 @pytest.fixture(name="shard")
@@ -376,7 +381,7 @@ async def test_list_passes_a_window_of_heads_in_key_order_under_the_withholding_
     # Deleted documents, a prefix, a tag and the withholding terms.
     assert (await listed(ListFilter(deleted=True)))[0] == [1, 3, 4, 5, 6]
     assert (await listed(ListFilter(prefixes=("docs/",))))[0] == [1, 5, 6]
-    assert (await listed(ListFilter(tags=("secret",))))[0] == [3]
+    assert (await listed(ListFilter(tags=list_tag_filter(["secret"], every=False))))[0] == [3]
     assert (await listed(terms=HeadTerms(tags=frozenset({"secret"}))))[0] == [1, 5, 6]
     # A window of three past doc 1 reads docs 2 to 4 and passes doc 3 alone; a limit of one
     # keeps the first passing head and the window's last.
@@ -418,6 +423,229 @@ async def test_a_list_keeps_the_documents_a_shard_owns_of_a_spread_namespace(
     assert await listed(None) == ([1, 2, 3], 3)
     assert await listed({NS: (2, 3)}) == ([2, 3], 2)
     assert await listed({NS + 1: (2, 3)}) == ([1, 2, 3], 3)
+
+
+@needs_ch
+async def test_a_lists_window_stops_reading_heads_once_it_is_full_and_reads_them_once(
+    shard: SearchShard, tmp_path: Path
+) -> None:
+    """The window's grouping and order are the heads' key, so it stops once the window is
+    read rather than at the namespace's last head, and the statement reads the window once
+    however often it refers to it."""
+    _members(shard)
+    heads = 64 * 256  # 64 granules
+    shard.insert("heads", [_head(n) for n in range(1, heads + 1)])
+    sql, params = store.list_sql(
+        ORG, [NS], _scope(ANA), HeadCheck(), ListFilter(), after=None, limit=10, window=10
+    )
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    [row] = clickhouse_local.run(
+        ["USE loom", f"{sql} FORMAT Null", "SYSTEM FLUSH LOGS"],
+        "SELECT read_rows, ProfileEvents['ScalarSubqueriesCacheMiss'] AS scalars "
+        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select'",
+        params,
+        path=shard.path,
+        settings={**store.keyed(in_order=True), "max_block_size": 256, "log_queries": 1},
+        config=config,
+    )
+    assert int(row["read_rows"]) < heads // 4, row
+    assert int(row["scalars"]) == 1
+
+
+@needs_ch
+async def test_a_list_keeps_mains_filters_in_its_statement_with_each_versions_chunk_count(
+    shard: SearchShard,
+) -> None:
+    """Tags in any case, any one or every one; none of `tags_none` as written; a date
+    range on `dated_at`, both bounds kept; the heads a person protected or a protected
+    prefix covers; and each version's chunk count, its first segment's, 0 with none."""
+    _members(shard)
+
+    def head(doc: int, uri: str, tags: list[str], month: int, by: str = "") -> dict[str, Any]:
+        return _head(
+            doc, source_uri=uri, tags=tags, dated_at=datetime(2026, month, 10), protected_by=by
+        )
+
+    shard.insert(
+        "heads",
+        [
+            head(1, "docs/a", ["Alpha", "beta"], 1),
+            head(2, "docs/b", ["alpha"], 2, by="ana"),
+            head(3, "notes/c", ["beta"], 3),
+            head(4, "notes/d", [], 4),
+            {**head(5, "notes/e", [], 5), "state": "deleted"},
+        ],
+    )
+    shard.insert(
+        "segments",
+        [_seg(1, 101, 0, count=3), _seg(1, 101, 1, count=3), _seg(2, 102, 0), _seg(5, 105, 0)],
+    )
+    client: Any = shard
+
+    async def listed(keep: ListFilter) -> dict[int, int]:
+        sql, params = store.list_sql(
+            ORG, [NS], _scope(ANA), HeadCheck(), keep, after=None, limit=10, window=10
+        )
+        rows = (await store.run(client, sql, params, store.keyed())).rows
+        return {_number(r): int(r["chunk_count"]) for r in rows if r["passed"]}
+
+    assert await listed(ListFilter()) == {1: 3, 2: 1, 3: 0, 4: 0}
+    # A deleted head counts no chunk, as main's delete supersedes them.
+    assert await listed(ListFilter(deleted=True)) == {1: 3, 2: 1, 3: 0, 4: 0, 5: 0}
+    # A blank prefix keeps no document out, as a blank tag does not.
+    assert list(await listed(ListFilter(prefixes=("", "notes/")))) == [3, 4]
+    assert list(await listed(ListFilter(tags=list_tag_filter(["ALPHA", ""], every=False)))) == [
+        1,
+        2,
+    ]
+    every = list_tag_filter(["alpha", "BETA"], every=True)
+    assert list(await listed(ListFilter(tags=every))) == [1]
+    assert list(await listed(ListFilter(tags_none=("beta",)))) == [2, 4]
+    assert list(await listed(ListFilter(tags_none=("Beta",)))) == [1, 2, 3, 4]
+    dated = DateRange(datetime(2026, 2, 1), datetime(2026, 3, 10))
+    assert list(await listed(ListFilter(dated=dated))) == [2, 3]
+    assert list(await listed(ListFilter(dated=DateRange(until=datetime(2026, 1, 10))))) == [1]
+    assert list(await listed(ListFilter(protected=("notes/c",)))) == [2, 3]
+    assert list(await listed(ListFilter(protected=("",)))) == [1, 2, 3, 4]
+    assert list(await listed(ListFilter(protected=()))) == [2]
+
+
+@needs_ch
+async def test_a_list_newest_first_pages_by_its_time_then_address_and_lists_recent_deletions(
+    shard: SearchShard,
+) -> None:
+    """By the write time or the document's date, newest first, equal times by address
+    descending, a page resuming past its last (time, address); and the deleted heads whose
+    deletion landed since a time, newest deletion first, no mirrored copy, with their
+    sealed rows."""
+    _members(shard)
+    jan = datetime(2026, 1, 1)
+
+    def head(doc: int, uri: str, written: int, dated: int, **columns: Any) -> dict[str, Any]:
+        return _head(
+            doc,
+            source_uri=uri,
+            ingested_at=jan + timedelta(days=written),
+            dated_at=jan + timedelta(days=dated),
+            **{"tags": [], "enc": "", "deleted_at": datetime(1970, 1, 1), **columns},
+        )
+
+    def deleted(doc: int, uri: str, at: timedelta, **columns: Any) -> dict[str, Any]:
+        gone = {"state": "deleted", "deleted_at": jan + at, "enc": f"sealed {doc}"}
+        return head(doc, uri, 2, 5, **gone, **columns)
+
+    shard.insert(
+        "heads",
+        [
+            head(1, "a", 1, 9),
+            head(2, "b", 3, 2),
+            head(3, "c", 3, 1),
+            deleted(4, "d", timedelta(days=20, hours=1)),
+            deleted(5, "e", timedelta(days=21), tags=["source-id:x"]),
+            deleted(6, "f", timedelta(days=2)),
+            deleted(7, "g", timedelta(days=20, minutes=1)),
+        ],
+    )
+    shard.insert("segments", [_seg(2, 102, 0, count=2), _seg(4, 104, 0)])
+    client: Any = shard
+
+    async def window(
+        order: str,
+        keep: ListFilter | None = None,
+        *,
+        after: tuple[datetime, str] | None = None,
+        limit: int = 10,
+        size: int = 10,
+        sealed: bool = False,
+    ) -> tuple[list[dict[str, Any]], tuple[Any, str, int]]:
+        sql, params = store.list_ordered_sql(
+            ORG,
+            [NS],
+            _scope(ANA),
+            HeadCheck(),
+            keep or ListFilter(),
+            order=order,
+            after=after,
+            limit=limit,
+            window=size,
+            sealed=sealed,
+        )
+        assert sql.startswith(store.LIST_ORDERED)
+        rows = (await store.run(client, sql, params, store.keyed())).rows
+        listed = [r for r in rows if r["listed"]]
+        edge = rows[0]
+        ordered = sorted(listed, key=lambda r: (r["listed_at"], r["source_uri"]), reverse=True)
+        return ordered, (edge["edge_at"], str(edge["edge_uri"]), int(edge["scanned"]))
+
+    async def listed(order: str, keep: ListFilter | None = None, **kw: Any) -> list[str]:
+        return [str(r["source_uri"]) for r in (await window(order, keep, **kw))[0]]
+
+    page, _ = await window("ingested", limit=2)
+    assert [r["source_uri"] for r in page] == ["c", "b"] and int(page[1]["chunk_count"]) == 2
+    assert await listed("ingested", after=(jan + timedelta(days=3), "b")) == ["a"]
+    assert await listed("recent") == ["a", "b", "c"]
+    everything, _ = await window("ingested", ListFilter(deleted=True))
+    assert [r["source_uri"] for r in everything] == ["c", "b", "g", "f", "e", "d", "a"]
+    # A deleted head counts no chunk.
+    assert {r["source_uri"]: int(r["chunk_count"]) for r in everything}["d"] == 0
+    # A window of three rows ends at its last row's place: the page past it reads on.
+    page, edge = await window("ingested", ListFilter(deleted=True), size=3)
+    assert ([r["source_uri"] for r in page], edge[1:]) == (["c", "b", "g"], ("g", 3))
+    since = ListFilter(deleted_since=jan + timedelta(days=20))
+    found, _ = await window("deleted", since, sealed=True)
+    assert [(r["source_uri"], r["enc"], r["listed_at"]) for r in found] == [
+        ("d", "sealed 4", "2026-01-21 01:00:00"),
+        ("g", "sealed 7", "2026-01-21 00:01:00"),
+    ]
+    after = (jan + timedelta(days=20, hours=1), "d")
+    assert await listed("deleted", since, after=after) == ["g"]
+    # A later head change of a deleted version keeps when it was deleted.
+    shard.insert("heads", [deleted(4, "d", timedelta(days=20, hours=1), head_version=2)])
+    assert await listed("deleted", since) == ["d", "g"]
+
+
+@needs_ch
+async def test_a_list_newest_first_judges_a_document_in_the_window_of_its_newest_head(
+    shard: SearchShard,
+) -> None:
+    """A document's older head row can sort before its newest one: it is listed at its
+    newest head's place, in the window that reaches that place, and once."""
+    _members(shard)
+    jan = datetime(2026, 1, 1)
+
+    def head(doc: int, dated: int, **columns: Any) -> dict[str, Any]:
+        return _head(doc, source_uri=f"doc/{doc}", dated_at=jan + timedelta(days=dated), **columns)
+
+    # Doc 1's metadata moved its date back from day 9 to day 1, in a batch of its own, so
+    # both rows stay until a merge.
+    shard.insert("heads", [head(1, 9), head(2, 5), head(3, 3)])
+    shard.insert("heads", [head(1, 1, head_version=2)])
+    client: Any = shard
+
+    async def window(after: tuple[datetime, str] | None, size: int) -> tuple[list[str], Any]:
+        sql, params = store.list_ordered_sql(
+            ORG,
+            [NS],
+            _scope(ANA),
+            HeadCheck(),
+            ListFilter(),
+            order="recent",
+            after=after,
+            limit=10,
+            window=size,
+        )
+        rows = (await store.run(client, sql, params, store.keyed())).rows
+        listed = sorted((r for r in rows if r["listed"]), key=lambda r: r["listed_at"])
+        edge = (rows[0]["edge_at"], str(rows[0]["edge_uri"]))
+        return [str(r["source_uri"]) for r in reversed(listed)], edge
+
+    # The first window of two rows reads doc 1's old row and doc 2: doc 2 alone is listed.
+    first, edge = await window(None, 2)
+    assert (first, edge[1]) == (["doc/2"], "doc/2")
+    rest, _ = await window((datetime.fromisoformat(str(edge[0])), edge[1]), 10)
+    assert rest == ["doc/3", "doc/1"]
+    assert (await window(None, 10))[0] == ["doc/2", "doc/3", "doc/1"]
 
 
 # -- knowledge.grep -----------------------------------------------------------------------
@@ -1059,6 +1287,151 @@ async def test_a_list_sends_one_statement_a_shard_and_ends_at_a_full_windows_las
     page = await app.list_page("acme", "docs", frozenset({ANA}), limit=2)
     assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2"]
     assert page.after == _doc(2)
+
+
+def _newest(
+    docs: Sequence[tuple[int, int]], edge: tuple[int, int], scanned: int
+) -> list[dict[str, Any]]:
+    """A shard's answer newest first: the documents `docs` listed at (doc, day), each row
+    carrying the window's last place `edge` (day, doc) and the rows it read, one row of
+    them alone when none is listed."""
+    jan = datetime(2026, 1, 1)
+    window = {
+        "edge_at": jan + timedelta(days=edge[0]),
+        "edge_uri": f"doc://{edge[1]}",
+        "scanned": scanned,
+    }
+    rows = [
+        _row(NS, doc, listed=1, listed_at=jan + timedelta(days=day), source_uri=f"doc://{doc}")
+        for doc, day in docs
+    ]
+    return [{**r, **window} for r in rows] or [_row(NS, 0, listed=0, **window)]
+
+
+async def test_a_list_newest_first_merges_the_shards_windows_up_to_the_newest_full_ones_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each shard sends the first `limit` documents its window names and the window's last
+    place; past the newest last place of a full window a document may be on a shard not
+    read that far, so the page ends there, full or not."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 3)
+    jan = datetime(2026, 1, 1)
+    fakes.rows[1] = _newest([(1, 9), (3, 5)], (5, 3), 2)
+    fakes.rows[2] = _newest([(2, 7)], (7, 2), 1)
+    page = await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="recent")
+    assert sorted(fakes.statements(store.LIST_ORDERED)) == [1, 2]
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2"]
+    assert page.after == app.ListPlace(jan + timedelta(days=7), "doc://2")
+    # Shard 1's window of three rows ended at day 6 with one document listed: shard 2's
+    # document of day 4 may follow one of shard 1's not read, so the page ends short.
+    fakes.rows[1] = _newest([(1, 9)], (6, 9), 3)
+    fakes.rows[2] = _newest([(2, 7), (4, 4)], (4, 4), 2)
+    page = await app.list_page("acme", "docs", frozenset({ANA}), limit=10, order="recent")
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2"]
+    assert page.after == app.ListPlace(jan + timedelta(days=6), "doc://9")
+    # A window that listed nothing still names where it ended.
+    fakes.rows[1] = _newest([], (6, 9), 3)
+    page = await app.list_page("acme", "docs", frozenset({ANA}), limit=10, order="ingested")
+    assert [d.source_uri for d in page.documents] == ["doc://2"]
+    assert page.after == app.ListPlace(jan + timedelta(days=6), "doc://9")
+    for order in ("stale_since", "deleted"):
+        with pytest.raises(ValueError, match="serves no"):
+            await app.list_page("acme", "docs", frozenset({ANA}), order=order)
+
+
+async def test_a_list_with_a_property_reads_on_until_its_page_holds_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each shard passes up to its window; one read of the records judges each round's
+    documents; and the list reads the windows past the round's end until the page holds
+    `limit` documents."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 3)
+    jan = datetime(2026, 1, 1)
+
+    def answer(shard: int, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if "l_at" not in params:
+            return (
+                _newest([(1, 9), (3, 8)], (6, 9), 3)
+                if shard == 1
+                else _newest([(2, 7), (4, 4)], (4, 4), 2)
+            )
+        assert (params["l_at"], params["l_uri"]) == (jan + timedelta(days=6), "doc://9")
+        return _newest([(5, 5)], (5, 5), 1) if shard == 1 else _newest([(4, 4)], (4, 4), 1)
+
+    teams = {1: "a", 2: "a", 3: "b", 4: "a", 5: "a"}
+    asked: list[list[int]] = []
+
+    async def records_of(org: str, namespace: str, keys: Any, columns: Any) -> dict[str, Any]:
+        docs = sorted(int.from_bytes(k, "big") for k in keys)
+        asked.append(docs)
+        return {f"doc://{d}": SimpleNamespace(row={"properties": {"team": teams[d]}}) for d in docs}
+
+    fakes.answer = answer
+    monkeypatch.setattr(shard_parses, "records_of", records_of)
+    page = await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=3, order="recent", property_equals={"team": "a"}
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2", "doc://5"]
+    assert page.after == app.ListPlace(jan + timedelta(days=5), "doc://5")
+    # One read of the records a round, of the documents up to its end alone.
+    assert asked == [[1, 2, 3], [4, 5]]
+    assert {p["limit"] for _, sql, p, _ in fakes.sent if sql.startswith(store.LIST_ORDERED)} == {3}
+    # Past `PROPERTY_WINDOWS` rounds the page answers short, with the place it reached.
+    monkeypatch.setattr(app, "PROPERTY_WINDOWS", 1)
+    page = await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=3, order="recent", property_equals={"team": "a"}
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2"]
+    assert page.after == app.ListPlace(jan + timedelta(days=6), "doc://9")
+
+
+async def test_a_list_of_deleted_documents_reads_the_restore_window_and_their_sealed_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    gone = datetime(2026, 1, 5, 10)
+    [row] = _newest([(1, 4)], (4, 1), 1)
+    fakes.rows[1] = [
+        {**row, "state": "deleted", "deleted_at": gone, "enc": "sealed", "source_link": "l"}
+    ]
+    opened = {
+        "description": "what it was",
+        "doc_id": "d1",
+        "blob_size": 3,
+        "blob_path": "blobs/1",
+        "metadata": '{"source_kind": "drive", "source_created_at": 5}',
+    }
+
+    async def sealed_rows(org: str, entry: Entry, rows: Any) -> dict[str, dict[str, Any]]:
+        return {str(r["doc_key_hex"]): opened for r in rows}
+
+    monkeypatch.setattr(app, "_sealed_rows", sealed_rows)
+    before = datetime.now(UTC)
+    page = await app.list_page("acme", "docs", frozenset({ANA}), deleted_only=True, tags=["x"])
+    [(_, sql, params, _)] = fakes.sent
+    assert sql.startswith(store.LIST_ORDERED) and "enc" in sql
+    # The restore window's start, and no tag filter: a deleted list takes prefixes alone.
+    assert params["l_deleted_since"] >= (before - RESTORE_WINDOW).replace(
+        tzinfo=None, microsecond=0
+    )
+    assert "tags" not in params
+    [doc] = page.documents
+    assert (doc.deleted, doc.deleted_at, doc.source_link) == (True, gone, "l")
+    assert doc.fields == {
+        "description": "what it was",
+        "doc_id": "d1",
+        "blob_size": 3,
+        "blob_content_type": "",
+        "has_blob": True,
+        "original_filename": "",
+        "source_modified_at": "",
+        "source_item_type": "",
+        "ingested_format": "",
+        "source_kind": "drive",
+        "source_created_at": "",
+    }
 
 
 async def test_a_grep_narrows_once_a_shard_then_reads_a_page_with_one_key_read(

@@ -688,6 +688,8 @@ def _head(
         }
     )
     head["ins_time"] = written
+    if state == "deleted":
+        head["deleted_at"] = written.replace(microsecond=0)
     return head
 
 

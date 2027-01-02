@@ -236,7 +236,14 @@ def test_heads() -> None:
     assert _setting("heads", "merge_total_max_bytes_to_prewarm_cache") == str(
         content_migrate.MERGES_AT_CEILING * 8 * GiB
     )
-    assert heads.indexes == {"ins_time_minmax": "ins_time TYPE minmax GRANULARITY 1"}
+    # A filtered search finds its documents through the tags and session indexes, a list of
+    # deleted documents the recent deletions through `deleted_at`'s.
+    assert heads.indexes == {
+        "ins_time_minmax": "ins_time TYPE minmax GRANULARITY 1",
+        "tags_bloom": "tags TYPE bloom_filter(0.001) GRANULARITY 1",
+        "session_bloom": "session_id TYPE bloom_filter(0.001) GRANULARITY 1",
+        "deleted_minmax": "deleted_at TYPE minmax GRANULARITY 1",
+    }
 
 
 def test_the_chunk_tables_carry_the_hidden_flags_and_codes_do_not() -> None:

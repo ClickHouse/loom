@@ -790,7 +790,16 @@ CREATE TABLE heads
     `derived_from_run` String DEFAULT '',
     `ins_time` DateTime64(3) DEFAULT now64(3),
     `access_checked_at` String DEFAULT '',
-    INDEX ins_time_minmax ins_time TYPE minmax GRANULARITY 1
+    `ingested_at` DateTime DEFAULT toDateTime(0, 'UTC'),
+    `dated_at` DateTime DEFAULT toDateTime(0, 'UTC'),
+    `created_at` Nullable(DateTime64(0)) DEFAULT NULL,
+    `source_kind` LowCardinality(String) DEFAULT '',
+    `format` LowCardinality(String) DEFAULT '',
+    `deleted_at` DateTime DEFAULT toDateTime(0, 'UTC'),
+    INDEX ins_time_minmax ins_time TYPE minmax GRANULARITY 1,
+    INDEX tags_bloom tags TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX session_bloom session_id TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX deleted_minmax deleted_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(head_version)
 PARTITION BY ns_id % 64

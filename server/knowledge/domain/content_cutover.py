@@ -18,6 +18,7 @@ which then covers its whole window, so the copy never shows more than main showe
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,7 +36,8 @@ from server.knowledge.domain.document_heads import TEXT_KEYS
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan
 from server.knowledge.domain.section_split import blank_markers, marker_lines
 from server.knowledge.domain.segments import ChunkWindow, Segment
-from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX
+from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY
+from server.knowledge.domain.sources import SOURCE_ID_TAG_PREFIX, SOURCE_TAG_PREFIX, json_object
 
 # The head columns main's head row carries as they are, beside the identity the copy sets.
 _CARRIED: Final = (
@@ -293,8 +295,116 @@ def _time(value: Any) -> datetime | None:
     return at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo else at
 
 
+# Main's `dated_at` takes a source's last change only inside [1970, 2100); a creation time
+# is kept where its `DateTime64` column holds it, as main's parse of it does.
+_EPOCH: Final = datetime(1970, 1, 1)
+_DATED_END: Final = datetime(2100, 1, 1)
+_CREATED_START: Final = datetime(1900, 1, 1)
+_CREATED_END: Final = datetime(2300, 1, 1)
+
+
+def _source_time(value: Any) -> datetime | None:
+    """A time a source wrote in a version's metadata, text (`JSONExtractString` reads a text
+    value alone), as naive UTC to the second, read as main's
+    `parseDateTime64BestEffortOrNull` reads it in its common forms, each to main's value:
+    a date, or a date and a time of hours and minutes at least, that
+    `datetime.fromisoformat` reads once the date's separators and its month, day and hour
+    are written as ISO 8601 writes them and a trailing " UTC" or " GMT" is read as +00:00
+    (`_iso_time`); an email date (RFC 2822); and Unix seconds of 9 or 10 digits, or
+    milliseconds of 13. None for any other text, though main's parse reads more forms.
+    There a head's `dated_at` is its write time and its `created_at` none, where main's row
+    takes the source's time."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if text.isdigit():
+            if len(text) not in (9, 10, 13):
+                return None
+            seconds = int(text) / 1000 if len(text) == 13 else int(text)
+            at = datetime.fromtimestamp(seconds, UTC)
+        elif text[:3].isalpha():
+            at = _email_time(text)
+        else:
+            at = _iso_time(text)
+    except (ValueError, OverflowError):
+        return None
+    if at.tzinfo is not None:
+        at = at.astimezone(UTC).replace(tzinfo=None)
+    return at.replace(microsecond=0)
+
+
+# A date, its parts apart by `-` or `/` and its month and day unpadded too, and the time
+# after it, its hour unpadded too.
+_ISO_DATE: Final = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2})(:.+))?")
+# The zone names main's parse reads as UTC, written after the time.
+_UTC_NAMES: Final = (" UTC", " GMT")
+
+
+def _iso_time(text: str) -> datetime:
+    """An ISO 8601 date and time as main's parse reads them: also with `/` between the
+    date's parts, its month, day and hour unpadded, and UTC or GMT named after the time."""
+    found = _ISO_DATE.fullmatch(text)
+    if found is None:
+        raise ValueError(f"no date: {text!r}")
+    year, month, day, hour, rest = found.groups()
+    iso = f"{year}-{int(month):02d}-{int(day):02d}"
+    if hour is not None:
+        for name in _UTC_NAMES:
+            if rest.endswith(name):
+                rest = rest.removesuffix(name) + "+00:00"
+        iso += f"T{int(hour):02d}{rest}"
+    return datetime.fromisoformat(iso)
+
+
+# An email date (RFC 2822), its seconds optional; the knowledge plane imports no `email`.
+_EMAIL_FORMS: Final = ("%a, %d %b %Y %H:%M:%S %z", "%a, %d %b %Y %H:%M %z")
+
+
+def _email_time(text: str) -> datetime:
+    rest, _, zone = text.rpartition(" ")
+    if zone in ("GMT", "UT", "UTC"):
+        text = f"{rest} +0000"
+    for form in _EMAIL_FORMS:
+        try:
+            return datetime.strptime(text, form)
+        except ValueError:
+            continue
+    raise ValueError(f"no email date: {text!r}")
+
+
+def _metadata(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    raw = row.get("metadata")
+    return raw if isinstance(raw, Mapping) else json_object(str(raw or ""))
+
+
+def head_dates(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The head's dates, source kind and format (`content_batch.HEAD_DATES`) from main's
+    row `row`, as `loom.documents` derives them from it: its write time, to the second
+    (`ingested_at`); its source's last change (`source_modified_at`) where that is a time
+    inside [1970, 2100), else its write time, to the second (`dated_at`); its creation at
+    its source (`source_created_at`), None when it records none or none the column holds;
+    its `source_kind`; and its `format`."""
+    meta = _metadata(row)
+    ingested = (_time(row.get("ingested_at")) or _EPOCH).replace(microsecond=0)
+    modified = _source_time(meta.get("source_modified_at"))
+    dated = modified if modified is not None and _EPOCH <= modified < _DATED_END else ingested
+    created = _source_time(meta.get(CREATED_KEY))
+    if created is not None and not _CREATED_START <= created < _CREATED_END:
+        created = None
+    kind = meta.get("source_kind")
+    return {
+        "ingested_at": ingested,
+        "dated_at": dated,
+        "created_at": created,
+        "source_kind": kind if isinstance(kind, str) else "",
+        "format": str(row.get("format") or ""),
+    }
+
+
 def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The plain head columns of main's head row `row`, typed as the shard's columns."""
+    """The plain head columns of main's head row `row`, typed as the shard's columns, its
+    dates among them (`head_dates`)."""
     out: dict[str, Any] = {c: str(row[c]) for c in _CARRIED if row.get(c) is not None}
     out |= {c: int(row[c] or 0) for c in _COUNTS if c in row}
     out |= {c: [str(v) for v in row[c] or ()] for c in _LISTS if c in row}
@@ -306,7 +416,10 @@ def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "hidden_checked" in row:
         out["hidden_checked"] = int(bool(row["hidden_checked"]))
-    return out
+    # Main's `source_link` column reads the version's metadata, as its list serves it.
+    link = _metadata(row).get(LINK_KEY)
+    out["source_link"] = link if isinstance(link, str) else ""
+    return out | head_dates(row)
 
 
 def sealed_fields(row: Mapping[str, Any]) -> dict[str, Any]:

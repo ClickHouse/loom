@@ -73,6 +73,8 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   input_unavailable: "a part it reads from did not return",
   input_empty: "a part it reads from found nothing",
   page_short: "page filled only in part",
+  filter_widened: "a broad filter ranked over a wider sample",
+  filter_unscanned: "a filter too costly to resolve ranked over a wider sample",
   unembedded: "some text searched by its words alone",
   policy: "an access rule denies it",
 };
