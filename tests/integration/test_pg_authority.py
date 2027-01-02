@@ -10906,12 +10906,13 @@ async def test_a_rollback_leaves_a_key_an_expiry_under_its_other_name_covers(
 async def test_a_rollback_over_an_expired_key_written_again_puts_back_only_what_no_expiry_covers(
     pg_authority: str, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
 ) -> None:
-    """namespace.rollback under Postgres: the same key, written twice in the namespace
-    after its expiry in the shadow. A rollback to the recorded time of the first of those
-    writes puts that value back: the delete the shadow took at that write, the
-    authority's head of the key there, is a copy of the expiry's version and covers
-    nothing. A rollback to the recorded time of the key's first version then puts no
-    version back and removes the namespace's head (`_rollback_moved_key`)."""
+    """namespace.rollback under Postgres: the same key, written twice more after its
+    expiry, both values stored in the shadow over the expiry's version. A rollback to the
+    recorded time of the first of those writes puts that value back, above the expiry's
+    version, which covers nothing of it. A rollback to the recorded time of the key's
+    first version then puts no version back: the namespace's head stays the delete the
+    labelled write left, and the shadow's head, of a key created there since, is removed
+    (`_rollback_moved_key`)."""
     later, first = await rolled_back_over_later_writes(monkeypatch, mint_test_token)
     assert_put_back(later)
     assert_removed(first)

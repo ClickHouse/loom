@@ -1275,7 +1275,8 @@ async def _covered_since(
                 elsewhere.append(head.version)
             if (version := marked.get(other_name(key)[1:])) is not None:
                 elsewhere.append(version)
-        if marked.get(key[1:], 0) > h.version or any(v >= h.version for v in elsewhere):
+        own = marked.get(key[1:])
+        if own is not None and own > h.version or any(v >= h.version for v in elsewhere):
             covered.add(key)
     return covered
 

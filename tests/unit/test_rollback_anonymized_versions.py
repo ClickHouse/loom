@@ -651,6 +651,36 @@ async def test_a_row_unchanged_since_the_instant_stays_live_beside_an_anonymized
 
 @needs_clickhouse
 @_NAMES
+async def test_a_copy_of_a_covered_version_written_since_is_removed(
+    tmp_path: Path, name: str, other: str
+) -> None:
+    """On the tables: a key whose version then under the name planned a rollback put back
+    over a value written since, so that its head is a copy of that version, and under the
+    key's other name the shell of an `anonymize` expiry above the version then. Before the
+    shell is stored the change read leaves the key out, its head holding its version then.
+    Fails when it still does once the shell covers that version, when the plan does not
+    remove the copy, or when a rollback sent again does not count the key gone already."""
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_versions"))
+    then = memory_row(name, KEY, 100, "then", _label(name))
+    await _seed(ch, [stored(then), stored(_since(name, label=_label(name)))])
+    assert _moves(await _rolled_back(ch, name)) == ([(KEY, 100)], [])
+    copy, value, gone = await _head(ch, name)
+    assert (copy > 400, value, gone) == (True, "then", None)
+    assert await store.rollback_change_rows("o", name, AT, ch=ch) == []
+
+    await _expire_under(ch, other, (250, 300))
+    rows = await store.rollback_change_rows("o", name, AT, ch=ch)
+    assert [(r["memory_key"], r["withheld_then"], r["settled"]) for r in rows] == [(KEY, 1, 0)]
+    assert _moves(await _rolled_back(ch, name)) == ([], [KEY])
+    version, value, gone = await _head(ch, name)
+    assert (version > copy, value, gone) == (True, "then", _APPLIED_AT)
+    again = await _rolled_back(ch, name)
+    assert (_moves(again), again.skipped_already_gone) == (([], []), 1)
+    assert await _head(ch, name) == (version, "then", _APPLIED_AT)
+
+
+@needs_clickhouse
+@_NAMES
 @_EXPIRIES
 async def test_a_key_created_since_is_removed_whatever_the_other_name_holds(
     tmp_path: Path, name: str, other: str, expired: tuple[int, int]
@@ -782,6 +812,37 @@ async def test_the_answer_removes_a_key_an_expiry_under_its_other_name_covers(
     assert (again.reinstate, again.remove, again.skipped_already_gone) == (0, 0, 2)
 
 
+async def test_the_answer_removes_a_copy_of_a_covered_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through the handler, over the change read's model: a key of the namespace whose
+    head, written since the instant, holds what its version then held, with and without a
+    shell an expiry wrote in the shadow above that version. Fails when the key with no
+    shell is planned, when the covered one is not removed, dry run or applied, or when a
+    rollback sent again does not count it with the keys gone already."""
+    as_of = datetime.now(UTC) - timedelta(days=1)
+    bound = record_bound_ns(as_of)
+    for covered in (False, True):
+        world = World(monkeypatch, READS_MINE)
+        world.clock = datetime.now(UTC)
+        then = memory_row(NS, KEY, bound - 1_000, "then")
+        world.history[NS, KEY] = [then]
+        world.heads[NS, KEY] = then.model_copy(update={"version": bound + 2_000})
+        if covered:
+            timed = _timed(memory_row(SHADOW, KEY, bound - 500, "timed", MINE))
+            over = expiry.plan(timed, now=_EXPIRED_AT, cfg=expiry.ExpiryConfig())
+            shell = timed.model_copy(update={"version": bound + 1_000, **over})
+            world.history[SHADOW, KEY] = [timed, shell]
+            world.heads[SHADOW, KEY] = shell
+        for dry_run in (True, False):
+            out = await rollback(dry_run=dry_run, as_of=as_of)
+            assert (out.reinstate, out.remove, out.skipped_already_gone) == (0, int(covered), 0)
+        head = world.heads[NS, KEY]
+        assert (head.value, head.tombstoned_at is not None) == ("then", covered)
+        again = await rollback(dry_run=False, as_of=as_of)
+        assert (again.reinstate, again.remove, again.skipped_already_gone) == (0, 0, int(covered))
+
+
 async def test_a_dry_run_counts_no_row_of_an_expiry_under_the_other_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -846,7 +907,7 @@ async def test_a_shell_written_under_the_other_name_after_the_plan_is_left(
     planned. Fails when the version with text is written under the name applied, when
     either other key is not written, the third as one a delete that carries the marker
     covers, or when the first is not counted as written since the plan: the rollback sent
-    again leaves it out of the plan."""
+    again plans its head removed."""
     world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key in (KEY, "b/later", "c/moved"):
@@ -906,9 +967,9 @@ async def test_a_shell_under_a_value_written_under_the_other_name_is_left(
     """The apply of two keys planned back to a version with text, each under the head the
     plan read: since the plan, an expiry wrote the first key's shell under the key's other
     name and a value was written over the shell there, that name's head. Fails when the
-    version with text is written under the name applied, as a check of the other name's
-    head alone writes it, when the other key is not written, or when the first is not
-    counted as written since the plan."""
+    version with text is written under the name applied, the cover being read from the
+    other name's history and not from its head alone, when the other key is not written,
+    or when the first is not counted as written since the plan."""
     world = ApplyWorld(monkeypatch)
     plan = svc.RollbackPlan()
     for key in (KEY, "b/later"):

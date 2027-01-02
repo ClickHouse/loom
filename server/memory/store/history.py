@@ -758,10 +758,12 @@ _HAD_A_VERSION: Final = (
 # A key whose version then no rollback puts back under the name planned: a live version
 # without the marker at or below `marked_other`. The key is planned as one with no
 # version then, a key created since: its head is removed, a value written since the
-# instant with it, and a head that is a delete is gone already. A version then that
-# carries the marker holds no text and is put back as any other, and so is a delete; a
-# key with no head is not brought back, and a head only a person may change stays
-# counted as one.
+# instant with it, and a head that is a delete is gone already. A head above the version
+# then that holds that version's state, a copy of it written since, is removed as any
+# other is; the version then itself, a head unchanged since the instant, is no change and
+# stays. A version then that carries the marker holds no text and is put back as any
+# other, and so is a delete; a key with no head is not brought back, and a head only a
+# person may change stays counted as one.
 _WITHHELD: Final = (
     "version_now != 0 AND version_at != 0 AND NOT tombstoned_then AND NOT marked_then"
     " AND version_at <= marked_other AND NOT protected_now"
@@ -802,12 +804,13 @@ async def rollback_change_rows(
     holds what its version then held is left out: both are deletes, or the head
     holds every column of that version as a reinstatement writes it
     (`_REINSTATED_STATE`), so a rollback sent again goes on past the keys an
-    earlier one returned. The rows no plan writes, a key with no head or one
-    born after `version_at` and deleted since (`settled`), come after the
-    others, so no page is full of them. `retention_days` is the retention
-    window in force on the namespace's memory, tested at the epoch second
-    `now_s`: a version past it is not read, whether or not a merge has
-    removed its row. A head first written longer ago than the window is
+    earlier one returned; a head that holds the state of a version no plan
+    puts back (`_WITHHELD`) is not left out. The rows no plan writes, a key
+    with no head or one born after `version_at` and deleted since (`settled`),
+    come after the others, so no page is full of them. `retention_days` is
+    the retention window in force on the namespace's memory, tested at the
+    epoch second `now_s`: a version past it is not read, whether or not a
+    merge has removed its row. A head first written longer ago than the window is
     excluded when the history holds no version of its key at or before
     `version_at`, or when the head's own version is at or before it: the
     window removed the versions that would say whether the head changed.
@@ -831,10 +834,10 @@ async def rollback_change_rows(
 
     A key whose version then no plan puts back (`_WITHHELD`) is marked
     (`withheld_then`) and planned as a key created since is, its head removed,
-    or gone already where that head is a delete (`settled`). With `terms`, the
-    caller's read marks such a key where it reads the head: one whose version
-    then alone it reads counts as coming into its reads, as any does, and is
-    the pass's, whose read marks it."""
+    a copy of that version written since too, or gone already where that head
+    is a delete (`settled`). With `terms`, the caller's read marks such a key
+    where it reads the head: one whose version then alone it reads counts as
+    coming into its reads, as any does, and is the pass's, whose read marks it."""
     ch = ch or _default_client()
     select, params, order = _change_statement(
         org,
@@ -1017,7 +1020,8 @@ def _change_statement(
         ) AS other USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
-                   AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
+                   AND (state_now = state_then AND NOT withheld_then
+                        OR tombstoned_now AND tombstoned_then)){reach}
     """
     return select, params, order
 
@@ -1029,9 +1033,9 @@ async def anonymized_through(
     of each of `keys`, (agent, user_id, session_id, memory_key), under each of the two
     names a key of `namespace` is held under (`naming.key_names`), by the name then the
     key; a key with no such version under a name is absent there. Every live version
-    stored at the key counts, whatever its label, as for a plan (`_WITHHELD`). Read with
-    sequential consistency, for a version below a head another read just saw, a slice of
-    keys at a time."""
+    stored at the key counts, whatever its label, as for a plan (`_WITHHELD`). Read a
+    slice of keys at a time, with sequential consistency where the deployment reads its
+    own writes, for a version below a head another read just saw."""
     ch = ch or _default_client()
     settings = _SEQUENTIAL if read_your_writes_enabled() else ""
     rows = await query_all_sliced(

@@ -3417,9 +3417,10 @@ that was a delete at T then has no version at T. The cutoff is computed with int
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
 A version at T that holds text is not put back under one name where the key's other
-name, the namespace or its derived shadow, holds a live version that carries that
-marker at or above it ([labels](labels.md#snapshots-restores-and-transfers)): the key
-is tombstoned as a key absent at T is, and a value written since T does not stay.
+name, the namespace or its derived shadow, holds a live version that carries that marker
+at or above it ([labels](labels.md#snapshots-restores-and-transfers)): the key is
+tombstoned as a key absent at T is, so a value written since T does not stay, nor does a
+copy of that version that an earlier rollback wrote over such a value.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before
 the window's start is refused: every version of a key leaves one window after the key's
 first write, so no version from before the start is retained. The plan and the check that

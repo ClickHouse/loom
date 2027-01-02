@@ -204,12 +204,8 @@ class World:
                 v_now, v_at = (head.version if head else 0), (was.version if was else 0)
                 if v_now == v_at:
                     continue
-                # A head that holds what the version then held, a delete over a delete too.
-                if (
-                    head
-                    and was
-                    and (_state(head) == _state(was) or head.tombstoned_at and was.tombstoned_at)
-                ):
+                # A delete over a delete holds what the version then held.
+                if head and was and head.tombstoned_at and was.tombstoned_at:
                     continue
                 gone = bool(head and head.tombstoned_at)
                 row = {
@@ -250,6 +246,10 @@ class World:
                         row["one_row"] = int(bool(head) and then and not now)
                 # A head the protection keeps stays counted as one.
                 withheld = withheld and not row["protected_now"]
+                # A head that holds what the version then held, unless no plan puts that
+                # version back: a copy of it written since is removed as any head is.
+                if head and was and _state(head) == _state(was) and not withheld:
+                    continue
                 row["withheld_then"] = int(withheld)
                 # A delete over a version then no plan puts back is gone already.
                 row["settled"] |= int(withheld and gone)

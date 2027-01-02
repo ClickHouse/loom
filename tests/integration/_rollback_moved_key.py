@@ -1,8 +1,8 @@
 """A memory key that a labelled write moved under its namespace's derived shadow, where an
 `anonymize` expiry then rewrote it, and rollbacks of the namespace: to the recorded time of
-the key's first version, and, once the key was written in the namespace again, to the
-recorded time of that write. The writes, the expiry and the rollbacks, and what each
-rollback leaves, for the case of each storage authority.
+the key's first version, and, once the key was written again, to the recorded time of that
+write. The writes, the expiry and the rollbacks, and what each rollback leaves, for the
+case of each storage authority.
 
 The operations are served in this process with sign-in required
 (`test_derived_shadow_methods.serving`): a server that requires no sign-in labels no write,
@@ -111,25 +111,26 @@ async def _moved_and_expired(s: Served) -> int:
 
 
 async def _written_again(s: Served) -> int:
-    """The expired key written twice in the namespace itself. The first of those writes
-    deletes the shadow's version, and that delete is a copy of the expiry's version, its
-    `redaction_reason` with it, stored above the write. The version of the first write."""
+    """The expired key written twice more. Its head is the expiry's version in the shadow,
+    and a write over a head that carries a label is stored under that label: both values
+    are stored in the shadow, above the expiry's version, and the namespace keeps the
+    delete the labelled write left. The version of the first write."""
     bot = s.bot(s.c, s.r1)
+    left = (await _heads(s))["namespace"]
     wrote = await s.ok(bot, "memory.set", {**_row(s), "value": LATER, "labels": []})
     later = int(wrote["version"])
 
-    async def _back() -> bool:
+    async def _over_the_expiry() -> bool:
         found = await _heads(s)
         own, apart = found["namespace"], found["shadow"]
         return (
-            own.tombstoned_at is None
-            and own.version == later
-            and apart.tombstoned_at is not None
-            and apart.redaction_reason.startswith(ANONYMIZED_REASON)
-            and apart.version > later
+            apart.tombstoned_at is None
+            and (apart.version, apart.value, apart.redaction_reason) == (later, LATER, "")
+            and own.tombstoned_at is not None
+            and own.version == left.version
         )
 
-    await eventually(_back, description="the key stored in the namespace alone")
+    await eventually(_over_the_expiry, description="the value stored over the expiry's version")
     await s.ok(bot, "memory.set", {**_row(s), "value": LATEST, "labels": []})
     return later
 
@@ -145,14 +146,22 @@ async def _rolled_back(s: Served, version: int) -> Outcome:
     applied = await s.ok(admin, "namespace.rollback", {**back, "dry_run": False})
     await drain_passes(timeout_s=30)
     read = {"namespace": s.c, "agent": "a", "memory_key": KEY}
-    return Outcome(
-        plan,
-        applied,
-        before,
-        await _heads(s),
-        await s.ok(admin, "memory.get", read),
-        await s.ok(admin, "memory.history", read),
-    )
+    after = await _heads(s)
+    # The heads the rollback wrote, and the value `memory.get` then serves: that of the
+    # one that is live, or none where each is a delete.
+    moved = [row for name, row in after.items() if row.version != before[name].version]
+    live = [row.value for row in moved if row.tombstoned_at is None]
+
+    async def _served() -> tuple[dict[str, Any], dict[str, Any]] | None:
+        # A read may trail the authority's heads: both answers are kept once `memory.get`
+        # serves what the rollback wrote.
+        got = await s.ok(admin, "memory.get", read)
+        if moved and got.get("value") != (live[0] if live else None):
+            return None
+        return got, await s.ok(admin, "memory.history", read)
+
+    got, history = await eventually(_served, description="the reads serve the rollback's head")
+    return Outcome(plan, applied, before, after, got, history)
 
 
 async def rolled_back_to_before_the_move(
@@ -167,9 +176,9 @@ async def rolled_back_to_before_the_move(
 async def rolled_back_over_later_writes(
     monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
 ) -> tuple[Outcome, Outcome]:
-    """The key moved to the shadow and expired there, then written twice in the namespace:
-    the namespace rolled back to the recorded time of the first of those writes, and then
-    to that of the key's first version."""
+    """The key moved to the shadow and expired there, then written twice more: the
+    namespace rolled back to the recorded time of the first of those writes, and then to
+    that of the key's first version."""
     async with serving(monkeypatch, mint_test_token) as s:
         first = await _moved_and_expired(s)
         later = await _written_again(s)
@@ -198,28 +207,34 @@ def assert_left(out: Outcome) -> None:
 
 
 def assert_put_back(out: Outcome) -> None:
-    """The rollback puts back the value written in the namespace after the expiry: the
-    delete the shadow took at that write carries the expiry's `redaction_reason` above
-    it, and covers nothing. The namespace's head is that value again, in a new version."""
+    """The rollback puts back the value written over the expiry's version, which lies
+    below it and covers nothing of it: the shadow's head is that value again, in a new
+    version, and the namespace's head stays the delete the labelled write left."""
     for answer in (out.plan, out.applied):
         assert (answer["reinstate"], answer["remove"]) == (1, 0), answer
-    was, own = out.before["namespace"], out.after["namespace"]
+    was, apart = out.before["shadow"], out.after["shadow"]
     assert (was.value, was.tombstoned_at) == (LATEST, None), was
-    assert (own.value, own.tombstoned_at) == (LATER, None), own
-    assert own.version > was.version, own
+    assert (apart.value, apart.tombstoned_at) == (LATER, None), apart
+    assert apart.version > was.version, apart
+    assert out.after["namespace"].version == out.before["namespace"].version, out.after
     assert out.got["value"] == LATER, out.got
     _serves_no_expired_text(out)
 
 
 def assert_removed(out: Outcome) -> None:
     """The rollback puts the key's first version back under neither name and leaves no
-    value written since: it plans and applies one removal and no reinstatement, and the
-    namespace's head is a delete written over the head it found."""
+    value written since: the namespace's head stays the delete the labelled write left
+    and counts with the keys gone already, and the shadow's head, of a key created there
+    since the instant, is removed by a delete written over it."""
     for answer in (out.plan, out.applied):
         assert (answer["reinstate"], answer["remove"]) == (0, 1), answer
         assert [m["action"] for m in answer["sample"]] == ["remove"], answer
+        assert answer["skipped_already_gone"] == 1, answer
     was, own = out.before["namespace"], out.after["namespace"]
+    assert own.tombstoned_at is not None, own
+    assert (own.version, own.source_trace) == (was.version, SUPERSEDED_TRACE), own
+    was, apart = out.before["shadow"], out.after["shadow"]
     assert was.tombstoned_at is None, was
-    assert own.tombstoned_at is not None and own.version > was.version, own
+    assert apart.tombstoned_at is not None and apart.version > was.version, apart
     assert out.got.get("value") is None, out.got
     _serves_no_expired_text(out)
