@@ -984,7 +984,9 @@ identity, as suggestions for a namespace admin; the mention's outcome is then `s
 deterministic, and a pair is never derived from two other pairs
 ([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)). A suggestion is stored once for every
 admin of the namespace, so the worker reads only the mentions of items every reader of the namespace reads: an item
-with a label, or one that carries a removal entry, opens no suggestion and counts in no pair's evidence.
+with a label, one that carries a removal entry, or a copy a read of the namespace withholds now opens no suggestion and
+counts in no pair's evidence. Each pass also checks open suggestions again against those items: one whose mention no
+such item names any more is deleted, unless a withheld copy still names it, and a count that moved is written again.
 
 | Setting                                                    | Default | What it bounds                                                                            |
 | ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
@@ -1001,6 +1003,8 @@ Limits:
 - A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
   its holders stay leads.
 - A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.
+- A pass checks 250 open suggestions of a namespace again per window, from where the last check stopped, so a
+  namespace at the default cap is checked whole within 40 windows.
 - A resolution names at most 10 records.
 
 ### Entity suggestions and decisions on addresses

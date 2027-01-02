@@ -4,17 +4,20 @@
 own rows: the watched edges out of the rows' keys (one statement; with none the read
 ends there), the versions of the rows' keys and of the upstream keys (one statement, and
 one more for the state of the requirement, hypothesis, experiment and set-aside decision
-versions among them), under the Postgres authority the heads those versions must hold,
-and, rarely, the keys moved rows came from or went to, the values of versions whose
-hashes differ and the successors of rows that left. Every statement reads plainly, inside
-a caller's sequential scope too: a note can show for the replica lag after a settle,
-where sequential statements would make every read that serves a row wait. Only a
-namespace read again once its writes are published reads sequentially, to see what the
-wait published. The reader's read scope bounds every row counted or named.
+versions among them), under the Postgres authority the heads those versions must hold
+(one statement beside the versions and, for a request that reads a set of the shadow,
+one for each 512 keys before them that reads the shadow's kept heads and the revisions
+their history lacks), and, rarely, the keys moved rows came from or went to, the values
+of versions whose hashes differ and the successors of rows that left. Every statement
+reads plainly, inside a caller's sequential scope too: a note can show for the replica
+lag after a settle, where sequential statements would make every read that serves a row
+wait. Only a namespace read again once its writes are published reads sequentially, to
+see what the wait published. The reader's read scope bounds every row counted or named.
 
 `notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
-`latency_budget_multiplier`), a history cut below the reference time, or a Postgres head
-the history still lacks after that wait answers `unknown`, never `changed`, and names
+`latency_budget_multiplier`, which leaves out the kept heads' statements, bounded by
+`KEPT_HEADS_S` instead), a history cut below the reference time, or a Postgres head the
+history still lacks after that wait answers `unknown`, never `changed`, and names
 `upstream_unavailable` in `degraded`.
 
 `edge_notes`, the worklist's read of many rows at once, `key_notes`, what
@@ -28,13 +31,15 @@ import asyncio
 import itertools
 import logging
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import naming
+from server.core import label_scope, naming, pg
 from server.core.ch import plain_reads, sequential_reads, statement_timeout
 from server.core.datetimes import as_aware_utc
 from server.core.label_scope import LabelScope
@@ -91,11 +96,38 @@ log = logging.getLogger(__name__)
 # A row whose upstream changed takes three statements one after another (edges, versions,
 # the values whose hashes differ), about 18 ms on a local ClickHouse, four when the
 # versions hold a kind row's state (`version_states`); a page with no watched edge pays
-# one, about 3 ms. `latency_budget_multiplier` scales it, as it scales op budgets: a
-# ClickHouse across a WAN needs more than a local round trip. A write that answers the
+# one, about 3 ms. `latency_budget_multiplier` scales the slice, as it scales op budgets:
+# a ClickHouse across a WAN needs more than a local round trip. A write that answers the
 # notes it settles reads them without it (`key_notes`).
-# not a setting: the most one read of the notes takes
+# Under the Postgres authority a request that reads a set of the shadow also sends one
+# Postgres statement (`pg_memory.kept_heads_at_keys`) for each 512 asked keys before the
+# versions: for each namespace of the read, for each hop of `_read_moves` that finds a key
+# a row moved to, and again when the read is made once more after the writes are
+# published. Each plans and locks every journal partition, about 100 at the defaults and
+# about 390 with weekly backups, since no constant bound on the commit time keeps every
+# owed or parked revision. The slice, sized for the ClickHouse statements above, leaves
+# them out: while one runs, the clock of the whole read's slice stops, for every namespace
+# of the read (`_outside_slice`). They share a budget of their own instead, `KEPT_HEADS_S`
+# for one read of the notes, each statement's wait for a pooled connection included.
+# `latency_budget_multiplier` does not scale it: it bounds Postgres's own planning and
+# locking, not a ClickHouse round trip, and a WAN's multiplier would take it past the
+# statement timeout. 300 ms is chosen to cover planning and locking about 390 partitions
+# with room to spare: `tests/integration/test_past_time_heads_pg.py` checks one
+# statement's planning and execution against it at about 100 partitions, and about 390 is
+# not measured. A statement cut at the budget gives its connection back within the pool's
+# release bound (`pg._RELEASE_TIMEOUT_S`, 1 s), past the budget. A statement past the
+# budget, one that fails, and one past the statement timeout every pooled connection pins
+# (`pg_statement_timeout_ms`) answer unknown, as a failed read inside the slice does. A
+# statement is not sent beside the versions: a revision delivered between the two reads
+# would then be in neither (`read_ladder`).
+# not a setting: the most each pass of a read of the notes over its rows takes
+# (`_read_notes`, made once more after the writes are published), its kept heads'
+# statements apart (`KEPT_HEADS_S`); `latency_budget_multiplier` scales it
 SLICE_S: Final = 0.05
+# not a setting: the most the kept heads' statements of one read of the notes take in all;
+# no multiplier scales it, and a cut statement's connection is given back within the
+# pool's release bound past it
+KEPT_HEADS_S: Final = 0.3
 # not a setting: the changes memory.get lists, newest first
 GET_CHANGES: Final = 10
 # not a setting: rounds of value reads for versions whose hashes differ
@@ -176,11 +208,18 @@ async def notes_for_rows(
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
-    out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others)
+    kept = _KeptBudget(KEPT_HEADS_S)
+    out, progress, failure = await _read_notes(org, by_ns, scope, slice_s, with_others, kept)
     behind = [ns for ns, p in progress.items() if p.unknown_reason == "projection_lag"]
     if behind and not failure and await _published(org, naming.every_key_name(behind)):
         again, read_again, failure = await _read_notes(
-            org, {ns: by_ns[ns] for ns in behind}, scope, slice_s, with_others, sequential=True
+            org,
+            {ns: by_ns[ns] for ns in behind},
+            scope,
+            slice_s,
+            with_others,
+            kept,
+            sequential=True,
         )
         out = {ref: notes for ref, notes in out.items() if ref.namespace not in behind}
         out.update(again)
@@ -195,11 +234,13 @@ async def _read_notes(
     scope: ReadFilters,
     slice_s: float,
     with_others: bool,
+    kept: _KeptBudget,
     *,
     sequential: bool = False,
 ) -> tuple[dict[RowRef, RowNotes], dict[str, Progress], str]:
-    """One read of the notes of `by_ns`'s rows within one slice: the notes, each
-    namespace's progress, and the kind of the failure that ended the read, "" if none."""
+    """One read of the notes of `by_ns`'s rows within one slice, its kept heads' statements
+    within what is left of `kept`: the notes, each namespace's progress, and the kind of
+    the failure that ended the read, "" if none."""
     progress = {ns: Progress() for ns in by_ns}
     out: dict[RowRef, RowNotes] = {}
     budget = slice_s * settings.latency_budget_multiplier
@@ -212,8 +253,9 @@ async def _read_notes(
 
     try:
         with sequential_reads() if sequential else plain_reads(), statement_timeout(budget):
-            async with asyncio.timeout(budget):
-                await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
+            async with asyncio.timeout(budget) as limit:
+                with _in_slice(limit, kept):
+                    await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
     except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
         log.debug("upstream notes unavailable: %s", type(e).__name__)
         for ns, refs in by_ns.items():
@@ -223,6 +265,87 @@ async def _read_notes(
                     out[ref] = _UNKNOWN
         return out, progress, type(e).__name__
     return out, progress, ""
+
+
+@dataclass(slots=True)
+class _KeptBudget:
+    """What one read of the notes has left for its kept heads' statements, in seconds."""
+
+    left: float
+
+
+@dataclass(slots=True)
+class _Slice:
+    """One read's slice (`_read_notes`): its timeout, the budget of its kept heads'
+    statements, whether the read is still inside it, the statements under way
+    (`_outside_slice`), the time the slice had left when the first of them started, and
+    when that was."""
+
+    limit: asyncio.Timeout
+    kept: _KeptBudget
+    open: bool = True
+    outside: int = 0
+    left: float = 0.0
+    since: float = 0.0
+
+
+# The slice of the notes read the current task runs in; None outside one.
+_SLICE: ContextVar[_Slice | None] = ContextVar("upstream_notes_slice", default=None)
+
+
+@contextmanager
+def _in_slice(limit: asyncio.Timeout, kept: _KeptBudget) -> Iterator[None]:
+    """Run the block as one read of the notes inside `limit`, its kept heads' statements
+    inside `kept`. The slice closes when the block ends: a namespace's read that runs on
+    after another namespace's failure ended the block leaves `limit`, exited, alone."""
+    current = _Slice(limit, kept)
+    token = _SLICE.set(current)
+    try:
+        yield
+    finally:
+        current.open = False
+        _SLICE.reset(token)
+
+
+@asynccontextmanager
+async def _outside_slice() -> AsyncIterator[None]:
+    """Run the block, a kept heads' statement, outside the current slice of the notes,
+    where one runs, and inside what is left of the read's budget for those statements.
+    While any such block runs, the clock of the whole read's slice stops, for every
+    namespace of the read, and once the last one ends the slice has what it had left when
+    the first began; the time between counts against the budget once, however many blocks
+    overlap it. A slice that has run out, or a budget spent, raises `TimeoutError` before
+    the block, a block that joins others under way included, so it sends nothing, and a
+    block that outruns the budget raises it too. Outside a slice the block runs as it is."""
+    current = _SLICE.get()
+    if current is None or not current.open:
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    if current.outside:
+        budget = current.kept.left - (now - current.since)
+    else:
+        current.left = cast(float, current.limit.when()) - now
+        budget = current.kept.left
+        if current.left <= 0:
+            raise TimeoutError
+    if budget <= 0:
+        raise TimeoutError
+    if not current.outside:
+        current.limit.reschedule(None)
+        current.since = now
+    current.outside += 1
+    try:
+        async with asyncio.timeout(budget):
+            yield
+    finally:
+        current.outside -= 1
+        if not current.outside:
+            end = loop.time()
+            current.kept.left -= end - current.since
+            if current.open:
+                current.limit.reschedule(end + current.left)
 
 
 async def _published(org: str, namespaces: list[str]) -> bool:
@@ -293,16 +416,36 @@ async def read_ladder(
     the ladder made under the head's name (a hidden version with a readable one below it,
     or the end of the list) still holds under both names, so the key may read unknown
     until the history catches up. A hidden version with nothing readable below it under
-    its name cuts no list (`upstream_reads.ladder_versions`)."""
-    (versions, cut), (heads, hidden) = await asyncio.gather(
+    its name cuts no list (`upstream_reads.ladder_versions`).
+
+    For a request that reads a set of the shadow, the shadow's heads under a kept set the
+    ladder leaves out, with the revisions of their row keys the history lacks
+    (`upstream_reads.pg_kept_heads`), are read before the ladder: a revision delivered
+    between the two reads is then in the ladder, where read the other way round it would be
+    in neither. On a read's notes that read runs outside their slice, inside a budget of
+    its own (`_outside_slice`).
+    The other heads are read beside the ladder. Such a revision is weighed against the
+    history's newest version of its row key that the ladder read, and a kept head that
+    first read did not see cuts the identity (`upstream_reads.heads_beside`)."""
+    kept: dict[KeyId, upstream_reads.KeptHead] = {}
+    if pg.enabled():
+        if label is None:
+            label = await label_scope.scope(org, [namespace])
+        async with _outside_slice():
+            kept = await upstream_reads.pg_kept_heads(
+                org, namespace, head_keys, scope=scope, label=label
+            )
+    read, found = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         ),
         upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
+    heads, hidden, unknown = upstream_reads.heads_beside(namespace, found, kept, read)
+    versions = read.versions
     for key in {key_id[3] for _, key_id in hidden} & versions.keys():
         versions[key] = [v for v in versions[key] if (v.namespace, v.identity) not in hidden]
-    return KeysRead(versions, cut, heads)
+    return KeysRead(versions, read.cut | unknown, heads)
 
 
 async def _namespace_notes(

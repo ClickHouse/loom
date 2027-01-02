@@ -2161,7 +2161,8 @@ or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished revisi
 a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
-/v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
+/v1/health?include=postgres` with a platform admin's token (`postgres.backlog`) and
+LoomPublishLaneUnheld. Once ClickHouse
 takes inserts again the lanes publish the backlog with no other step.
 
 ## LoomTaskEventsBehind
@@ -2176,8 +2177,8 @@ read the outbox. Only that worker reads it, so the alert has a `source` label wh
 reading came.
 
 First step: the `task_event_send` worker's status and log (its `backlog not read` warning),
-then ClickHouse reachability. In `GET /v1/health?include=postgres`,
-`postgres.backlog.task_outbox` counts the events waiting.
+then ClickHouse reachability. In `GET /v1/health?include=postgres` with a platform
+admin's token, `postgres.backlog.task_outbox` counts the events waiting.
 
 ## LoomDeliveryParked
 
@@ -2188,7 +2189,7 @@ address with a purged privacy removal, or a delivery has nothing to send.
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
 `parked_deliveries`, `parked_audits` and `parked_knowledge_deliveries` in
-`GET /v1/health?include=postgres`. A knowledge delivery held with `held by loom reconcile`
+`GET /v1/health?include=postgres` with a platform admin's token. A knowledge delivery held with `held by loom reconcile`
 stays parked until a reconcile run completes: with none running, run it again whole
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row

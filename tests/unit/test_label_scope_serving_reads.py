@@ -404,7 +404,7 @@ async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_e
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
+    heads, hidden, _ = await upstream_reads.pg_head_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
     assert heads == {(NS, ("shown", "-", "-", "k")): ("shown", 2)}
     assert hidden == {(NS, ("hidden", "-", "-", "k"))}
     ((sql, args),) = sent

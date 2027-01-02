@@ -13,6 +13,11 @@ from scripts.i18n import translate as t
 JA = t.LANGUAGES[1]
 
 
+def next_readme_code(present: set[str]) -> str:
+    """The language code a one-page batch publishes first among READMEs that are absent."""
+    return min(code for code in t.ROLLOUT_LANGUAGES if code not in present)
+
+
 def git(root: pathlib.Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
 
@@ -676,8 +681,9 @@ def test_readme_bootstrap_publishes_valid_language_lines(
     fake_readme_generation(monkeypatch, calls, cap="0" if japanese_exists else "1")
     assert t.check(skip_stale=True) == 0
     assert t.update(codes=codes) == 0
-    assert calls == ([] if japanese_exists else [("README.md", "ja")])
-    assert (repo / "i18n/ja/README.md").is_file()
+    expected = "ja" if japanese_exists else next_readme_code({"es"})
+    assert calls == ([] if japanese_exists else [("README.md", expected)])
+    assert (repo / f"i18n/{expected}/README.md").is_file()
     assert t.check(skip_stale=True) == 0
     assert t.language_lines_differ() == []
     base = git(repo, "rev-parse", "HEAD")
@@ -744,17 +750,18 @@ def test_readme_bar_repair_preserves_refresh_proofs_without_a_second_provider_ca
     fake_readme_generation(monkeypatch, calls)
     assert t.update(every=True, codes=list(t.ROLLOUT_LANGUAGES)) == 0
     assert t.update(codes=list(t.ROLLOUT_LANGUAGES)) == 0
-    assert calls == [("README.md", "es"), ("README.md", "ja")]
+    nxt = next_readme_code({"es"})
+    assert calls == [("README.md", "es"), ("README.md", nxt)]
     job = refresh.read()
     assert job is not None
-    for code in ("es", "ja"):
+    for code in ("es", nxt):
         path = t.target_path(code, "README.md")
         assert refresh.done(path, job)
         assert job["completed"][path]["blob"] == t.blob("README.md")
         assert job["completed"][path]["sha256"] == refresh.digest((repo / path).read_text())
     monkeypatch.setenv("LOOM_I18N_MAX_USD", "0")
     assert t.update(codes=list(t.ROLLOUT_LANGUAGES)) == 0
-    assert calls == [("README.md", "es"), ("README.md", "ja")]
+    assert calls == [("README.md", "es"), ("README.md", nxt)]
     assert t.check(skip_stale=True) == 0
 
 
@@ -797,25 +804,26 @@ def test_pending_readme_bootstrap_is_reused_before_its_english_bar_merges(
     english_changed: bool,
 ) -> None:
     readme_baseline(repo, ["es"])
+    published = next_readme_code({"es"})
     base = git(repo, "rev-parse", "HEAD")
     calls: list[tuple[str, str]] = []
     fake_readme_generation(monkeypatch, calls)
     assert t.update(every=every, codes=list(t.ROLLOUT_LANGUAGES)) == 0
     if every:
         assert t.update(codes=list(t.ROLLOUT_LANGUAGES)) == 0
-    japanese = (repo / "i18n/ja/README.md").read_bytes()
+    published_text = (repo / f"i18n/{published}/README.md").read_bytes()
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "Pending verified translations")
     candidate = git(repo, "rev-parse", "HEAD")
     git(repo, "switch", "-qc", "unmerged-main", base)
-    assert not (repo / "i18n/ja/README.md").exists()
+    assert not (repo / f"i18n/{published}/README.md").exists()
     if english_changed:
         readme = repo / "README.md"
         readme.write_text(readme.read_text().replace("# Source", "# Changed"))
         english = readme.read_bytes()
         spanish = (repo / "i18n/es/README.md").read_bytes()
         assert t.import_pending(candidate, list(t.ROLLOUT_LANGUAGES)) == 0
-        assert not (repo / "i18n/ja/README.md").exists()
+        assert not (repo / f"i18n/{published}/README.md").exists()
         assert readme.read_bytes() == english
         assert (repo / "i18n/es/README.md").read_bytes() == spanish
         return
@@ -827,12 +835,12 @@ def test_pending_readme_bootstrap_is_reused_before_its_english_bar_merges(
     assert lc.pending_blobs(candidate) == retained
     assert calls == called
     assert t.import_pending(candidate, list(t.ROLLOUT_LANGUAGES)) > 0
-    assert (repo / "i18n/ja/README.md").read_bytes() == japanese
+    assert (repo / f"i18n/{published}/README.md").read_bytes() == published_text
     assert t.check(skip_stale=True) == 0
     assert t.update(codes=list(t.ROLLOUT_LANGUAGES)) == 0
-    assert calls.count(("README.md", "ja")) == 1
+    assert calls.count(("README.md", published)) == 1
     assert calls.count(("README.md", "es")) == int(every)
-    assert calls[-1] == ("README.md", "ko")
+    assert calls[-1] == ("README.md", next_readme_code({"es", published}))
 
 
 @pytest.mark.parametrize("change", ["exact", "spelling", "qualifier"])

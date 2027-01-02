@@ -2886,6 +2886,10 @@ class BackendUnavailableError(LoomServerError):
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    A search at a past time whose label scope can leave a version out answers it with
+    `reason: "search_outlived_horizon"`, `retryable` and a 1 s wait when a retention window
+    is in force and it reads its candidates after the second its as-of set judged the
+    window at: nothing was served, so resend the search.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
     `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
@@ -3143,8 +3147,9 @@ class BackendUnavailableError(LoomServerError):
     namespaces' derived shadows, together, wait on their publication to ClickHouse: which
     tombstones of moved documents to leave out could not be told, so nothing was listed.
     Parked deliveries count and wait for an operator, who retries or removes them, as the
-    Postgres operations page describes (health's `postgres.parked_knowledge_deliveries`
-    counts them; docs/operations/postgres.md); resend once they are published.
+    Postgres operations page describes (`postgres.parked_knowledge_deliveries` in health
+    read with a platform admin's token counts them; docs/operations/postgres.md); resend
+    once they are published.
 
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
