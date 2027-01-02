@@ -27,9 +27,9 @@ Steps 1 and 3 reach the source copy of the namespace's flipped move too, until i
 The release leg (`release_holds`, from the source governance worker) applies the rule again
 for each hold let go, then deletes its key and the source keys under it; the user erasures a
 hold kept a document from run once no active hold names it (`content_erasure.finish_waits`).
-A wait's rows go 90 days after its done row (`forget_done_waits`, the compaction pass). The
-batch logs carry no head the rule writes, so a content restore applies it again to each
-namespace it brings back that holds or held a hold (`rule_after_restore`).
+A wait's rows go 90 days after its done row (`forget_done_waits`). The batch logs carry no
+head the rule writes, so a content restore applies it again to each namespace it brings back
+that holds or held a hold (`rule_after_restore`).
 """
 
 from __future__ import annotations
@@ -545,9 +545,8 @@ def erasure_id(saga: str) -> UUID:
 
 
 async def forget_done_waits(c: Any, before: datetime) -> int:
-    """The compaction pass's step on the shard behind `c`: every row of each wait whose done
-    row was written before `before` deleted, `content_hold_release_page` keys a read. The
-    waits deleted."""
+    """Every row of each wait on the shard behind `c` whose done row was written before
+    `before`, deleted by key, `content_hold_release_page` keys a read. The waits deleted."""
     return await store.forget_done(c, before, int(settings.content_hold_release_page))
 
 
