@@ -100,7 +100,9 @@ async def test_page_size_does_not_change_the_pool(k: int) -> None:
     assert [u.unit_id for u in st.result.units] == [u.unit_id for u in ranked[:k]]
 
 
-@pytest.mark.parametrize("arg", ["&src", "-1", '[]any{"x,y", 12}', "[]int{2, 3, 4}"])
+@pytest.mark.parametrize(
+    "arg", ["&src", "-1", '[]any{"x,y", 12}', "[]int{2, 3, 4}", "src,", "\n src,\n"]
+)
 async def test_a_single_argument_can_contain_commas(arg: str) -> None:
     rows, st = _rows(), _state()
     _pin(st, rows[0])

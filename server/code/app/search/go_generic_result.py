@@ -181,7 +181,12 @@ def _one_argument(text: str, start: int) -> bool:
             if not expected:
                 return bool(text[start:i].strip())
         elif token in ",;" and len(expected) == 1:
-            return False
+            # Go permits a trailing comma, including before a newline.
+            return (
+                token == ","
+                and bool(text[start:i].strip())
+                and text[i + 1 :].lstrip().startswith(")")
+            )
     return False
 
 
