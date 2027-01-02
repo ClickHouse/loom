@@ -254,8 +254,8 @@ def _stable(
     return True
 
 
-def _setup_calls(method: _Function) -> set[str] | None:
-    """Follow construction, skipping the bodies of callbacks installed for later."""
+def _receiver_calls(method: _Function) -> set[str] | None:
+    """Find direct calls on this instance outside callbacks installed for later."""
     from server.code.domain.extract.lang_typescript_nodes import _unwrap
 
     calls: set[str] = set()
@@ -274,41 +274,60 @@ def _setup_calls(method: _Function) -> set[str] | None:
     return calls
 
 
-def _other_setup(
+def _other_methods(
     st: _SearchState,
-    ctor: _Function,
-    helper: str,
     pool: list[CodeUnit],
     cls: CodeUnit,
     span: tuple[int, int],
+    setup: set[str],
+    worker: set[str],
 ) -> list[_Function] | None:
-    # Another constructor call can undo the installation. Require its
-    # implementation in the same class and stop at one hop.
-    calls = _setup_calls(ctor)
-    if calls is None or helper not in calls or len(calls) + 4 > _MAX_READS:
-        return None
-    methods = []
-    for name in sorted(calls - {helper}):
-        symbol = f"{unnumbered(cls.symbol)}::{name}"
-        matches = [u for u in pool if u.path == cls.path and unnumbered(u.symbol) == symbol]
-        if len(matches) != 1:
-            return None
-        unit = matches[0]
+    # Require every setup call. For the worker, check the other methods
+    # present in the pool without requiring source for every predicate.
+    prefix = unnumbered(cls.symbol) + "::"
+    required = {prefix + name for name in setup}
+    names = required | {prefix + name for name in worker}
+    methods: dict[str, _Function] = {}
+    for unit in pool:
+        if unit.path != cls.path or (symbol := unnumbered(unit.symbol)) not in names:
+            continue
         if (
-            unit.kind != "function"
+            len(methods) + 5 >= _MAX_READS
+            or symbol in methods
+            or unit.kind != "function"
             or unit.symbol != symbol
             or not span[0] < unit.start_line <= unit.end_line <= span[1]
             or not (source := _method([unit]))
             or not (method := _parse(source, st.result.budget))
-            or _setup_calls(method) != set()
+            or _receiver_calls(method) != set()
         ):
             return None
-        methods.append(method)
-    return methods
+        methods[symbol] = method
+    return list(methods.values()) if required <= methods.keys() else None
+
+
+def _assignments(initializer: _Function) -> dict[str, Any]:
+    assigned: dict[str, Any] = {}
+    for step in _children(initializer.body):
+        if step.type in {"lexical_declaration", "variable_declaration"}:
+            continue
+        if step.type != "expression_statement" or not (expr := _only(step)):
+            return {}
+        if expr.type != "assignment_expression" or not (left := expr.child_by_field_name("left")):
+            return {}
+        if left.type != "member_expression" or left.child_by_field_name("object").type != "this":
+            continue
+        prop = left.child_by_field_name("property").text.decode()
+        if prop in assigned:
+            return {}
+        if expr.child_by_field_name("right").type == "arrow_function":
+            assigned[prop] = left
+    return assigned
 
 
 def _installed(
     initializer: _Function,
+    assigned: dict[str, Any],
     target: str,
     worker: _Function,
     ctor: _Function,
@@ -316,21 +335,6 @@ def _installed(
     others: list[_Function],
 ) -> bool:
     """The same initializer must install the second call and a private call made by the first."""
-    assigned: dict[str, Any] = {}
-    for step in _children(initializer.body):
-        if step.type in {"lexical_declaration", "variable_declaration"}:
-            continue
-        if step.type != "expression_statement" or not (expr := _only(step)):
-            return False
-        if expr.type != "assignment_expression" or not (left := expr.child_by_field_name("left")):
-            return False
-        if left.type != "member_expression" or left.child_by_field_name("object").type != "this":
-            continue
-        prop = left.child_by_field_name("property").text.decode()
-        if prop in assigned:
-            return False
-        if expr.child_by_field_name("right").type == "arrow_function":
-            assigned[prop] = left
     dependencies = {name for name in assigned if name.startswith("#") and worker.arguments(name)}
     first = caller.body.parent.child_by_field_name("name").text.decode()
     if first in assigned or target not in assigned or not dependencies:
@@ -408,12 +412,19 @@ def _trace(
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
-        or _setup_calls(init) != set()
-        or _setup_calls(entry.method) != {private}
+        or _receiver_calls(init) != set()
+        or _receiver_calls(entry.method) != {private}
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
-        or (others := _other_setup(st, ctor, helper, pool, cls, span)) is None
-        or not _installed(init, example.second, body, ctor, entry.method, others)
+        or not (assigned := _assignments(init))
+        or (setup := _receiver_calls(ctor)) is None
+        or helper not in setup
+        or (calls := _receiver_calls(body)) is None
+    ):
+        return ()
+    others = _other_methods(st, pool, cls, span, setup - {helper}, calls - assigned.keys())
+    if others is None or not _installed(
+        init, assigned, example.second, body, ctor, entry.method, others
     ):
         return ()
     return selected

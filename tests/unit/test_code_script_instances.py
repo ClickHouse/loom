@@ -289,6 +289,33 @@ async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None
     assert ranked[1].symbol.endswith("::record") is visible
 
 
+@pytest.mark.parametrize("call", ["this.#disable()", "(this.#disable)()", "this.#disable?.()"])
+async def test_a_private_worker_can_undo_the_installation_through_a_helper(call: str) -> None:
+    source = _SOURCE.replace(
+        "  #install() {",
+        '  #disable() { this.#adjust = v => v; Reflect.deleteProperty(this, "total") }\n\n'
+        "  #install() {",
+    ).replace("    const previous =", f"    {call}\n    const previous =")
+    st, hits = _pool(source, split_class=True)
+    assert any(u.symbol.endswith("::#disable") for u in hits[6:])
+    assert await _order(st, hits, _QUERY) == [hits[0], *hits[2:-1]]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("visible", [False, True])
+async def test_a_worker_predicate_can_be_outside_the_pool(visible: bool) -> None:
+    source = _SOURCE.replace(
+        "  #install() {",
+        "  #busy(key: string) { return this.#values.has(key) }\n\n  #install() {",
+    ).replace("    const previous =", "    if (this.#busy(key)) return 0\n    const previous =")
+    st, hits = _pool(source, split_class=True)
+    if not visible:
+        hits = [u for u in hits if not u.symbol.endswith("::#busy")]
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[1].symbol.endswith("::record")
+    assert ranked[4].symbol.endswith("::#install")
+
+
 async def test_a_second_class_can_supply_the_same_instance_methods() -> None:
     st, hits = _pool()
     hits.append(
