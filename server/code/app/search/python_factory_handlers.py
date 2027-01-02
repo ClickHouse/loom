@@ -20,7 +20,12 @@ from server.code.app.search.python_bindings import (
 )
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
 from server.code.app.search.python_operations import _consistent, _methods, _names_owner
-from server.code.app.search.ranked_python import plain_function, production_source, source_lines
+from server.code.app.search.ranked_python import (
+    adjacent_source,
+    plain_function,
+    production_source,
+    source_lines,
+)
 from server.code.app.search.receiver_methods import _method
 from server.code.app.search.related_methods import _eligible, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -28,6 +33,7 @@ from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.py_member_reads import _binding_nodes
+from server.code.domain.symbol_body import python_function
 from server.code.domain.units import CodeUnit
 
 _TABLE_ROLES = {"handlers", "callbacks", "validators", "processors", "rules", "routes", "dispatch"}
@@ -214,14 +220,17 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
         return None
     nodes: list[ast.AST] = list(factory.body)
+    methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    fields: set[ast.stmt] = set()
     for node in nodes:
         if isinstance(node, ast.ClassDef):
-            # Class construction can copy the table. Its methods have separate local bindings.
-            nodes.extend(
-                stmt
-                for stmt in node.body
-                if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-            )
+            # Method locals do not rebind the factory parameter, but writes still matter.
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    methods.append(member)
+                else:
+                    fields.add(member)
+                    nodes.append(member)
         else:
             nodes.extend(ast.iter_child_nodes(node))
     refs = [n for n in nodes if isinstance(n, ast.Name) and n.id == table]
@@ -245,32 +254,132 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None
             return None
         if isinstance(stmt, ast.Assign):
             match stmt.targets:
-                case [ast.Name(id=target)] if counts[target] == 1 and not _mutated(nodes, target):
-                    pass
+                case [ast.Name(id=target)] if counts[target] == 1:
+                    if stmt not in fields and not _handed_off(nodes, target):
+                        return None
+                    if _mutated(nodes, target) or any(
+                        _mutated(list(ast.walk(m)), target) for m in methods
+                    ):
+                        return None
                 case _:
                     return None
+        for method in methods:
+            nodes.extend(_method_sources(method))
         return nodes
     return None
 
 
+def _handed_off(nodes: list[ast.AST], target: str) -> bool:
+    """A local table must reach one return directly, without merges or unpacking."""
+    receivers = {n.value for n in nodes if isinstance(n, ast.Attribute)}
+    reads = [
+        n
+        for n in nodes
+        if isinstance(n, ast.Name)
+        and n.id == target
+        and isinstance(n.ctx, ast.Load)
+        and n not in receivers
+    ]
+    if len(reads) != 1:
+        return False
+    return any(
+        stmt.value is reads[0]
+        or (
+            isinstance(stmt.value, ast.Call)
+            and reads[0] in stmt.value.args
+            and not stmt.value.keywords
+        )
+        for stmt in nodes
+        if isinstance(stmt, ast.Return)
+    )
+
+
 def _mutated(nodes: list[ast.AST], target: str) -> bool:
-    """A copy of the map can be aliased or changed independently of the parameter."""
+    """Check both the class table and local names for the same mapping."""
+    if writes_attribute(nodes, {target}):
+        return True
+    names = {target}
+    for node in nodes:
+        match node:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Attribute(attr=field)) if (
+                field == target
+            ):
+                names.add(name)
     for node in nodes:
         match node:
             case (
                 ast.Assign(value=ast.Name(id=name))
                 | ast.AnnAssign(value=ast.Name(id=name))
                 | ast.NamedExpr(value=ast.Name(id=name))
+                | ast.AugAssign(target=ast.Name(id=name))
+            ) if name in names:
+                return True
+            case ast.Subscript(value=obj, ctx=ast.Store() | ast.Del()):
+                pass
+            case ast.Attribute(
+                value=obj,
+                attr="clear"
+                | "pop"
+                | "popitem"
+                | "update"
+                | "__setitem__"
+                | "__delitem__"
+                | "__ior__"
+                | "__init__",
             ):
-                if name == target:
-                    return True
-            case ast.Subscript(value=ast.Name(id=name), ctx=ast.Store() | ast.Del()):
-                if name == target:
-                    return True
-            case ast.Attribute(value=ast.Name(id=name), attr=method) if name == target:
-                if method in {"clear", "pop", "popitem", "update", "__setitem__", "__delitem__"}:
-                    return True
+                pass
+            case _:
+                continue
+        if (
+            isinstance(obj, ast.Name)
+            and obj.id in names
+            or isinstance(obj, ast.Attribute)
+            and obj.attr == target
+        ):
+            return True
     return False
+
+
+def _method_sources(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """An unchanged constructor argument or a field copied from the receiver keeps its value."""
+    nodes = list(ast.walk(method))
+    args = method.args.posonlyargs + method.args.args
+    if not args:
+        return nodes
+    receiver = args[0].arg
+    params = {a.arg for a in (*args[1:], *method.args.kwonlyargs)}
+    counts = binding_counts(nodes)
+    forwarded: set[ast.AST] = set()
+    for node in nodes:
+        match node:
+            case ast.Assign(
+                value=ast.Call(func=ast.Name(id="getattr") as getter, args=[_, key, *_])
+            ):
+                # Reading a field into a copy is distinct from invoking a computed setter.
+                if not isinstance(key, ast.Constant) or not str(key.value).startswith("__"):
+                    forwarded.add(getter)
+            case ast.keyword(
+                arg=option, value=ast.Attribute(value=ast.Name(id=owner), attr=field)
+            ) if owner == receiver and option == field and counts[receiver] == 1:
+                forwarded.add(node)
+            case ast.Assign(
+                targets=[ast.Attribute(value=ast.Name(id=obj), attr=field) as dest], value=value
+            ) if counts[receiver] == 1:
+                if (
+                    method.name == "__init__"
+                    and obj == receiver
+                    and field in params
+                    and isinstance(value, ast.Name)
+                    and value.id == field
+                    and counts[field] == 1
+                ) or (
+                    isinstance(value, ast.Attribute)
+                    and value.attr == field
+                    and isinstance(value.value, ast.Name)
+                    and value.value.id == receiver
+                ):
+                    forwarded.add(dest)
+    return [n for n in nodes if n not in forwarded]
 
 
 def _registration(
@@ -436,6 +545,7 @@ def _callback_sources(
     scopes = {module, owner, owner.partition("::")[0]}
     remaining = 4 * MAX_BODY_CHARS
     sources: list[ast.AST] = list(ast.walk(first))
+    groups: dict[tuple[str, str], list[CodeUnit]] = {}
     for unit in units:
         if (
             unit.kind != "function"
@@ -444,7 +554,16 @@ def _callback_sources(
         ):
             continue
         remaining -= len(unit.body)
-        if remaining < 0 or not (fn := plain_function(unit, [])):
+        if remaining < 0:
+            return []
+        groups.setdefault((unit.path, unit.symbol), []).append(unit)
+    # Neighbors need readable bodies, even when decorators or async prevent selection.
+    for part, *rest in groups.values():
+        if (
+            not (source := adjacent_source(part, rest))
+            or not (fn := python_function(source))
+            or fn.name != bare_name(unnumbered(part.symbol))
+        ):
             return []
         sources.extend(ast.walk(fn))
     return sources

@@ -684,3 +684,139 @@ def test_a_factory_class_must_continue_the_same_definition(marker: str) -> None:
     part.unit_id = "build:6"
     order = place_factory_handlers(state, rows, _QUERY, [part])
     assert (order is not rows) is (marker == "def build(handlers):")
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "table | {'round': fixed_round}",
+        "{**table, 'round': fixed_round}",
+        "dict(table, round=fixed_round)",
+        "dict(**{**table, 'round': fixed_round})",
+        "JobRules(table | {'round': fixed_round})",
+    ],
+)
+def test_a_merge_on_the_way_to_the_job_replaces_the_copied_handler(argument: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers): table = dict(handlers); return partial(Job, {argument})",
+        5,
+    )
+    rows[4] = _unit("plans", "fixed_round", "def fixed_round(job, amount): return 0", 8)
+    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert not state.body_group
+
+
+def _class_factory(change: str) -> CodeUnit:
+    return _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        def __init__(self, data, meter):\n"
+        f"            {change}\n"
+        "    return Runner",
+        5,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "self.RULES['round'] = fixed_round",
+        "self.RULES.update(round=fixed_round)",
+        "self.RULES.__ior__({'round': fixed_round})",
+        "self.RULES = other",
+        "rules = self.RULES; rules['round'] = fixed_round",
+        "rules = self.RULES; rules |= other",
+        "self.RULES |= {'round': fixed_round}",
+        "del self.RULES['round']",
+    ],
+)
+def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory(change)
+    assert place_factory_handlers(state, rows, _CALLBACK, []) is rows
+    assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("change", "retained"),
+    [
+        ("self.meter = Fixed()", False),
+        ("meter = Fixed(); self.meter = meter", False),
+        ("self.meter.add_fee = replacement", False),
+        ("self.meter = other.meter", False),
+        ("setattr(self, 'meter', Fixed())", False),
+        ("self.meter = meter", True),
+        ("other.meter = self.meter", True),
+        ("self.meter = meter; copy(meter=self.meter)", True),
+        ("copy(meter=other.meter)", False),
+        ("self.unrelated = True", True),
+    ],
+)
+def test_a_returned_class_can_replace_or_forward_the_callback(change: str, retained: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory(change)
+    rows[4] = _unit("fees", "Fixed::add_fee", "    def add_fee(self, n): return 0", 24)
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is retained
+
+
+@pytest.mark.parametrize(
+    "header", ["@cached\ndef nearby(job):", "async def nearby(job):", "def nearby(job):"]
+)
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("changes", [True, False])
+def test_callback_neighbor_writes_are_independent_of_helper_eligibility(
+    header: str,
+    split: bool,
+    changes: bool,
+) -> None:
+    state, rows = _case(callback=True)
+    body = "    job.meter = replacement" if changes else "    return job.price"
+    hidden = []
+    if split:
+        first = _unit("ops", "nearby", header, 20)
+        part = _unit("ops", "nearby", body, first.end_line + 1)
+        part.body = f"# … continued from {header.splitlines()[0]}\n" + part.body
+        part.unit_id = "second"
+        hidden.append(part)
+        rows.append(first)
+    else:
+        rows.append(_unit("ops", "nearby", header + "\n" + body, 20))
+    order = place_factory_handlers(state, rows, _CALLBACK, hidden)
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is not changes
+
+
+@pytest.mark.parametrize("change", ["", "    if enabled: return Job(table | overrides)\n"])
+def test_a_copied_table_must_reach_the_constructor_intact(change: str) -> None:
+    state, rows = _case()
+    rows[3] = _unit(
+        "plans",
+        "build",
+        f"def build(handlers):\n    table = dict(handlers)\n{change}    return partial(Job, table)",
+        5,
+    )
+    order = place_factory_handlers(state, rows, _QUERY, [])
+    assert (order is rows) is bool(change)
+
+
+@pytest.mark.parametrize("write", [True, False])
+def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None:
+    state, rows = _case(callback=True)
+    body = "self.meter = other" if write else "return self.quantity"
+    neighbor = _unit(
+        "api",
+        "Job::total#2",
+        f"    @property\n    def total(self): {body}",
+        14,
+    )
+    order = place_factory_handlers(state, rows, _CALLBACK, [neighbor])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is not write
