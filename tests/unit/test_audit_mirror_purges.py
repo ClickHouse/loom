@@ -22,8 +22,9 @@ import pytest
 from loom import cli_audit
 
 from server.auth import authz
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.errors import AuthInsufficientError, CursorInvalidError, ValidationError
+from server.core.label_scope import LabelScope
 from server.insights.api.models_audit import (
     AuditListInput,
     AuditListOutput,
@@ -330,6 +331,102 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
     assert [s.get("older_versions", False) for s in whole].count(True) == 1
     answer = out.model_dump_json()
     assert not any(name in answer for name in (MIRROR, FORGOTTEN, OTHERS))
+    assert out.documents_withheld is None
+
+
+def _cutting(monkeypatch: pytest.MonkeyPatch, *cut: str) -> None:
+    """The caller's label scope of each mirror of `cut` leaves a row out; of any other
+    namespace, none."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: ("e-1",) for t in targets or () if t in cut})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def _mirrors_read(kept: _Store) -> list[list[str]]:
+    """The mirrors each read of the audit log named."""
+    return [p["mirrors"] for sql, p in kept.read if "loom.audit_log" in sql and "mirrors" in p]
+
+
+@needs_clickhouse
+async def test_a_mirror_the_scope_leaves_a_row_of_out_is_not_read_and_the_answer_says_so(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every row here names one document by a keyed hash and carries no label. Fails when a
+    purge of a mirror whose rows the caller's label scope leaves some of out is served, as
+    it may name a copy that scope hides, when the read names that mirror at all, or when
+    the answer does not say rows were left out (`documents_withheld`), decided from the
+    scope and the mirrors before any row is read. The forgotten mirror, which the scope
+    leaves whole, still serves its purge."""
+    _cutting(monkeypatch, MIRROR)
+    store.read.clear()
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
+    expected = {**_stored(store, FORGOTTEN, OLD_COPY), "namespace": NS, "mirror": True}
+    assert (_answered(out), out.documents_withheld) == ([expected], True)
+    assert _mirrors_read(store) and all(m == [FORGOTTEN] for m in _mirrors_read(store))
+
+
+@needs_clickhouse
+async def test_the_answer_notes_the_platform_access_of_the_whole_mirror_alone(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A platform grant admits the caller on each mirror, which a real scope notes each
+    time a read takes it (`namespace_labels._note_taken`). MIRROR's scope leaves a row
+    out; FORGOTTEN's leaves none. Fails when the answer leaves a `namespace.platform_access`
+    row for MIRROR, whose rows it neither reads nor serves, or none for FORGOTTEN, whose
+    purge it serves."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        access = frozenset((org, t) for t in targets or ())
+        for pair in sorted(access):
+            request_work.note_platform_access(*pair)
+        unheld = {MIRROR: ("e-1",)} if targets == (MIRROR,) else {}
+        return LabelScope(targets=targets, unheld=unheld, platform_access=access)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    request_work.begin()
+    try:
+        with acting_as(PLATFORM):
+            out = await handler.handle_audit_mirror_purges(
+                AuditMirrorPurgesInput(org=ORG, namespace=NS)
+            )
+        noted = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert (len(out.rows), out.documents_withheld) == (1, True)
+    assert noted == [(ORG, FORGOTTEN)]
+
+
+@needs_clickhouse
+async def test_no_mirror_the_scope_leaves_whole_reads_no_row_and_says_so(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the call reads the audit log though every mirror is cut, as while the
+    org's label removals are unread, or answers as a namespace with no purges: an empty
+    page with no mark, and with `document` empty hash lists as well."""
+    _cutting(monkeypatch, MIRROR, FORGOTTEN)
+    store.read.clear()
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS)
+        )
+        checked = await handler.handle_audit_mirror_purges(
+            AuditMirrorPurgesInput(org=ORG, namespace=NS, document=MIRRORED)
+        )
+    assert out == AuditListOutput(rows=[], next_cursor=None, documents_withheld=True)
+    assert checked == AuditListOutput(
+        rows=[],
+        next_cursor=None,
+        document_hmacs=[],
+        document_sha256s=[],
+        document_sha256_of={},
+        documents_withheld=True,
+    )
+    assert _mirrors_read(store) == []
 
 
 @needs_clickhouse

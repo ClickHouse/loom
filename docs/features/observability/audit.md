@@ -723,6 +723,16 @@ to no caller. A
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,
 which only such a row names.
+A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`), or
+of a waiting erasure finished once its hold was released (`erasure.hold_wait.finished`),
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
+([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+A read of one namespace leaves those rows out in its statement, decided from the scope
+before any row is read, so its pages read none of them past, and answers
+`documents_withheld: true` when it does and its filters admit such a row; a read across
+the org leaves them out row by row, by the namespace each is filed under, and does not say
+so, which would tell that a namespace the caller is cut from holds such rows.
 The aggregates over the trail count only rows `audit.list` would list to their caller:
 `/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
 last activity `admin.users` and an evidence pack's `grants` file answer for each account
@@ -732,6 +742,8 @@ for no caller, so an account whose only activity is such reads shows no last act
 Neither counts a row of a restricted namespace the caller may not read, of a namespace
 whose default label the request does not hold or of a collection it cannot read, nor an
 erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of one document, which carries no label, unless the caller's label
+scope leaves no row of its namespace out, as `audit.list` lists it.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

@@ -11,6 +11,7 @@ tokenizer file, which keeps it network-free.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from typing import ClassVar
@@ -70,7 +71,9 @@ class FakeNGramEmbedder:
         return (await routed.send(self, [text], self._vectors))[0]
 
     async def _vectors(self, texts: list[str]) -> list[list[float]]:
-        return [self._embed_raw(t) for t in texts]
+        # A batch of long windows hashes for seconds: off the loop, as a provider's call
+        # leaves it free.
+        return await asyncio.to_thread(lambda: [self._embed_raw(t) for t in texts])
 
     def _embed_raw(self, text: str) -> list[float]:
         text = text.lower().strip()
