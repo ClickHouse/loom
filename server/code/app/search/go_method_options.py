@@ -214,10 +214,10 @@ def _base_name(expr: Any) -> str:
 
 def _bound_calls(method: _Function, block: Any) -> set[str]:
     """A method value retains its receiver even when invoked by a local name."""
+    # The file need not declare a parameter's named function type.
     bound = {
         _text(n)
         for param in _parts(method.node, "parameters")
-        if _field(param, "type").type == "function_type"
         for n in param.children_by_field_name("name")
     }
     for step, left in _writes(method.node):

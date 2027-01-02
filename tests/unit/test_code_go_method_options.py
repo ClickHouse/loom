@@ -564,6 +564,27 @@ async def test_a_local_callable_can_carry_its_receiver(binding: str, invoke: str
     assert binding in got[0].body
 
 
+@pytest.mark.parametrize("kind", ["DecodeFunc", "func([]byte) error"])
+async def test_a_callback_parameter_can_update_the_requested_record(kind: str) -> None:
+    page = _page()
+    data = (
+        f"func (r *Reader) read(target reflect.Value, data []string, decode {kind}) {{\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        "        for _, raw := range data {\n"
+        "            if err := decode([]byte(raw)); err != nil { return }\n"
+        + "            items = reflect.Append(items, next())\n" * 50
+        + "        }\n        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    page[2].body = _PUBLIC.replace("r.read(target)", "r.read(target, data, row.UnmarshalText)")
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert "decode([]byte(raw))" in got[0].body
+
+
 @pytest.mark.parametrize("local", [True, False])
 async def test_a_returned_error_collection_is_distinct_from_a_row_alias(local: bool) -> None:
     page = _page()
