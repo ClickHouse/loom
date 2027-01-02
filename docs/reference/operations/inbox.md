@@ -79,7 +79,7 @@ Set the trust mode an inbox owner chose for a poster and task kind (Loom stores 
 
 ## `inbox.principals`
 
-The identities on the namespaces the caller reads: the poster picker's source.
+Identities on the namespaces a grant, claim or inbox names that the caller reads.
 
 `POST /v1/inbox.principals` · MCP `loom_inbox_principals` · role `admin` · idempotent · not listed under the MCP `all` toolset · experimental
 

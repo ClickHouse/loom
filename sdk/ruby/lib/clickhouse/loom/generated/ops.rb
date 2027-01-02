@@ -2496,7 +2496,7 @@ module ClickHouse
         end
 
         # `inbox.principals` (admin, Idempotency-Key, experimental).
-        # The identities on the namespaces the caller reads: the poster picker's source.
+        # Identities on the namespaces a grant, claim or inbox names that the caller reads.
         # Required: org, namespace, inbox.
         def principals(body = nil, request_options: nil, **fields)
           call_op("inbox.principals", body, fields, request_options)

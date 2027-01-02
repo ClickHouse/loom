@@ -3,6 +3,7 @@ that may post, and the owner's policy rows."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
@@ -11,6 +12,7 @@ from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.directory import repositories_read_once
 from server.code.domain.index.repos import derived_once
+from server.core import request_work
 from server.core.datetimes import utc_now as _now
 from server.operations.base import Role
 from server.tasks.api.models_task import (
@@ -47,10 +49,16 @@ from server.tasks.domain.questions import (
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import GrantSubjectRow, InboxRow, PolicyRow, ServiceAccountRow
 
-# How far back the poster picker reads the ledger for who called in the namespaces the
-# caller reads, and when: a month is one or two of its monthly partitions.
+# How far back the poster picker reads the ledger for who called in the namespaces it
+# names that the caller reads, and when: a month is one or two of its monthly partitions.
 # not a setting: the wire contract of `inbox.principals` (its `last_seen` field says 30 days)
 LAST_SEEN_LOOKBACK_DAYS = 30
+
+# The gate checks `_admitted` makes before it yields the event loop: a check costs some
+# tens of microseconds of CPU and issues no statement, so an org of thousands of
+# namespaces would otherwise hold the loop for the whole of them.
+# not a setting: it bounds how long the event loop is held, never what is answered.
+_CHECKS_AT_ONCE = 200
 
 
 async def fetch_inbox(org: str, inbox: str) -> dict[str, Any] | None:
@@ -149,23 +157,50 @@ async def _postable_inboxes(input: InboxListInput) -> list[InboxRow]:
         return await repo.list_inboxes(input.org, limit=input.limit)
     gate = authz.CachedGate(auth, input.org, hides_answer=False)
     owners = await repo.inbox_owner_namespaces(input.org)
-    writable = await _admitted(gate, owners, Role.WRITER)
+    writable, platform = await _admitted(gate, owners, Role.WRITER)
     subject = _caller_subject(input.org)
-    return await repo.list_inboxes(
+    rows = await repo.list_inboxes(
         input.org,
         owners=sorted(writable | {input.namespace}),
         poster=subject or ("" if input.agent == "-" else input.agent),
         limit=input.limit,
     )
+    _note_platform_access(platform, (r["owner_namespace"] for r in rows))
+    return rows
 
 
-async def _admitted(gate: authz.CachedGate, names: Iterable[str], role: Role) -> set[str]:
-    """Those of `names` the gate admits at `role`, each asked once. The gate takes grants
-    from the cached maps, and the repository registry and the configured code entries are
-    read once for them all, so the number of names adds no statement."""
+async def _admitted(
+    gate: authz.CachedGate, names: Iterable[str], role: Role
+) -> tuple[set[str], set[tuple[str, str]]]:
+    """Those of `names` the gate admits at `role`, each asked once, and the (org,
+    namespace) pairs a platform grant admitted the caller on, held off the call
+    (`request_work.platform_access_held`) for the caller to note those its answer shows
+    (`_note_platform_access`). The gate takes grants from the cached maps, and the
+    repository registry and the configured code entries are read once for them all, so the
+    number of names adds no statement; the loop yields every `_CHECKS_AT_ONCE` checks."""
     ordered = sorted(set(names))
-    with repositories_read_once(ordered), derived_once():
-        return {ns for ns in ordered if await gate.admits(ns, role)}
+    admitted: set[str] = set()
+    with (
+        repositories_read_once(ordered),
+        derived_once(),
+        request_work.platform_access_held() as platform,
+    ):
+        for at, namespace in enumerate(ordered):
+            if at and at % _CHECKS_AT_ONCE == 0:
+                await asyncio.sleep(0)
+            if await gate.admits(namespace, role):
+                admitted.add(namespace)
+    return admitted, platform
+
+
+def _note_platform_access(platform: set[tuple[str, str]], shown: Iterable[str]) -> None:
+    """Keep for the call the `namespace.platform_access` row of each namespace the answer
+    shows that a platform grant admitted the caller on (`platform`, from `_admitted`): one
+    per namespace shown, not one per namespace the checks admitted."""
+    names = set(shown)
+    for org, namespace in sorted(platform):
+        if namespace in names:
+            request_work.note_platform_access(org, namespace)
 
 
 def _principal_kind(subject: str) -> str:
@@ -190,17 +225,19 @@ def _claimed(sa: ServiceAccountRow) -> dict[str, set[str]]:
 
 async def _readable_named(
     org: str, owner_ns: str, accounts: list[ServiceAccountRow], grants: list[GrantSubjectRow]
-) -> set[str]:
+) -> tuple[set[str], set[tuple[str, str]]]:
     """The namespaces the org's grants and service accounts' claims name, and `owner_ns`,
-    that the caller may read (`_admitted`); every one with auth off. One whose reach cannot
-    be read is left out and named in `degraded` as `identity: principals_unverified`."""
+    that the caller may read, with the platform grants' admissions among them held
+    (`_admitted`); every one, and none held, with auth off. One whose reach cannot be read
+    is left out, and `degraded` carries `identity: principals_unverified`, which names no
+    namespace."""
     named = {owner_ns, *(str(g["namespace"]) for g in grants)}
     for sa in accounts:
         named.update(_claimed(sa))
     named.discard("*")
     auth = current_auth()
     if auth is None:
-        return named
+        return named, set()
     gate = authz.CachedGate(auth, org, unverified="principals_unverified")
     return await _admitted(gate, named, Role.VIEWER)
 
@@ -274,13 +311,14 @@ def _principal_book(
 
 
 async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipalsOutput:
-    """Admin side. The poster picker's source: the identities the org already knows on the
-    namespaces the caller reads — grant holders (people under their login email, bots under
-    ``sa:`` subjects), service accounts and the subjects the ledger saw calling there — and
-    the inbox's listed posters, with what they hold there and when they last called there.
-    Nobody is typed in by hand. Any person administers a namespace of their own, so a
-    namespace the caller cannot read, a principal known only through one and a call made in
-    one are never named."""
+    """Admin side. The poster picker's source: the identities on the namespaces a grant, a
+    service account's claim or the inbox names that the caller reads — grant holders
+    (people under their login email, bots under ``sa:`` subjects), service accounts and the
+    subjects the ledger saw calling there — and the inbox's listed posters, with what they
+    hold there and when they last called there. Nobody is typed in by hand. Any person
+    administers a namespace of their own, so a namespace the caller cannot read, a
+    principal known only through one and a call made in one are never named. A platform
+    grant's admission is kept for the namespaces the answer names alone."""
 
     # An inbox being registered has no row yet: the picker then reads the
     # directory against the caller's own namespace (the transport already
@@ -299,7 +337,7 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
 
     accounts = await repo.list_service_accounts(input.org)
     grants = await repo.list_grant_subjects(input.org)
-    readable = await _readable_named(input.org, owner_ns, accounts, grants)
+    readable, platform = await _readable_named(input.org, owner_ns, accounts, grants)
     seen = await repo.subjects_seen(
         input.org, sorted(readable), lookback_days=LAST_SEEN_LOOKBACK_DAYS
     )
@@ -325,6 +363,7 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
         )
         for e in rows[: input.limit]
     ]
+    _note_platform_access(platform, {owner_ns, *(ns for p in out for ns in p.namespaces)})
     return InboxPrincipalsOutput(principals=out, truncated=truncated)
 
 

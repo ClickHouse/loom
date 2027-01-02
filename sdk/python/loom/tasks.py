@@ -103,9 +103,10 @@ class TasksClient:
         return await self._post("inbox.list", payload)
 
     async def principals(self, inbox: str, *, query: str = "", limit: int = 200) -> dict[str, Any]:
-        """Admin side: the identities loom already knows in the org on the
-        namespaces the caller reads (people by their login subject, bots by
-        ``sa:`` name), with what they hold there, when they were last seen,
+        """Admin side: the identities on the namespaces a grant, a service
+        account's claim or the inbox names that the caller reads (people by
+        their login subject, bots by ``sa:`` name), with what they hold there,
+        ``last_seen`` (their newest call there in the last 30 days, or null),
         whether they can already post into ``inbox`` and whether they are
         listed — the poster picker's source."""
         payload = self._base()

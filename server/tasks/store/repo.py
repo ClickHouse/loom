@@ -343,18 +343,21 @@ async def list_grant_subjects(org: str, *, ch: _CHClient | None = None) -> list[
 async def subjects_seen(
     org: str, namespaces: Sequence[str], *, lookback_days: int, ch: _CHClient | None = None
 ) -> dict[str, datetime]:
-    """Each subject's newest call of the last `lookback_days` days in one of `namespaces`
-    (the ledger, which is ordered by namespace), a worker's replay of a call left out: who
-    was seen calling there, and when. Bounded by days as the agents plane's reads are, since
-    unbounded it would read the org's whole history. A call whose row carries labels counts
-    only when the request is served them (`event_reads.served_labels`, one read before)."""
+    """Each subject's newest call of the last `lookback_days` days in one of `namespaces` (the
+    ledger, which is ordered by namespace) that succeeded: who was seen calling there, and
+    when. A worker's replay of a call is left out, and so is a failed call, since the row of
+    a refusal is filed under the namespace the call named, which the caller did not reach (a
+    row a mirror marked reads as failed: its outcome is masked). Bounded by days as the
+    agents plane's reads are, since unbounded it would read the org's whole history. A call
+    whose row carries labels counts only when the request is served them
+    (`event_reads.served_labels`, one read before)."""
     if not namespaces:
         return {}
     ch = ch or _default_client()
     scoped, bound = ch_params.one_of("namespace", namespaces, "ns")
     where = (
         f"org = {{org:String}} AND {scoped} AND subject NOT IN ('', '*') "
-        "AND kind != 'worker' AND ts > now() - toIntervalDay({lb:UInt16})"
+        "AND kind != 'worker' AND success AND ts > now() - toIntervalDay({lb:UInt16})"
     )
     params: dict[str, Any] = {**bound, "org": org, "lb": int(lookback_days)}
     params.update(await served_labels(org, where, params, ch=ch))

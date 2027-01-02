@@ -260,11 +260,13 @@ class InboxListOutput(AudienceEcho):
 
 
 class InboxPrincipalsInput(_Caller):
-    """The identities on the namespaces the caller reads: the poster picker's source.
+    """Identities on the namespaces a grant, claim or inbox names that the caller reads.
 
-    People and bots that hold a grant there or whose claim names one, the subjects seen
-    calling there in the last 30 days, and the inbox's listed posters; ``inbox`` marks who
-    can already post there and who is listed."""
+    The poster picker's source. Of the namespaces a grant, a service account's claim or the
+    inbox names, only those the caller reads count: the people and bots that hold a grant
+    there or whose claim names one, the subjects seen calling there in the last 30 days,
+    and the inbox's listed posters; ``inbox`` marks who can already post there and who is
+    listed."""
 
     # The inbox whose posters are marked `listed`; an unregistered or unreadable name
     # answers against `namespace` with nobody listed.
@@ -281,7 +283,8 @@ class Principal(BaseModel):
     kind: Literal["human", "service_account", "other"]
     namespaces: list[str] = Field(default_factory=list)
     roles: list[str] = Field(default_factory=list)
-    # The newest call in the last 30 days in a namespace the caller reads; null when none.
+    # The newest call in the last 30 days in a namespace a grant, a service account's claim
+    # or the inbox names that the caller reads; null when none.
     last_seen: datetime | None = None
     # Already a writer on the inbox's owner namespace: may post without being listed.
     can_already_post: bool = False
