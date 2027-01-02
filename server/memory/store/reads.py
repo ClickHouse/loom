@@ -1886,6 +1886,22 @@ async def row_dates(
     return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
 
 
+def _step_number(raw: Any) -> int | None:
+    """A stored step. Anything that is not an integer is no step."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw
+
+
+async def position_heads(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, tuple[int | None, str]]:
+    """Each served head's step and run, by identity key. A key the request may
+    not read is absent. The step is None when the row stores none."""
+    heads = await _served_heads(keys, ("seq", "run_id"))
+    return {k: (_step_number(h.get("seq")), str(h.get("run_id") or "")) for k, h in heads.items()}
+
+
 async def clickhouse_head_versions(
     keys: Sequence[IdentityKey], *, ch: _CHClient | None = None
 ) -> dict[IdentityKey, int]:

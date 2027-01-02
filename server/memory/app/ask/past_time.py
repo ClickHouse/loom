@@ -150,6 +150,9 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     now = instants.world or bound_time(instants.record_ns)
     # The search of this ask parsed the same text and date for its rows-per-key cap.
     intent = parse_query_intent(retrieval_query, input.observation_date or None)
+    from server.memory.app.search.compact import attach_step_positions
+
+    await attach_step_positions(input.org, input.namespace, memories, op="memory.ask")
     try:
         answer = await _synthesize(
             llm, input.query, memories, input.max_answer_chars, as_of=now, intent=intent

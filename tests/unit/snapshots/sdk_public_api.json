@@ -4987,6 +4987,7 @@
           "exclude_keys",
           "explain",
           "coverage",
+          "compact_repeats",
           "extra"
         ],
         "search_trace": [

@@ -22330,6 +22330,7 @@ type MemorySearchInput struct {
 	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
 	Coverage                      *string            `json:"coverage,omitempty"`
 	SnippetChars                  Optional[int64]    `json:"snippet_chars,omitempty"`
+	CompactRepeats                *bool              `json:"compact_repeats,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 

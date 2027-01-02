@@ -24939,6 +24939,8 @@ export interface MemorySearchInput {
   coverage?: "summary" | "full";
   /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
   snippet_chars?: number | null;
+  /** When true, replace a block of 200 characters or more in content_excerpt with [same as step N] when it matches an earlier step of the same run (default false… */
+  compact_repeats?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 

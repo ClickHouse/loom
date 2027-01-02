@@ -729,6 +729,14 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
             "Omit to keep the prefix."
         ),
     )
+    compact_repeats: bool = Field(
+        default=False,
+        description=(
+            "When true, replace a block of 200 characters or more in content_excerpt "
+            "with [same as step N] when it matches an earlier step of the same run "
+            "(default false leaves the stored text, and the hit order is unchanged)."
+        ),
+    )
 
 
 # The hit fields that ride only under `include_usage`.
@@ -854,6 +862,10 @@ class _MemorySearchHit(
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The stored row's step and run, read only to shorten a repeated block.
+    # Private, never on the wire. None and '' mean not read.
+    _seq: int | None = PrivateAttr(default=None)
+    _run_id: str = PrivateAttr(default="")
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None

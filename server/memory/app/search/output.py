@@ -431,6 +431,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
+    # The same opt-in as the first page, over this page's own hits.
+    from server.memory.app.search.compact import apply_compact_repeats
+
+    await apply_compact_repeats(input, hits)
     verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
@@ -1167,6 +1171,11 @@ async def _shape_final_hits(
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
     await _fill_entity_via(ctx, final_hits)
+    # After the body is the text the caller reads. Off by default: no read,
+    # and the excerpt stays the stored text. Hit order stays the rank order.
+    from server.memory.app.search.compact import apply_compact_repeats
+
+    await apply_compact_repeats(input, final_hits)
     return _unit_bodies, _namespaces_searched
 
 

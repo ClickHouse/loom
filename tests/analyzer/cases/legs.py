@@ -1354,6 +1354,8 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
     await reads.row_dates([(ORG, NS, AGENT, "-", "-", "k")])
+    # memory.ask and memory.search compact_repeats: the served row's step and run
+    await reads.position_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     for user_id, scope in (("-", WHOLE_NAMESPACE), ("u1", pinned)):

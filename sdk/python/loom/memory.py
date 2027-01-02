@@ -3302,6 +3302,7 @@ class MemoryClient:
         exclude_keys: builtins.list[str] | None = None,
         explain: bool | None = None,
         coverage: Literal["summary", "full"] | None = None,
+        compact_repeats: bool = False,
         **extra: Any,
     ) -> MemorySearchResult:
         """Search the namespace's memories: ranked hits over the searchable types
@@ -3381,6 +3382,8 @@ class MemoryClient:
 
         Hits carry `explanation` / `score_components` only under `explain=True`.
 
+        `compact_repeats=True` replaces a block of 200 characters or more that
+        matches an earlier step of the same run with `[same as step N]`.
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
         `abstain_code`, not the free-text `abstain_reason`. Every result carries
@@ -3440,6 +3443,8 @@ class MemoryClient:
             explain=explain,
             coverage=coverage,
         )
+        if compact_repeats:
+            payload["compact_repeats"] = True
         _time_fields(payload, known_as_of, None, None, stated_dates_only)
         # Any further server field rides the body as-is; see
         # loom.ops.MemorySearchInput for the names.
