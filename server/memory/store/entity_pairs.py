@@ -966,16 +966,18 @@ async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = Non
     this build cannot read, is its zero, so a bad check position costs a lap of the check
     and no window. A position whose last part is text, an address or key an earlier build
     stored, reads as hash 0, before every row of its version, so the window reads that
-    version's rows again rather than skip one. Either marks the row `rewrite`."""
+    version's rows again rather than skip one. A position holding text where a hash goes,
+    or one this build cannot read, marks the row `rewrite`, as does a detail that is no
+    JSON object; an absent position does not."""
     row = await (ch or _default_client()).query_one(
         READ_WATERMARK, params={"org": org, "ns": namespace, "key": STATE_KEY}
     )
     try:
-        doc = json.loads(str(row["detail"])) if row else {}
+        doc: Any = json.loads(str(row["detail"])) if row else {}
     except ValueError:
         doc = None
     rewrite = not isinstance(doc, dict)
-    if not isinstance(doc, dict):
+    if rewrite:
         doc = {}
     zero = Watermark()
 

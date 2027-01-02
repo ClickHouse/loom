@@ -205,8 +205,13 @@ async def test_a_row_this_build_cannot_read_at_all_reads_as_zeros_written_again(
     assert await _read("[1, 2]") == pairs_store.Watermark(rewrite=True)
 
 
-async def test_a_row_this_build_wrote_is_not_marked_to_be_written_again() -> None:
-    detail = json.dumps({"links": [5, 123], "records": [11, "service", 456]})
-    assert await _read(detail) == pairs_store.Watermark((5, 123), (11, "service", 456))
+async def test_a_row_this_build_wrote_and_an_absent_row_are_not_marked_to_be_written_again() -> (
+    None
+):
+    detail = json.dumps(
+        {"links": [5, 123], "records": [11, "service", 456], "recheck": ["service", 789]}
+    )
+    want = pairs_store.Watermark((5, 123), (11, "service", 456), ("service", 789))
+    assert await _read(detail) == want
     ch = RecordingCH().on(pairs_store.READ_WATERMARK, [])
     assert await pairs_store.read_watermark(ORG, "eng", ch=ch) == pairs_store.Watermark()  # type: ignore[arg-type]

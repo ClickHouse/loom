@@ -839,9 +839,9 @@ are). A suggestion whose mention no item every reader reads names any more is de
 up to the one checked, as the pass's own row (`entity.suggestion_recheck`), unless a copy withheld
 for now names it: that one is kept, as is any other whose count moved, with a new version carrying
 the count the same reads give now and keeping when it opened. The counts and the mentions, each
-mention counted as a pair of itself, take an alias read and a count per 500 pairs, mostly one for a
-page: a pair with neither end answered brings both as mentions, so a page can come to 500 mentions
-and 750 pairs, two of each. A window with copies withheld counts the mentions it found unnamed once
+mention counted as a pair of itself, take one alias read and a count per 500 pairs: mostly one, two
+when pairs with neither end answered bring both ends as mentions and the page past 500 (at most 500
+mentions and 750 pairs). A window with copies withheld counts the mentions it found unnamed once
 more without leaving them out. So a suggestion an earlier build opened from an item that carries a
 removal entry, a count that took in an item given a label or a removal entry since, and an item
 deleted since, are served for at most one lap of the open suggestions: 40 windows at the default

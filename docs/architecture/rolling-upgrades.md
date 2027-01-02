@@ -39999,11 +39999,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       compressed), in 42 to 53 ms, and its count again of 250 mentions without the withheld copies
       43 thousand rows, 1.8 MB (0.52 MB compressed), in 28 to 31 ms. The withhold state is read from
       the process's cache, from the store at most once per 30 seconds a namespace; the check adds a
-      page read, a record read per kind of its mention suggestions, an alias read and a count a
-      window (two of each when a page's pairs and mentions come to more than 500), with a withhold
-      one more of each for the mentions the count found unnamed, an insert and a delete when it
-      changes a suggestion, and a watermark write when its position moved or the row holds an
-      address or key. A rollback needs no step: N-1 reads the hashes as above and ignores `recheck`.
+      page read, a record read per kind of its mention suggestions, one alias read and a count per
+      500 pairs a window, mostly one, two when a page's pairs and mentions come to more than 500
+      (750 at most), with a withhold one more count for the mentions the count found unnamed, an
+      insert and a delete when it changes a suggestion, and a watermark write when its position
+      moved or the row holds an address or key. A rollback needs no step: N-1 reads the hashes as
+      above and ignores `recheck`.
       `tests/unit/test_entity_suggestion_recheck.py`, `tests/unit/test_entity_pass_positions.py` and
       `tests/unit/test_entity_pairs_served_items.py` check N's side; the mixed-version gate does not
       check this rule.
