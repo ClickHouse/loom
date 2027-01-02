@@ -1181,11 +1181,13 @@ async def test_a_forget_of_finished_hold_waits_and_the_daily_step_fail_apart(
     shard: _Shard, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when, with reclaim off, a failed delete of a shard's finished hold waits skips
-    its daily step or goes unnoted on the pass's status."""
+    its daily step or goes unnoted on the pass's status, or a failed daily step skips the
+    delete."""
     monkeypatch.setattr(settings, "erasure_reclaim_enabled", False)
     shard.placed = shard.placed[:2]
     shard.kinds = {"deleted": 1}
     shard.handed = [17]
+    shard.waits = {"old": NOW - timedelta(days=hold_waits.DONE_KEPT_DAYS + 1)}
     shard.fail_on = "forget_done"
     notes: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -1194,6 +1196,12 @@ async def test_a_forget_of_finished_hold_waits_and_the_daily_step_fail_apart(
     result = await cm.run([5])
     assert (result.shards, result.daily_runs, result.waits) == (1, 1, 0)
     assert notes == [("content shard 5 hold waits", "forget_done failed")]
+    shard.fail_on = "mask_handed"
+    notes.clear()
+    result = await cm.run([5])
+    assert (result.shards, result.daily_runs, result.waits) == (1, 0, 1)
+    assert shard.waits == {}
+    assert notes == [("content shard 5 daily step", "mask_handed failed")]
 
 
 def _restage_due() -> timedelta:
@@ -2813,7 +2821,8 @@ def test_the_doctor_says_the_compaction_is_off_and_reads_nothing(
 ) -> None:
     """Fails when, with erasure_reclaim_enabled false, the line reads the cursor the
     switched-off worker left or the registry, warns of a shard's writer replicas instead of
-    saying the pass is off, or shows under ClickHouse-only."""
+    saying the pass is off, says finished hold waits are kept, which the masking pass
+    deletes then, or shows under ClickHouse-only."""
     from server.cli import doctor
 
     past = int(datetime.now(UTC).timestamp() - 2 * 3600)
@@ -2825,7 +2834,7 @@ def test_the_doctor_says_the_compaction_is_off_and_reads_nothing(
     assert (name, grade) == ("content_compaction", "WARN")
     assert "LOOM_ERASURE_RECLAIM_ENABLED" in detail and "writer replica" not in detail
     assert "no content shard runs the compaction pass" in detail
-    assert seen == []
+    assert "hold waits" not in detail and seen == []
 
 
 @pytest.mark.parametrize(
