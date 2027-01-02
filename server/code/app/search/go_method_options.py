@@ -7,10 +7,13 @@ from itertools import chain
 from typing import Any
 
 from server.code.app.search.go_callbacks import (
+    _binding,
     _body,
     _field,
     _Function,
+    _one,
     _parse,
+    _parts,
     _text,
     callback_lookup,
 )
@@ -18,7 +21,7 @@ from server.code.app.search.go_evidence import _QUOTED, go_source
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
-from server.code.app.search.state import _FIRST_PAGE, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredSource, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.deadline import Budget
 from server.code.domain.extract.tokenize import code_tokens
@@ -99,10 +102,85 @@ def _slice_test(test: Any) -> str:
     return ""
 
 
-def _inside(unit: CodeUnit, branch: Any) -> range:
+def _allocated_slice(expr: Any, field: str) -> bool:
+    if not expr or expr.type != "call_expression":
+        return False
+    args = _parts(_field(expr, "arguments"))
+    if args and _text(expr, "function") == "reflect.Append":
+        expr = args[0]
+        args = _parts(_field(expr, "arguments"))
+    return bool(args and _text(expr, "function") == "reflect.MakeSlice" and _text(args[0]) == field)
+
+
+def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
+    """Keep the tested slice's allocation and final write, or decline the gap."""
+    last = steps[-1]
+    call = _one(last)
+    if (
+        last.type != "expression_statement"
+        or not call
+        or call.type != "call_expression"
+        or not _text(call, "function").endswith(".Set")
+    ):
+        return set()
+    value = _text(_one(call, "arguments"))
+    allocation = [
+        step
+        for step in steps[:-1]
+        if (binding := _binding(step))[0] == value and _allocated_slice(binding[1], field)
+    ]
+    if not value or len(allocation) != 1:
+        return set()
+    local = set()
+    for node in named_descendants(block):
+        name, _ = _binding(node)
+        if name:
+            local.add(name)
+        if node.type == "var_spec":
+            local.add(_text(node, "name"))
+        if node.type == "assignment_statement":
+            target, expr = _binding(node, kind=node.type)
+            if not target or target not in local:
+                return set()
+            if target == value and _text(expr, "function") != "reflect.Append":
+                return set()
+        if node.type == "call_expression" and node != call:
+            function = _field(node, "function")
+            if _text(function, "field").startswith("Set"):
+                root = _text(function, "operand").partition(".")[0]
+                if root not in local:
+                    return set()
+    return {
+        i for step in (*allocation, last) for i in range(step.start_point[0], step.end_point[0] + 1)
+    }
+
+
+def _slice_gap(unit: CodeUnit, method: _Function, branch: Any, kind: str) -> list[int]:
+    """Keep a loop over input values when it might set a scalar destination."""
     block = _field(branch, "consequence")
-    # Preserve the original condition, closing brace and any else branch.
-    return range(unit.start_line + block.start_point[0] + 1, unit.start_line + block.end_point[0])
+    field = kind.removesuffix(".Kind()")
+    steps = _body(branch, "consequence")
+    if not field or not steps:
+        return []
+    start, end = block.start_point[0] + 1, block.end_point[0]
+    param = _one(method.node, "parameters")
+    if _text(param, "name") == field and len(_parts(param)) == 2:
+        # An operation on the only parameter can still write to a receiver.
+        for step in steps:
+            call = _one(step)
+            if (
+                step.type != "expression_statement"
+                or not call
+                or call.type != "call_expression"
+                or _field(call, "function").type != "identifier"
+                or _text(_one(call, "arguments")) != field
+            ):
+                return []
+    else:
+        if not (kept := _slice_writes(block, steps, field)):
+            return []
+        return [unit.start_line + i for i in range(start, end) if i not in kept]
+    return [unit.start_line + i for i in range(start, end)]
 
 
 def _comments(unit: CodeUnit, method: _Function) -> list[int]:
@@ -129,15 +207,14 @@ def _handler_omissions(method: _Function, handler: CodeUnit, option: str) -> lis
         ):
             continue
         observed = True
-        # A tag check can dispatch to separate cases for struct, slice,
-        # pointer and scalar fields. Keep both pointer and scalar cases.
+        # The struct case can set a scalar field of the enclosing object.
         for step in _body(branch, "consequence"):
             other = _field(step, "alternative")
             if step.type != "if_statement" or not other or other.type != "if_statement":
                 continue
             kind = _slice_test(_field(other, "condition"))
             if kind and _text(step, "condition") == f"{kind} == reflect.Struct":
-                return [*_inside(handler, step), *_inside(handler, other)]
+                return _slice_gap(handler, method, other, kind)
     return [] if observed else None
 
 
@@ -161,14 +238,15 @@ def _omissions(
             continue
         if any(_text(s) not in {"return", "return nil"} for s in steps[i + 1 :]):
             return ()
-        if not _slice_test(_field(step, "condition")):
+        kind = _slice_test(_field(step, "condition"))
+        if not kind or not (gap := _slice_gap(head, impl, step, kind)):
             return ()
         omitted = code_tokens(_text(step, "consequence"))
         if {option, option + "s"}.intersection(omitted):
             return ()
         if extra:
             extra.extend(_comments(handler, method))
-        return (*_inside(head, step), *_comments(head, impl), *extra)
+        return (*gap, *_comments(head, impl), *extra)
     return ()
 
 
@@ -215,7 +293,7 @@ def _fit(
     if cost > budget and any(handler.start_line <= n <= handler.end_line for n in skip):
         trial[helper] = _preview(handler, skip)
         cost = sum(map(estimate_unit_tokens, trial))
-    return (trial, cost) if cost <= budget and trial[0].body and trial[helper].body else None
+    return (trial, cost) if trial[0].body and trial[helper].body else None
 
 
 def _methods(page: list[CodeUnit], query: str) -> tuple[int, int, str] | None:
@@ -259,7 +337,7 @@ def _methods(page: list[CodeUnit], query: str) -> tuple[int, int, str] | None:
 
 
 async def fit_method_options(
-    st: _SearchState, ranked: list[CodeUnit], question: str, budget: int
+    st: _SearchState, ranked: list[CodeUnit], question: str, budget: int, *, defer: bool
 ) -> tuple[list[CodeUnit], int] | None:
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -305,4 +383,12 @@ async def fit_method_options(
     )
     if not omitted:
         return None
-    return _fit(trial, caller, helper, omitted, budget, caller_was_elided=page[caller].elided)
+    selection = _fit(trial, caller, helper, omitted, budget, caller_was_elided=page[caller].elided)
+    if not selection or selection[1] <= budget:
+        return selection
+    if defer:
+        st.result.deferred_source = DeferredSource(
+            tuple((page[i], trial[i]) for i in chosen if trial[i] is not page[i]),
+            selection[1] - st.result.tokens_returned,
+        )
+    return None

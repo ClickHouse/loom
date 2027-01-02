@@ -857,7 +857,7 @@ For a Go example with scalar fields and a single tag option, a bounded
 first page can show the public call and the option check beside the private
 method. A result with `granularity: preview` marks each source line with
 its 1-based number and a tab. The result keeps the full span. A gap can
-omit comments, a slice branch or a struct case inside the option check.
+omit comments or part of a slice branch.
 Follow `next` for the full method. Include only visible lines in
 `delivered_ranges`.
 

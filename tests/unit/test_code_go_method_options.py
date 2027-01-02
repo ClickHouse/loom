@@ -69,6 +69,7 @@ async def _reply(
     *,
     bodies: str = "auto",
     st: _SearchState | None = None,
+    defer: bool = False,
 ) -> list[CodeUnit]:
     st = st or _state()
     _pin(st, page[1])
@@ -85,6 +86,7 @@ async def _reply(
         question=query,
         track_path="",
         embedder=None,
+        defer_body=defer,
     )
     assert st.result.pool == page
     assert not budget or st.result.tokens_returned <= budget
@@ -256,7 +258,7 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
         "func (r *Reader) trimSpaces(target any) {\n"
         "    if target.trim {\n"
         "        if target.Kind() == reflect.Struct {\n"
-        "            fail()\n"
+        '            name.SetString("trimmed")\n'
         "        } else if target.Kind() == reflect.Slice {\n"
         + "            add(target)\n"
         * 135
@@ -279,6 +281,7 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
     assert got[0].granularity == got[3].granularity == "preview"
     assert got[2].granularity == "window" and got[2].body == _PUBLIC
     assert got[3].next == "code.symbol name=/.pack::Reader::trimSpaces"
+    assert 'name.SetString("trimmed")' in got[3].body
     assert "*target.Text = strip(*target.Text)" in got[3].body
     assert "target.Text = strip(target.Text)" in got[3].body
     assert "// inside the string" in got[3].body
@@ -287,6 +290,92 @@ async def test_two_previews_keep_pointer_and_scalar_writes_and_exact_line_number
     for line in got[3].body.splitlines(keepends=True):
         n, _, text = line.partition("\t")
         assert text == handler.splitlines(keepends=True)[int(n) - page[3].start_line]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        'row.Name = strings.Join(parts, ",")',
+        "name.SetString(text)",
+        "r.store(row, parts)",
+    ],
+)
+async def test_a_slice_input_can_still_write_a_scalar_destination(write: str) -> None:
+    page = _page()
+    source = page[0].body.replace("target.Kind()", "src.Kind()")
+    source = source.replace("add(target)", write, 1)
+    page[0] = _unit("Reader::read", source, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert write in got[0].body
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["", "row.Name = raw", "name.SetString(raw)", "items = other", "different type"],
+)
+async def test_only_the_tested_slice_can_replace_the_destination(change: str) -> None:
+    page = _page()
+    data = (
+        _SETUP
+        + "    t := target.Type()\n"
+        + "    if t.Kind() == reflect.Slice {\n"
+        + "        items := reflect.MakeSlice(t, 0, 1)\n"
+        + "        items = reflect.Append(items, next())\n" * 90
+        + "        target.Set(items)\n    } else {\n"
+        + "        target.SetString(raw)\n    }\n}\n"
+    )
+    if change == "different type":
+        data = data.replace("MakeSlice(t,", "MakeSlice(other,")
+    elif change:
+        data = data.replace("target.Set(items)", change + "\n        target.Set(items)")
+    page[0] = _unit("Reader::read", data, 10)
+    # Force a gap even though the caller and option check are small.
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    if change:
+        assert got == budget_units(page, budget)[0]
+    else:
+        assert got[0].granularity == "preview"
+        assert "reflect.MakeSlice(t, 0, 1)" in got[0].body
+        assert "target.Set(items)" in got[0].body
+        assert "target.SetString(raw)" in got[0].body
+        assert "reflect.Append" not in got[0].body
+        assert got[2:] == page[2:]
+
+
+@pytest.mark.parametrize("case", ["fits", "short", "partial", "replaced"])
+async def test_the_annotation_reserve_can_fund_only_a_complete_selection(case: str) -> None:
+    from server.code.app.search.handler import _charge_annotations
+
+    page, st = _page(), _state()
+    # This source needs a little more than remains after reserving the
+    # full cost of annotations. The initial page must still fit.
+    helper = _OPTION.replace("strip(target.Text)", "strip(target.Text) // " + "detail " * 365)
+    page[3] = _unit("Reader::trimSpaces", helper, 190)
+    budget = _budget(page)
+    before = await _reply(page, budget, st=st, defer=True)
+    pending = st.result.deferred_source
+    assert before == budget_units(page, budget)[0]
+    assert pending and 0 < pending.extra_tokens < 300
+    before[0].amp = 3
+    if case == "partial":
+        st.result.legs_timed_out.append("lexical")
+    if case == "replaced":
+        before[3] = before[3].model_copy()
+    ceiling = budget + 340
+    spent = 340 if case == "short" else 12
+    _charge_annotations(st.result, spent=spent, reserve=340, token_budget=ceiling)
+    assert st.result.tokens_returned <= ceiling
+    after = st.result.units
+    assert after[0].amp == 3
+    if case == "fits":
+        assert after[0].granularity == "preview"
+        assert after[2].body == _PUBLIC and after[3].body == helper
+        assert st.result.tokens_returned >= sum(map(estimate_unit_tokens, after))
+    else:
+        assert after == before
 
 
 @pytest.mark.parametrize("mode", ["auto", "none"])
