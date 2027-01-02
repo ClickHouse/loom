@@ -40697,54 +40697,51 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1494. **A per-item source's re-derivation calls and its source worker's calls of its turn
       book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
-      migration, no setting, no stored form; on the wire, one value added: `mirrored`
-      `true` on the answer of a `knowledge.source.worker.*` call that proves a turn of a
-      source assigned with mirrored access, and on its replay;
-      `source_worker_turns.booked_to`, `decision_rederive._source`,
-      `decision_rederive._call`, `gates.idempotency_check`,
+      migration, no setting, no stored form; on the wire, one value added: `mirrored` `true`
+      on the answer of a `knowledge.source.worker.*` call that proves a turn of a source
+      assigned with mirrored access, and on its replay; `source_worker_turns.booked_to`,
+      `decision_rederive._source`, `decision_rederive._call`, `gates.idempotency_check`,
       `source_names.ITEM_WORK_OPERATIONS`, `source_names.spend_kept`,
       `sources.registered_in`, `cost._source_cut`, `cost_store.namespaces_worked`,
-      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the
-      source worker that proves a turn of a source whose copies live in its namespace's
-      mirror (a claim that starts one, `stored`, `put`, `put_batch`, `put_identities`,
-      `commit`, `renew`) from the proof on: its row is a marked request's, in
-      `agent_events_private`, naming no source, and the rest of the request keeps its log
-      lines, metrics and spans out of shared sinks. So does a file sent to
-      `POST /v1/knowledge.upload` with the turn's claim, a route that writes no ledger
-      row, from the proof on rather than from its copy's landing in the mirror. N-1 marks
-      only such a source's upload whose copy lands in the mirror and a `put_batch` sent
-      once the mirror exists, and writes its other calls as ordinary rows in
-      `agent_events` booked to the source, with their latency, their reads and the size
-      of their answers. A marked request's row is a required write
-      (`request_tail.defer_required`), so each call N newly marks waits on its row's
-      write and answers an error when the write fails, though what it wrote has landed (a
-      claim's lease, a commit's turn state), where N-1 queues an ordinary row and answers.
-      N replays a stored answer that carries `mirrored` as a marked request, where N-1
-      books the replay as an ordinary row naming no source. N books the re-derivation
-      worker's call as a marked worker row (`cost_event.write_marked_cost_event_for`)
-      booked to a per-item source, mirrored or observed, whenever one of the sources it
-      reads is one, N-1 as an ordinary row booked to the first registered source it reads.
-      Both builds read a marked row as any other: the roll-up folds it as marked spend,
-      the SQL surface's views and the event reads mask its work, and the budget and the
-      cap read both streams alike. N's `cost.summary` gives the rows of a decision mining
-      run, a re-derivation's call and a source worker's call of a turn booked to a
-      per-item source, to an id the registry does not hold as that namespace's source, or
-      to no source (a claim that started no turn among them), marked or not, only to an
-      org admin of the org on a token it uses itself and to complete namespace-day
-      totals. Any other summary reads all nine operations from the events beside the
-      roll-up and keeps the rows booked to a source its namespace's registry holds,
-      active or removed, whose counts are shown, or to the namespace's uploads. It reads
-      that registry whatever the window holds, so it fails while the registry cannot be
-      read, and an org-wide summary whose scope lists no namespaces first reads which
-      namespaces those operations' rows are in. N-1 leaves out at most the mining rows
-      (rule 1493), so it shows a viewer the other eight operations' ordinary rows of such
-      a source, and a claim that started no turn, which N leaves out. N's catalogue card
-      reads the spend of the sources whose counts are shown alone, where N-1 counts a
-      per-item source's re-derivation rows. N's source worker answers carry `mirrored`,
-      which the source worker and the SDK's push session read past. While both builds
-      serve, the same viewer can be shown these rows by N-1 and not by N, and their spend
-      in complete totals by both. The SQL surface's views show the ordinary rows whole
-      until they leave the 31 days, and a viewer's `unpriced_ops` in
+      `cost_store.source_cut`, `catalog_costs.cost_views`). N marks each call of the source
+      worker that proves a turn of a source whose copies live in its namespace's mirror (a
+      claim that starts one, `stored`, `put`, `put_batch`, `put_identities`, `commit`,
+      `renew`) from the proof on: its row is a marked request's, in `agent_events_private`,
+      naming no source, and the rest of the request keeps its log lines, metrics and spans
+      out of shared sinks. So does a file sent to `POST /v1/knowledge.upload` with the
+      turn's claim, a route that writes no ledger row, from the proof on rather than from
+      its copy's landing in the mirror. N-1 marks only such a source's upload whose copy
+      lands in the mirror and a `put_batch` sent once the mirror exists, and writes its
+      other calls as ordinary rows in `agent_events` booked to the source, with their
+      latency, their reads and the size of their answers. A marked request's row is a
+      required write (`request_tail.defer_required`), so each call N newly marks waits on
+      its row's write and answers an error when the write fails, though what it wrote has
+      landed (a claim's lease, a commit's turn state), where N-1 queues an ordinary row and
+      answers. N replays a stored answer that carries `mirrored` as a marked request, where
+      N-1 books the replay as an ordinary row naming no source. N books the re-derivation
+      worker's call as a marked worker row (`cost_event.write_marked_cost_event_for`) booked
+      to a per-item source, mirrored or observed, whenever one of the sources it reads is
+      one, N-1 as an ordinary row booked to the first registered source it reads. Both
+      builds read a marked row as any other: the roll-up folds it as marked spend, the SQL
+      surface's views and the event reads mask its work, and the budget and the cap read
+      both streams alike. N's `cost.summary` gives the rows of a decision mining run, a
+      re-derivation's call and a source worker's call of a turn booked to a per-item source,
+      to an id the registry does not hold as that namespace's source, or to no source (a
+      claim that started no turn among them), marked or not, only to an org admin of the org
+      on a token it uses itself and to complete namespace-day totals. Any other summary
+      reads all nine operations from the events beside the roll-up and keeps the rows booked
+      to a source its namespace's registry holds, active or removed, whose counts are shown,
+      or to the namespace's uploads. It reads that registry whatever the window holds, so it
+      fails while the registry cannot be read, and an org-wide summary whose scope lists no
+      namespaces first reads which namespaces those operations' rows are in. N-1 leaves out
+      at most the mining rows (rule 1493), so it shows a viewer the other eight operations'
+      ordinary rows of such a source, and a claim that started no turn, which N leaves out.
+      N's catalogue card counts none of the nine operations' rows booked to a per-item
+      source, where N-1 counts at least the other eight's (rule 1493). N's source worker
+      answers carry `mirrored`, which the source worker and the SDK's push session read
+      past. While both builds serve, the same viewer can be shown these rows by N-1 and not
+      by N, and their spend in complete totals by both. The SQL surface's views show the
+      ordinary rows whole until they leave the 31 days, and a viewer's `unpriced_ops` in
       `cost.budget_status` counts an ordinary re-derivation row with an unpriced call for
       the 24 hours it stays in the window. A rollback needs no step: N-1 reads N's marked
       rows as marked spend, and books ordinary rows again.

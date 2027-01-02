@@ -427,7 +427,8 @@ def test_an_org_wide_summary_whose_scope_lists_no_namespace_reads_the_worked_one
     assert held
     assert sorted(registry[0]) == ["team-a", "team-b"]
     (probe,) = [sql for sql in ch.sent if "SELECT DISTINCT namespace" in sql]
-    assert "args" not in probe
+    # The events' union lists `args`; the probe reads no key of it.
+    assert "args[" not in probe
 
 
 @sql_test

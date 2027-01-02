@@ -242,9 +242,9 @@ model calls'. A mirrored source's turns and a rechunk run of its copies write th
 to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
 well; no card counts those rows (its `includes_mirrors` is false), since they follow
 items a namespace admin may not be admitted to. For the same reason the card of a
-per-item source counts no row booked to it at all: its decision mining runs and
-re-derivation calls are marked rows, and one booked before they were sits in the
-namespace's `agent_events` unmarked.
+per-item source counts none of the rows of its work on its items (its decision mining
+runs, re-derivation calls and source worker's calls of a turn): they are marked rows, and
+one booked before they were sits in the namespace's `agent_events` unmarked.
 
 ### Storage, index memory and compute
 

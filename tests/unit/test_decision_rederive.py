@@ -946,7 +946,8 @@ async def test_a_call_that_reads_a_per_item_source_among_others_is_booked_to_it_
     )
     monkeypatch.setattr(cost_event, "write_marked_cost_event_for", marked_row)
     monkeypatch.setattr(mining_budget, "record_rederive", record)
-    assert await app.run_one(ORG, _row(), deadline=1e12) == rd.PROVIDER
+    row = _row(sources=(MEETING, TICKET))
+    assert await app.run_one(ORG, row, deadline=1e12) == rd.PROVIDER
     assert booked == [(True, {"source_id": per_item_id, "removal_id": "rm-1"})]
     assert spent == [per_item_id]
 

@@ -1226,11 +1226,20 @@ async def _costs(
     source_ids: Sequence[str],
     ch: _CHClient | None,
     days: int = COST_WINDOW_DAYS,
+    per_item: Sequence[str] = (),
+    item_work: Sequence[str] = (),
 ) -> SourceCosts:
     wanted = sorted(set(source_ids))
     if not wanted:
         return {}
     bound: dict[str, Any] = {**params, "days": days, "ids": wanted, "n": len(wanted)}
+    left_out = ""
+    if per_item and item_work:
+        left_out = (
+            " AND NOT (operation IN {item_work:Array(String)}"
+            " AND args['source_id'] IN {per_item:Array(String)})"
+        )
+        bound |= {"item_work": sorted(set(item_work)), "per_item": sorted(set(per_item))}
     rows = await (ch or _default_client()).query_all(
         "SELECT args['source_id'] AS source_id,"
         f" sum({_EMBEDDING_USD_SQL}) AS embedding_usd,"
@@ -1238,7 +1247,7 @@ async def _costs(
         f" FROM {table} PREWHERE {_BOOKED_SQL}"
         f" WHERE org = {{org:String}} AND {scope}"
         " AND ts >= now64(3) - toIntervalDay({days:UInt16})"
-        " AND args['source_id'] IN {ids:Array(String)}"
+        f" AND args['source_id'] IN {{ids:Array(String)}}{left_out}"
         " GROUP BY source_id LIMIT {n:UInt32}",
         params=bound,
     )
@@ -1253,11 +1262,15 @@ async def source_costs(
     source_ids: Sequence[str],
     *,
     days: int = COST_WINDOW_DAYS,
+    per_item: Sequence[str] = (),
+    item_work: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
-    from the rows of `namespace`, the sources' own; a source with no spend is absent, and
-    no id reads none. A mirrored source's mirror rows are no card's. The ledger's sort key
+    from the rows of `namespace`, the sources' own; a source with no spend is absent. A
+    mirrored source's mirror rows are no card's, nor are the rows of the operations
+    `item_work` (a source's work on its items) booked to one of `per_item`, whose work
+    reads copies that only some readers may read. The ledger's sort key
     `(org, namespace, agent, ts)` holds no source, so the read scans up to every row of the
     namespace in the window's monthly partitions, narrow columns first: its cost follows the
     namespace's traffic, not the number of sources asked for."""
@@ -1268,6 +1281,8 @@ async def source_costs(
         source_ids,
         ch,
         days,
+        per_item,
+        item_work,
     )
 
 
