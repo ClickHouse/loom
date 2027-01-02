@@ -980,7 +980,7 @@ state. A build whose suggestion pass reads every item of the namespace opens a s
 name only an item that carries a removal entry mentions and counts such an item in a pair's
 co-mentions; the row stays as written until a decision holds the pair, the cap drops it, a better
 candidate outranks it or a later plan of the pair restates it
-([rule 1468](rolling-upgrades.md#the-rules)). What an older build does with decisions,
+([rule 1471](rolling-upgrades.md#the-rules)). What an older build does with decisions,
 and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

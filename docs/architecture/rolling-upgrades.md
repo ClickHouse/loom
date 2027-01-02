@@ -39777,7 +39777,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_past_time_kept_versions.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1468. **The entity suggestion pass reads only the items every reader of the namespace
+1471. **The entity suggestion pass reads only the items every reader of the namespace
       reads** (no migration, no setting, no wire field, no stored form;
       `item_links.MENTION_FORMS_SINCE`, `item_links.CO_MENTIONS`). N's pass reads the
       mentions and co-mentions of the namespace's own items that carry no label set and no
