@@ -115,10 +115,11 @@ when the first cut misses. The baseline's request must come within 2% of that me
 preparation stops.
 
 The report sets each baseline attempt's provider-counted first-prompt input tokens
-beside each Loom arm's mean for the task and marks one more than 15% off as unmatched;
-it is shown, not dropped. That count includes the tool definitions, which the neutral
-text is not sized to, and a Loom arm's include the Loom server's tools, so the report
-also gives each task's measured tool-definition characters.
+beside each Loom arm's mean for the task, failed treatments left out, and marks one more
+than 15% off as unmatched; it is shown, not dropped. That count includes the tool
+definitions, which the neutral text is not sized to, and a Loom arm's include the Loom
+server's tools, so the report also gives each task's measured tool-definition
+characters.
 
 The plugin finds its code scope from the checkout's `origin` remote, and setup checks,
 with a separate credential of the same grants, that it finds the attempt's. A memory
