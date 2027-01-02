@@ -79,16 +79,28 @@ def _field_lines(body: str) -> str:
 
 
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
+    # The object of a return question can also be a member's name.
+    subject = re.sub(
+        r"\bwhat (?:value|result|output)s? (?=(?:do|does|did|will|would) [^?!.]*\breturn\b)",
+        "what ",
+        subject,
+        flags=re.I,
+    )
     fields = _field_lines(outline.body)
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
-        members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))
+        for line in fields.splitlines():
+            # An unpacking or chained assignment can define several names.
+            for target in re.split(r"(?<![=!<>])=(?!=)", line.partition("#")[0])[:-1]:
+                members.update(re.findall(r"\b\w+\b", target.partition(":")[0]))
+        members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*:", fields))
         # A constructor can supply a requested default. A parameter on
         # another method, such as put(value), is not a field of the type.
         parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
         for method, args in zip(parts[1::2], parts[2::2], strict=True):
             if method in {"__init__", "__new__"} and method not in targets:
-                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::[^,()=\n]*)?=(?!=)", args))
+                # A type annotation can contain nested tuples and commas.
+                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     elif outline.path.endswith(".rs"):
         # The field scan sees both public visibility forms as pub.
         members.update(

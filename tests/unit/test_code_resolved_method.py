@@ -259,15 +259,21 @@ async def test_one_call_keeps_a_requested_member(
     assert await _reply(st, page, cap, f"{query} {question}") == before
 
 
-@pytest.mark.parametrize("method", ["put", "__init__"])
-async def test_an_unrelated_parameter_can_be_a_word_in_the_question(method: str) -> None:
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "def put(self, value: int):",
+        "def __init__(self, value: int):",
+        "def __init__(self, value=0):",
+        "DEFAULT_VALUE = 7",
+    ],
+)
+async def test_an_unrelated_parameter_can_be_a_word_in_the_question(declaration: str) -> None:
     st, page, cap = _example(True)
-    page[0].body = page[0].body.replace(
-        "# An unrelated entry in the outline.", f"def {method}(self, value: int):", 1
-    )
+    page[0].body = page[0].body.replace("# An unrelated entry in the outline.", declaration, 1)
     query = "I call Queue.take_one. What value does it return?"
     before, _ = budget_units(page, cap)
-    assert "value: int" in before[0].body and before[1].elided
+    assert declaration in before[0].body and before[1].elided
     after = await _reply(st, page, cap, query)
     assert after[0].elided and after[1] == page[1]
 
@@ -582,6 +588,19 @@ async def test_a_pair_does_not_hide_a_requested_default(query: str, declaration:
     before, _ = budget_units(page, cap)
     assert declaration in before[1].body and before[-1].elided
     assert await _reply(st, page, cap, query) == before
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["def __init__(self, limits: tuple[int, int] = (1, 20)):", "left, limits = 1, 20"],
+)
+async def test_a_comparison_keeps_a_default_inside_a_compound_declaration(declaration: str) -> None:
+    st, page, _ = _siblings()
+    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", declaration, 1)
+    cap = budget_units(page, 0)[1] - 1
+    before, _ = budget_units(page, cap)
+    assert declaration in before[1].body and before[-1].elided
+    assert await _reply(st, page, cap, _PAIR + " What are the default limits?") == before
 
 
 async def test_another_owners_namesake_does_not_supply_the_second_method() -> None:
