@@ -16257,7 +16257,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
@@ -16448,7 +16448,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;

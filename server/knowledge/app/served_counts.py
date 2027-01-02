@@ -100,6 +100,26 @@ async def counts_whole(org: str, namespace: str, *, op: str, records_entries: bo
     return whole
 
 
+async def counted_namespaces(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
+    """Those of `namespaces` whose counts over every document the request's caller is
+    answered, each decided as `counts_whole` decides one (`label_scope.keeps_every_row`),
+    the scope taken once over all of them inside `request_work.uncollected()`: for a figure
+    a read lists beside what it serves and counts apart from the request (a search's
+    coverage `mining_queued`), so it keeps no label state for an audit row and holds back
+    no store figure. A scope that cannot be read keeps none, noted in `degraded`
+    (`label_scope_unread`). A request with no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, names)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the figure, not the read
+        degradations.partial(op, "label_scope_unread", e)
+        return frozenset()
+    return frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
+
+
 async def copies_served(
     org: str, namespaces: Iterable[str], *, op: str, refuse_unread: bool = False
 ) -> frozenset[str]:

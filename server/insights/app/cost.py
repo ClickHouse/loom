@@ -121,6 +121,57 @@ def _marked_costs_allowed(input: CostSummaryInput) -> bool:
     )
 
 
+async def _mining_cut(
+    input: CostSummaryInput,
+    where: str,
+    params: dict[str, Any],
+    ch: CHClient,
+    *,
+    include_marked: bool,
+) -> cost_store.MiningCut | None:
+    """The decision mining worker's rows the summary leaves out: those of the sources whose
+    spend goes only where marked spend goes (`source_names.spend_withheld`). A per-item
+    source's copies are each read by the people its item's list admits, so what mining
+    them spent goes to an org admin of the org, and into complete namespace-day totals, as
+    marked spend does (`_marked_costs_allowed`); any other summary leaves the rows out of
+    its rows and its totals alike. Their compute goes to an org admin alone, as a marked
+    call's does, so complete totals that measure compute take the cut for their compute.
+    None for an org admin, for an operation filter that holds no mining row, and for
+    complete totals that do not measure compute.
+
+    The worker marks such a run's row (`source_names.spend_marked`), which the roll-up then
+    folds as marked spend; the cut is for the rows booked before it did, which the roll-up
+    folded as any other. The roll-up holds no source, so the cut leaves every mining row
+    out of it and reads that operation's rows from the events (`cost_store.mining_cut`):
+    such a summary counts mining spend only while the ledger keeps its rows.
+
+    Whether the cut applies follows the request alone, and so does what it changes: a
+    summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes
+    the cut holds its store parts back before the ledger is read, whatever the cut leaves
+    out, so neither the answer's fields nor `Server-Timing` tells whether a per-item source
+    mined. The rows' sources are read and judged as decision statements, since their answer
+    decides which rows the caller reads; the registry read counts in no figure. It runs
+    only when the ledger names a source, so while the registry cannot be read, whether the
+    summary fails can turn on whether a source mined in its window."""
+    from server.knowledge.app.source_names import spend_withheld
+    from server.knowledge.domain import mining
+
+    if _org_admin(input.org) or input.operation not in (None, mining.LEDGER_OPERATION):
+        return None
+    if include_marked and "compute" not in input.measures:
+        return None
+    request_work.withhold_store_parts()
+    with decision_reads():
+        booked = await cost_store.sources_booked(
+            where, params, operation=mining.LEDGER_OPERATION, ch=ch
+        )
+        with uncounted_in_request():
+            withheld = None if booked is None else await spend_withheld(input.org, booked)
+    return cost_store.mining_cut(
+        mining.LEDGER_OPERATION, None if withheld is None else sorted(withheld)
+    )
+
+
 def _summary_row(
     r: dict[str, Any], *, scan: bool, names: Mapping[str, str], **fields: Any
 ) -> CostSummaryRow:
@@ -402,11 +453,13 @@ async def _summary_reads(
     scan: bool,
     include_marked: bool,
     groups: ExternalData | None,
+    cut: cost_store.MiningCut | None,
     ch: CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, int, float]:
     """The summary's rows; grouped by identity-provider group, the ungrouped row its totals
     come from (None otherwise); and the response cache's totals beside a roll-up (0 on a
-    scan, whose rows carry them)."""
+    scan, whose rows carry them). Each read leaves out the rows `cut` leaves out; the
+    cache's totals read memory.ask rows alone."""
     # The unpriced count derives from each op's model, which for a marked op goes to an org
     # admin of the org alone: other callers' counts leave marked ops out.
     unpriced_marked = _org_admin(input.org)
@@ -420,6 +473,7 @@ async def _summary_reads(
         include_marked=include_marked,
         unpriced_marked=unpriced_marked,
         groups=groups,
+        cut=cut,
         ch=ch,
     )
     if "idp_group" in dims:
@@ -438,6 +492,7 @@ async def _summary_reads(
                 include_marked=include_marked,
                 unpriced_marked=unpriced_marked,
                 groups=None,
+                cut=cut,
                 ch=ch,
             ),
         )
@@ -531,10 +586,17 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    include_marked = _marked_costs_allowed(input)
+    cut = await _mining_cut(input, where, params, ch, include_marked=include_marked)
+    if cut is not None:
+        params = {**params, **cut.params}
+    # Complete totals count the rows the cut leaves out; their compute does not count them.
+    rows_cut = None if include_marked else cut
+    compute_where = where if cut is None else where + cut.term
     turn_dim = next((d for d in dim_cols if d in TURN_DIMS), None)
     if turn_dim is not None:
-        return await _turn_summary(input, turn_dim, where, params, ch)
-    include_marked = _marked_costs_allowed(input)
+        turn_where = where if rows_cut is None else where + rows_cut.term
+        return await _turn_summary(input, turn_dim, turn_where, params, ch)
     if input.measures:
         # In the request's own task, since a sibling read's context ends with it, and before
         # the group read slot's wait, which the shape's budget bounds.
@@ -549,13 +611,14 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             scan=needs_events_scan,
             include_marked=include_marked,
             groups=groups,
+            cut=rows_cut,
             ch=ch,
         )
         raw_rows, measure_totals, names = await _measures_and_names(
             input,
             raw_rows,
             dims=dim_cols,
-            where=where,
+            where=compute_where,
             params=params,
             scope_where=scope_where,
             scope_params=scope_params,

@@ -2614,23 +2614,31 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 
 Rung `H1` loads 10^8 documents onto a ClickHouse Cloud warehouse of the ladder's own, an
 inserting service (`--writer`) and a search service (`--search`), under a Postgres of its
-own (`LOOM_PG_DSN`), and runs its legs (`--leg`, every one by default) on the shard
-search path (`bench/content_scale_hosted.py`). It spends: it refuses to start until it
-names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
-`--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
-`LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
-and, for the filtered leg, the model file (`--model`). It also refuses until rung `L`
-passes: `--rung-l` names each of rung `L`'s results files and `--rung-l-section NAME=FILE`
-each section read whole, which are judged with `--model` as `judge --rung L` judges its
-`--results` and `--section`. It refuses without `--model`, and names each gate that fails
-with its failing checks and their details. A fault rung `L` can find costs nothing there
-and hosted days here.
+own (`LOOM_PG_DSN`), and runs its legs (`--leg`, every one by default) on the shard search
+path (`bench/content_scale_hosted.py`). It spends: it refuses to start until it names the
+services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`, `--service`
+for each, as `<id>=<usd>` with its price an hour, the warehouse's first service, the insert
+service, named first, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
+`LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`, at
+least the services' prices), the spend at which it stops and drops its services
+(`--spend-cap-usd`, the last item below) and, for the filtered leg, the model file
+(`--model`). Its last check refuses the run when the first `--service` is not the service at
+`--writer`'s host or the second not the one at `--search`'s, matched by the host's first DNS
+label (which a private link host shares), or the Cloud API does not find or answer for one;
+a run whose `--writer` also serves the searches names that one service. A drop deletes
+exactly these ids, the insert service last, so a wrong id would delete another service and
+leave the run's own running. It also refuses until rung `L` passes: `--rung-l` names each of
+rung `L`'s results files and `--rung-l-section NAME=FILE` each section read whole, which are
+judged with `--model` as `judge --rung L` judges its `--results` and `--section`. It refuses
+without `--model`, and names each gate that fails with its failing checks and their details.
+A fault rung `L` can find costs nothing there and hosted days here.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
-    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
-    --texts corpus.jsonl --model model.json --loaders 40 --keep-services \
+    --cloud-org <org-id> --service <insert-id>=<usd> --service <search-id>=<usd> \
+    --hourly-usd <usd> --spend-cap-usd <usd> --texts corpus.jsonl --model model.json \
+    --loaders 40 --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
     --rung-l bench/out/content_scale/transitions.json \
@@ -2639,23 +2647,18 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --rung-l-section clickhouse_only=bench/out/content_scale/clickhouse_only.json \
     --rung-l-section embedder=bench/out/content_scale/embedder.json \
     --out bench/out/content_scale/h1.json
+# While the services are kept, in a shell of its own: it drops them at the spend cap.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale guard \
+    --results bench/out/content_scale/h1.json \
+    --spend-file bench/out/content_scale/h1-answers.json
 # The suites on the kept services, each writing a section `judge` reads with --section.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite permissions \
-    --results bench/out/content_scale/h1.json \
+    --results bench/out/content_scale/h1.json --hours <estimate> \
+    --spend-file bench/out/content_scale/h1-answers.json \
     --out bench/out/content_scale/h1-permissions.json
-# The migration suite, on a fresh Postgres and with main's tables in a database of their
-# own on the kept writer service.
-(
-    export LOOM_PG_DSN=<fresh-dsn> LOOM_CH_HOST=<insert-host> LOOM_CH_PORT=8443 \
-        LOOM_CH_USER=<user> LOOM_CH_PASSWORD=<password> LOOM_CH_DATABASE=loom_migration \
-        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry
-    PYTHONPATH=$PWD .venv/bin/python -m server.cli migrate
-    PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite migration \
-        --results bench/out/content_scale/h1.json --texts corpus.jsonl --batch 2000 \
-        --out bench/out/content_scale/h1-migration.json
-)
 LOOM_BASE_URL=<server-url> PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale \
-    suite leakage --results bench/out/content_scale/h1.json \
+    suite leakage --results bench/out/content_scale/h1.json --hours <estimate> \
+    --spend-file bench/out/content_scale/h1-answers.json \
     --out bench/out/content_scale/h1-leakage.json
 LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> LOOM_CH_USER=<user> \
     LOOM_CH_PASSWORD=<password> PYTHONPATH=$PWD .venv/bin/python \
@@ -2668,6 +2671,20 @@ LOOM_ANSWERS_AGENT_TOKEN=<reader-token> PYTHONPATH=$PWD .venv/bin/python \
     --set arguana=bench/out/beir/arguana.json --set scidocs=bench/out/beir/scidocs.json \
     --agent-command "<agent command>" --today-url http://localhost:7790 \
     --out bench/out/content_scale/h1-answers.json
+# The migration suite, on a fresh Postgres and with main's tables in a database of their
+# own on the kept writer service, which it needs alone: the search service goes first.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
+    --results bench/out/content_scale/h1.json --service <search-id>
+(
+    export LOOM_PG_DSN=<fresh-dsn> LOOM_CH_HOST=<insert-host> LOOM_CH_PORT=8443 \
+        LOOM_CH_USER=<user> LOOM_CH_PASSWORD=<password> LOOM_CH_DATABASE=loom_migration \
+        LOOM_CH_TELEMETRY_DATABASE=loom_migration_telemetry
+    PYTHONPATH=$PWD .venv/bin/python -m server.cli migrate
+    PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale suite migration \
+        --results bench/out/content_scale/h1.json --texts corpus.jsonl --batch 2000 \
+        --hours <estimate> --spend-file bench/out/content_scale/h1-answers.json \
+        --out bench/out/content_scale/h1-migration.json
+)
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
     --results bench/out/content_scale/h1.json
 # The generator's run, on services and a Postgres directory of its own (a fresh
@@ -2675,8 +2692,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
     --rig bench/out/content_scale/rig.json --leg growth --loaders 40 \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
-    --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
-    --service <generator-search-id> --hourly-usd <usd> --model model.json \
+    --approve-spend --cloud-org <org-id> --service <generator-insert-id>=<usd> \
+    --service <generator-search-id>=<usd> --hourly-usd <usd> --spend-cap-usd <usd> \
+    --model model.json \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
     --rung-l bench/out/content_scale/transitions.json \
@@ -2729,12 +2747,13 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     network, and the copy cuts out the landed vector. On local stores, with documents of
     12,000 characters, the writes take 0.4 ms of one core a document here and the copy about
     112 µs of the writer's CPU a chunk, 37 µs of it drawing the noise, so at 10^8 documents
-    the seeding holds the kept services about 10 more hours, bound by this one process,
-    while the writer spends about 27 CPU-hours over the writes in flight (`--in-flight`);
-    `drop` logs those hours at `--hourly-usd`. The cutover copy then copies the org into a
-    content database of its own (`--database`) on the kept writer service, timed from its
-    start to its last namespace verified: `hours`, with the namespaces whose slice it
-    trained (`trained`) and the code rows it wrote (`codes_written`).
+    the seeding holds the kept writer service about 10 more hours, bound by this one
+    process, while the writer spends about 27 CPU-hours over the writes in flight
+    (`--in-flight`); `drop` logs those hours at the writer's price. The cutover copy then
+    copies the org into a content database of its own (`--database`) on the kept writer
+    service, timed from its start to its last namespace verified: `hours`, with the
+    namespaces whose slice it trained (`trained`) and the code rows it wrote
+    (`codes_written`).
   - `leakage`: the leakage suite as rung `L` runs it, against a server of this checkout at
     `LOOM_BASE_URL` whose ClickHouse is the kept writer service, which `LOOM_CH_HOST` and
     `LOOM_CH_PORT` must name too, since the suite's content case places its shards there.
@@ -2891,8 +2910,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services or, when it was killed before it logged its spend, the
-  hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it
+  logged its spend, the hours since it started, at `--hourly-usd`.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -3006,15 +3025,43 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them one at a time in the
-  reverse of the order `--service` names them, each gone before the next, since Cloud
-  deletes a service after the call answers and a warehouse's first service only once its
-  others are gone; a delete it refuses is tried again once another is gone. A service left
-  standing is named. With `--keep-services` it keeps them instead, so the leakage suite,
-  the fault gate's cases that act on the ClickHouse service and the other gates that need
-  the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
-  were kept to the results' spend, and a service it leaves standing stays kept for the
-  next `drop`.
+  it logs its spend and stops its services, then deletes them one at a time in the reverse
+  of the order `--service` names them, each gone before the next, since Cloud deletes a
+  service after the call answers and a warehouse's first service only once its others are
+  gone; a delete it refuses is tried again once another is gone. The insert service, the
+  warehouse's first, is named first: the delete order and `drop --service`'s refusal below
+  take the first service named to be the warehouse's first. A drop counts a service the API
+  no longer finds as gone, as when Cloud finished its delete after the drop stopped waiting:
+  the run read each service before it started. A service left standing is named and recorded
+  as kept, with no endpoints, so `drop` and `guard` find it. With `--keep-services` it keeps
+  them instead, so the leakage suite, the fault gate's cases that act on the ClickHouse
+  service and the other gates that need the loaded rung run on them; `drop` then stops and
+  deletes them, and adds the hours since the run kept them to the results' spend at their
+  prices. `drop --service <id>` drops that service alone and leaves the others kept with
+  their endpoints, so the search service goes before the migration suite, which needs the
+  writer alone; it refuses the first service the run recorded while another stays kept. A
+  drop that takes a service adds the hours since the last one to the spend at the prices of
+  every service kept over them, so no two entries hold the same hour. A service a drop
+  leaves standing stays kept for the next `drop`. A drop acts only on the service ids the
+  run recorded, never on a name or a prefix, and refuses an id they do not hold.
+- The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
+  results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
+  reaching the cap it stops its work, saves its results, drops its services even with
+  `--keep-services`, and exits 1 naming the cap. The cap is recorded beside the spend
+  (`spend_cap`), with the dollars it was first reached at (`reached`). While the services
+  are kept, `guard --results F` reads the same meter every minute: the results' spend, the
+  spend of each `--spend-file` (the answers', whose model dollars are not hourly), and
+  each kept service's hours at its price; a spend file not written yet counts as none, and
+  the guard and the suites name it when they start. At the cap the guard drops every kept
+  service, drops one left standing again at the next reading, and exits 1 once they are
+  gone; it exits 0 once a `drop` took them all before the cap. A suite takes the hours it
+  will keep the services (`--hours`, an estimate) and refuses to start when those hours at
+  the kept services' prices pass what the cap leaves of the same meter. The fault gate and
+  the answers take no estimate, as the answers' model dollars are not known before they
+  run, and the guard drops the services under them at the cap. The answers' agents read
+  the meter too, the run's results (`--results`) with their own spend, before their tasks
+  start, as each reply arrives and once they end, and stop without writing their row at
+  the cap or once a drop took a service they run on.
 
 #### Rung H2
 
@@ -3037,8 +3084,9 @@ what is missing.
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
-    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
-    --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
+    --cloud-org <org-id> --service <insert-id>=<usd> --service <search-id>=<usd> \
+    --hourly-usd <usd> --spend-cap-usd <usd> --texts corpus.jsonl --model model.json \
+    --peak-rate <3x peak> \
     --labelled <beir-set-dir> --out bench/out/content_scale/h2.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
     --results bench/out/content_scale/h2.json --model model.json

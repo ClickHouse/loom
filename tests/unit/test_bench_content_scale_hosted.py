@@ -15,31 +15,35 @@ read with the timed passes unhedged and uncut, their partial answers and failed 
 counted, on a search client with no slot gate; the GET rate at the I/O pool's width; the
 burst's partial answers, from no answer times; and the services stopped then deleted last
 named first, each gone before the next, a refused delete tried again, on the way out whether
-the run ended or failed, or kept and dropped later. A resumed run keeps the results, points
-and kept hours of the run it resumes, adds the hours of one killed before it logged its
-spend, skips a writing leg whose section that run saved, measures each mark whose measure
-that run did not save, its org points kept, and ends only the saved erasure versions still
-live. At H2: a shard a namespace, none loaded past a loader's cap, the neighbour orgs'
-copies of the documents below the load's copy mark, the whole-org searches at each
-checkpoint, the searches at the peak's rate and the victim beside its neighbours, each query
-drawn from every held-out one and each neighbour's from a share of its own, each giving the
-section its gate line reads. The directory namespace's documents dealt by directory, a
-generated one's topic and a real one's path's parent, the documents of the lowest-numbered
-groups to take one counted by directory for the deal's figures in any file order, and a real
-corpus refused, after every other refusal, at a line that is not UTF-8 or not a JSON object,
-or a document that names no path, its blank lines skipped. A filtered share that no grant
-reaches is recorded while the leg goes on, and each share is saved as it is measured. The
-exhaustive leg runs at H1 alone and the cost leg at H2 alone: the sweep at its marks on the
-load, both paths timed against the recall check's exact top, and the cost leg's components
-priced at the model's rates, each hedge known by its query id and a figure it could not read
-left out; each section judged as its gate reads it. H1's own legs, at H1 alone: the
-documents the load keeps for them, the hourly masking run and the daily posting step timed
-apart, each vector timed from its write until its chunks are read, a write to a killed
-holder's bucket refused then taken on retry past its lease's take, a call's statements
-counted over each service once and gets only of documents that landed, a cached key dropped
-on a replica that holds it, the masking run starting from the erasure leg's start, and the
-legs in order on a settled queue. Fakes stand in for the services: no server and no
-spend."""
+the run ended or failed, or kept and dropped later, all or one, their hours at their prices
+with no hour in two entries, only by the ids the run recorded and the first recorded last,
+and a service the drop on the way out left standing kept; the spend read against the cap
+before and while the run works, a run refused without a cap or with its services priced past
+its price, and stopped at its cap with its services dropped, kept or not. A resumed run
+keeps the results, points and kept hours of the run it resumes, adds the hours of one killed
+before it logged its spend, skips a writing leg whose section that run saved, measures each
+mark whose measure that run did not save, its org points kept, and ends only the saved
+erasure versions still live. At H2: a shard a namespace, none loaded past a loader's cap,
+the neighbour orgs' copies of the documents below the load's copy mark, the whole-org
+searches at each checkpoint, the searches at the peak's rate and the victim beside its
+neighbours, each query drawn from every held-out one and each neighbour's from a share of
+its own, each giving the section its gate line reads. The directory namespace's documents
+dealt by directory, a generated one's topic and a real one's path's parent, the documents of
+the lowest-numbered groups to take one counted by directory for the deal's figures in any
+file order, and a real corpus refused, after every other refusal, at a line that is not
+UTF-8 or not a JSON object, or a document that names no path, its blank lines skipped. A
+filtered share that no grant reaches is recorded while the leg goes on, and each share is
+saved as it is measured. The exhaustive leg runs at H1 alone and the cost leg at H2 alone:
+the sweep at its marks on the load, both paths timed against the recall check's exact top,
+and the cost leg's components priced at the model's rates, each hedge known by its query id
+and a figure it could not read left out; each section judged as its gate reads it. H1's own
+legs, at H1 alone: the documents the load keeps for them, the hourly masking run and the
+daily posting step timed apart, each vector timed from its write until its chunks are read,
+a write to a killed holder's bucket refused then taken on retry past its lease's take, a
+call's statements counted over each service once and gets only of documents that landed, a
+cached key dropped on a replica that holds it, the masking run starting from the erasure
+leg's start, and the legs in order on a settled queue. Fakes stand in for the services: no
+server and no spend."""
 
 from __future__ import annotations
 
@@ -96,7 +100,8 @@ from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 from tests.unit.test_bench_content_scale_gates import passing_model
 
 SPEC = corpus.Spec(seed=4, dims=8, topics=8, words=6)
-READY = ["--cloud-org", "org-1", "--service", "svc-w", "--service", "svc-s", "--hourly-usd", "9"]
+SERVICES = ["--cloud-org", "org-1", "--service", "svc-w=5", "--service", "svc-s=4"]
+READY = [*SERVICES, "--hourly-usd", "9", "--spend-cap-usd", "5000"]
 
 
 def _args(*extra: str, rung: str = "H1") -> Any:
@@ -212,7 +217,7 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
             "the generator is load: at H1 it runs the growth leg alone (--leg growth)"
         )
 
-    assert "--hourly-usd" in hosted.refusal(_args(*READY[:-2], "--texts", "c.jsonl"))
+    assert "--hourly-usd" in hosted.refusal(_args(*SERVICES, "--texts", "c.jsonl"))
     # The corpus is not read before the run: its deal reads each line the load writes before
     # it writes one (`content_scale_loaders.deal_texts`). A file that is not there is
     # refused.
@@ -1566,7 +1571,8 @@ def _cloud(
     """The Cloud API: `failing` services answer 500, `undeletable` ones answer 500 to a
     delete, and `primary` refuses its delete while another service of the warehouse is
     not yet gone. A deleted service reads `terminating` `terminating` times, then is not
-    found."""
+    found, as is a service `states` does not hold. A service's endpoints are at its id's
+    host, public and private link."""
     gone_after: dict[str, int] = {}
 
     def gone(service: str) -> bool:
@@ -1579,6 +1585,8 @@ def _cloud(
         assert request.headers["authorization"].startswith("Basic ")
         if service in failing:
             return httpx.Response(500, json={"error": "down"})
+        if service not in states:
+            return httpx.Response(404, json={"error": "not found"})
         if request.method == "PATCH":
             assert json.loads(request.content) == {"command": "stop"}
             return httpx.Response(200, json={"result": {}})
@@ -1590,7 +1598,11 @@ def _cloud(
                 return httpx.Response(200, json={"result": {"state": "terminating"}})
             left = states[service]
             state = left.pop(0) if len(left) > 1 else left[0]
-            return httpx.Response(200, json={"result": {"state": state}})
+            endpoints = [
+                {"protocol": "https", "host": f"{service}.us-east-1.aws.cloud", "port": 8443},
+                {"protocol": "nativesecure", "host": f"{service}.vpce.cloud", "port": 9440},
+            ]
+            return httpx.Response(200, json={"result": {"state": state, "endpoints": endpoints}})
         if service in undeletable:
             return httpx.Response(500, json={"error": "down"})
         if service == primary and any(not gone(s) for s in states if s != service):
@@ -1682,6 +1694,105 @@ async def test_deletes_refused_with_no_progress_are_left(monkeypatch, capsys) ->
 
 
 @pytest.mark.usefixtures("cloud_key")
+async def test_a_service_the_api_no_longer_finds_is_gone_and_not_deleted(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
+    seen: list[tuple[str, str]] = []
+    # svc-s was deleted after its drop stopped waiting, or before the drop saved its record.
+    transport = _cloud({"svc-w": ["stopped"]}, set(), seen, primary="svc-w")
+    drop = hosted.drop_services
+    monkeypatch.setattr(hosted, "drop_services", functools.partial(drop, transport=transport))
+    kept = {"cloud_org": "org-1", "services": {"svc-w": 5.0, "svc-s": 4.0}, "at": time.time()}
+    results: dict[str, Any] = {"kept": kept}
+
+    # The record ends, so `guard` and `drop` stop retrying it.
+    assert await hosted.drop_kept(results) == []
+
+    assert "kept" not in results
+    assert [path for method, path in seen if method == "DELETE"] == ["svc-w"]
+    assert "service svc-s is gone already" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("cloud_key")
+async def test_each_service_is_read_and_must_be_the_runs_writer_or_search() -> None:
+    seen: list[tuple[str, str]] = []
+    running = {"svc-w": ["running"], "svc-s": ["running"], "svc-prod": ["running"]}
+    transport = _cloud(running, {"svc-down"}, seen)
+    # The writer at its public host, the search service at its private link host.
+    writer, search = "svc-w.us-east-1.aws.cloud:8443", "svc-s.vpce.cloud:9440"
+
+    async def refusal(*services: str) -> str | None:
+        return await hosted.service_refusal("org-1", services, writer, search, transport)
+
+    assert await refusal("svc-w", "svc-s") is None
+    # Read only: nothing is stopped or deleted.
+    assert seen == [("GET", "svc-w"), ("GET", "svc-s")]
+
+    # A mistyped id, which a drop would take for gone while the service meant runs on.
+    assert await refusal("svc-w-typo", "svc-s") == (
+        "the Cloud API finds no service svc-w-typo in org-1: --service"
+    )
+    found = await refusal("svc-w", "svc-down")
+    assert found is not None
+    assert found.startswith("the Cloud API did not read service svc-down: HTTPStatusError")
+    # Another service of the org, which a drop would delete while the run's runs on.
+    assert await refusal("svc-prod", "svc-s") == (
+        f"service svc-prod is not --writer {writer}'s: --service names the insert service "
+        "(--writer's) first, then the search service (--search's)"
+    )
+    assert await refusal("svc-w", "svc-prod") == (
+        f"service svc-prod is not --search {search}'s: --service names the insert service "
+        "(--writer's) first, then the search service (--search's)"
+    )
+    # The search service first, which the delete order would take for the insert service.
+    assert (await refusal("svc-s", "svc-w") or "").startswith("service svc-s is not --writer")
+    # A service left out, or one more, is refused before any read.
+    del seen[:]
+    want = (
+        "--service names each service the run uses, 2 here: the insert service (--writer's) "
+        "first, then the search service (--search's)"
+    )
+    assert await refusal("svc-w") == want
+    assert await refusal("svc-w", "svc-s", "svc-prod") == want
+    assert seen == []
+    # A writer that also serves the searches is the run's one service.
+    found = await hosted.service_refusal("org-1", ["svc-w"], writer, writer, transport)
+    assert found is None
+    found = await hosted.service_refusal("org-1", ["svc-w", "svc-s"], writer, writer, transport)
+    assert found == (
+        "--service names each service the run uses, 1 here: the one service --writer and "
+        "--search share"
+    )
+
+
+@pytest.mark.usefixtures("cloud_key")
+async def test_a_service_read_with_no_endpoints_or_an_unreadable_body_is_refused() -> None:
+    bodies = {
+        "svc-bare": httpx.Response(200, json={"result": {"state": "running"}}),
+        "svc-html": httpx.Response(200, text="<html>maintenance</html>"),
+        "svc-other": httpx.Response(200, json={"error": "shape"}),
+    }
+    transport = httpx.MockTransport(lambda r: bodies[r.url.path.rsplit("/", 1)[-1]])
+    writer = "svc-w.us-east-1.aws.cloud:8443"
+
+    # No endpoints matches no host; a body with no service in it is a read that failed.
+    async def refusal(service: str) -> str:
+        return await hosted.service_refusal("org-1", [service], writer, writer, transport) or ""
+
+    assert await refusal("svc-bare") == (
+        f"service svc-bare is not --writer {writer}'s: --service names the one service "
+        "--writer and --search share"
+    )
+    assert (await refusal("svc-html")).startswith(
+        "the Cloud API did not read service svc-html: JSONDecodeError"
+    )
+    assert (await refusal("svc-other")).startswith(
+        "the Cloud API did not read service svc-other: KeyError"
+    )
+
+
+@pytest.mark.usefixtures("cloud_key")
 async def test_a_service_that_never_stops_is_left_and_not_deleted(monkeypatch) -> None:
     monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
     monkeypatch.setattr(hosted, "STOP_WAIT_S", -1.0)
@@ -1751,13 +1862,20 @@ async def test_a_run_that_fails_saves_what_it_measured_and_drops_its_services(
     assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
     # Saved while it runs with its start, which its spend replaces.
     assert saved[0].pop("started_at") == pytest.approx(time.time(), abs=60)
+    capped = {"rung": "H1", "spend_cap": {"usd": 5000.0}, "loaded": {"documents": 10}}
+    # The service the drop left standing is kept from the run's end, at its price, with no
+    # endpoints: `drop` and `guard` find it.
+    at = saved[-1]["kept"]["at"]
+    assert abs(at - time.time()) < 60
+    standing = {"cloud_org": "org-1", "services": {"svc-s": 4.0}, "at": at}
     assert saved == [
-        {"rung": "H1", "loaded": {"documents": 10}},
-        {"rung": "H1", "loaded": {"documents": 10}, "spend": [_spent()]},
+        capped,
+        {**capped, "spend": [_spent()]},
+        {**capped, "spend": [_spent()], "kept": standing},
     ]
     err = capsys.readouterr().err
     assert "spend: 0.00 dollars over 0.00 h" in err
-    assert "services NOT dropped, drop them by hand: svc-s" in err
+    assert "services NOT dropped, kept for `content_scale.py drop` and `guard`: svc-s" in err
 
 
 async def test_a_run_that_ends_saves_its_results_and_spend_and_keeps_its_points(
@@ -1775,15 +1893,25 @@ async def test_a_run_that_ends_saves_its_results_and_spend_and_keeps_its_points(
     monkeypatch.setattr(hosted, "_on_stack", ended)
     args = _args(*READY, "--writer", "w:1", "--search", "s:1")
 
-    results = await hosted.rung(args, saved.append, kept.append)
+    results = await hosted.rung(
+        args, lambda r: saved.append(json.loads(json.dumps(r))), kept.append
+    )
 
-    assert results == {"rung": "H1", "latency": {"head_check_ms": 4.0}, "spend": [_spent()]}
-    assert saved == [results]
+    measured = {
+        "rung": "H1",
+        "spend_cap": {"usd": 5000.0},
+        "latency": {"head_check_ms": 4.0},
+        "spend": [_spent()],
+    }
+    # Saved before the drop with nothing kept, then with the service it left standing.
+    standing = {"cloud_org": "org-1", "services": {"svc-s": 4.0}, "at": saved[-1]["kept"]["at"]}
+    assert saved == [measured, {**measured, "kept": standing}]
+    assert results == saved[-1]
     assert kept == [[point]]
     assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
 
 
-async def test_kept_services_are_dropped_later_with_the_hours_they_were_kept(
+async def test_kept_services_are_dropped_later_each_with_its_hours_at_its_price(
     stubbed_stack, monkeypatch, capsys
 ) -> None:
     async def ended(args, shards, results, save, keep, *, points) -> None:
@@ -1795,33 +1923,25 @@ async def test_kept_services_are_dropped_later_with_the_hours_they_were_kept(
     results = await hosted.rung(args, lambda _: None, lambda _: None)
 
     assert stubbed_stack == []
-    kept = results["kept"]
-    assert (kept["cloud_org"], kept["services"], kept["hourly_usd"]) == (
-        "org-1",
-        ["svc-w", "svc-s"],
-        9.0,
-    )
+    kept = json.loads(json.dumps(results["kept"]))
+    assert (kept["cloud_org"], kept["services"]) == ("org-1", {"svc-w": 5.0, "svc-s": 4.0})
     # The suites on the kept services reach its shard by these.
     assert (kept["writer"], kept["search"], kept["database"]) == ("w:1", "s:1", "content_ladder")
-    assert "drop them with `content_scale.py drop`" in capsys.readouterr().err
+    assert results["spend_cap"] == {"usd": 5000.0}
+    assert "run `content_scale.py guard`" in capsys.readouterr().err
 
-    # Two hours on, the drop leaves the search service: it stays kept from then.
+    # Two hours on, the drop leaves the search service: both services' two hours are spent at
+    # their prices, and the search service stays kept from then, with the endpoints.
     now = kept["at"] + 7200
     monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: now))
     assert await hosted.drop_kept(results) == ["svc-s"]
     assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
     assert results["spend"][1] == {
-        "what": "services kept for the rung's suites",
+        "what": "services kept until dropped: svc-w, svc-s",
         "hours": 2.0,
         "dollars": 18.0,
     }
-    # No suite runs on what is left: its endpoints are gone from the record.
-    assert results["kept"] == {
-        "cloud_org": "org-1",
-        "services": ["svc-s"],
-        "hourly_usd": 9.0,
-        "at": now,
-    }
+    assert results["kept"] == {**kept, "services": {"svc-s": 4.0}, "at": now}
 
     async def all_dropped(org: str, services: list[str]) -> list[str]:
         stubbed_stack.append((org, list(services)))
@@ -1831,8 +1951,203 @@ async def test_kept_services_are_dropped_later_with_the_hours_they_were_kept(
     monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: now + 360))
     assert await hosted.drop_kept(results) == []
     assert stubbed_stack[-1] == ("org-1", ["svc-s"])
-    assert results["spend"][2]["hours"] == 0.1
+    # Its hours since the last drop, at its own price.
+    assert (results["spend"][2]["hours"], results["spend"][2]["dollars"]) == (0.1, 0.4)
     assert "kept" not in results
+
+
+async def test_a_drop_of_one_service_keeps_the_others_and_no_two_entries_hold_an_hour(
+    monkeypatch,
+) -> None:
+    dropped: list[list[str]] = []
+
+    async def drop(org: str, services: list[str]) -> list[str]:
+        dropped.append(list(services))
+        return []
+
+    now = [3 * 3600.0]
+    monkeypatch.setattr(hosted, "drop_services", drop)
+    monkeypatch.setattr(hosted, "time", SimpleNamespace(time=lambda: now[0]))
+    kept = {
+        "cloud_org": "org-1",
+        "services": {"svc-w": 5.0, "svc-s": 4.0},
+        "at": 0.0,
+        "writer": "w:1",
+        "search": "s:1",
+        "database": "content_ladder",
+    }
+    results: dict[str, Any] = {"rung": "H1", "spend": [_spent(1.0)], "kept": dict(kept)}
+
+    assert await hosted.drop_kept(results, ["svc-s"]) == []
+
+    assert dropped == [["svc-s"]]
+    both = "services kept until dropped: svc-w, svc-s"
+    assert results["spend"] == [_spent(1.0), {"what": both, "hours": 3.0, "dollars": 27.0}]
+    # The migration suite runs on the writer alone, at the endpoints the run kept.
+    assert results["kept"] == {**kept, "services": {"svc-w": 5.0}, "at": now[0]}
+
+    # The writer two hours later: five hours kept in all, $37 of them, beside the run's.
+    now[0] = 5 * 3600.0
+    assert await hosted.drop_kept(results) == []
+    assert results["spend"][-1] == {
+        "what": "services kept until dropped: svc-w",
+        "hours": 2.0,
+        "dollars": 10.0,
+    }
+    assert "kept" not in results
+    found = gates.spend("H1", {"spend": results["spend"]}, gates.Model())
+    assert found.checks[0].detail.startswith("$46 over 6.0 h")
+
+
+@pytest.mark.usefixtures("cloud_key")
+def test_a_drop_is_refused_without_kept_services_a_recorded_id_or_a_key(monkeypatch) -> None:
+    kept = {"kept": {"services": {"svc-w": 5.0, "svc-s": 4.0}}}
+    assert hosted.drop_refusal({"rung": "H1"}) == "the run kept no services"
+    assert hosted.drop_refusal(kept) is None
+    assert hosted.drop_refusal(kept, ["svc-s"]) is None
+    # A drop acts on the ids the run recorded alone, never on a name or a prefix.
+    assert hosted.drop_refusal(kept, ["svc-s", "svc", "svc-w-2"]) == (
+        "the run kept no service svc, svc-w-2: a drop takes only the ids it recorded"
+    )
+    # Cloud deletes the first service only once the others are gone: alone, it would be
+    # stopped and left standing.
+    assert hosted.drop_refusal(kept, ["svc-w"]) == (
+        "Cloud deletes the first service the run recorded, svc-w, only once the others are "
+        "gone: drop svc-s first, or with it"
+    )
+    assert hosted.drop_refusal(kept, ["svc-w", "svc-s"]) is None
+    assert hosted.drop_refusal({"kept": {"services": {"svc-w": 5.0}}}, ["svc-w"]) is None
+    monkeypatch.delenv(hosted.CLOUD_KEY[0])
+    assert hosted.CLOUD_KEY[0] in hosted.drop_refusal(kept)
+
+
+@pytest.mark.usefixtures("cloud_key")
+def test_a_run_is_refused_without_a_spend_cap_or_with_its_services_priced_past_its_price(
+    tmp_path, capsys
+) -> None:
+    texts = _texts(tmp_path, {"text": "a b", "path": "repo/a.md"})
+    model = _file(tmp_path, "model.json", {"narrowest_draws": 40})
+    corpus_and_model = ["--texts", texts, "--model", model]
+    assert hosted.refusal(_args(*READY, *corpus_and_model)) is None
+    uncapped = [*SERVICES, "--hourly-usd", "9", *corpus_and_model]
+    for rung, legs in (("H1", []), ("H2", ["--leg", "org"])):
+        assert hosted.refusal(_args(*uncapped, *legs, rung=rung)) == (
+            "it stops and drops its services at a spend cap: --spend-cap-usd"
+        )
+    priced_past = [*SERVICES, "--hourly-usd", "8", "--spend-cap-usd", "50", *corpus_and_model]
+    assert hosted.refusal(_args(*priced_past)) == (
+        "the services' prices, $9.00 an hour, pass --hourly-usd"
+    )
+    # Prices that add up to --hourly-usd pass, though 1.1 + 2.2 is 3.3000000000000003.
+    summed = ["--cloud-org", "org-1", "--service", "svc-w=1.1", "--service", "svc-s=2.2"]
+    summed += ["--hourly-usd", "3.3", "--spend-cap-usd", "50", *corpus_and_model]
+    assert hosted.refusal(_args(*summed)) is None
+    # Each service is named with its price an hour, and once.
+    for service in ("svc-w", "svc-w=", "svc-w=0", "svc-w=-1", "=4", "svc-w=nan"):
+        with pytest.raises(SystemExit):
+            _args("--service", service)
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        _args("--service", "svc-w=5", "--service", "svc-w=4")
+    assert "--service svc-w: each service is named once" in capsys.readouterr().err
+
+
+def test_the_meter_counts_every_spend_entry_and_each_kept_services_hours_at_its_price() -> None:
+    kept = {"services": {"svc-w": 5.0, "svc-s": 4.0}, "at": 3600.0}
+    results = {"spend": [_spent(1.0)], "kept": kept}
+    answers = {"spend": [{"what": "the agents' model calls", "hours": 0.0, "dollars": 2.5}]}
+
+    assert hosted.metered(results, [answers], 3 * 3600.0) == 9.0 + 2.5 + 2 * 9.0
+    assert hosted.metered({"spend": [_spent(1.0)]}, [{}], 3 * 3600.0) == 9.0
+
+
+async def test_the_cap_is_read_before_the_work_starts_and_while_it_runs(monkeypatch) -> None:
+    monkeypatch.setattr(hosted, "METER_S", 0.01)
+    started: list[str] = []
+
+    async def work() -> str:
+        started.append("work")
+        return "done"
+
+    with pytest.raises(hosted.CapReached, match=r"\$12\.00, reached --spend-cap-usd 10\.00"):
+        await hosted.capped(work, lambda: 12.0, 10.0)
+    assert started == []
+    assert await hosted.capped(work, lambda: 9.0, 10.0) == "done"
+
+    # Cancelled at the cap, the work's own exits run before CapReached reaches the caller,
+    # and an exit that fails does not hide it.
+    readings = iter([0.0, 5.0, 11.0])
+    exits: list[str] = []
+
+    async def forever() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            exits.append("cancelled")
+            raise RuntimeError("a loader did not stop")
+
+    with pytest.raises(hosted.CapReached) as reached:
+        await hosted.capped(forever, lambda: next(readings), 10.0)
+    assert exits == ["cancelled"] and reached.value.dollars == 11.0
+
+
+@pytest.mark.parametrize("keeping", [False, True], ids=["dropped", "kept"])
+def test_a_run_stops_at_its_spend_cap_saves_drops_its_services_and_exits_nonzero(
+    keeping, stubbed_stack, monkeypatch, tmp_path, capsys
+) -> None:
+    async def forever(args, shards, results, save, keep, *, points) -> None:
+        results["loaded"] = {"documents": 10}
+        save(results)
+        await asyncio.Event().wait()
+
+    # An hour at each reading of the clock.
+    readings = iter(range(100))
+    clock = SimpleNamespace(monotonic=lambda: 3600.0 * next(readings), time=lambda: 0.0)
+    monkeypatch.setattr(hosted, "_on_stack", forever)
+    monkeypatch.setattr(hosted, "METER_S", 0.01)
+    monkeypatch.setattr(hosted, "time", clock)
+    monkeypatch.setattr(cli, "_refused", lambda args: None)
+    monkeypatch.chdir(tmp_path)
+    capped = [*SERVICES, "--hourly-usd", "9", "--spend-cap-usd", "20"]
+    kept = ["--keep-services"] if keeping else []
+    args = _args(*capped, "--writer", "w:1", "--search", "s:1", *kept)
+
+    assert cli.run(args) == 1
+
+    # The services it named are dropped, even when it was to keep them, and the one the drop
+    # left standing is kept for `drop` and the guard, with no endpoints.
+    assert stubbed_stack == [("org-1", ["svc-w", "svc-s"])]
+    saved = json.loads((tmp_path / "h.json").read_text())
+    assert saved["loaded"] == {"documents": 10}
+    assert saved["kept"] == {"cloud_org": "org-1", "services": {"svc-s": 4.0}, "at": 0.0}
+    assert saved["spend_cap"]["usd"] == 20.0 and saved["spend_cap"]["reached"] >= 20.0
+    [spent] = saved["spend"]
+    assert spent["dollars"] >= saved["spend_cap"]["reached"]
+    assert "stopped at the spend cap: its spend, $" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("cloud_key")
+async def test_the_caps_stop_and_a_drop_delete_the_recorded_ids_and_no_other(monkeypatch) -> None:
+    monkeypatch.setattr(hosted, "STATE_POLL_S", 0.0)
+    seen: list[tuple[str, str]] = []
+    # The organization holds other services whose names share the run's ids.
+    names = ("svc-w", "svc-s", "svc-w-2", "svc-s-old", "svc")
+    drop = hosted.drop_services
+    transport = _cloud({name: ["stopped"] for name in names}, set(), seen)
+    monkeypatch.setattr(hosted, "drop_services", functools.partial(drop, transport=transport))
+    # A resumed run whose earlier spend is past its cap stops before its work starts.
+    args = _args(*SERVICES, "--hourly-usd", "9", "--spend-cap-usd", "5", "--writer", "w:1")
+    with pytest.raises(hosted.CapReached):
+        await hosted.rung(args, lambda _: None, list, earlier={"spend": [_spent(1.0)]})
+    assert {path.split("/")[0] for _, path in seen} == {"svc-w", "svc-s"}
+
+    # A drop of one kept service, on the organization as it was.
+    seen.clear()
+    transport = _cloud({name: ["stopped"] for name in names}, set(), seen)
+    monkeypatch.setattr(hosted, "drop_services", functools.partial(drop, transport=transport))
+    kept = {"cloud_org": "org-1", "services": {"svc-w": 5.0, "svc-s": 4.0}, "at": time.time()}
+    assert await hosted.drop_kept({"kept": kept}, ["svc-s"]) == []
+    assert {path.split("/")[0] for _, path in seen} == {"svc-s"}
 
 
 async def test_a_resumed_run_keeps_what_the_run_it_resumes_measured_and_its_kept_hours(
@@ -1851,12 +2166,7 @@ async def test_a_resumed_run_keeps_what_the_run_it_resumes_measured_and_its_kept
 
     monkeypatch.setattr(load, "register", register)
     monkeypatch.setattr(hosted, "_on_stack", resumed)
-    kept = {
-        "cloud_org": "org-1",
-        "services": ["svc-w"],
-        "hourly_usd": 9.0,
-        "at": time.time() - 7200,
-    }
+    kept = {"cloud_org": "org-1", "services": {"svc-w": 9.0}, "at": time.time() - 7200}
     earlier = {"rung": "H1", "loaded": {"documents": 10}, "spend": [_spent(1.0)], "kept": kept}
     args = _args(*READY, "--writer", "w:1", "--search", "s:1", "--resume")
 
@@ -1901,15 +2211,9 @@ async def test_a_resumed_run_adds_the_hours_of_a_run_killed_before_its_spend(
     assert gone["dollars"] == pytest.approx(27.0, abs=0.1)
     assert seen["started_at"] > earlier["started_at"]
     assert results["spend"][0] == gone and len(results["spend"]) == 2
-    assert "started_at" not in results and "kept" not in results
-
-
-@pytest.mark.usefixtures("cloud_key")
-def test_a_drop_is_refused_without_kept_services_or_a_key(monkeypatch) -> None:
-    assert hosted.drop_refusal({"rung": "H1"}) == "the run kept no services"
-    assert hosted.drop_refusal({"kept": {}}) is None
-    monkeypatch.delenv(hosted.CLOUD_KEY[0])
-    assert hosted.CLOUD_KEY[0] in hosted.drop_refusal({"kept": {}})
+    assert "started_at" not in results
+    # Kept only as the stubbed drop left the search service standing.
+    assert results["kept"]["services"] == {"svc-s": 4.0}
 
 
 # --- rung H2 ------------------------------------------------------------------------------
