@@ -49,8 +49,33 @@ def _called_in_order(entry: _Function, private: str, check: str) -> bool:
         if node.type == "call_expression":
             name = entry.method(node, {receiver}, with_args=True)
             if name in (private, check):
-                calls.append(name)
-    return calls == [private, check]
+                calls.append((name, node.start_byte))
+    if [name for name, _ in calls] != [private, check]:
+        return False
+    # The option must run in a later statement. Arguments run before
+    # their caller and two arms of one branch can never run together.
+    steps = _body(entry.node)
+    positions = [
+        i
+        for _, at in calls
+        for i, step in enumerate(steps)
+        if step.start_byte <= at < step.end_byte
+    ]
+    if len(positions) != 2:
+        return False
+    first, last = positions
+    if first >= last or steps[first].type not in {"expression_statement", "for_statement"}:
+        return False
+    if any(
+        n.type in {"return_statement", "goto_statement"} for n in named_descendants(steps[first])
+    ):
+        return False
+    if not all(step.type == "expression_statement" for step in steps[first + 1 : last + 1]):
+        return False
+    return not any(
+        n.type == "binary_expression" and _text(n, "operator") in {"&&", "||"}
+        for n in named_descendants(steps[last])
+    )
 
 
 def _setup(
@@ -78,6 +103,8 @@ def _setup(
             continue
         if step.end_point[0] - step.start_point[0] < (head.end_line - head.start_line) // 2:
             continue
+        if any(_text(s) not in {"return", "return nil"} for s in steps[i + 1 :]):
+            return ()
         end = steps[i - 1].end_point[0]
         omitted = code_tokens(impl.source[step.start_byte :].decode())
         if step.start_point[0] <= end or {option, option + "s"}.intersection(omitted):
@@ -91,14 +118,20 @@ def _methods(page: list[CodeUnit], query: str) -> tuple[int, int, str] | None:
     if not _SCALAR.search(query) or re.search(r"\[\d*\]|\b(?:map\[|slices?\b|arrays?\b)", query):
         return None
     options = {
-        item.partition(":")[0].lower()
-        for group in _TAG.findall(query)
-        for item in group.split(",")
-        if len(item.partition(":")[0]) >= 3 and item.partition(":")[0].isidentifier()
+        item.partition(":")[0].lower() for group in _TAG.findall(query) for item in group.split(",")
     }
+    if len(options) != 1:
+        return None
+    option = options.pop()
     head = page[0]
     owner, _, name = head.symbol.rpartition("::")
-    if not options or "::" not in owner or not name.isidentifier() or not name[0].islower():
+    if (
+        len(option) < 3
+        or not option.isidentifier()
+        or "::" not in owner
+        or not name.isidentifier()
+        or not name[0].islower()
+    ):
         return None
     public = name[0].upper() + name[1:]
     prose = _QUOTED.sub(" ", query)
@@ -106,15 +139,16 @@ def _methods(page: list[CodeUnit], query: str) -> tuple[int, int, str] | None:
         return None
     callers = [i for i, u in enumerate(page) if u.symbol == f"{owner}::{public}"]
     matches = [
-        (i, option)
+        i
         for i, u in enumerate(page)
-        if i and u.symbol.rpartition("::")[0] == owner and u.elided
-        for option in options
-        if {option, option + "s"}.intersection(code_tokens(bare_name(u.symbol)))
+        if i
+        and u.symbol.rpartition("::")[0] == owner
+        and u.elided
+        and {option, option + "s"}.intersection(code_tokens(bare_name(u.symbol)))
     ]
-    if len(callers) != 1 or len(matches) != 1 or callers[0] == matches[0][0]:
+    if len(callers) != 1 or len(matches) != 1 or callers[0] == matches[0]:
         return None
-    return callers[0], *matches[0]
+    return callers[0], matches[0], option
 
 
 async def fit_method_options(

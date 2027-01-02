@@ -109,6 +109,7 @@ async def test_option_handling_fits_with_a_complete_setup_range() -> None:
         (2, "r.read(target)", "other.read(target)"),
         (2, "r.read(target)", "r := other; r.read(target)"),
         (2, "r.read(target)", "go r.read(target)"),
+        (2, "r.read(target)", "return r.read(target)"),
         (2, "r.trimSpaces(target)", "defer r.trimSpaces(target)"),
         (2, "r.trimSpaces(target)", "sink := r.trimSpaces; sink(target)"),
         (2, "r.trimSpaces(target)", "r.trimSpaces(target); r.read(target)"),
@@ -140,6 +141,43 @@ async def test_uncertain_method_path_keeps_the_whole_implementation(
 )
 async def test_other_questions_keep_the_original_evidence(query: str) -> None:
     page = _page()
+    budget = _budget(page)
+    assert await _reply(page, budget, query) == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "r.read(r.trimSpaces(target))",
+        "if use { r.read(target) } else { r.trimSpaces(target) }",
+        "if use { r.read(target) }; if !use { r.trimSpaces(target) }",
+        "return r.read(target); r.trimSpaces(target)",
+    ],
+)
+async def test_nested_or_alternative_calls_do_not_establish_execution_order(
+    expression: str,
+) -> None:
+    page = _page()
+    page[2] = _unit("Reader::Read", "func (r *Reader) Read(target any) { " + expression + " }", 170)
+    budget = _budget(page)
+    assert await _reply(page, budget) == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize("reason", ["write", "another option", "short circuit", "return value"])
+async def test_the_end_of_the_private_method_can_determine_the_answer(reason: str) -> None:
+    page = _page()
+    query = _QUERY
+    source = page[0].body
+    if reason == "write":
+        source = source.rsplit("}", 1)[0] + '    target.Name = "after"\n}\n'
+    elif reason == "another option":
+        query = query.replace(",trim", ",trim,upper")
+        source = source.replace("add(target)", "if target.upper { up(target) }", 1)
+    elif reason == "short circuit":
+        source = source.replace("target.IsList()", "target.IsList() || target.trim")
+    else:
+        source = source.rsplit("}", 1)[0] + "    return process(target)\n}\n"
+    page[0] = _unit("Reader::read", source, 10)
     budget = _budget(page)
     assert await _reply(page, budget, query) == budget_units(page, budget)[0]
 
