@@ -895,13 +895,17 @@ the census counts such a document apart (`held:content.heads`), which reopens
 `speaker.rewrite` too. A census that finds nothing else left fails the saga with
 `SpeakerShardsHeld`, which counts no attempt: the recovery worker runs the rewrite again at
 each retry, and the erasure completes once no hold names the document. A restore's replay,
-which runs no census, fails with `SpeakerShardsHeld` once it has written the rest.
+which runs no census, runs every step and then fails at `speaker.rewrite` with
+`SpeakerShardsHeld`, so it waits for a reconcile after the release. A step that left a held
+document writes no Postgres step mark, so a later replay runs it again.
 
 A scope stored without `shard_keys` is refused `preview_stale` once a namespace of it is on
 a shard, unless a restore replays a completed erasure, which reads the listed documents
 alone. A confirmation stores none for an org with no speaker key (the key is made with the
 org's first placement), or for a preview record a block of which holds no
-`preview_shard_keys` row, one written before that key or by an earlier build.
+`preview_shard_keys` row, one written before that key or by an earlier build. Such a
+confirmation is refused `preview_stale` when a namespace of it is on a shard already, before
+any step runs.
 
 ### One run at a time
 

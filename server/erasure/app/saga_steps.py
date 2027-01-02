@@ -191,8 +191,8 @@ class NoncurrentUnexpiredError(ErasureResidueError):
 class SpeakerShardsHeld(ErasureResidueError):
     """Documents on content shards that hold the person and that an active legal hold names
     (`speaker_saga.SHARD_HELD`), which no wait keeps for the hold's release: a speaker
-    census that finds nothing else left raises it, and so does a restore's replay of
-    `speaker.rewrite`, which runs no census. The saga gives the attempt back
+    census that finds nothing else left raises it, and so does a restore's replay, which
+    runs no census, once every step ran. The saga gives the attempt back
     (`saga._gives_back_attempt`) and runs `speaker.rewrite` again at each retry, which
     reaches them once no hold names them."""
 
