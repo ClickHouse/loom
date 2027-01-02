@@ -43,7 +43,7 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
-from server.code.domain.units import remaining_token_budget
+from server.code.domain.units import estimate_unit_tokens, remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core import label_scope
 from server.core.ch import caller_shaped
@@ -538,11 +538,25 @@ def _charge_annotations(
         and not res.partial
         and pending.extra_tokens <= room < _WHOLE_FILE_MIN_TOKENS
     ):
-        # The risk facts describe the same span. Keep every annotated field.
         card, source = pending.card, pending.source
-        card.body, card.next = source.body, source.next
-        card.elided, card.granularity = False, "unit"
-        res.tokens_returned += pending.extra_tokens
+        replacement = card.model_copy(
+            update={
+                "body": source.body,
+                "next": source.next,
+                "elided": False,
+                "granularity": "unit",
+            }
+        )
+        # Risk counts values. Include field names and JSON punctuation before
+        # spending the difference, with the original charge as a floor.
+        units = [replacement if u is card else u for u in res.units]
+        total = max(
+            res.tokens_returned + pending.extra_tokens,
+            sum(map(estimate_unit_tokens, units)),
+        )
+        if total <= token_budget:
+            res.units = units
+            res.tokens_returned = total
 
 
 async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:

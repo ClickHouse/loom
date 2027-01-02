@@ -18,6 +18,7 @@ from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name,
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_unit_tokens, whole_for_card
 from server.code.store.index import CodeRepo
 from server.memory.domain.retrieval_calibration import RetrievalCalibration, finalize_abstain
@@ -130,6 +131,11 @@ def _deferred_body(
     if (
         source is None
         or source.body.startswith(continuation_prefixes())
+        or any(u.path == card.path and u.symbol == card.symbol for u in st.repeated_units)
+        or retained_source_lines(
+            dict(start_line=source.start_line, end_line=source.end_line, content=source.body)
+        )
+        is None
         or not asks_for_behavior_source(" ".join(question.split()))
     ):
         return None

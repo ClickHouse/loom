@@ -671,6 +671,8 @@ def _research_units(monkeypatch: pytest.MonkeyPatch, units: list[CodeUnit]):
         "partial",
         "window",
         "continuation",
+        "split-line",
+        "split-head",
         "generous",
     ],
 )
@@ -702,9 +704,27 @@ async def test_unused_annotation_tokens_can_complete_a_call_on_the_first_page(
         helper.granularity = "window"
     if case == "continuation":
         helper.body = "# … continued from def pad(value):\n" + helper.body
+    if case == "split-line":
+        helper.body = helper.body.rstrip() + " # … line continues\n"
+    if case == "split-head":
+        rows.append(
+            helper.model_copy(
+                update={
+                    "unit_id": "more",
+                    "start_line": helper.end_line + 1,
+                    "end_line": helper.end_line + 1,
+                    "body": "# … continued from def pad(value):\n    return value\n",
+                }
+            )
+        )
     plans, _ = _research_units(monkeypatch, rows)
 
     async def order(repo, org, ns, st, ranked, **kwargs):
+        if case == "split-head":
+            from tests.unit.test_code_related_methods import _order
+
+            ranked = await _order(st, ranked, "What does pad.pad(value) return?")
+            assert len(ranked) == 6
         st.result.pool = ranked
         if case != "named":
             st.body_group = ("render", "format", "pad") if case == "group" else ("render", "format")
@@ -733,7 +753,8 @@ async def test_unused_annotation_tokens_can_complete_a_call_on_the_first_page(
         query = "Where is render.render(value) defined?"
     bodies = "none" if case == "cards" else "auto"
     full = [u.model_copy() for u in rows[:5]]
-    cap = sum(map(estimate_unit_tokens, full)) + attach(full) - int(case == "short")
+    attach(full)
+    cap = sum(map(estimate_unit_tokens, full)) - int(case == "short")
     initial = cap - risk.reserve_for(5)
     before, cost = budget_units([u.model_copy() for u in rows[:5]], initial, bodies=bodies)
     assert before[-1].elided

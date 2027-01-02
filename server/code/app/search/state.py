@@ -224,6 +224,8 @@ class _SearchState:
     group_question: str = ""
     # These hits explain the same call, but their bodies are optional.
     supporting_ids: tuple[str, ...] = ()
+    # A function may have a continuation outside the distinct first page.
+    repeated_units: list[CodeUnit] = dc_field(default_factory=list)
     named_method_id: str = ""
     imported_id: str = ""
     # the units a reranker ordered: saturation does not sort them by score again
