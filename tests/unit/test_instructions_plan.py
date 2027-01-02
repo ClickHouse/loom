@@ -2204,7 +2204,8 @@ def _pr_812_merged(
     }
 
     async def cued(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
-        return [dict(ref)] if ns == "P" and "rules/k1" in kw["keys"] else []
+        kept = ns == "P" and "rules/k1" in kw["keys"] and "code-widgets" in kw["readable"]
+        return [dict(ref)] if kept else []
 
     async def heads(
         org: str, memories: list[tuple[str, ...]], *, scope: Any
@@ -2227,6 +2228,7 @@ def _pr_812_merged(
     monkeypatch.setattr(memory_links, "item_states", items)
     monkeypatch.setattr(authz, "row_reach", reach)
     monkeypatch.setattr(instructions_plan, "marked_memories", event_ref_reads.marked_memories)
+    monkeypatch.setattr(instructions_plan, "trunk_reach", event_ref_reads.trunk_reach)
 
 
 async def test_out_of_date_read_end_to_end(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

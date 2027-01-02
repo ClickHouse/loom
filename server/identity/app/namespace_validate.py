@@ -712,12 +712,19 @@ async def _types_over_offer(params: dict[str, Any]) -> list[dict[str, Any]]:
 _EVENT_STALE_COUNTED = 1000
 
 
-async def _event_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`event_stale`'s rows, newest event first, in the shape the SQL checks give. The refs
-    are read under the namespace's own name (`event_refs.cued_in_namespace`), so no row of
-    its derived shadow is sampled."""
+async def _event_stale(
+    params: dict[str, Any], reach: event_ref_reads.TrunkReach
+) -> list[dict[str, Any]]:
+    """`event_stale`'s rows, newest event first, in the shape the SQL checks give, from the
+    refs into the repositories `reach` says the caller may read. The refs are read under
+    the namespace's own name (`event_refs.cued_in_namespace`), so no row of its derived
+    shadow is sampled."""
     marked, _more = await event_ref_reads.marked_memories(
-        params["org"], params["ns"], keys=params["keys"], limit=_EVENT_STALE_COUNTED
+        params["org"],
+        params["ns"],
+        readable=reach.readable,
+        keys=params["keys"],
+        limit=_EVENT_STALE_COUNTED,
     )
     return [
         {"total": len(marked), **event_ref_reads.sample_of(m).model_dump(exclude={"phrase"})}
@@ -920,9 +927,11 @@ async def _validate(
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
     # found would read as nothing out of date. The rule does not apply there, so the report
     # stays complete; a failed read of the cause (RegistryUnread while the code registry
-    # is unread) makes it incomplete. The cause reads the code registry outside `run`.
+    # is unread) makes it incomplete. The cause reads the code registry outside `run`, and
+    # the caller's reach on the org's repositories once for the cause and the check.
     try:
-        cause = await event_ref_reads.event_stale_skip_cause(input.org, input.namespace)
+        reach = await event_ref_reads.trunk_reach(input.org)
+        cause = await event_ref_reads.event_stale_skip_cause(input.org, input.namespace, reach)
     except Exception as exc:  # noqa: BLE001 — advisory report; one failed check must not sink the rest
         log.warning("namespace.validate event_stale skipped: %s", exc)
         rules.skip("event_stale", type(exc).__name__)
@@ -930,7 +939,8 @@ async def _validate(
         if cause:
             rules.not_applicable("event_stale", cause)
         else:
-            await run("event_stale", *_EVENT_STALE, functools.partial(_event_stale, params))
+            stale = functools.partial(_event_stale, params, reach)
+            await run("event_stale", *_EVENT_STALE, stale)
     renames = _RenameEdits(params)
     await run("code_rename_edits", *_CODE_RENAME_EDITS, renames.rows, lambda: renames.totals)
     unlinked = _code_unlinked(params)

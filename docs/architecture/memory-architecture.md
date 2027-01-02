@@ -2857,7 +2857,18 @@ can mark (no repository indexed, PR history or the link worker off), validate na
 check in `skipped` with the coverage cause and keeps the report complete, since the
 check does not apply there; a failed read of the cause is a skipped rule and makes the
 report incomplete. Each read keeps only the refs of repositories the caller may read,
-before any item is read.
+before any item is read. A request checks the caller's reach on the org's repositories
+once for all of its reads of a namespace's refs (`event_ref_reads.trunk_reach`): one check
+per repository, its entries grouped by `repo` as written, one whose remote gives no id
+included, at most 16 at once. A read of a namespace's refs binds those repositories in
+its statement, before its bound: the trunks the caller may read (the slot's trunk
+alone), and, for the repositories the coverage lists, also each `repo:` tag but those of
+repositories indexed here whose trunk the caller may not read, the tag of one the caller
+reads read as its trunk. So a ref into a repository the caller cannot read neither counts
+toward the 10,000-ref bound, which would make `memory.health`'s count a lower bound and
+drop an instruction plan's whole out-of-date check, nor takes one of the coverage list's
+20 places, which go one to a repository, first by the name of its trunk or tag. A
+repository whose remote gives no id is listed with the tag ''.
 
 A read of a namespace's refs counts only the refs of memories the caller reads: those
 inside the request's read scope whose head the request's label condition admits
@@ -2871,7 +2882,8 @@ identities, a set on `loom.memory`'s sort key (`event_refs._shown`). Past 1,000 
 (`sql.FINAL_INDEX_MAX_KEYS`) the set filters without narrowing the index, so the heads read
 covers the namespace's rows: pruning by a larger set costs more than reading them. So,
 wherever a read finishes within its time, whether the gap line shows, which repositories
-are listed, and whether a count is a lower bound depend on no memory hidden from the caller.
+are listed, and whether a count is a lower bound depend on no memory and no repository
+hidden from the caller.
 Where the condition leaves out no row of the namespace, the read is of the refs alone and
 reads no head.
 
@@ -4600,8 +4612,9 @@ through `guidance_heads`, which reads Postgres heads there.
   ceilings that count a memory the scope leaves out. A forgotten key took a place among
   the locate's 20,000 keys, so the key just past the cap is not scanned,
   `scanned.repo_tagged` is lower by one, and `scanned.truncated` is set. The locate's row
-  ceiling, the cap on a name's refs and the cap on the event refs of the out-of-date check
-  count rows and refs the request may not read too. The read of the repository's refs
+  ceiling and the cap on a name's refs count rows and refs the request may not read too;
+  the cap on the event refs of the out-of-date check counts only refs of memories the
+  caller reads into repositories it reads. The read of the repository's refs
   binds the plan's namespaces and their readable shadows alone, so a ref of another
   namespace never shapes the plan, and the request's read scope, so another user's ref
   under a narrowed token neither shapes it nor counts toward the cap. It keeps the refs of

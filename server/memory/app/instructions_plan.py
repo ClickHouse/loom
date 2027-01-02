@@ -29,7 +29,7 @@ import posixpath
 import re
 import shlex
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -68,7 +68,7 @@ from server.memory.api.models_instructions import (
 )
 from server.memory.app.conflicts import _resolve_threshold
 from server.memory.app.embedder_calibration import resolve_calibration
-from server.memory.app.event_ref_reads import marked_memories
+from server.memory.app.event_ref_reads import marked_memories, trunk_reach
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import (
     identity_of,
@@ -882,9 +882,7 @@ class _Planner:
         # A namespace with nothing to check is read: nothing in it can be out of date.
         self.out_of_date_read = set(self.namespaces) - groups.keys()
         with traced("instructions.out_of_date"):
-            results = await asyncio.gather(
-                *(_out_of_date(self.org, ns, memories) for ns, memories in groups.items())
-            )
+            results = await _out_of_date_all(self.org, groups) if groups else []
         for ns, flags, cause in results:
             if flags is None:
                 self.out.unavailable.append(
@@ -1431,18 +1429,44 @@ class _Planner:
         return "all_stated"
 
 
+_OutOfDate = tuple[str, dict[str, EventFlag] | None, str]
+
+
+async def _out_of_date_all(org: str, groups: Mapping[str, Sequence[_Memory]]) -> list[_OutOfDate]:
+    """`_out_of_date` of each namespace of `groups`, side by side, over one check of the
+    caller's reach on the org's repositories (`trunk_reach`); when that check fails, each
+    namespace with its cause."""
+    try:
+        reach = await trunk_reach(org)
+    except Exception as e:  # noqa: BLE001 — the out-of-date check must not fail the plan
+        cause = _ood_unread(e)
+        return [(ns, None, cause) for ns in groups]
+    return list(
+        await asyncio.gather(
+            *(_out_of_date(org, ns, memories, reach.readable) for ns, memories in groups.items())
+        )
+    )
+
+
+def _ood_unread(e: Exception) -> str:
+    """The cause in words of an out-of-date check that could not be read, noted."""
+    degradations.partial(_PLAN, "out_of_date_unread", e)
+    return _OOD_CAUSE.get(type(e).__name__, "the check could not be read")
+
+
 async def _out_of_date(
-    org: str, ns: str, memories: Sequence[_Memory]
-) -> tuple[str, dict[str, EventFlag] | None, str]:
+    org: str, ns: str, memories: Sequence[_Memory], readable: Collection[str]
+) -> _OutOfDate:
     """(ns, {memory_id: flag} for the out-of-date memories among `memories`, ""), or
-    (ns, None, the cause in words) when the check could not be read. `marked_memories`
-    applies the caller's read gate on code namespaces, so a caller who may not read the
-    repository's code namespace gets no flag."""
+    (ns, None, the cause in words) when the check could not be read. Only refs into the
+    code namespaces `readable` (those the caller may read) count, so a caller who may not
+    read the repository's code namespace gets no flag."""
     ids = {m.memory_id for m in memories}
     try:
         marked, lower = await marked_memories(
             org,
             ns,
+            readable=readable,
             keys=tuple(sorted({m.memory_key for m in memories})),
             # One past what `where` can keep, so the walk never stops early.
             limit=len(ids) + 1,
@@ -1452,8 +1476,7 @@ async def _out_of_date(
         if lower:  # the refs read came back full: a memory it left out proves nothing
             raise IncompleteRead("over 10,000 event references")
     except Exception as e:  # noqa: BLE001 — the out-of-date check must not fail the plan
-        degradations.partial(_PLAN, "out_of_date_unread", e)
-        return ns, None, _OOD_CAUSE.get(type(e).__name__, "the check could not be read")
+        return ns, None, _ood_unread(e)
     return ns, {str(m.head["mid"]): m.flag for m in marked}, ""
 
 

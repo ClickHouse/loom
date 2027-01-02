@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,7 +26,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_
 from server.memory.api.models_instructions import InstructionsPlanInput, InstructionsPlanOutput
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
-from server.memory.app.event_ref_reads import Marked
+from server.memory.app.event_ref_reads import Marked, TrunkReach
 from server.memory.app.reinforcement import Folded, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
@@ -256,11 +256,17 @@ class World:
             self.refs_over & frozenset(names),
         )
 
+    async def trunk_reach(self, org: str) -> TrunkReach:
+        """The org's repositories as `event_ref_reads.trunk_reach` reads them: none here, as
+        `marked_memories` below decides the flags."""
+        return TrunkReach({}, {}, frozenset())
+
     async def marked_memories(
         self,
         org: str,
         ns: str,
         *,
+        readable: Collection[str],
         keys: Sequence[str],
         limit: int,
         where: Callable[[Mapping[str, Any]], bool],
@@ -407,6 +413,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "fetch_folds", w.fetch_folds)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)
+    monkeypatch.setattr(plan_module, "trunk_reach", w.trunk_reach)
     monkeypatch.setattr(plan_module, "no_semantic_embedder", lambda: w.fake_embedder)
     monkeypatch.setattr(plan_module, "get_embedder", lambda: w)
     monkeypatch.setattr(plan_module, "request_scope", lambda: w.scope)

@@ -311,13 +311,12 @@ class _Marks:
         return [dict(r) for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
 
     async def _in_namespace(
-        self, org: str, ns: str, *, scope: ReadFilters, **kw: Any
+        self, org: str, ns: str, *, scope: ReadFilters, readable: list[str], **kw: Any
     ) -> list[dict[str, Any]]:
         self.slot_reads += 1
         self.ref_scopes.append(scope)
         rows = [r for r in self.refs if r["namespace"] == ns and _inside(scope, r)]
-        if kw.get("cns"):
-            rows = [r for r in rows if r["code_namespace"] == kw["cns"]]
+        rows = [r for r in rows if r["code_namespace"] in readable]
         return [dict(r) for r in rows][: kw["limit"]]
 
     async def _has_cued(

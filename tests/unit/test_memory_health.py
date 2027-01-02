@@ -270,8 +270,8 @@ def _widgets(monkeypatch):
     async def marked_memories(org, ns, **kw):
         return [marked(n) for n in (1, 2, 3)], True
 
-    async def code_namespaces_of(org, ns, *, scope, limit):
-        return ["code-widgets"]
+    async def code_namespaces_of(org, ns, *, scope, readable, **kw):
+        return [cns for cns in ["code-widgets"] if cns in readable]
 
     async def row_reach(org, namespace, role=None):
         return True
