@@ -112,7 +112,8 @@ class MemoryExportEvidenceOutput(AudienceEcho):
     has_more: bool = False
     # Pass as `cursor` for the next page; empty on the last page and always for digests.
     next_cursor: str = ""
-    # Chunks or digests this page read past and left out as 'high' (see `include_high`).
+    # Chunks or digests this page read past and left out as 'high' (see `include_high`). A
+    # chunk held back only by a link to a row you do not read is left out uncounted.
     held_high: int = 0
     # True when `edges` holds the caller's own rows alone, as `own` asked. An answer
     # without it lists every author's links.

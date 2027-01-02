@@ -9,12 +9,14 @@ of a row the caller does not read is left out, and so is a chunk's link to such 
 leaves out (`link_ends.judged_ends`). A page reads on past the items it leaves out, the
 chunks held back as high among them, until it holds `limit` items or the listing ends, and
 its cursor names the last item it serves (`filled_pages.filled`), so nothing in a page
-tells of an item left out. A chunk cursor is sealed and bound to its caller and filters: a
-page with `include_high` may stop at a chunk a page without it holds back, and a chunk's
-address holds its hash (`_chunk_cursor`). The run's record
-takes what a page serves: each chunk with its row's label columns, a digest as a row of
-the namespace, and a typed link as a row of the namespace beside the rows read at its
-ends (`judged_ends`), whose writer may have drawn its explanation from them.
+tells of an item left out. A chunk held back as high only by a key the caller reads no row
+of is left out as a chunk of such a row is, and `held_high` does not count it. A chunk
+cursor is sealed and bound to its caller and filters: a page with `include_high` may stop
+at a chunk a page without it holds back, and a chunk's address holds its hash
+(`_chunk_cursor`). The run's record takes what a page serves: each chunk with its row's
+label columns, a digest as a row of the namespace, and a typed link as a row of the
+namespace beside the rows read at its ends (`judged_ends`), whose writer may have drawn
+its explanation from them.
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -107,7 +109,8 @@ _CHUNK_CURSOR: Final = "evidence-chunk-cursor"
 
 def _chunk_cursor_scope(input: MemoryExportEvidenceInput) -> list[str]:
     """What a chunk cursor is bound to: the op, the caller as it is in the org
-    (`context.caller_in`), the namespace and every argument that decides the chunks."""
+    (`context.caller_in`), the namespace and every argument that decides the chunks: the
+    session, `include_high`, `audience` and `include_per_item`."""
     from server.auth.context import caller_in
 
     return [
@@ -118,6 +121,8 @@ def _chunk_cursor_scope(input: MemoryExportEvidenceInput) -> list[str]:
         input.namespace,
         input.session_id if named(input.session_id) else "",
         "include_high" if input.include_high else "",
+        f"audience={input.audience or ''}",
+        f"per_item={input.include_per_item}",
     ]
 
 
@@ -377,7 +382,8 @@ async def _export_chunks(
     (a labelled chunk's in the derived shadow). Without `include_high` a chunk held back as
     high is left out as one of a hidden row is, so the page reads on past it and its
     cursor never stands at it; `held_high` counts those before the page's last chunk, or
-    all it read when the listing ended."""
+    all it read when the listing ended. A chunk held back only by a key the caller reads
+    no row of is left out uncounted, with `include_high` too (`_judged`)."""
     from server.memory.app.chunk_links import chunk_memory_keys
 
     ch = get_client()
@@ -457,11 +463,15 @@ async def _export_chunks(
             input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in kept], hidden
         )
         served: list[dict[str, Any]] = []
-        for r, chunk, high in zip(kept, chunks, held, strict=True):
-            if high and not input.include_high:
+        for r, chunk, hold in zip(kept, chunks, held, strict=True):
+            if hold == "hidden":
+                # Held back by a key the caller reads no row of alone: left out unseen and
+                # uncounted, as a chunk of such a row is, with `include_high` too.
+                continue
+            if hold and not input.include_high:
                 held_back.append(_chunk_at(r))
             else:
-                built[_chunk_at(r)] = (chunk, high)
+                built[_chunk_at(r)] = (chunk, bool(hold))
                 served.append(r)
         return served
 
@@ -469,8 +479,9 @@ async def _export_chunks(
         read_chunks, serve, _chunk_at, _chunk_after(input), input.limit, op="memory.export_evidence"
     )
     exported = [built[_chunk_at(r)] for r in shown]
-    if input.include_high and exported:
-        await _released(input, [chunk for chunk, high in exported if high])
+    released = [chunk for chunk, high in exported if high]
+    if released:
+        await _released(input, released)
     # The run's record takes each chunk served with the label columns of its own row.
     note_served_rows(shown)
     return MemoryExportEvidenceOutput(
@@ -525,31 +536,39 @@ async def _exported(input: MemoryExportEvidenceInput, items: list[Any]) -> list[
     return items
 
 
+# Why an item is held back as high (`_judged`): '' when it is not; `readable` when what
+# holds it is something the caller reads (its own text, a chunk's stored mark, a key the
+# caller reads a row of); `hidden` when only a key the caller reads no row of holds it.
+type _Hold = Literal["", "readable", "hidden"]
+
+
 async def _judged(
     input: MemoryExportEvidenceInput,
     items: list[Any],
     stored_held: list[bool] | None = None,
     hidden: Collection[str] = frozenset(),
-) -> list[bool]:
-    """Which of `items` are held back as high, each named with its class
-    (`okf_evidence.evidence_class`): those `okf_evidence.evidence_is_high` keeps back,
-    given which of their linked keys were ever 'high', and those `stored_held` marks (a
-    chunk stored without a vector), from one read of their linked keys (`evidence_marks`).
-    A chunk is held back by every key it is linked to, `hidden` (keys the caller reads no
-    row of) included, and then names, in the answer and its audit row, only the others."""
+) -> list[_Hold]:
+    """Which of `items` are held back as high, and by what (`_Hold`), each named with its
+    class (`okf_evidence.evidence_class`): those `okf_evidence.evidence_is_high` keeps
+    back, given which of their linked keys were ever 'high', and those `stored_held` marks
+    (a chunk stored without a vector), from one read of their linked keys
+    (`evidence_marks`). A chunk is held back by every key it is linked to, `hidden` (keys
+    the caller reads no row of) included, and then names, in the answer and its audit row,
+    only the others: a chunk of such a row is already left out."""
     if not items:
         return []
     linked = [k for item in items for k in evidence_keys(item) if k]
     marks = await memory_repo.evidence_marks(input.org, input.namespace, linked)
-    for item in items:
+    held: list[_Hold] = []
+    for item, marked in zip(items, stored_held or [False] * len(items), strict=True):
         item.source_class = evidence_class(item, marks.own, _trace(item))
-    marked = stored_held or [False] * len(items)
-    held = [h or evidence_is_high(item, marks.high) for item, h in zip(items, marked, strict=True)]
-    if hidden:
-        # Named with the keys the caller reads, once every key has judged it: a chunk whose
-        # parent key is hidden is already left out.
-        for item in items:
+        high = marked or evidence_is_high(item, marks.high)
+        if hidden:
             item.memory_keys = [k for k in item.memory_keys if k not in hidden]
+        if not high:
+            held.append("")
+        else:
+            held.append("readable" if marked or evidence_is_high(item, marks.high) else "hidden")
     return held
 
 

@@ -3,8 +3,8 @@ writes them: it lists and counts each pending suggestion whose ends it can read,
 ends' text and the hash an accept sends back, counts as its page does, answers a viewer,
 and answers a namespace with no suggestion with nothing. At the most a namespace's table
 holds, 44 days of a busy namespace's suggestions, a page and a count hold their latency
-budgets and make a fixed number of statements. Needs LOOM_BASE_URL (and LOOM_CH_HOST for
-the store)."""
+budgets; its 4,200 live suggestions fit one read of the walk, so a page makes six
+statements and a count two. Needs LOOM_BASE_URL (and LOOM_CH_HOST for the store)."""
 
 from __future__ import annotations
 
@@ -258,13 +258,14 @@ async def test_list_holds_its_budget_at_the_44_day_bound() -> None:
     budget = OP_BUDGETS_P99_MS["memory.suggestions"] * multiplier
     assert p99["page"] <= budget, taken
     assert p99["count_only"] <= budget, taken
-    # One read of the live suggestions, which counts and pages them, and the kind
-    # suggestions its links need; the ends by id. A count reads the suggestions and their
-    # ends alike.
+    # The live suggestions fit one read of the walk, which counts and pages them, followed
+    # by one read of their ends' heads; then the page's suggestions read whole, its ends
+    # found and read whole, and the kind suggestions its links need. A count makes the
+    # walk's two reads.
     assert LIVE <= domain.LIST_READ
-    assert len(suggestion_reads) == 2, suggestion_reads
-    assert len(memory_reads) <= 2, memory_reads
+    assert len(suggestion_reads) == 3, suggestion_reads
+    assert len(memory_reads) == 3, memory_reads
     (scan,) = [s for s in suggestion_reads if "fingerprint DESC" in s["query"]]
     assert scan["result_rows"] == LIVE
     assert len(_on(count_statements, "loom.memory_suggestions")) == 1, count_statements
-    assert len(_on(count_statements, "loom.memory")) <= 2, count_statements
+    assert len(_on(count_statements, "loom.memory")) == 1, count_statements

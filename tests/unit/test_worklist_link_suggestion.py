@@ -62,9 +62,10 @@ async def test_lister_entries_hold_no_text(world: World) -> None:  # noqa: F811
         stored(run, gone, 2),
     ]
     total, capped, entries = await link_suggestions.waiting_for_worklist(ORG, NS, 10, VIEWER)
-    # The suggestions and their ends: the hypothesis end lacks its kind, yet nothing an
-    # entry does not carry is read, such as the kind suggestions `memory.suggestions` names.
-    assert [name for name, _ in world.reads] == ["page", "heads"]
+    # The suggestions and their ends without their text, then those listed whole with their
+    # ends: the hypothesis end lacks its kind, yet nothing an entry does not carry is read,
+    # such as the kind suggestions `memory.suggestions` names.
+    assert [name for name, _ in world.reads] == ["page", "ends", "rows", "heads"]
     assert (total, capped) == (2, False)
     assert entries == [
         Entry(
@@ -83,11 +84,11 @@ async def test_lister_entries_hold_no_text(world: World) -> None:  # noqa: F811
         )
     ]
     assert "SECRET" not in repr(entries) and "hyp:gone" not in repr(entries)
-    # At most `limit` entries, and a count alone reads what a page does.
+    # At most `limit` entries, and a count alone reads what the walk reads alone.
     assert len((await link_suggestions.waiting_for_worklist(ORG, NS, 1, VIEWER))[2]) == 1
     world.reads.clear()
     assert await link_suggestions.waiting_for_worklist(ORG, NS, 0, VIEWER) == (2, False, [])
-    assert [name for name, _ in world.reads] == ["page", "heads"]
+    assert [name for name, _ in world.reads] == ["page", "ends"]
 
 
 async def test_label_words(world: World) -> None:  # noqa: F811

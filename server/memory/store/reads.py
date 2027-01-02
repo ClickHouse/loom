@@ -80,6 +80,7 @@ from server.memory.store.instructions import REF_STATE_KEYS_SQL
 from server.memory.store.relocate import fetch_located
 from server.memory.store.rows import (
     LIVE_HEADS_IDS_MAX,
+    EndHead,
     Identity,
     IdentityKey,
     IdHead,
@@ -1149,6 +1150,123 @@ async def own_heads_by_ids(
     read that acts on them alone: no shadow row is read, noted or served."""
     label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
     return await _heads_by_ids_in(org, namespace, memory_ids, label, ch=ch, strong=strong)
+
+
+# The head of each key of the namespace whose newest row carries one of the ids of the
+# external table `ids`, with what a suggestion's end is judged by and none of its text:
+# the keys found as `_LOCATE_ID_TABLE_SQL` finds them and resolved to their newest version
+# by argMax in the same statement, one statement for any number of ids. A label column
+# keeps its name (`label_scope.newest_label`), and so does the writer
+# (`label_scope.NEWEST_WRITER`), since no other expression reads them; the nullable time
+# is read through a tuple, as argMax skips a null argument.
+_END_HEADS_SQL = f"""
+        SELECT namespace, user_id, session_id,
+               toString(argMax(memory_id, version)) AS id,
+               max(version) AS head_version,
+               argMax(tuple(tombstoned_at), version).1 AS deleted_at,
+               toString(argMax(status, version)) AS head_status,
+               argMax(content_sha256, version) AS sha,
+               argMax(superseded_by, version) AS superseded,
+               {label_scope.NEWEST_WRITER},
+               {label_scope.newest_label()},
+               argMax(input_namespaces, version) AS input_namespaces
+        FROM loom.memory
+        WHERE org = {{org:String}} AND /*names*/
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
+              WHERE memory_id IN (SELECT memory_id FROM ids)
+                AND org = {{org:String}} AND /*names*/)
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+        HAVING argMax(memory_id, version) IN (SELECT memory_id FROM ids)
+        """
+
+
+async def own_end_heads(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+    strong: bool = False,
+) -> dict[str, EndHead]:
+    """`own_heads_by_ids` as a suggestion's ends are judged by, with none of their text:
+    the newest live head of each of `memory_ids` among the namespace's own rows that the
+    request's label scope admits, keyed by each spelling given. Nothing is noted for the
+    request's audit rows: the caller reads in full (`own_heads_by_ids`) the heads it
+    serves. On ClickHouse one statement reads them all (`_END_HEADS_SQL`); under Postgres
+    the one indexed read of `own_heads_by_ids`, whose rows hold their text in the same
+    stored value. The read holds the request's store figures back by its scope."""
+    label = label_scope.without_requested(
+        label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    )
+    await request_work.withhold_store_parts_under(org, label)
+    canonical = _canonical_ids(memory_ids)
+    ids = sorted(set(canonical.values()))
+    if not ids:
+        return {}
+    if pg.enabled():
+        heads = [
+            _end_head(_hydrate(row))
+            for row in await pg_memory.scoped_heads_by_ids(org, namespace, label, ids)
+        ]
+    else:
+        params: dict[str, Any] = {"org": org}
+        names = label_scope.key_sql(label, params, table="loom.memory")
+        sequential = strong and read_your_writes_enabled()
+        rows = await (ch or _default_client()).query_all(
+            _END_HEADS_SQL.replace("/*names*/", names) + (_SEQUENTIAL if sequential else ""),
+            params,
+            external_data=ExternalData(
+                file_name="ids",
+                data="\n".join(ids).encode(),
+                fmt="TSV",
+                structure=["memory_id UUID"],
+            ),
+        )
+        heads = [
+            EndHead(
+                namespace=str(r["namespace"]),
+                memory_id=str(r["id"]),
+                version=int(r["head_version"]),
+                status=str(r["head_status"]),
+                actor=str(r["actor"] or ""),
+                content_sha256=hash_text(r["sha"]),
+                superseded_by=str(r["superseded"] or ""),
+                user_id=str(r["user_id"]),
+                session_id=str(r["session_id"]),
+                reach_removed=tuple(r.get("reach_removed") or ()),
+                label_set_id=int(r.get("label_set_id") or 0),
+                input_namespaces=tuple(r.get("input_namespaces") or ()),
+            )
+            for r in rows
+            if r["deleted_at"] is None
+        ]
+    newest: dict[str, EndHead] = {}
+    for head in heads:
+        if not label_scope.admits(head, label, table="loom.memory"):
+            continue
+        held = newest.get(head.memory_id)
+        # As `_newest_by_id` picks: the newest, at one version the name that sorts first.
+        if held is None or (-head.version, head.namespace) < (-held.version, held.namespace):
+            newest[head.memory_id] = head
+    return {given: newest[mid] for given, mid in canonical.items() if mid in newest}
+
+
+def _end_head(row: MemoryRow) -> EndHead:
+    return EndHead(
+        namespace=row.namespace,
+        memory_id=str(row.memory_id),
+        version=int(row.version),
+        status=str(row.status),
+        actor=str(row.actor or ""),
+        content_sha256=str(row.content_sha256 or ""),
+        superseded_by=str(row.superseded_by or ""),
+        user_id=row.user_id,
+        session_id=row.session_id,
+        reach_removed=tuple(row.reach_removed or ()),
+        label_set_id=int(row.label_set_id or 0),
+        input_namespaces=tuple(row.input_namespaces or ()),
+    )
 
 
 async def settling_heads_by_ids(

@@ -5127,16 +5127,22 @@ The flow has three tables ([storage layout](storage-layout.md)):
 
 **The review list.** `memory.suggestions` and the worklist's `link_suggestion` kind judge
 every pending suggestion their filters keep on each call (`link_suggestions._walk`):
-newest first, `LIST_READ` (5,000) stored suggestions a read, each read followed by one
-read of their ends by id in the caller's read scope. A suggestion counts, and can be
-listed, only while both ends are read at the revisions it was made from, served or held
-where the caller sees the held row. The count is of those alone, the page is the first
-`limit` of them after the cursor, and the cursor, sealed, is set only when another
-follows; so no answer tells of a suggestion whose rows the caller cannot read: a row of
-another user, one the caller's labels leave out (a row stored in the derived shadow has no
-head by id there) or one another writer's capture holds for review. A call that has read
-`SCAN_MAX` (50,000) without reaching the end refuses rather than count or page part of
-the list.
+newest first, `LIST_READ` (5,000) stored suggestions a read, without their text, each read
+followed by one statement that reads the heads of the ends no earlier read judged, by id
+in the caller's read scope and without their values (`reads.own_end_heads`). A suggestion
+counts, and can be listed, only while both ends are read at the revisions it was made
+from, served or held where the caller sees the held row. The count is of those alone, the
+page is the first `limit` of them after the cursor, and the cursor, sealed, is set only
+when another follows; so no answer tells of a suggestion whose rows the caller cannot
+read: a row of another user, one the caller's labels leave out (a row stored in the
+derived shadow has no head by id there) or one another writer's capture holds for review.
+Only the page's suggestions and their ends are then read whole, and judged again. A call
+that has read `SCAN_MAX` (50,000) without reaching the end answers 422 `SCOPE_TOO_LARGE`
+rather than count or page part of the list. For a token narrowed to one user the reads
+keep only the suggestions whose ends are that user's rows (the `user_id` and
+`target_user_id` columns), so the bound counts no other user's; it still counts those
+whose ends the caller's labels hide and, for a token narrowed to one session, those on the
+user's other sessions, since a suggestion's `session_id` is its capture's, not its ends'.
 
 **The cap.** The pass is the namespace's lowest-priority spender. Every check of it, the
 `paused_reason` of `memory.suggestions` included, passes the same arguments

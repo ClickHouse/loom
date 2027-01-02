@@ -245,6 +245,7 @@ async def test_a_chunk_cursor_reads_back_only_under_the_filters_it_was_issued_fo
     for cursor, over in (
         (first.next_cursor, {"include_high": True}),
         (first.next_cursor, {"session_id": "s"}),
+        (first.next_cursor, {"include_per_item": False}),
         (plain, {}),
     ):
         with pytest.raises(CursorInvalidError):

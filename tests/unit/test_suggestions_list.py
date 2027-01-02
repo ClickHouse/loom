@@ -16,10 +16,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from loom.errors import from_response
 
 from server.core import request_work
 from server.core.ch import sequential_reads_var
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import ScopeTooLargeError, ValidationError, classified
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_suggestions import MemorySuggestionsInput, MemorySuggestionsOutput
 from server.memory.app import capture_review, link_suggestions, suggestions_ops
@@ -27,7 +28,8 @@ from server.memory.domain import link_suggestions as domain
 from server.memory.domain.record_kinds import SET_ASIDE, STATUS
 from server.memory.store import link_suggestions as store
 from server.memory.store import reads
-from server.memory.store.rows import MemoryRow
+from server.memory.store.reads import _end_head
+from server.memory.store.rows import EndHead, MemoryRow
 from server.observability.budget_shape import budget_shape_var
 from server.settings import settings
 
@@ -86,7 +88,8 @@ def stored(
         "memory_id": memory.memory_id,
         "memory_sha256": memory.content_sha256,
         "agent": "claude-code",
-        "user_id": "-",
+        # As `pending_row` stores them: the ends' users.
+        "user_id": memory.user_id,
         "session_id": "s-1",
         "suggested_kind": "",
         "suggested_status": "",
@@ -96,7 +99,7 @@ def stored(
         "target_key": target.memory_key if target else "",
         "target_memory_id": target.memory_id if target else "",
         "target_sha256": target.content_sha256 if target else "",
-        "target_user_id": "-",
+        "target_user_id": target.user_id if target else "-",
         "reason": "one rests on the other",
         "quote": "rests on the other" if target else "",
         "source_class": "derived",
@@ -137,14 +140,29 @@ class World:
         return [r for r in self.rows if include_held or not r["held"]]
 
     async def pending_page(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        """As the store answers: the walk's columns alone, and for a `reader` only the
+        suggestions whose ends are that user's rows."""
         self.reads.append(("page", kw))
-        after = kw["after"]
+        after, reader = kw["after"], kw.get("reader")
         rows = [
             r
             for r in self._pending(kw["include_held"])
-            if after is None or (r["suggested_at"], r["fingerprint"].decode()) < after
+            if (after is None or (r["suggested_at"], r["fingerprint"].decode()) < after)
+            and (
+                reader is None
+                or (
+                    r["user_id"] == reader
+                    and (r["type"] == "kind" or r["target_user_id"] == reader)
+                )
+            )
         ]
-        return rows[: kw["scan"]]
+        return [{c: r[c] for c in store.WALKED_COLS} for r in rows[: kw["scan"]]]
+
+    async def by_fingerprints(
+        self, org: str, namespace: str, fps: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        self.reads.append(("rows", list(fps)))
+        return {r["fingerprint"].decode(): r for r in self.rows if r["fingerprint"].decode() in fps}
 
     async def pending_for_keys(
         self,
@@ -171,6 +189,13 @@ class World:
         self.reads.append(("heads", sorted(ids)))
         return {i: self.heads[i] for i in ids if i in self.heads}
 
+    async def end_heads(
+        self, org: str, namespace: str, ids: Sequence[str], *, strong: bool = False
+    ) -> dict[str, EndHead]:
+        """The same heads without their text, as the walk judges them."""
+        self.reads.append(("ends", sorted(ids)))
+        return {i: _end_head(self.heads[i]) for i in ids if i in self.heads}
+
     async def get_many_by_keys(self, identity: Any, keys: list[str], **kw: Any) -> list[MemoryRow]:
         self.reads.append(("keys_readable", keys))
         return [
@@ -182,9 +207,10 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     """A server with sign-in, the caller Ana, in a namespace that is not hers."""
     w = World()
-    for name in ("pending_page", "pending_for_keys"):
+    for name in ("pending_page", "by_fingerprints", "pending_for_keys"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(reads, "own_heads_by_ids", w.heads_by_ids)
+    monkeypatch.setattr(reads, "own_end_heads", w.end_heads)
     monkeypatch.setattr(reads, "get_many_by_keys", w.get_many_by_keys)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(link_suggestions, "session_owner", lambda: ANA)
@@ -566,8 +592,16 @@ async def test_a_page_reads_on_past_the_suggestions_it_may_not_show(
     first = await page(limit=2)
     assert [s.target_key for s in first.suggestions] == ["live/0", "live/1"]
     assert (first.total, first.next_cursor) == (2, "")
-    # Each read takes `LIST_READ` suggestions.
+    # Each read takes `LIST_READ` suggestions, and reads without their text the ends no
+    # read before it read, once each; only the suggestions served are read whole, with
+    # their ends.
     assert [kw["scan"] for name, kw in world.reads if name == "page"] == [3, 3]
+    assert [ids for name, ids in world.reads if name == "ends"] == [
+        ["g-0", "g-1", "g-2", "m-1"],
+        ["l-0", "l-1"],
+    ]
+    assert [name for name, _ in world.reads if name in ("rows", "heads")] == ["rows", "heads"]
+    assert ("heads", ["l-0", "l-1", "m-1"]) in world.reads
     # A full page reads on after its last suggestion.
     world.rows = [stored(a, t, n) for n, t in enumerate(live)]
     one = await page(limit=1)
@@ -615,8 +649,9 @@ async def test_count_only_excludes_held_for_a_member(
     world.rows = [stored(a, b, 0)]
     out = await page(count_only=True, mine=True, since=datetime(2026, 11, 1, tzinfo=UTC))
     assert (out.total, out.suggestions) == (1, [])
-    # The count reads the suggestions and their ends, and no kind suggestion a page names.
-    assert [name for name, _ in world.reads] == ["page", "heads"]
+    # The count reads the suggestions and their ends without their text, and neither a
+    # suggestion whole nor a kind suggestion a page names.
+    assert [name for name, _ in world.reads] == ["page", "ends"]
     filters = world.reads[0][1]
     assert (filters["include_held"], filters["owner"], filters["since"]) == (
         False,
@@ -760,16 +795,53 @@ async def test_the_list_answers_as_when_the_suggestions_it_may_not_show_are_abse
 async def test_a_list_read_past_its_scan_bound_is_refused(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a list that reads its scan bound short of the list's end answers: its
-    count and whether more follow would stand on part of the list."""
+    """Fails when a list that reads its scan bound short of the list's end answers, as its
+    count and whether more follow would stand on part of the list, or when the refusal is
+    one a resend could change: a 503, which the SDK resends, running the longest walk the
+    op makes again."""
     monkeypatch.setattr(domain, "LIST_READ", 2)
     monkeypatch.setattr(domain, "SCAN_MAX", 4)
     a = head("m-1", "auth/login")
     world.add(a)
     world.rows = [stored(a, head(f"g-{n}", f"gone/{n}"), n) for n in range(5)]
     for ask in ({}, {"count_only": True}):
-        with pytest.raises(BackendUnavailableError):
+        with pytest.raises(ScopeTooLargeError) as refused:
             await page(**ask)
+        detail = classified(refused.value.to_detail(), refused.value.status_code)
+        assert (refused.value.status_code, detail["code"]) == (422, "SCOPE_TOO_LARGE")
+        assert (detail["field"], detail["ceiling"], detail["retryable"]) == ("since", 4, False)
+        assert "Narrow it with since, workstream, memory_keys or mine." in detail["message"]
+        # The SDK raises it as a refusal no resend changes.
+        assert not from_response({"detail": detail}, 422).retryable
     # A list that ends inside the bound answers.
     world.rows = world.rows[:3]
     assert (await page()).total == 0
+
+
+async def test_the_scan_bound_counts_only_the_suggestions_in_the_callers_read_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when whether a caller narrowed to a user is answered depends on the
+    suggestions on other users' rows: the store's read keeps only those whose ends are
+    the caller's user's rows, so the bound counts no other."""
+    monkeypatch.setattr(domain, "LIST_READ", 2)
+    monkeypatch.setattr(domain, "SCAN_MAX", 4)
+    mine = head("m-0", "auth/login", user_id="ana")
+    ours = head("m-1", "auth/session", user_id="ana")
+    world.add(mine, ours)
+    theirs = [head(f"b-{n}", f"theirs/{n}", user_id="bo") for n in range(5)]
+    world.add(*theirs)
+    world.rows = [
+        *(stored(head(f"c-{n}", f"bo/{n}", user_id="bo"), t, n) for n, t in enumerate(theirs)),
+        stored(mine, ours, 9),
+    ]
+    narrowed(monkeypatch, "ana")
+    out = await page()
+    assert ([s.target_key for s in out.suggestions], out.total) == (["auth/session"], 1)
+    (filters,) = [kw for name, kw in world.reads if name == "page"]
+    assert filters["reader"] == "ana"
+    # The whole namespace's reader reads them all, and past the bound is refused.
+    narrowed_off = ReadFilters(scope="namespace", user_id=None, session_id=None)
+    monkeypatch.setattr(link_suggestions, "request_scope", lambda: narrowed_off)
+    with pytest.raises(ScopeTooLargeError):
+        await page()

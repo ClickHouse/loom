@@ -449,8 +449,9 @@ def _chunk(index: int, content: str, parent: str = "", user: str = "-") -> dict[
 async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_read(
     monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]], no_blacklisted_values: None
 ) -> None:
-    """Fails when a served chunk, or the audit row of a high chunk released on request,
-    names a key the caller reads no row of."""
+    """Fails when a served chunk names a key the caller reads no row of, or when a chunk
+    held back as high by such a key alone is served on request or counted in `held_high`,
+    which tells that a row the caller cannot read was once high."""
     stored = [
         _chunk(0, "plain talk"),
         _chunk(1, "about the archive", "note"),
@@ -495,27 +496,27 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     page = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=5)
     )
-    # The secret row's chunk and u1's chunk of `prefs` are left out unseen, the chunk
-    # linked to the high row is held back as high, and the chunks the caller keeps name only
-    # the keys it reads.
+    # The secret row's chunk, u1's chunk of `prefs` and the chunk held back only by its link
+    # to the high row the caller does not read are left out unseen and uncounted, and the
+    # chunks the caller keeps name only the keys it reads.
     assert [(c.chunk_index, c.memory_keys) for c in page.chunks] == [
         (0, ["k"]),
         (4, ["prefs"]),
         (5, []),
     ]
-    assert page.held_high == 1
+    assert page.held_high == 0
     assert sorted(hidden, key=len) == [
         {("a", "-", "note"), ("a", "-", "secret"), ("a", "u1", "prefs"), ("a", "u2", "prefs")},
         {"note", "secret", "prefs", "k", "gone", "vault"},
     ]
     # The page read on to the listing's end short of five chunks: it says no more follow.
     assert not page.has_more and page.next_cursor == ""
-    # Two a page: the first reads on past the chunks left out, the one held back as high
-    # among them, and its cursor names the last chunk it serves.
+    # Two a page: the first reads on past the chunks left out, and its cursor names the
+    # last chunk it serves.
     first = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=2)
     )
-    assert [c.chunk_index for c in first.chunks] == [0, 4] and first.held_high == 1
+    assert [c.chunk_index for c in first.chunks] == [0, 4] and first.held_high == 0
     following = MemoryExportEvidenceInput(
         org="o", namespace="team", kind="chunks", limit=2, cursor=first.next_cursor
     )
@@ -523,8 +524,8 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     rest = await evidence_transfer.handle_memory_export_evidence(following)
     assert [c.chunk_index for c in rest.chunks] == [5] and not rest.has_more
     assert rest.held_high == 0
-    # Released on request, the chunk linked to the high hidden row names only its parent
-    # key, in the answer and in the audit row of its release.
+    # Asked for high chunks, the export still leaves out the chunk held back by the high
+    # hidden row alone, and releases nothing to audit.
     every = await evidence_transfer.handle_memory_export_evidence(
         MemoryExportEvidenceInput(
             org="o", namespace="team", kind="chunks", limit=5, include_high=True
@@ -532,9 +533,57 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     )
     assert [(c.chunk_index, c.memory_keys) for c in every.chunks] == [
         (0, ["k"]),
-        (1, []),
         (4, ["prefs"]),
         (5, []),
+    ]
+    assert audits == []
+
+
+async def test_a_chunk_held_back_by_a_key_the_caller_reads_is_counted_and_released(
+    monkeypatch: pytest.MonkeyPatch, hidden: list[set[Any]], no_blacklisted_values: None
+) -> None:
+    """Fails when a chunk held back as high by a key the caller reads is left out of
+    `held_high`, or is not released on request, or when the audit row of its release
+    names a key the caller reads no row of beside it."""
+    stored = [_chunk(0, "plain talk"), _chunk(1, "about the archive", "note"), _chunk(2, "end")]
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if "AS sha" in sql:
+                return []
+            after = params.get("c_idx", -1)
+            return [c for c in stored if c["chunk_index"] > after][: params["lim"]]
+
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, str, int, str, str], list[str]]:
+        # Chunk 1 is linked to `hot`, a key the caller reads that had a high version, and to
+        # `vault`, a hidden key that had one too.
+        return {("team", "s", i, "", ""): (["hot", "vault"] if i == 1 else []) for i in range(3)}
+
+    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks({"hot", "vault"} & set(keys), set(keys))
+
+    audits: list[list[dict[str, Any]]] = []
+
+    async def emit_many(_event: str, **kw: Any) -> None:
+        audits.append(kw["subjects"])
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
+    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    page = await evidence_transfer.handle_memory_export_evidence(
+        MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks", limit=5)
+    )
+    assert ([c.chunk_index for c in page.chunks], page.held_high) == ([0, 2], 1)
+    every = await evidence_transfer.handle_memory_export_evidence(
+        MemoryExportEvidenceInput(
+            org="o", namespace="team", kind="chunks", limit=5, include_high=True
+        )
+    )
+    assert [(c.chunk_index, c.memory_keys) for c in every.chunks] == [
+        (0, []),
+        (1, ["hot"]),
+        (2, []),
     ]
     assert audits == [
         [
@@ -542,7 +591,7 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
                 "kind": "chunks",
                 "session_id": "s",
                 "chunk_index": 1,
-                "memory_keys": ["note"],
+                "memory_keys": ["note", "hot"],
             }
         ]
     ]

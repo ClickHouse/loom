@@ -65,9 +65,8 @@ JOB_KEEP: Final = timedelta(days=3)
 STALE_SWEEP: Final = 200
 # The review list is judged whole on every call, so its count and its cursor stand on
 # the suggestions the caller may be shown alone: each read takes LIST_READ stored
-# suggestions, one read for the most pending suggestions the list is sized for in a
-# namespace (14 days at 300 a day), and a call that has read SCAN_MAX without reaching
-# the end refuses.
+# suggestions without their text and judges their ends in one more statement; 14 days at
+# 300 a day fit one read. A call that has read SCAN_MAX without reaching the end refuses.
 LIST_READ: Final = 5000
 SCAN_MAX: Final = 50_000
 # Characters of a row's text a listed suggestion shows.

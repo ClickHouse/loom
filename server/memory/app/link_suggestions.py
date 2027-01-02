@@ -49,7 +49,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched, chain, groupby
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
 
 from server.core import request_work, tenant_slots
@@ -60,8 +60,8 @@ from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
-    BackendUnavailableError,
     IdentityIncompleteError,
+    ScopeTooLargeError,
     ValidationError,
 )
 from server.core.hashing import hash_text
@@ -125,7 +125,7 @@ from server.memory.domain.workstream import WORK_TAG_PREFIX, workstream_of
 from server.memory.store import link_suggestions as store
 from server.memory.store import operator_edges, reads, refusals
 from server.memory.store.link_suggestions import Job
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import EndHead, Identity, MemoryRow
 from server.observability import degradations, metrics
 from server.observability.genai import llm_stage
 from server.settings import settings
@@ -153,6 +153,35 @@ class _Shown:
     target: MemoryRow | None
 
 
+class _End(Protocol):
+    """An end as a suggestion is judged by: a full row (`MemoryRow`), or one read without
+    its text (`EndHead`)."""
+
+    @property
+    def memory_id(self) -> str: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def actor(self) -> str: ...
+    @property
+    def content_sha256(self) -> str: ...
+    @property
+    def superseded_by(self) -> str: ...
+
+
+async def end_heads_in_scope(
+    org: str, namespace: str, ids: Iterable[str], scope: ReadFilters
+) -> dict[str, EndHead]:
+    """`heads_in_scope` read without the rows' text (`reads.own_end_heads`), for judging
+    suggestions the answer may not serve: nothing is noted for the request's audit rows."""
+    heads = await reads.own_end_heads(org, namespace, sorted(set(ids)))
+    return {
+        mid: head
+        for mid, head in heads.items()
+        if row_in_read_scope(scope, head.user_id, head.session_id)
+    }
+
+
 async def heads_in_scope(
     org: str, namespace: str, ids: Iterable[str], scope: ReadFilters, *, strong: bool = False
 ) -> dict[str, MemoryRow]:
@@ -175,7 +204,7 @@ def _me() -> str | None:
     return session_owner() if settings.auth_actually_required() else None
 
 
-def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
+def _seen[E: _End](row: E | None, held_seen: str | None) -> E | None:
     """`row`, unless it is held for a review the caller does not see
     (`capture_review.visible_to`: None sees every held row)."""
     if row is None or (
@@ -185,7 +214,7 @@ def _seen(row: MemoryRow | None, held_seen: str | None) -> MemoryRow | None:
     return row
 
 
-def _bound(row: MemoryRow, sha: str) -> bool:
+def _bound(row: _End, sha: str) -> bool:
     """Whether an end still holds the revision its suggestion was made from, served or
     held for review."""
     return row.content_sha256 == sha and (
@@ -193,7 +222,7 @@ def _bound(row: MemoryRow, sha: str) -> bool:
     )
 
 
-def _target_bound(r: Mapping[str, Any], memory: MemoryRow, target: MemoryRow) -> bool:
+def _target_bound(r: Mapping[str, Any], memory: _End, target: _End) -> bool:
     """Whether a link's target still binds its suggestion: as `_bound`, or, for
     `supersedes`, the older decision already superseded behind this suggestion's new
     decision at the bound revision. An accept that failed after the retirement leaves it
@@ -209,23 +238,32 @@ def _end_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]:
     return [mid for r in rows for mid in (r["memory_id"], r["target_memory_id"]) if mid]
 
 
+def _shows(r: Mapping[str, Any], ends: Mapping[str, _End], held_seen: str | None) -> bool:
+    """Whether the suggestion `r` may be shown with `ends` as read: each of its ends read,
+    at the revision the suggestion was made from, and served, or held for review where
+    the caller sees the held row."""
+    memory = _seen(ends.get(r["memory_id"]), held_seen)
+    if memory is None or not _bound(memory, r["memory_sha256"]):
+        return False
+    if r["type"] == "kind":
+        return True
+    target = _seen(ends.get(r["target_memory_id"]), held_seen)
+    return target is not None and _target_bound(r, memory, target)
+
+
 def _visible(
     rows: Sequence[Mapping[str, Any]], ends: Mapping[str, MemoryRow], held_seen: str | None
 ) -> list[_Shown]:
-    """The rows whose ends may be shown, in order: each end read, at the revision the
-    suggestion was made from, and served, or held for review where the caller sees the
-    held row."""
-    shown: list[_Shown] = []
-    for r in rows:
-        memory = _seen(ends.get(r["memory_id"]), held_seen)
-        target = _seen(ends.get(r["target_memory_id"]), held_seen) if r["type"] == "link" else None
-        if (
-            memory is not None
-            and _bound(memory, r["memory_sha256"])
-            and (r["type"] == "kind" or (target is not None and _target_bound(r, memory, target)))
-        ):
-            shown.append(_Shown(r, memory, target))
-    return shown
+    """The rows that may be shown (`_shows`), in order, each with its ends as read."""
+    return [
+        _Shown(
+            r,
+            ends[r["memory_id"]],
+            ends.get(r["target_memory_id"]) if r["type"] == "link" else None,
+        )
+        for r in rows
+        if _shows(r, ends, held_seen)
+    ]
 
 
 def _direction(r: Mapping[str, Any]) -> domain.Direction | None:
@@ -383,11 +421,11 @@ async def _readable_keys(
 @dataclass
 class _Walked:
     """The review list as one walk judged it: how many suggestions the caller may be
-    shown, the first of them after the cursor, up to the page's limit, and whether
-    another follows those."""
+    shown, the first of them after the cursor, up to the page's limit, as the walk read
+    them (`store.WALKED_COLS`), and whether another follows those."""
 
     total: int = 0
-    page: list[_Shown] = field(default_factory=list)
+    page: list[Mapping[str, Any]] = field(default_factory=list)
     more: bool = False
 
 
@@ -402,35 +440,66 @@ async def _walk(
     limit: int = 0,
 ) -> _Walked:
     """Every pending suggestion `filters` keep, newest first, each judged as the list
-    shows it (`_visible`) with its ends read in `scope`: their count, the first `limit`
-    after the cursor position `after`, and whether another follows. Judged whole, so
-    neither the count nor the cursor depends on a suggestion the caller may not be shown.
-    Each read takes `LIST_READ` stored suggestions; past `SCAN_MAX` without the list's end
-    the call refuses, as a count or a cursor standing on part of the list would tell of
-    the rest."""
+    shows it (`_shows`) with its ends read in `scope` without their text
+    (`end_heads_in_scope`): their count, the first `limit` after the cursor position
+    `after`, and whether another follows. Judged whole, so neither the count nor the
+    cursor depends on a suggestion the caller may not be shown. Each read takes
+    `LIST_READ` stored suggestions and reads the ends no read before it read, in one
+    statement; past `SCAN_MAX` without the list's end the call refuses, as a count or a
+    cursor standing on part of the list would tell of the rest."""
     walked = _Walked()
+    # Each end read so far, by id; None for one the caller may not be shown.
+    ends: dict[str, EndHead | None] = {}
     at: _Position | None = None
-    size, scanned = domain.LIST_READ, 0
+    scanned = 0
     while True:
-        rows = await store.pending_page(org, namespace, **filters, after=at, scan=size)
-        ends = await heads_in_scope(org, namespace, _end_ids(rows), scope) if rows else {}
-        for s in _visible(rows, ends, held_seen):
+        rows = await store.pending_page(org, namespace, **filters, after=at, scan=domain.LIST_READ)
+        unread = sorted({mid for mid in _end_ids(rows) if mid not in ends})
+        if unread:
+            found = await end_heads_in_scope(org, namespace, unread, scope)
+            ends |= {mid: found.get(mid) for mid in unread}
+        judged = {mid: head for mid, head in ends.items() if head is not None}
+        for r in rows:
+            if not _shows(r, judged, held_seen):
+                continue
             walked.total += 1
-            if after is not None and _position(s.row) >= after:
+            if after is not None and _position(r) >= after:
                 continue
             if len(walked.page) < limit:
-                walked.page.append(s)
+                walked.page.append(r)
             else:
                 walked.more = True
-        if len(rows) < size:
+        if len(rows) < domain.LIST_READ:
             return walked
-        scanned += size
+        scanned += len(rows)
         if scanned >= domain.SCAN_MAX:
-            raise BackendUnavailableError(
-                "memory.suggestions read past its scan bound without reaching the end of "
-                "the list; narrow it with since, workstream, memory_keys or mine"
+            raise ScopeTooLargeError(
+                f"More than {domain.SCAN_MAX:,} pending suggestions match, too many to judge "
+                "for one answer. Narrow it with since, workstream, memory_keys or mine.",
+                field="since",
+                ceiling=domain.SCAN_MAX,
             )
         at = _position(rows[-1])
+
+
+async def _served(
+    org: str,
+    namespace: str,
+    page: Sequence[Mapping[str, Any]],
+    scope: ReadFilters,
+    held_seen: str | None,
+) -> list[_Shown]:
+    """The suggestions of a walked page as the answer serves them: each stored suggestion
+    read whole (`store.by_fingerprints`) and its ends read whole in `scope`, judged again,
+    in the walk's order. One that was decided or whose end changed since the walk is left
+    out."""
+    if not page:
+        return []
+    fps = [hash_text(r["fingerprint"]) for r in page]
+    stored = await store.by_fingerprints(org, namespace, fps)
+    rows = [stored[fp] for fp in fps if fp in stored and stored[fp]["state"] == "pending"]
+    ends = await heads_in_scope(org, namespace, _end_ids(rows), scope) if rows else {}
+    return _visible(rows, ends, held_seen)
 
 
 async def list_page(
@@ -459,6 +528,9 @@ async def list_page(
         "workstream": input.workstream,
         # A held row's suggestions are read only for who sees every held row.
         "include_held": held_seen is None,
+        # A token narrowed to a user reads only the suggestions whose ends are that
+        # user's rows, so the read's bound counts no other.
+        "reader": scope.user_id if scope.narrowed else None,
     }
     bound = _cursor_scope(org, namespace, scope)
     after = None if input.count_only else _after(input.cursor, bound)
@@ -469,10 +541,11 @@ async def list_page(
     )
     if input.count_only:
         return MemorySuggestionsOutput(total=walked.total, paused_reason=paused)
+    shown = await _served(org, namespace, walked.page, scope, held_seen)
     return MemorySuggestionsOutput(
-        suggestions=await _listed(org, namespace, walked.page, me, now),
+        suggestions=await _listed(org, namespace, shown, me, now),
         total=walked.total,
-        next_cursor=_cursor(bound, walked.page[-1].row) if walked.more else "",
+        next_cursor=_cursor(bound, walked.page[-1]) if walked.more else "",
         paused_reason=paused,
     )
 
@@ -521,7 +594,8 @@ async def waiting_for_worklist(
     held_seen = await capture_review.visible_to(org, namespace)
     # As `memory.suggestions` reads with no filter.
     filters: dict[str, Any] = {"now": naive_utc_now(), "include_held": held_seen is None}
-    walked = await _walk(org, namespace, filters, request_scope(), held_seen, limit=limit)
+    scope = request_scope()
+    walked = await _walk(org, namespace, filters, scope, held_seen, limit=limit)
     entries = [
         Entry(
             kind=LINK_SUGGESTION,
@@ -535,7 +609,7 @@ async def waiting_for_worklist(
             label=_label(s.row),
             waiting_since=s.row["suggested_at"],
         )
-        for s in walked.page
+        for s in await _served(org, namespace, walked.page, scope, held_seen)
     ]
     return walked.total, False, entries
 

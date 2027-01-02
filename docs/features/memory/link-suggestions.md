@@ -150,8 +150,12 @@ A suggestion is neither listed nor counted when the caller cannot read one of it
 memories, or when one changed or was deleted since the suggestion was made, and no page's
 cursor says one follows: `total` counts the suggestions the filters match that the list
 shows the caller. Every list and count reads all the pending suggestions its filters
-match, 5,000 a read, and refuses once it has read 50,000 without reaching the end; `mine`,
-`since`, `workstream` or `memory_keys` narrow it.
+match, 5,000 a read, and answers 422 `SCOPE_TOO_LARGE` once it has read 50,000 without
+reaching the end; `mine`, `since`, `workstream` or `memory_keys` narrow it, and sending the
+same call again answers the same. For a token narrowed to one user only the suggestions
+whose memories are that user's count toward the 50,000; those whose memories the caller's
+labels hide, and for a token narrowed to one session those of the user's other sessions,
+still count. The worklist's `link_suggestion` kind is then not listed, with that code.
 
 ## Lifetime
 
