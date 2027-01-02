@@ -428,12 +428,21 @@ async def test_the_data_transformation_and_computed_fallback_stay_visible() -> N
 
 
 @pytest.mark.parametrize(
-    ("index", "name", "cap"), [(1, "tools", 600), (3, "data", 300), (5, "data", 450)]
+    ("index", "name", "cap"),
+    [
+        (1, "tools", 600),
+        (1, "$data", 650),
+        (1, "items$", 650),
+        (1, "_Input$Rows2", 650),
+        (3, "data", 300),
+        (5, "data", 450),
+    ],
 )
 async def test_named_sources_keep_their_prefix_even_with_costlier_helpers(
     index: int, name: str, cap: int
 ) -> None:
     rows = _rows()
+    query = _QUERY if name == "tools" else _QUERY.replace("data", name)
     rows[index] = rows[index].model_copy(
         update={
             "symbol": f"src.index::{name}",
@@ -443,20 +452,22 @@ async def test_named_sources_keep_their_prefix_even_with_costlier_helpers(
     )
     rows[7].description = rows[9].description = "Large" * 25
     st = _state()
-    ranked = await place_related(st, rows, _QUERY, [])
+    ranked = await place_related(st, rows, query, [])
     assert ranked[: index + 1] == rows[: index + 1]
+    if index == 1:
+        assert ranked[2].unit_id == "menu"
     await _serve_page(
         Mock(spec_set=[]),
         "o",
         "ns",
         st,
         ranked,
-        top_k=2 if name == "tools" else max(index + 1, 5),
+        top_k=2 if index == 1 else max(index + 1, 5),
         bodies="auto",
         token_budget=cap,
         track_path="",
         embedder=None,
-        question=_QUERY,
+        question=query,
     )
     assert st.result.tokens_returned <= cap
     assert st.result.units[index].body == rows[index].body

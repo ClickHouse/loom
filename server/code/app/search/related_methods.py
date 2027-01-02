@@ -591,7 +591,7 @@ async def _place_script(
     if not selected and (projection := await select_projection(st, ranked, query, duplicates)):
         # A qualifier or argument can be a named hit in its own right.
         # Moving a larger card ahead of it can also push it off a short page.
-        mentioned = set(re.findall(r"\b\w+\b", query))
+        mentioned = set(re.findall(r"[\w$]+", query))
         direct = tuple(
             i
             for i, u in enumerate(ranked[:_POOL_KEEP])
