@@ -19,7 +19,8 @@ masking pass reads no holds and masks a held namespace as any other, which leave
 reader opens. Holds that name more targets than one form field carries keep and erase as a
 few do, and tens of thousands of targets run each statement under a memory cap. Holds that
 cannot be read stop every step, which leaves the namespace as it was. The release leg reads
-the holds let go in key order from the one its start picks, wrapping round to the first."""
+the holds let go in key order from the one its start picks, wrapping round to the first.
+With reclaim off the masking pass deletes a finished wait once it is past its window."""
 
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -38,7 +39,7 @@ from server.code.domain.index.repo_documents import address_prefix
 from server.core import ch, content_directory, leases, pg
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError
-from server.erasure.app import content_masking
+from server.erasure.app import content_masking, hold_waits
 from server.erasure.store import content_passes, key_retirement
 from server.erasure.workers import content_key_retire
 from server.knowledge.app import (
@@ -409,7 +410,7 @@ async def test_the_drain_embeds_a_held_versions_queued_chunks_after_the_erasure(
 
 
 async def test_a_user_erasure_skips_a_held_document_until_the_release_runs_it(
-    shards: Shards,
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entry = await _namespace("ch-user")
     org = entry.org
@@ -444,12 +445,21 @@ async def test_a_user_erasure_skips_a_held_document_until_the_release_runs_it(
     assert [int(r["done"]) for r in rows] == [1]
     assert await _finish() == 0
 
-    # The compaction pass deletes a finished wait's rows, the user's id with them, once its
-    # done row is past the window; a run before then keeps them.
-    now = datetime.now(UTC)
-    assert await content_holds.forget_done_waits(shard, now - timedelta(days=1)) == 0
-    assert await content_holds.forget_done_waits(shard, now + timedelta(minutes=1)) == 1
-    assert await shard.query_all(f"SELECT done FROM {waits}", ids) == []
+    # A finished wait's rows, the user's id with them, go once its done row is past the
+    # window: by the compaction pass with reclaim on, and with it off by the masking pass's
+    # daily step, by the shard's clock. A step before then keeps them.
+    monkeypatch.setattr(settings, "erasure_reclaim_enabled", False)
+    real_now = content_passes.now
+    kept = timedelta(days=hold_waits.DONE_KEPT_DAYS)
+    for ahead, left in ((kept - timedelta(days=1), [1]), (kept + timedelta(days=1), [])):
+
+        async def later(c: ch.ContentShardClient, by: timedelta = ahead) -> datetime:
+            return await real_now(c) + by
+
+        monkeypatch.setattr(content_passes, "now", later)
+        result = await content_masking.run([entry.shard_of(doc_address(HELD))])
+        rows = await shard.query_all(f"SELECT done FROM {waits}", ids)
+        assert [int(r["done"]) for r in rows] == left and result.waits == 1 - len(left)
 
 
 async def test_a_release_runs_more_waits_of_a_namespace_than_a_page_in_one_pass(
