@@ -6830,12 +6830,18 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     labels_not_repointable while a labelled or kept row carries a per-item copy of an item
     a collection-wide survivor holds. Where a registration it counts is read per item, whose
     copies each item's list admits, a request with a principal, or narrowed to an audience,
-    is answered no count (read_per_item), and its confirm is refused 422 read_per_item:
-    grant the readers who lose reach first, add the duplicate's items to a survivor that
-    reads an item list with knowledge.source.update (add_items), then remove the duplicate
-    with knowledge.source.remove, or record its duplicate_reason. A caller whose labels may
-    hide a copy in a namespace it counts is answered no count, and its confirm is refused
-    422 labels_leave_rows_out. While its removal entries cannot be judged (they or its label
+    is answered no count (read_per_item). With neither extend nor keep_reason its dry run
+    answers the hash and its confirm retires every registration named without counting:
+    the survivor's copies per item are not checked, and the labels and decision edges
+    citing every copy are re-pointed. Its confirm is refused 422
+    per_item_into_collection_wide for a registration read per item retiring into a survivor
+    read collection-wide, and otherwise 422 read_per_item with extend or keep_reason: pick a
+    survivor read per item, or send neither option, or grant the readers who lose reach
+    first, add the duplicate's items to a survivor that reads an item list with
+    knowledge.source.update (add_items), then remove the duplicate with
+    knowledge.source.remove, or record its duplicate_reason. A caller whose labels may hide
+    a copy in a namespace it counts is answered no count, and its confirm is refused 422
+    labels_leave_rows_out. While its removal entries cannot be judged (they or its label
     scope cannot be read, the gate check of a lapsed one cannot verify, or the org holds
     more than label_removals_max), it is answered no count and its confirm is refused 503
     label_state_unavailable: past the bound, again until the org holds fewer entries or an
@@ -7028,7 +7034,9 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
         "",
         description="A dry run: send it back to confirm. It covers the registrations, the "
         "options and the live grants on every collection named and above, never the counts. "
-        "'' when counts_withheld.",
+        "'' when counts_withheld, except under read_per_item with neither extend nor "
+        "keep_reason sent, whose confirm retires every registration named without counting, "
+        "unless a registration read per item retires into a survivor read collection-wide.",
     )
     counts_withheld: bool = Field(
         False,
@@ -7036,17 +7044,20 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
         "(read_per_item), or your labels may hide a copy in a namespace it counts, or the "
         "org's removal entries could not be read or number more than label_removals_max: "
         "each retiring registration's counts are null and no item is named. The same "
-        "caller's confirm is refused: 422 read_per_item, 422 labels_leave_rows_out where its "
-        "labels may hide a copy, or 503 label_state_unavailable while the entries cannot be "
-        "judged.",
+        "caller's confirm is refused 422 labels_leave_rows_out where its labels may hide a "
+        "copy, or 503 label_state_unavailable while the entries cannot be judged; under "
+        "read_per_item it runs without counting where preview_sha256 is answered.",
     )
     read_per_item: bool = Field(
         False,
         description="True when the counts are withheld because a registration the "
         "consolidation counts is read per item, whose copies each item's list admits: only "
-        "a request with no principal and not narrowed to an audience is answered them or "
-        "confirms it (422 read_per_item). Finish by hand: grant the readers who lose reach "
-        "first, add the duplicate's items to a survivor that reads an item list with "
-        "knowledge.source.update (add_items), then remove the duplicate with "
-        "knowledge.source.remove, or record its duplicate_reason.",
+        "a request with no principal and not narrowed to an audience is answered them. With "
+        "neither extend nor keep_reason the confirm retires every registration named without "
+        "counting, except a registration read per item into a survivor read collection-wide "
+        "(422 per_item_into_collection_wide); otherwise an option is refused 422 "
+        "read_per_item. Else "
+        "finish by hand: grant the readers who lose reach first, add the duplicate's items to "
+        "a survivor that reads an item list with knowledge.source.update (add_items), then "
+        "remove the duplicate with knowledge.source.remove, or record its duplicate_reason.",
     )
