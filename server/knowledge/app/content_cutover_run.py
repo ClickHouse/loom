@@ -380,9 +380,12 @@ def _check_reach(shard_id: int, copied: str, run: Run | None) -> None:
 
 
 async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
-    """Steps 2-7 of each of `entries` again, onto shard `target`, its row pointed there. Its
-    reads of main's document tables pass the guard on them (`migrating`)."""
+    """Steps 2-7 of each of `entries` again, onto shard `target`, its row pointed there,
+    then their rows of the org-keyed tables, read once an org
+    (`content_cutover.carry_rebuilt`). Its reads of main's document tables pass the guard
+    on them (`migrating`)."""
     c = await content_directory.writer_client(target)
+    copied: defaultdict[str, list[Entry]] = defaultdict(list)
     with shard_replaced_tables.migrating():
         for entry in entries:
             if len(entry.shards) != 1:
@@ -390,6 +393,9 @@ async def _copy_onto(target: int, entries: Sequence[Entry]) -> None:
             waiting = await content_cutover.carried_waits(entry.org, entry.namespace)
             onto = replace(entry, shards=tuple(replace(r, shard=target) for r in entry.shards))
             await content_cutover.copy_namespace(c, onto, target, waiting)
+            copied[onto.org].append(onto)
+        for org, onto_entries in copied.items():
+            await content_cutover.carry_rebuilt(org, onto_entries)
 
 
 # -- step 9: what the cell kept of the copies goes -----------------------------------------

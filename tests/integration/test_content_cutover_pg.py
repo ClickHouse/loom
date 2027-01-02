@@ -41,6 +41,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import logging
 import math
 import time
 import uuid
@@ -1528,8 +1529,8 @@ async def _document_key(entry: Entry, uri: str, version: int) -> content_seal.Do
     c = await content_directory.writer_client(entry.shard_of_bucket(0))
     found = await store.version_keys(c, entry.org_id, entry.ns_id, [doc_address(uri)])
     [kept] = [v for v in found[doc_address(uri)] if v.content_version == version]
-    keys = await content_cutover._document_keys(entry, [kept])
-    return keys[(kept.source_id, kept.key_no, kept.wrapped_key)]
+    keys = await content_cutover._document_keys(entry.org, [(entry, kept)])
+    return keys[(entry.namespace, kept.source_id, kept.key_no, kept.wrapped_key)]
 
 
 async def _count(sql: str, **params: Any) -> int:
@@ -1744,6 +1745,179 @@ async def _one_document(
     v = time.time_ns()
     await _main_version(org, uri, v, text, revision=1, ns=ns)
     await _main_head(org, uri, v, text, revision=1, chunks=v, ns=ns)
+
+
+OTHER = "notes"
+# The carried tables whose sort key puts other columns between `org` and `namespace`.
+ORG_KEYED = ("document_anchors", "document_link_targets", "document_mark_events")
+# The rows of each org-keyed table `_org_keyed_rows` writes of each namespace that the copy
+# carries.
+ORG_KEYED_CARRIED = {NS: dict.fromkeys(ORG_KEYED, 2), OTHER: dict.fromkeys(ORG_KEYED, 1)}
+
+
+def _anchor(org: str, ns: str, uri: str, i: int) -> dict[str, Any]:
+    """A code anchor of `uri`, at the `i`-th path of the code namespace `code`."""
+    return {
+        "org": org,
+        "namespace": ns,
+        "source_uri": uri,
+        "code_namespace": "code",
+        "path": f"src/{i}.py",
+        "qualified_name": "plan.ship",
+        "anchor_key": f"k{i}",
+        "section_key": "s1",
+        "channel": "inline",
+        "kind": "symbol",
+        "declared": "plan.ship",
+        "state": "fresh",
+        "version": 1,
+    }
+
+
+async def _org_keyed_rows(org: str) -> None:
+    """A document in `NS` and one in `OTHER`, and rows of theirs in each org-keyed table
+    that interleave in its key order, with one of a document of `NS` with no head and one
+    of a namespace the copy does not place, which has no head and no registration."""
+    await _one_document(org, "doc://a", "a text\n")
+    await _one_document(org, "doc://b", "b text\n", ns=OTHER)
+    rows = [
+        (NS, "doc://a"),
+        (OTHER, "doc://b"),
+        (NS, "doc://no-head"),
+        (NS, "doc://a"),
+        ("stray", "doc://stray"),
+    ]
+    cell = ch.get_client()
+    await cell.insert(
+        "document_anchors", [_anchor(org, ns, u, i) for i, (ns, u) in enumerate(rows)]
+    )
+    targets = [
+        {
+            "org": org,
+            "namespace": ns,
+            "source_uri": uri,
+            "target_namespace": NS,
+            "target_key": i,
+            "kind": "rests_on",
+            "edge_id": uuid.uuid4(),
+            "version": 1,
+        }
+        for i, (ns, uri) in enumerate(rows)
+    ]
+    await cell.insert("document_link_targets", targets)
+    events = [
+        {
+            "org": org,
+            "namespace": ns,
+            "source_uri": uri,
+            "repo_id": f"repo-{i}",
+            "day": datetime.now(UTC).date(),
+            "mark_id": uuid.uuid4(),
+            "at": _now(),
+            "cause": "code",
+            "event": "opened",
+            "opened_at": _now(),
+        }
+        for i, (ns, uri) in enumerate(rows)
+    ]
+    await cell.insert("document_mark_events", events)
+
+
+async def _org_keyed_counts(org: str) -> dict[str, dict[str, int]]:
+    """Each namespace's rows of each org-keyed table on its shard."""
+    out = {}
+    for ns in (NS, OTHER):
+        entry = await _entry(org, ns)
+        c = await content_directory.writer_client(entry.shard_of_bucket(0))
+        found = await store.counts(c, entry.org_id, entry.ns_id, ORG_KEYED)
+        out[ns] = dict(found["carried"])
+    return out
+
+
+async def _org_table_marks(org: str) -> dict[str, str]:
+    return {t: await store.record(store.ORG_TABLES, t, org=org) for t in ORG_KEYED}
+
+
+def _cell_statements(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """The text and settings of each statement the ClickHouse clients send from now on."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def record(sql: str, _table: str | None, extra: dict[str, Any] | None) -> Any:
+        sent.append((sql, dict(extra or {})))
+        return extra
+
+    monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [*ch._STATEMENT_GUARDS, record])
+    return sent
+
+
+async def test_an_orgs_org_keyed_tables_are_read_once_and_carried_to_each_namespace(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two namespaces whose rows interleave in each org-keyed table, beside a namespace the
+    copy does not place: each table is read in one pass for the org, a page at a time past
+    the last row's key, no statement naming a namespace; each row goes to its own
+    namespace's shard, a row of a document with no head is left out, each namespace
+    verifies, and the rows of the namespace not placed are left out and logged."""
+    monkeypatch.setattr(settings, "content_cutover_page_members", 1)
+    org = unique_org("cutover-org-keyed")
+    await _org_keyed_rows(org)
+    sent = _cell_statements(monkeypatch)
+    caplog.set_level(logging.INFO, logger=content_cutover.__name__)
+
+    assert await content_cutover.cutover_org(org) == [NS, OTHER]
+
+    assert await _org_keyed_counts(org) == ORG_KEYED_CARRIED
+    logged = [r.getMessage() for r in caplog.records if r.name == content_cutover.__name__]
+    for table in ORG_KEYED:
+        reads = [(sql, extra) for sql, extra in sent if f"loom.{table}" in sql]
+        # A page a row of the org's five, and the empty page that ends the pass.
+        assert len(reads) == 6, table
+        assert not [sql for sql, _ in reads if "namespace = {ns:String}" in sql], table
+        # FINAL's layer split and the skip indexes off: a page costs its own marks.
+        assert all(extra.items() >= store.ORG_PAGE_SETTINGS.items() for _, extra in reads)
+        assert (
+            f"content cutover: org {quoted_name(org)}: {table} rows of namespaces not copied, "
+            "left out: 1"
+        ) in logged
+    assert await _org_table_marks(org) == dict.fromkeys(ORG_KEYED, pg_cursors.DONE)
+
+
+async def test_a_rerun_resumes_an_org_pass_a_failure_stopped_without_duplicating_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org's pass stopped by a failed insert inside the link targets' pass, after it
+    wrote one of their rows: the anchors' pass stays done and is not copied again, and a
+    rerun deletes the link targets' rows the stopped pass wrote before it copies them again,
+    then copies the mark events, so each namespace holds each of its rows once."""
+    monkeypatch.setattr(settings, "content_cutover_page_members", 1)
+    org = unique_org("cutover-org-resume")
+    await _org_keyed_rows(org)
+    insert = shard_writes.insert
+    inserts: list[int] = []
+
+    async def failing(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "document_link_targets" and rows:
+            inserts.append(len(rows))
+            if len(inserts) == 2:
+                raise OSError("the shard went away")
+        await insert(c, table, rows, token)
+
+    monkeypatch.setattr(shard_writes, "insert", failing)
+    with pytest.raises(OSError, match="went away"):
+        await content_cutover.cutover_org(org)
+    assert await _org_table_marks(org) == {
+        "document_anchors": pg_cursors.DONE,
+        "document_link_targets": store.COPYING,
+        "document_mark_events": "",
+    }
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    sent = _cell_statements(monkeypatch)
+
+    assert await content_cutover.cutover_org(org) == []
+
+    assert await _org_keyed_counts(org) == ORG_KEYED_CARRIED
+    assert not [sql for sql, _ in sent if "loom.document_anchors" in sql]
+    assert await _org_table_marks(org) == dict.fromkeys(ORG_KEYED, pg_cursors.DONE)
 
 
 async def test_a_killed_run_resumes_past_what_it_verified(
@@ -2231,6 +2405,7 @@ async def test_a_shard_lost_before_its_backup_verified_is_rebuilt_and_replayed(
     org = unique_org("cutover-lost")
     await _one_document(org, "doc://kept", "kept text\n")
     await _one_document(org, "doc://dropped", "dropped text\n")
+    await ch.get_client().insert("document_anchors", [_anchor(org, NS, "doc://kept", 0)])
 
     class Stop(Exception):
         pass
@@ -2281,6 +2456,7 @@ async def test_a_shard_lost_before_its_backup_verified_is_rebuilt_and_replayed(
         assert (await _current(back, "doc://after")).state == "live"
         assert (await _current(back, "doc://kept")).state == "live"
         assert (await _current(back, "doc://dropped")).state == "deleted"
+        assert (await _carried_counts(back))["document_anchors"] == 1
         report = await content_cutover_run.run()
         assert report.backed_up == [target] and report.finished
     finally:

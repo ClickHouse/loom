@@ -1898,17 +1898,19 @@ path calls either yet. For a namespace it:
    document's versions, and once every page is copied `CutoverMismatch` names how many were
    and the first of them, up to five, within the bound on listed names, and the namespace's
    copy stops there. Then it copies the rows of each per-document table the guard names
-   (`CARRIED_TABLES`, [stale readers](#stale-readers)), `content_cutover_page_members` at a
-   time in the table's sort key order, a page ending after every row that ties its last
-   one's key. A row goes under the copied version of its document that it names
-   (`doc_version`), else the newest at its revision, else the newest; each text column
-   sealed under that version's document key at the row's place, a turn's speaker keys and a
-   text facet's value as keyed HMACs under the org's speaker key, and the label columns its
-   shard table leaves out dropped. A row of a document with no copied head is left out. The
-   dataset catalog is copied as `datasets.at_version` reads it: the rows of
-   `loom.knowledge_datasets`, its authority, each replaced by the `loom.datasets` row of its
-   key where that one's version is newer, then the `loom.datasets` rows whose key Postgres
-   does not hold, so an approval whose best-effort projection failed is carried;
+   (`CARRIED_TABLES`, [stale readers](#stale-readers)) whose sort key starts with `org` then
+   `namespace` (`NAMESPACE_KEYED`; the others are carried once an org,
+   [below](#the-org-keyed-tables)), `content_cutover_page_members` at a time in the table's
+   sort key order, a page ending after every row that ties its last one's key. A row goes
+   under the copied version of its document that it names (`doc_version`), else the newest
+   at its revision, else the newest; each text column sealed under that version's document
+   key at the row's place, a turn's speaker keys and a text facet's value as keyed HMACs
+   under the org's speaker key, and the label columns its shard table leaves out dropped. A
+   row of a document with no copied head is left out. The dataset catalog is copied as
+   `datasets.at_version` reads it: the rows of `loom.knowledge_datasets`, its authority,
+   each replaced by the `loom.datasets` row of its key where that one's version is newer,
+   then the `loom.datasets` rows whose key Postgres does not hold, so an approval whose
+   best-effort projection failed is carried;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1951,12 +1953,12 @@ path calls either yet. For a namespace it:
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
    the vectors by model (the chunks of the live and deleted heads that hold one), a code row
-   for each live one, the members with text of each sync head copied, each per-document
-   table's rows less those left out, the originals with their bytes, the waits by scope, and
-   that no version a document target names lacks its `held_keys` row and no kept source key
-   lacks its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a head
-   the hash of the text it holds, the checksum checks that text. The namespace's progress
-   row in `loom.cursors` then reads `done`, and a later run skips it.
+   for each live one, the members with text of each sync head copied, the rows of each table
+   step 2 carried less those left out, the originals with their bytes, the waits by scope,
+   and that no version a document target names lacks its `held_keys` row and no kept source
+   key lacks its hold's wrap; a difference raises `CutoverMismatch`. Where step 2 gives a
+   head the hash of the text it holds, the checksum checks that text. The namespace's
+   progress row in `loom.cursors` then reads `done`, and a later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first, and a row that names anything but the run's model alone
@@ -1978,6 +1980,26 @@ made by serving the previous release again. The copy's end is final. From then o
 deployment may serve, and its shards hold writes main never saw: main's tables are history,
 the previous release must not serve again, no mark is cleared, and no run copies again. A
 namespace the deployment makes after the end lives on its shard alone.
+
+### The org-keyed tables
+
+Three carried tables put other columns between `org` and `namespace` in their sort key:
+`document_anchors` (by code path and name), `document_link_targets` (by target) and
+`document_mark_events` (by repository and day). A namespace's rows lie across its org's key
+range, so a read of one namespace reads the org's rows. `content_cutover.carry_org` reads
+each table once an org instead, once every namespace of the org verified: the org's rows in
+key order, `content_cutover_page_members` at a time past the last row's key, with FINAL's
+split of intersecting ranges into layers and the skip indexes off (`ORG_PAGE_SETTINGS`),
+since each costs a page every mark past it. A page's rows of the namespaces on one shard go
+in one insert, each row carried as step 2 carries it. A row of a namespace the copy did not
+place, or of a document with no copied head, is left out, and a log line counts those of
+namespaces not placed. Each namespace's shard must then hold the rows the pages gave it less
+those left out, or `CutoverMismatch` names the namespaces that differ. Each table's pass
+keeps a mark in `loom.cursors` keyed by the org and the table: `copying` before its first
+insert and `done` once it verified. A run skips a table marked done, and deletes from the
+shards what a pass marked `copying` wrote before it copies the table again. A rebuild ([the
+run](#the-cutover-run)) carries these tables for the namespaces it copies, each read once an
+org, and keeps no mark.
 
 ### The cutover run
 
