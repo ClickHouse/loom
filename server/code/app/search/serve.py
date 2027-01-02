@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.search.go_method_options import fit_method_options
 from server.code.app.search.go_result_fields import fit_result_fields
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
@@ -273,6 +274,7 @@ async def _serve_page(
         elif prefer and preferred is None and not group:
             if (
                 alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_method_options(st, ranked, question, token_budget)
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
             ):

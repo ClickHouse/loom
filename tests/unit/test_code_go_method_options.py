@@ -1,0 +1,174 @@
+"""Keep the call and its option handling beside the setup in a long private method."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+from unittest.mock import Mock
+
+import pytest
+
+from server.code.app.search.serve import _serve_page
+from server.code.app.search.state import _SearchState
+from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens
+from tests.unit.test_code_go_method_path import _pin, _unit
+from tests.unit.test_code_related_methods import _state
+
+_QUERY = (
+    'I have a field Name string tagged `csv:"name,trim"`. '
+    "I call csv.NewReader().Read(&row, values). What does the field contain?"
+)
+_SETUP = """func (r *Reader) read(target any) {
+    if !target.Valid() {
+        target.Init()
+    }
+"""
+_PUBLIC = """func (r *Reader) Read(target interface{}, data []string) {
+    for _, field := range data {
+        r.read(target)
+    }
+    r.trimSpaces(target)
+}
+"""
+_OPTION = """func (r *Reader) trimSpaces(target any) {
+    if target.trim {
+        target.Text = strip(target.Text)
+    }
+}
+"""
+
+
+def _page() -> list[CodeUnit]:
+    helper = _SETUP + "    if target.IsList() {\n" + "        add(target)\n" * 120 + "    }\n}\n"
+    return [
+        _unit("Reader::read", helper, 10),
+        _unit("NewReader", "func NewReader() *Reader { return &Reader{} }\n", 150),
+        _unit("Reader::Read", _PUBLIC, 170),
+        _unit("Reader::trimSpaces", _OPTION, 190),
+        _unit("Ignored", "func Ignored() {}\n", 210),
+    ]
+
+
+def _budget(page: list[CodeUnit]) -> int:
+    units, _ = budget_units(page, 0, bodies="none")
+    return (
+        estimate_unit_tokens(page[0])
+        + max(estimate_unit_tokens(page[1]), estimate_unit_tokens(units[1]))
+        + sum(map(estimate_unit_tokens, units[2:]))
+    )
+
+
+async def _reply(
+    page: list[CodeUnit],
+    budget: int,
+    query: str = _QUERY,
+    *,
+    bodies: str = "auto",
+    st: _SearchState | None = None,
+) -> list[CodeUnit]:
+    st = st or _state()
+    _pin(st, page[1])
+    st.result.pool = page.copy()
+    await _serve_page(
+        cast(Any, Mock(spec_set=[])),
+        "o",
+        "ns",
+        st,
+        page,
+        top_k=5,
+        bodies=bodies,
+        token_budget=budget,
+        question=query,
+        track_path="",
+        embedder=None,
+    )
+    assert st.result.pool == page
+    assert not budget or st.result.tokens_returned <= budget
+    return st.result.units
+
+
+async def test_option_handling_fits_with_a_complete_setup_range() -> None:
+    page = _page()
+    budget = _budget(page)
+    original, _ = budget_units(page, budget)
+    assert original[0].body and original[2].elided and original[3].elided
+    got = await _reply(page, budget)
+    assert got[1:] == page[1:]
+    assert got[0].body == _SETUP
+    assert got[0].unit_id == page[0].unit_id
+    assert got[0].granularity == "window"
+    assert (got[0].start_line, got[0].end_line) == (10, 13)
+    assert got[0].signature == got[0].description == ""
+
+
+@pytest.mark.parametrize(
+    ("i", "token", "replacement"),
+    [
+        (0, "add(target)", "add(target.trim)"),
+        (0, "target.Valid()", "shouldRun("),
+        (0, "func (r *Reader)", "func (r *Writer)"),
+        (2, "r.read(target)", "other.read(target)"),
+        (2, "r.read(target)", "r := other; r.read(target)"),
+        (2, "r.read(target)", "go r.read(target)"),
+        (2, "r.trimSpaces(target)", "defer r.trimSpaces(target)"),
+        (2, "r.trimSpaces(target)", "sink := r.trimSpaces; sink(target)"),
+        (2, "r.trimSpaces(target)", "r.trimSpaces(target); r.read(target)"),
+        (3, "target.trim", "target.upper"),
+        (3, "target.trim", "valid(target) /* target.trim */"),
+    ],
+)
+async def test_uncertain_method_path_keeps_the_whole_implementation(
+    i: int, token: str, replacement: str
+) -> None:
+    page = _page()
+    assert token in page[i].body
+    page[i].body = page[i].body.replace(token, replacement)
+    budget = _budget(page)
+    assert await _reply(page, budget) == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("string", "[]string"),
+        _QUERY.replace("string", "map[string]string"),
+        _QUERY.replace("trim", "upper"),
+        _QUERY.replace("Read", "read"),
+        _QUERY.replace(".Read(", ".read("),
+        _QUERY.replace("What does the field contain?", "Where is Read defined?"),
+        _QUERY + " Where is trimSpaces defined?",
+    ],
+)
+async def test_other_questions_keep_the_original_evidence(query: str) -> None:
+    page = _page()
+    budget = _budget(page)
+    assert await _reply(page, budget, query) == budget_units(page, budget)[0]
+
+
+@pytest.mark.parametrize("mode", ["auto", "none"])
+@pytest.mark.parametrize("limit", [0, 220, 6000])
+async def test_ordinary_budgets_and_explicit_cards_are_unchanged(mode: str, limit: int) -> None:
+    page = _page()
+    expected, _ = budget_units(page, limit, bodies=mode)
+    assert await _reply(page, limit, bodies=mode) == expected
+
+
+@pytest.mark.parametrize("other", ["file", "overlap", "test", "duplicate", "partial", "group"])
+async def test_ambiguous_or_already_selected_sources_stay_put(other: str) -> None:
+    page, st = _page(), _state()
+    if other == "file":
+        page[2].path = "other.go"
+    elif other == "overlap":
+        page[2].start_line -= 100
+        page[2].end_line -= 100
+    elif other == "test":
+        for unit in page:
+            unit.path = "part_test.go"
+    elif other == "duplicate":
+        st.repeated_units = [page[2].model_copy(update={"unit_id": "next"})]
+    elif other == "partial":
+        st.result.legs_timed_out.append("lexical")
+    else:
+        st.body_group = (page[0].unit_id, page[1].unit_id)
+    budget = _budget(page)
+    expected, _ = budget_units(page, budget, body_group=(0, 1) if st.body_group else ())
+    assert await _reply(page, budget, st=st) == expected
