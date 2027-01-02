@@ -1578,6 +1578,42 @@ async def test_a_question_inbox_name_registers_only_as_its_namespaces_own(
     assert (await _register(fake, inbox="question-board", owner_ns="elsewhere")).created
 
 
+async def test_another_namespaces_question_inbox_name_is_refused_alike_registered_or_not(
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `questions-` name spells the namespace whose question inbox it is. Registering one
+    of another namespace answers the same 422 whether or not that namespace's first question
+    registered it, so the answer tells an admin of one namespace nothing of which others
+    exist or ask questions. A namespace still edits a `questions-` inbox it holds."""
+    from server.auth import authz
+
+    await _register(fake, inbox="questions-team", owner_ns="team")
+
+    async def _scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+        return ns == "elsewhere"
+
+    monkeypatch.setattr(authz, "row_in_scope", _scope)
+    answers = []
+    for name in ("questions-team", "questions-idle"):
+        with pytest.raises(HTTPException) as e:
+            await _register(fake, inbox=name, owner_ns="elsewhere")
+        assert e.value.status_code == 422, (name, e.value.detail)
+        answers.append(json.dumps(e.value.detail).replace(name, "<name>"))
+    assert answers[0] == answers[1]
+    assert set(fake.inboxes) == {(ORG, "questions-team")}
+    assert fake.inboxes[(ORG, "questions-team")]["owner_namespace"] == "team"
+
+    # A `questions-` inbox a namespace holds under a name other than its own default
+    # (registered before the names were reserved) stays its owner's to edit.
+    fake.inboxes[(ORG, "questions-old")] = {
+        **fake.inboxes[(ORG, "questions-team")],
+        "inbox": "questions-old",
+        "owner_namespace": "elsewhere",
+    }
+    edited = await _register(fake, inbox="questions-old", owner_ns="elsewhere")
+    assert not edited.created and edited.inbox.owner_namespace == "elsewhere"
+
+
 async def test_an_inbox_owned_elsewhere_names_its_owner_only_to_its_readers(
     fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
