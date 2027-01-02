@@ -775,3 +775,20 @@ def test_lint_commands_npm_defaults_and_last_make_target(tmp_path: Path) -> None
         "npm --prefix web run start",
         "make gone",
     ]
+
+
+def test_lint_multiple_make_goals_check_each_even_after_an_implicit_rule(tmp_path: Path) -> None:
+    cfg = _commit(
+        tmp_path,
+        {
+            "app/AGENTS.md": "`make -C web build gone` and `make build gone`",
+            "app/Makefile": "lint:\n",
+            "app/web/build": "",
+            "app/build.sh": "echo ok",
+        },
+    )
+    report = asyncio.run(lint_repo(cfg, globs=["**/AGENTS.md"]))
+    assert [f.ref.value for f in report.files[0].stale] == [
+        "make -C web build gone",
+        "make build gone",
+    ]

@@ -286,23 +286,32 @@ class CommandChecks:
         targets = self.rules[path]
         if targets is None:
             return None
+        result: bool | None = False
         for name in cmd.names:
-            name = name.removeprefix("./")
-            if name in targets or any(_matches(p, name) for p in targets if "%" in p):
-                continue
-            # A nested command can name a local file even if the nearest Makefile
-            # is in a parent directory.
-            for directory in {cmd.directory, posixpath.dirname(path)}:
-                target = _relative(directory, name)
-                if target is None:
-                    return None
-                if not target or target in self.tree or self._is_directory(target):
-                    break
-                if any(target.removesuffix(".o") + ext in self.tree for ext in _MAKE_SOURCES):
-                    return None
-            else:
+            missing = self._missing_goal(name.removeprefix("./"), targets, cmd.directory, path)
+            if missing:
                 return True
-        return False
+            if missing is None:
+                result = None
+        return result
+
+    def _missing_goal(
+        self, name: str, targets: set[str], directory: str, makefile: str
+    ) -> bool | None:
+        if name in targets or any(_matches(p, name) for p in targets if "%" in p):
+            return False
+        # A nested command can name a local file even if the nearest Makefile
+        # is in a parent directory. An implicit source is weaker evidence.
+        implicit = False
+        for base in (directory, posixpath.dirname(makefile)):
+            target = _relative(base, name)
+            if target is None:
+                return None
+            if not target or target in self.tree or self._is_directory(target):
+                return False
+            if any(target.removesuffix(".o") + ext in self.tree for ext in _MAKE_SOURCES):
+                implicit = True
+        return None if implicit else True
 
 
 def _matches(pattern: str, name: str) -> bool:
