@@ -3559,16 +3559,23 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   (`decision_lineage.source_decisions`): a mirror's documents are never mined.
 
 The counts, and the outcomes and refusals they decide, go only to a caller served every
-copy of each namespace counted (`served_counts.copies_served`): the survivor's, each
-retiring registration's, and those of the tenant's other registrations kept without a
-reason, whose copies the survivor's readiness counts. A source keeps its copies in their
-home namespace, never in a derived shadow, so a copy carries no label set and is hidden
-only by a removal entry whose rule lapsed. A namespace is judged by its removals alone:
-the caller's label scope read them and holds every lapsed entry of it
-(`LabelScope.leaves_out`), whatever label sets its shadow holds. This is decided before
-any count is read: in the dry run once the registrations are read, in the confirm under
-the lease. A request with no caller is answered every count. Any other caller's dry run
-reads no copy and answers `counts_withheld: true`:
+copy they count: the survivor's, each retiring registration's, and those of the tenant's
+other registrations kept without a reason, whose copies the survivor's readiness counts
+(`consolidate._served`). A copy read per item lives in a mirror, where each item's list
+decides who reads it, so no label state vouches that a caller reads every copy there:
+while one of those registrations is read per item, the counts go only to a request that
+reads every copy, one with no principal and not narrowed to an audience
+(`context.reads_every_copy`), as every count of a mirror's copies does, and another's
+label state is not read for them. A source read collection-wide keeps its copies in their
+home namespace, never in a derived shadow, so such a copy carries no label set and is
+hidden only by a removal entry whose rule lapsed. Each of those namespaces is judged by
+its removals alone (`served_counts.copies_served`): the caller's label scope read them
+and holds every lapsed entry of it (`LabelScope.leaves_out`), whatever label sets its
+shadow holds. This is decided before any count is read: in the dry run once the
+registrations are read, in the confirm under the lease. A request that reads every copy
+is answered every count. Any other caller's dry run reads no copy and answers
+`counts_withheld: true`, with `read_per_item: true` where a registration is read per
+item:
 
 - each retiring registration's `items`, `shared`, `only_here`,
   `only_here_named_truncated`, `labelled_rows` and `labelled_rows_truncated` are null and
@@ -3579,36 +3586,68 @@ reads no copy and answers `counts_withheld: true`:
   readiness's `copies_per_item`), and no `preview_sha256` is answered.
 
 The decisions are counted for every caller, each judged by its own row. Such a caller's
-confirm answers `VALIDATION_FAILED` (422, `reason: labels_leave_rows_out`) before any count
-is read. Where the removals cannot be judged, no caller is served the counts, and
-`copies_served` reads the scope's flags in the order `namespace_labels.short_scope`
-does. Removals that went unread, or a gate check that holds a lapsed entry that could
-not verify (`removals_unverified`), or a scope that could not be read at all, withhold
-the dry run's counts with `knowledge.source.consolidate: label_scope_unread` in
-`degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE` (503,
-`reason: label_state_unavailable`, retryable); the dashboard says to reopen the dialog to
-retry. Removals read but more than `label_removals_max` (`summary_unread`) hide those
-rows from every caller: the dry run notes `label_removals_past_bound`, the dashboard names
-the setting, and the confirm is refused as `short_scope` refuses it, 503
+confirm answers `VALIDATION_FAILED` (422) before any count is read: with `reason:
+read_per_item` while a registration counted is read per item, which no request with a
+principal passes, so the consolidation is finished by hand (below); with `reason:
+labels_leave_rows_out` otherwise. Where the removals cannot be judged, no caller is
+served the counts, and `copies_served` reads the scope's flags in the order
+`namespace_labels.short_scope` does. Removals that went unread, or a gate check that
+holds a lapsed entry that could not verify (`removals_unverified`), or a scope that could
+not be read at all, withhold the dry run's counts with `knowledge.source.consolidate:
+label_scope_unread` in `degraded`, and refuse the confirm with `BACKEND_UNAVAILABLE`
+(503, `reason: label_state_unavailable`, retryable); the dashboard says to reopen the
+dialog to retry. Removals read but more than `label_removals_max` (`summary_unread`) hide
+those rows from every caller: the dry run notes `label_removals_past_bound`, the
+dashboard names the setting, and the confirm is refused as `short_scope` refuses it, 503
 `label_state_unavailable` with a text that names `LOOM_LABEL_REMOVALS_MAX`, until the org
-holds fewer entries or an operator raises it. The
-labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow,
-under labels each item's list decides, which no label state vouches a caller reads:
-`labelled_rows` is counted for a request with no caller and in an org that may hold no
-labelled row (`label_scope.may_hold_labelled_rows`), and is null for a registration read
-per item elsewhere. The dashboard then warns, while the registration holds an item only it
-holds, that rows labelled with one may be served to nobody and listed for deletion. An
-offered grant counts the items of a source it opens only where the caller is served every
-copy of that source's namespace, and answers them null otherwise. Each namespace is
-judged apart (`served_counts.copies_served_apart`): a gate check that could not verify
-nulls that namespace's sources alone, and removals unread or past `label_removals_max`
-null them all, noted only by the counts. A label scope that cannot be read nulls them all
-and notes `knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread`
-and `label_removals_past_bound` come only from the decision on the counts. In an org that may hold
-a labelled row the request's store figures are held back (`served_counts.held_back`). The
-`labels_not_repointable` check below still reads whether any labelled row of the org
-carries a per-item copy a collection-wide survivor holds, for a caller answered the
-counts: it keeps a retirement from serving that row to nobody.
+holds fewer entries or an operator raises it. So the labelled rows a per-item retirement
+leaves served to nobody, which sit in any namespace's shadow under labels each item's
+list decides, are counted only for a request that reads every copy. An offered grant
+counts the items of a source it opens only where the caller is served every copy of that
+source's namespace, and answers them null otherwise. Each namespace is judged apart
+(`served_counts.copies_served_apart`): a gate check that could not verify nulls that
+namespace's sources alone, and removals unread or past `label_removals_max` null them
+all, noted only by the counts. A label scope that cannot be read nulls them all and notes
+`knowledge.source.consolidate: opens_label_scope_unread`, so `label_scope_unread` and
+`label_removals_past_bound` come only from the decision on the counts. In an org that may
+hold a labelled row the request's store figures are held back
+(`served_counts.held_back`). The `labels_not_repointable` check below, which reads
+whether any labelled row of the org carries a per-item copy a collection-wide survivor
+holds, runs only for a request that reads every copy: a retiring registration read per
+item withholds the counts from any other.
+
+A consolidation withheld for `read_per_item` is finished by hand with the writes it makes
+itself, and its dialog gives these steps. First grant the readers who lose reach, through
+the grants the dry run still offers. To keep the duplicate's items, add the entries
+of its item list the survivor's lacks to the survivor (`knowledge.source.update` with
+`add_items`), the update `extend` makes, to a survivor that reads an item list: send only
+the missing entries, since one the survivor names in another form replaces the survivor's.
+After the survivor's next complete listing, remove the duplicate with its documents
+(`knowledge.source.remove` with `delete_documents`), the removal `retire` runs, which
+removes its copies as the consolidation does. Or keep it with `knowledge.source.update`
+and `duplicate_reason`, as `keep` does. The survivor's items and the duplicate's copies
+end as the consolidation leaves them. What differs is the re-point the consolidation runs
+before the removal:
+
+- where both copies are read per item, a row whose label names the duplicate's copy of an
+  item both hold keeps naming it, so it is served to nobody and listed `label_item_gone`,
+  where the consolidation moves it to the survivor's copy;
+- where the duplicate is read collection-wide, the decisions citing its copies gain no
+  edge at the survivor's copy, and the removal's cascade judges them as for any removed
+  source.
+
+By hand, none of the consolidation's checks runs (the survivor's readiness,
+`labels_not_repointable`), no `source_consolidation` evidence is recorded beside the
+update's and the removal's own records, and the readers who lose reach keep it only
+through the grants the dry run still offers.
+
+Where neither the survivor nor a retiring registration is read per item, the counts are
+withheld for another registration of the upstream kept without a reason, one the
+consolidation does not name. Finish that one first: remove it by hand as above, or record
+its `duplicate_reason` if it stays. It then leaves the registrations the consolidation
+counts, and the op runs for an admin whose labels hide no copy, with its checks and
+re-points. The answer does not name the registration that withheld the counts;
+`knowledge.source.list` answers each registration's `access`.
 
 A label entry names a per-item copy by its mirror, whose list the item check reads, and a
 collection-wide copy has no list to name. So a per-item retiring copy whose survivor is

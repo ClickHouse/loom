@@ -2011,7 +2011,8 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `losing_reach_count` | `int` | A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. |
 | `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |
 | `preview_sha256` | `str` | A dry run: send it back to confirm. |
-| `counts_withheld` | `bool` | True when your labels may hide a copy in a namespace the consolidation counts, or the org's removal entries could not be read or number more than label_removals_max: each retiring registration's counts are null and no item is named. |
+| `counts_withheld` | `bool` | True when a registration the consolidation counts is read per item (read_per_item), or your labels may hide a copy in a namespace it counts, or the org's removal entries could not be read or number more than label_removals_max: each… |
+| `read_per_item` | `bool` | True when the counts are withheld because a registration the consolidation counts is read per item, whose copies each item's list admits: only a request with no principal and not narrowed to an audience is answered them or confirms it (422… |
 
 ## `knowledge.source.exclude`
 

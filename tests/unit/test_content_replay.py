@@ -108,6 +108,29 @@ def test_a_closing_rows_withdrawn_heads_are_inserted() -> None:
     assert found[0].size == len(closing.payload)
 
 
+def test_a_closing_rows_heads_are_read_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a closing row's payload is read whole: its heads are read alone
+    (`content_batch.heads_of`), and a table after them is not replayed."""
+    hv = cb.head_version(1, 1)
+    withdrawn = [_head(DOC_A, hv, hv, cb.WITHDRAWN)]
+    rows = {"heads": withdrawn, "segments": [_segment(DOC_A, hv)]}
+    closing = _log(1, 1, replay.CLOSING, prev_landed=False, rows=rows)
+    read: list[str] = []
+    heads_of = cb.heads_of
+
+    def whole(payload: str) -> dict[str, list[dict[str, Any]]]:
+        raise AssertionError("a closing row's payload was read whole")
+
+    def heads(payload: str) -> list[dict[str, Any]]:
+        read.append(payload)
+        return heads_of(payload)
+
+    monkeypatch.setattr(cb, "heads_of", heads)
+    monkeypatch.setattr(cb, "rows_of", whole)
+    assert [b.rows for b in replay.Reader().feed([closing])] == [{"heads": withdrawn}]
+    assert read == [closing.payload]
+
+
 def test_a_dead_writers_last_batch_is_replayed_with_its_outcome_unknown() -> None:
     found = replay.batches([_log(1, 1), _log(1, 2)])
     assert not found[-1].recorded
@@ -297,7 +320,7 @@ def test_a_mark_events_row_is_found_by_its_day() -> None:
         "doc_key": DOC_A,
         "mark_id": uuid.UUID(int=1),
     }
-    assert replay.present_key(table, row)[3] == b"2026-01-02".hex().upper()
+    assert replay.present_key(table, row).split(",")[3] == b"2026-01-02".hex().upper()
     assert replay.missing(table, [row], {replay.present_key(table, row)}) == []
 
 
@@ -364,6 +387,27 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
     assert replay.missing(table, rows, set()) == rows
 
 
+def test_a_presence_reads_leads_are_sorted_a_slice_a_call_each_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one `sorted` call takes more than a slice of the leads, or when the merged
+    leads are out of order or repeat one."""
+    table = replay.TABLES["postings"]
+    terms = [5, 3, 9, 1, 3, 8, 2, 7, 5, 6, 4]
+    rows = [{"term": t, "level": 0, "doc_key8": 1} for t in terms]
+    sizes: list[int] = []
+
+    def sorting(values: list[Any]) -> list[Any]:
+        sizes.append(len(values))
+        return sorted(values)
+
+    monkeypatch.setattr(replay, "_SORT_SLICE", 3)
+    monkeypatch.setattr(replay, "sorted", sorting, raising=False)
+    assert replay.leads(table, rows) == [(t, 0, 1) for t in sorted(set(terms))]
+    assert sizes == [3, 3, 3]
+    assert replay.leads(table, []) == []
+
+
 @pytest.mark.parametrize(
     ("value", "text"),
     [
@@ -376,7 +420,7 @@ def test_queue_rows_go_in_whole_with_the_time_the_writer_queued_them() -> None:
 def test_a_key_reads_as_its_presence_read_returns_it(value: Any, text: str) -> None:
     # `hex(toString(column))`: a FixedString's bytes, a number's or UUID's text.
     table = replay.Table("t", ("k",), replay.KEY, ("k",), "String")
-    assert replay.present_key(table, {"k": value}) == (text,)
+    assert replay.present_key(table, {"k": value}) == text
 
 
 # -- code rows and epochs -----------------------------------------------------------------

@@ -552,6 +552,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.past_time_search:_heads_today",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",

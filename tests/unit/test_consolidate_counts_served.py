@@ -12,9 +12,10 @@ its dry run answers no count, no outcome the counts decide, no item name and no 
 `counts_withheld`, reads no copy and is refused nothing a count decides; its confirm is
 refused before any count is read. So its answer, and whether it is refused, are the same
 in both worlds. The labelled rows a per-item retirement leaves served to nobody sit in any
-namespace's shadow under labels each item's list decides, so a caller with a principal is
-counted them only in an org that may hold no labelled row. An offered grant counts the
-items of a source it opens only for a caller served every copy of its namespace."""
+namespace's shadow under labels each item's list decides, and a registration read per item
+withholds every count from a caller with a principal, so only a request with no caller is
+counted them. An offered grant counts the items of a source it opens only for a caller
+served every copy of its namespace."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from typing import Any, Literal
 
 import pytest
 
+from server.auth import context as auth_context
 from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.errors import BackendUnavailableError
@@ -292,33 +294,32 @@ def test_a_caller_holding_every_removal_is_answered_and_confirms_whatever_its_sh
     assert done.retiring[0].done and world.removed == ["wiki"]
 
 
-def test_labelled_rows_are_counted_only_where_no_reader_is_hidden_a_row(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("labelled", [True, False])
+def test_labelled_rows_are_counted_only_for_a_request_with_no_caller(
+    world: World, monkeypatch: pytest.MonkeyPatch, labelled: bool
 ) -> None:
     """Fails when a caller with a principal is counted the labelled rows a per-item
-    retirement leaves served to nobody in an org that may hold a labelled row, whether or
-    not the registration holds an item only it holds: they sit in any namespace's shadow
-    under labels each item's list decides, which no label state vouches the caller reads.
-    A request with no caller is counted them."""
+    retirement leaves served to nobody, in an org that may hold a labelled row or in one
+    that may not: they sit in any namespace's shadow under labels each item's list decides,
+    and a registration read per item withholds every count from such a caller. A request
+    with no caller is counted them."""
     [team] = _per_item(world, TEAM)
     world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1"}
     world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], access="observed")
     world.held[f"source-id:id-{SURVIVOR}-wiki@{MIRROR}"] = world.held.pop(SURVIVOR_COPIES)
     world.labelled = {f"v1#{team.source_id}"}
-    _labels(monkeypatch, labelled=True)
+    _labels(monkeypatch, labelled=labelled)
     monkeypatch.setattr(consolidate, "current_auth", lambda: object())
+    monkeypatch.setattr(auth_context, "current_auth", lambda: object())
     [retiring] = _call().retiring
     assert (retiring.only_here, retiring.labelled_rows, retiring.labelled_rows_truncated) == (
-        1,
+        None,
         None,
         None,
     )
     assert ("rows_carrying_items", "") not in world.reads
-    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1"}  # nothing only it holds
-    [retiring] = _call().retiring
-    assert (retiring.only_here, retiring.labelled_rows) == (0, None)
-    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1"}
     monkeypatch.setattr(consolidate, "current_auth", lambda: None)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
     assert _call().retiring[0].labelled_rows == 1
 
 
