@@ -661,6 +661,9 @@ class _Moves:
         self.calls.append(("fence", namespaces))
         yield lambda _: None
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> None:
+        return None  # no row before the move
+
     async def set_state(self, org: str, ns: str, key: str, value: str, **kw: Any) -> None:
         self.calls.append((f"write {key}", kw.get("updated_at")))
 
