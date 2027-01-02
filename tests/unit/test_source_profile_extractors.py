@@ -55,7 +55,8 @@ from server.settings import settings
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
-from tests.unit.test_item_links_write import NS, Store, doc, stored
+from tests.unit.test_item_links_write import NS, REMOVAL, Store, doc, label_of, labelled, stored
+from tests.unit.test_item_links_write import gate as gate  # the fixture
 from tests.unit.test_item_links_write import heads as heads  # the fixture
 from tests.unit.test_item_links_write import links as links  # the fixture
 from tests.unit.test_source_profile import _sampling, _ticket
@@ -1519,6 +1520,56 @@ async def test_a_scan_stopped_at_the_item_budget_keeps_the_links_it_held(links: 
     assert ("extractor:docs/ticket_refs@1", "references", "https://tracker.example.com/ENG/1") in (
         live
     )
+
+
+# Fails when the links an extractor stopped at the scan budget keeps as stored hold the
+# label columns their owner head had before it took a removal: an equal restatement later
+# writes nothing, so they would keep them, and a read that trusts a link row's own label
+# columns, such as the entity suggestion pass, would take the item as every reader's.
+async def test_a_held_extractors_links_take_the_removal_their_owner_head_took(
+    links: Store, gate: dict[str, Any]
+) -> None:
+    """A derive that writes an owner's rows again under its head's new label columns writes
+    the links of an extractor it holds again too, at a later version, every other column
+    kept."""
+    owner = "https://tracker.example.com/acme/41"
+    _store_profile(links, _profile(extractors=[TICKET]))
+    await item_links_write.on_wave([stored(doc(owner, content="See OPS-9999."))])
+    late = ("extractor:docs/ticket_refs@1", "references", "https://tracker.example.com/OPS/9999")
+    many = "ENG-1 " * (reference_rules.SCAN_FLOOR + 10) + "See OPS-9999."
+    row = doc(owner, content=many, revision=2)
+    await item_links_write.on_wave([stored(row)])
+    before = links.live(owner)[late]
+    await item_links_write.on_wave([stored(labelled(row, 0, REMOVAL))])
+    live = links.live(owner)
+    assert {k: label_of(r) for k, r in live.items()} == {k: (0, (REMOVAL,)) for k in live}
+    assert late in live and len(live) == 2
+    again = live[late]
+    assert again["version"] > before["version"]
+    label = {"label_set_id": 0, "reach_removed": [REMOVAL]}
+    assert {**again, **label, "version": 0} == {**before, **label, "version": 0}
+    mark = links.mark()
+    await item_links_write.on_wave([stored(labelled(row, 0, REMOVAL))])
+    assert links.since(mark) == []
+
+
+async def test_a_held_link_a_build_left_on_old_label_columns_takes_the_heads_at_the_next_derive(
+    links: Store, gate: dict[str, Any]
+) -> None:
+    """A build that relabelled the owner and left its held extractor's link plain: the
+    next derive of the owner, at the label its record holds already, writes it again."""
+    owner = "https://tracker.example.com/acme/41"
+    _store_profile(links, _profile(extractors=[TICKET]))
+    await item_links_write.on_wave([stored(doc(owner, content="See OPS-9999."))])
+    late = ("extractor:docs/ticket_refs@1", "references", "https://tracker.example.com/OPS/9999")
+    many = "ENG-1 " * (reference_rules.SCAN_FLOOR + 10) + "See OPS-9999."
+    row = labelled(doc(owner, content=many, revision=2), 0, REMOVAL)
+    await item_links_write.on_wave([stored(row)])
+    stale = links.live(owner)[late]
+    stale.update(label_set_id=0, reach_removed=[])  # as that build left it
+    assert label_of(links.live(owner)[late]) == (0, ())
+    await item_links_write.on_wave([stored(row)])
+    assert label_of(links.live(owner)[late]) == (0, (REMOVAL,))
 
 
 async def test_bad_mention_capture_never_defers_the_wave(

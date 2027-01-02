@@ -432,7 +432,6 @@ async def test_a_job_held_for_the_embedder_is_put_back_through_its_turn_with_no_
     """Fails when a job replays, and spends its model call, while the embedder leaves the
     pass's probe unanswered."""
     from server.embedding._provider import TokenEncoderUnavailable
-    from server.embedding.outage import Outage
 
     failure = TokenEncoderUnavailable("the cl100k encoding did not load")
     job = _job(q._job_payload(_stored(), "u1"))
@@ -454,9 +453,8 @@ async def test_a_job_held_for_the_embedder_is_put_back_through_its_turn_with_no_
     async def _unreachable(row: dict[str, Any], *, error: str, ch: Any = None) -> None:
         put_back.append((row[q.HELD_KEY].job, error))
 
-    down = Outage()
-    down.probes_unanswered = 1  # a probe of an earlier pass went unanswered
-    monkeypatch.setattr(worker, "_embedder", down)
+    # A probe of an earlier pass went unanswered.
+    monkeypatch.setattr(worker, "_down", {worker.DEPLOYMENT: failure})
     monkeypatch.setattr(worker, "get_embedder", _Embedder)
     monkeypatch.setattr(pg_jobs, "take_turn", _turn)
     monkeypatch.setattr(q, "drop_refused", _not_refused)
@@ -467,6 +465,56 @@ async def test_a_job_held_for_the_embedder_is_put_back_through_its_turn_with_no_
 
     assert put_back == [(job, f"PROVIDER_UNAVAILABLE: {failure.message}")]
     assert (result.unreachable, result.done_count, result.left) == (1, 0, 0)
+
+
+async def test_a_job_whose_route_does_not_serve_is_held_through_its_turn_with_no_replay(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a job its org's route carries replays, and spends its model call, while
+    that route does not serve with its fallback off."""
+    from types import SimpleNamespace
+
+    from server.core.errors import EmbeddingRouteHeld, caller_text
+    from server.llm import embedding_route
+
+    held = EmbeddingRouteHeld("the route is failing", hold_s=30)
+    route = SimpleNamespace(org="o", role="served", generation=1)
+    job = _job(q._job_payload(_stored(), "u1"))
+    put_back: list[tuple[jobs.Job, str, float]] = []
+
+    class _Route:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            raise held
+
+    async def _route(org: str, *_: Any) -> Any:
+        return route
+
+    async def _turn(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        return job
+
+    async def _not_refused(row: dict[str, Any]) -> bool:
+        return False
+
+    async def _never(row: dict[str, Any]) -> int:
+        raise AssertionError("a job its route does not serve is not replayed")
+
+    async def _held(row: dict[str, Any], *, reason: str, seconds: float, ch: Any = None) -> None:
+        put_back.append((row[q.HELD_KEY].job, reason, seconds))
+
+    # A probe of an earlier pass found the route not serving.
+    monkeypatch.setattr(worker, "_down", {("o", "served", 1): held})
+    monkeypatch.setattr(embedding_route, "lane_of", _route)
+    monkeypatch.setattr(embedding_route, "route_of", _route)
+    monkeypatch.setattr(worker, "get_embedder", _Route)
+    monkeypatch.setattr(pg_jobs, "take_turn", _turn)
+    monkeypatch.setattr(q, "drop_refused", _not_refused)
+    monkeypatch.setattr(worker, "_replay", _never)
+    monkeypatch.setattr(q, "mark_held", _held)
+
+    result = await _run(monkeypatch, q._row_of(job))
+
+    assert put_back == [(job, caller_text(held), 30)]
+    assert (result.skipped, result.done_count, result.left) == (1, 0, 0)
 
 
 async def test_a_refused_drop_keeps_the_request(

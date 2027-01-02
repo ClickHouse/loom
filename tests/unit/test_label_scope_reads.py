@@ -1266,13 +1266,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
-            "server.knowledge.store.item_links:mention_forms_since",
+            "server.knowledge.store.item_links:_co_mentions",
+            "server.knowledge.store.item_links:_mention_forms",
         ),
-        "the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "build the entity suggestion pass's reads, whose one row per pair every admin of the "
         "namespace is served: each reads only the namespace's own links that carry no label "
         "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
-        "reads whatever grants or settings change later",
+        "reads whatever grants or settings change later, less the copies a read of the "
+        "namespace withholds now",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
