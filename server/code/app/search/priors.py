@@ -447,7 +447,7 @@ def _minified_ranges(ranked: list[CodeUnit]) -> set[tuple[str, int, int]]:
         # The packed line itself must contain code, even under a module header.
         code = _NON_CODE.sub(" ", u.body)
         # A continuation can start inside a script assigned as text.
-        if re.fullmatch(r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*=\s*;?\s*", code):
+        if re.fullmatch(r"\s*(?:(?:const|var|let)\s+)?[\w$.]+\s*(?:=\s*\[?|\()\s*;?\s*", code):
             literal_ranges.add((u.path, u.start_line, u.end_line))
         if any(
             len(line) >= 512

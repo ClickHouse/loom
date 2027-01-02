@@ -699,6 +699,22 @@ def test_the_named_export_can_bypass_the_default_export(
     assert _first_script_hit([table, reader, guard, wrapper], query).body == table.body
 
 
+@pytest.mark.parametrize("prefix", ["", "I import read from './read'. "])
+@pytest.mark.parametrize("call", ["", "write(opts); "])
+def test_an_anonymous_export_must_call_the_option_check(prefix: str, call: str) -> None:
+    table, writer, wrapper = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        "export function write(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+        "export default function(opts) { " + call + "return { ...options, ...opts }; }\n",
+        "web/read.js",
+    )
+    table.score, writer.score, wrapper.score = 0.030, 0.026, 0.019
+    query = prefix + "What does read({limit: 3, fast: true}) return?"
+    assert (
+        _first_script_hit([table, writer, wrapper], query).body == (writer if call else table).body
+    )
+
+
 def test_an_export_can_call_a_worker_in_a_loop_beside_a_callback() -> None:
     table, guard, reader, wrapper = _script_chunks(
         "const options = {\n    limit: 1, fast: false\n};\n"
@@ -737,6 +753,17 @@ def test_script_literals_keep_their_score_and_the_next_handler(
         _first_script_hit([*literal, logger], "What color will the button have?").body
         == literal[0].body
     )
+
+
+@pytest.mark.parametrize("prefix,suffix", [("document.write(", ");"), ("scripts = [", "];")])
+def test_a_long_script_literal_can_be_an_argument_or_element(prefix: str, suffix: str) -> None:
+    code = "if(x){x.run();}" * 500
+    pieces = _script_chunks(f'{prefix}"{code}"{suffix}\n')
+    (logger,) = _script_chunks("function log() { return false; }", "web/log.js")
+    logger.score = 0.014
+    pieces[0].score = 0.032
+    assert len(pieces) > 1
+    assert _first_script_hit([*pieces, logger], "What script is passed?").body == pieces[0].body
 
 
 def test_a_minified_line_penalty_stops_at_its_last_fragment() -> None:

@@ -194,11 +194,14 @@ def _checks_named_call(
             named.append(other)
         elif name == "default":
             exports.append(other)
-    if not named:
+    if not named and not exports:
         return True
     # Bind a literal in the only or final argument to the same parameter.
     # Nested calls, multiple invocations and defaults can change that binding.
-    targets = {bare_name(unnumbered(u.symbol)) for u in named}
+    stem = unit.path.rpartition("/")[2].rsplit(".", 1)[0]
+    targets = {bare_name(unnumbered(u.symbol)) for u in named} or {stem}
+    if not targets.intersection(requested):
+        return False
     invocations = [m[3] for m in _CALL.finditer(query) if m[2] in targets]
     arity = 1
     if invocations:
@@ -208,6 +211,8 @@ def _checks_named_call(
         arity += bool(args[1])
     elif "(" in query:
         return False
+    if not named:
+        return check in _direct_calls(exports, required=check, arity=arity)
     if check in _direct_calls(named, required=check, arity=arity):
         return True
     # Separate export statements may not be indexed. A wrapper alone
@@ -215,7 +220,7 @@ def _checks_named_call(
     # a matching module and a worker with additional positional inputs.
     first = min(named, key=lambda u: u.start_line)
     if (
-        unit.path.rpartition("/")[2].rsplit(".", 1)[0] not in targets
+        stem not in targets
         or not (source := _code(first))
         or re.match(r"(?:export\b|(?:module\.)?exports\b)", source)
         or not (header := _FUNCTION_HEAD.match(source))
