@@ -2524,3 +2524,65 @@ def test_a_function_that_holds_a_marked_literal_is_served_after_the_first_unit()
     scope = build_scope(path_globs=["src/**"])
     _search(repo, "why is `quota-exceeded` raised under the limit", scope=scope)
     assert repo.kw["scope"] is scope
+
+
+def test_vendored_innermost_traceback_frames_yield_to_library_frames() -> None:
+    report = (
+        "Traceback (most recent call last):\n"
+        '  File "/env/requests/sessions.py", line 50, in prepare_request\n'
+        "    p.prepare(method=request.method)\n"
+        '  File "/env/requests/adapters.py", line 80, in send\n'
+        "    conn.urlopen(request.method, url)\n"
+        '  File "/env/requests/packages/urllib3/connectionpool.py", line 120, in urlopen\n'
+        "    self._make_request(conn, method, url)\n"
+        '  File "/env/requests/packages/urllib3/connection.py", line 40, in _make_request\n'
+        "    conn.request(method, url)\n"
+        "UnicodeDecodeError: ascii\n"
+    )
+    chunks = [
+        _fn("requests/sessions.py", "requests.sessions::Session::prepare_request", 45, 70),
+        _fn("requests/adapters.py", "requests.adapters::HTTPAdapter::send", 70, 95),
+        _fn(
+            "requests/packages/urllib3/connectionpool.py",
+            "requests.packages.urllib3.connectionpool::HTTPConnectionPool::urlopen",
+            110,
+            135,
+        ),
+        _fn(
+            "requests/packages/urllib3/connection.py",
+            "requests.packages.urllib3.connection::HTTPConnection::_make_request",
+            30,
+            55,
+        ),
+    ]
+    assert _framed(report, chunks) == [
+        "requests/adapters.py:requests.adapters::HTTPAdapter::send:70",
+        "requests/sessions.py:requests.sessions::Session::prepare_request:45",
+    ]
+
+
+def test_prioritize_frame_definitions_keeps_lexically_higher_library_frame_ahead() -> None:
+    from server.code.app.search.definitions import prioritize_frame_definitions
+
+    inner = _fn("pkg/bundled/conn.py", "pkg.bundled.conn::Conn::send", 10, 20)
+    middle = _fn("pkg/adapters.py", "pkg.adapters::Adapter::send", 30, 40)
+    outer = _fn("pkg/sessions.py", "pkg.sessions::Session::prepare_request", 50, 60)
+    work = {"frame_definitions": 2}
+    # Innermost frame is absent from lexical; outer library frame is lexical rank 2.
+    lexical = [
+        {"chunk_id": "other:1", "path": "pkg/other.py", "scope": "pkg.other::f"},
+        outer,
+        middle,
+    ]
+    out = prioritize_frame_definitions([inner, middle], [inner, middle, outer], lexical, work)
+    assert [row["chunk_id"] for row in out] == [outer["chunk_id"], middle["chunk_id"]]
+    assert work["frame_definitions"] == 2
+    # When lexical found none of the frames, innermost-first order stays intact.
+    work_cold = {"frame_definitions": 2}
+    cold = prioritize_frame_definitions(
+        [inner, middle],
+        [inner, middle, outer],
+        [{"chunk_id": "unrelated:1", "path": "pkg/x.py", "scope": "pkg.x::g"}],
+        work_cold,
+    )
+    assert [row["chunk_id"] for row in cold] == [inner["chunk_id"], middle["chunk_id"]]

@@ -826,7 +826,12 @@ asks about one of those categories keeps its usual ranking. Naming a source
 file keeps the penalty for test filenames. For example, if a long bug report
 names both `test_requests.py` and `requests/sessions.py` in a traceback,
 search lowers the test file's score unless the opening asks for tests.
-Naming only `test_requests.py` keeps its usual score.
+Naming only `test_requests.py` keeps its usual score. Links to documentation
+(`[...](url)` or bare URLs) do not trigger documentation intent, and long
+reports drop markdown link targets when selecting the rarest lexical tokens.
+When a pasted traceback includes both library frames and vendored or lower-ranked
+innermost crash frames, `code.search` prefers non-vendored frames and frames the
+lexical leg ranked higher.
 
 For a repository tour, search can lead with the source entry declared in the
 root `package.json` or a published workspace package. It favors a package whose

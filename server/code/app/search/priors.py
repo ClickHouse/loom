@@ -382,6 +382,27 @@ def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
     return _intent_head(tokens)
 
 
+# A markdown link (`[docs](https://...)`) or bare URL (`https://docs.example.com/...`)
+# cites documentation as background rather than asking for documentation.
+_URL_OR_MD_LINK_RE = re.compile(
+    r"\[[^\]\n]*+\]\((?:(?:https?://|mailto:|#|/)[^)\s]*+|[^)\s]*+\.(?:md|mdx|rst|html?|txt)(?:#[^)\s]*+)?)\)"
+    r"|https?://[^\s<>)\"']++",
+    re.IGNORECASE,
+)
+
+
+def _asks_for_docs(query: str, tokens: list[str], intent: frozenset[str]) -> bool:
+    """True when `query` asks for documentation rather than linking to a doc URL."""
+    if not (intent & _DOC_INTENT_TOKENS):
+        return False
+    stripped, removed = _URL_OR_MD_LINK_RE.subn(" ", query)
+    if removed == 0:
+        return True
+    head_tokens = code_tokens(stripped)
+    head = frozenset(head_tokens[:_INTENT_HEAD_LEXEMES] if _is_long(tokens) else head_tokens)
+    return bool(head & _DOC_INTENT_TOKENS)
+
+
 def asks_for_tests(query: str) -> bool:
     """True when `query` asks for test or CI code (see `_TEST_INTENT_TOKENS`)."""
     return bool(_intent_lexemes(query, code_tokens(query)) & _TEST_INTENT_TOKENS)
@@ -389,7 +410,8 @@ def asks_for_tests(query: str) -> bool:
 
 def asks_for_docs(query: str) -> bool:
     """True when `query` asks for documentation (see `_DOC_INTENT_TOKENS`)."""
-    return bool(_intent_lexemes(query, code_tokens(query)) & _DOC_INTENT_TOKENS)
+    tokens = code_tokens(query)
+    return _asks_for_docs(query, tokens, _intent_lexemes(query, tokens))
 
 
 def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
@@ -400,8 +422,12 @@ def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
     return phrases > 0 and bool(_intent_lexemes(joined, code_tokens(joined)) & _LOCK_INTENT)
 
 
-def _asks_for_auxiliary(query: str, intent: frozenset[str]) -> bool:
-    if intent & (_TEST_INTENT_TOKENS | _DOC_INTENT_TOKENS | _BENCH_INTENT):
+def _asks_for_auxiliary(
+    query: str, intent: frozenset[str], tokens: list[str] | None = None
+) -> bool:
+    if intent & (_TEST_INTENT_TOKENS | _BENCH_INTENT):
+        return True
+    if _asks_for_docs(query, code_tokens(query) if tokens is None else tokens, intent):
         return True
     return _asks_for_lockfile(query, intent)
 
@@ -461,11 +487,11 @@ def _apply_fusion_signals(
     tokens = code_tokens(query)
     q_tokens, intent = frozenset(tokens), _intent_lexemes(query, tokens)
     test_intent = bool(intent & _TEST_INTENT_TOKENS)
-    if intent & _DOC_INTENT_TOKENS:
+    if _asks_for_docs(query, tokens, intent):
         prose_penalty = 1.0
     keywords = frozenset(t for t in q_tokens if len(t) > 2 and t not in _QUERY_STOPWORDS)
     embedded = embedded_idents(query)
-    eligible = prose and not _asks_for_auxiliary(query, intent)
+    eligible = prose and not _asks_for_auxiliary(query, intent, tokens)
     mentions = tuple(_file_mentions(query)) if eligible else ()
     implementation = eligible and not mentions
     # A traceback can name both the source and the test that called it.
@@ -735,7 +761,7 @@ def preview_caller_boost_allowed(query: str, table: dict[str, float] | None) -> 
     intent = _intent_head(tokens)
     if intent & _TEST_INTENT_TOKENS:
         return False
-    return not _function_report(table, tokens) or bool(intent & _DOC_INTENT_TOKENS)
+    return not _function_report(table, tokens) or _asks_for_docs(query, tokens, intent)
 
 
 def _apply_kind_prior(
@@ -753,7 +779,7 @@ def _apply_kind_prior(
     tokens = code_tokens(query)
     intent = _intent_lexemes(query, tokens)
     report = not reranked and _function_report(table, tokens)
-    functions_first = report and not intent & _DOC_INTENT_TOKENS
+    functions_first = report and not _asks_for_docs(query, tokens, intent)
     if not functions_first and query_names_file(query):
         return ranked, f"kind_prior={label}:skip_file"
     if intent & _TEST_INTENT_TOKENS:

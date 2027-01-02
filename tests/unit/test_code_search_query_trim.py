@@ -710,3 +710,22 @@ def test_a_prose_that_asks_for_something_else_is_not_read() -> None:
     stats, embedded, res = _reads(titled, report_prose=True)
     assert embedded == [qt.prose(titled)] and "zz" not in embedded[0]
     assert res.retrieval_work["query_as_sent_tokens_in"] == len(code_tokens(_one_line(titled)))
+
+
+def test_long_report_drops_markdown_link_urls_when_trimming() -> None:
+    filler = " ".join(f"word{i}" for i in range(55))
+    report = (
+        "Per [the docs](https://requests.readthedocs.io/en/latest/user/quickstart/"
+        "#passing_parameters_in_urls) Session.prepare_request fails on "
+        f"unicode_method_name with {filler} and handlers[key](value)"
+    )
+    work: dict[str, int] = {}
+    p = qt.plan(report, None, 48, work)
+    assert p.active
+    assert "readthedocs" not in p.all_tokens
+    assert "quickstart" not in p.all_tokens
+    assert "passing_parameters_in_urls" not in p.keep
+    assert "prepare_request" in p.keep
+    assert "unicode_method_name" in p.keep
+    # Indexing + calling code syntax is untouched.
+    assert "handlers" in p.all_tokens and "value" in p.all_tokens

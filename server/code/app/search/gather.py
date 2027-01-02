@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
-from server.code.app.search.definitions import _definition_leg
+from server.code.app.search.definitions import _definition_leg, prioritize_frame_definitions
 from server.code.app.search.history import _history_leg, _history_route_units
 from server.code.app.search.hyde import _hyde_config
 from server.code.app.search.lexical import _lexical_leg
@@ -131,6 +131,7 @@ async def _gather_legs(
     )
     # the fuzzy-symbol vote needs the query alone, so it runs beside the legs; under a
     # deadline a late leg is dropped and named
+    frame_candidates: list[dict[str, Any]] = []
     (
         (st.lexical_rows, st.lex_tokens, st.idfs),
         (st.vector_rows, st.qvec),
@@ -224,6 +225,7 @@ async def _gather_legs(
                     path_prefix=path_prefix,
                     scope=scope if constrained else None,
                     leg_ms=leg_ms,
+                    frame_candidates=frame_candidates,
                 ),
                 [],
             ),
@@ -232,6 +234,9 @@ async def _gather_legs(
         work=work,
         deadline_ms=leg_ms,
         floor_ms=floor_ms,
+    )
+    st.definition_rows = prioritize_frame_definitions(
+        st.definition_rows, frame_candidates, st.lexical_rows, work
     )
     # A content leg that raised answered nothing: the result is as partial as one
     # a deadline cut, never a complete "no match".

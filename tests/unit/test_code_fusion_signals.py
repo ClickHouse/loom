@@ -606,3 +606,23 @@ def test_rust_benches_are_demoted_unless_asked_for() -> None:
     assert out[0].path == source.path
     out = _apply_fusion_signals([bench, source], "where are the parser benches")
     assert out[0].path == bench.path
+
+
+def test_markdown_doc_link_in_opening_keeps_prose_penalty(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 48)
+    doc = _u("docs/user/quickstart.rst", 0.031)
+    impl = _u("requests/sessions.py", 0.030)
+    report = (
+        "According to the [docs](https://requests.readthedocs.io/en/latest/user/quickstart/) "
+        f"calling prepare_request fails on unicode methods {_FILLER}"
+    )
+    assert not asks_for_docs(report)
+    out = _apply_fusion_signals([doc, impl], report, prose_penalty=0.25)
+    assert out[0].path == impl.path
+    # A bare URL mentioning docs does not trigger documentation intent either.
+    bare = f"See https://docs.example.org/guide/sessions — prepare_request crashes {_FILLER}"
+    assert not asks_for_docs(bare)
+    # Asking for documentation directly still keeps the prose page first.
+    asking = f"Update the docs for prepare_request (see [link](https://example.org/x)) {_FILLER}"
+    assert asks_for_docs(asking)
+    assert _apply_fusion_signals([doc, impl], asking, prose_penalty=0.25)[0].path == doc.path

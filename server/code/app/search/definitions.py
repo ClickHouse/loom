@@ -89,6 +89,17 @@ _LITERAL_WINDOW_SHARE = 0.5  # not a setting: the read ends well inside the wind
 # How a Python chunk after the first of a long definition starts
 # (`server/code/domain/extract/chunker.py`; a unit test chunks one against this).
 _CONTINUED = "# … continued from "
+# Vendored trees inside a repository: crash sites in vendored dependencies must not
+# displace library frames from the same traceback (issue #10558).
+_VENDORED_PATH_RE = re.compile(
+    r"(?:^|/)(?:vendor|_vendor|vendored|third[_-]party|contrib)(?:/|$)"
+    r"|[^/]+/packages/[^/]+/.*\.py$",
+    re.IGNORECASE,
+)
+
+
+def _is_vendored_path(path: str) -> bool:
+    return bool(_VENDORED_PATH_RE.search(path))
 
 
 def named_definitions(
@@ -291,11 +302,16 @@ def _frame_chunk(frame: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[st
 
 
 def frame_definitions(
-    traces: list[list[dict[str, Any]]], chunks: list[dict[str, Any]], *, asks_tests: bool
+    traces: list[list[dict[str, Any]]],
+    chunks: list[dict[str, Any]],
+    *,
+    asks_tests: bool,
+    limit: int | None = _MAX_FRAME_DEFINITIONS,
 ) -> list[dict[str, Any]]:
-    """One chunk of each of the first `_MAX_FRAME_DEFINITIONS` definitions the frames
+    """One chunk of each of the first `limit` definitions the frames
     of one traceback name (`_frame_chunk`), innermost frame first: the first of `traces`
-    with a frame that names one. A frame names the function of its name in its file: the
+    with a frame that names one, preferring non-vendored library frames over vendored
+    crash sites. A frame names the function of its name in its file: the
     longest tail of its printed path among the paths of `chunks`, the files that hold
     a function named like a frame of the query. Where the file defines the name more
     than once, the class the frame prints decides, then the source line printed
@@ -320,7 +336,9 @@ def frame_definitions(
             if len(named) == 1:
                 found.setdefault(named[0], _frame_chunk(frame, by_def[named[0]]))
         if found:
-            return list(found.values())[:_MAX_FRAME_DEFINITIONS]
+            non_vendored = [r for k, r in found.items() if not _is_vendored_path(k[0])]
+            ordered = non_vendored or list(found.values())
+            return ordered if limit is None else ordered[:limit]
     return []
 
 
@@ -334,6 +352,7 @@ async def _frame_leg(
     asks_tests: bool,
     path_prefix: str,
     scope: SearchScope | None,
+    limit: int | None = _MAX_FRAME_DEFINITIONS,
 ) -> list[dict[str, Any]]:
     """The chunks the frames of `traces` name under `path_prefix`: one keyed read, in
     as many statements as the frames' candidate paths need."""
@@ -354,7 +373,7 @@ async def _frame_leg(
         logger.warning("code.search frame lookup read its bound of %d chunks", len(chunks))
         cut = (chunks[-1]["path"], chunks[-1]["scope"])
         chunks = [c for c in chunks if (c["path"], c["scope"]) != cut]
-    return frame_definitions(traces, chunks, asks_tests=asks_tests)
+    return frame_definitions(traces, chunks, asks_tests=asks_tests, limit=limit)
 
 
 def _enclosing_functions(
@@ -657,6 +676,7 @@ async def _definition_leg(
     leg_ms: int | None = None,
     java_methods: dict[str, tuple[str, str] | None] | None = None,
     script_definitions: dict[str, dict[str, Any]] | None = None,
+    frame_candidates: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The definition leg: the chunks of the definitions a text names, at most
     `_MAX_PLACES`. The text is `report` when the request sends one, else `query`. The
@@ -693,6 +713,7 @@ async def _definition_leg(
                     asks_tests=asks_tests,
                     path_prefix=path_prefix,
                     scope=scope,
+                    limit=None if frame_candidates is not None else _MAX_FRAME_DEFINITIONS,
                 ),
                 work,
             ),
@@ -732,6 +753,9 @@ async def _definition_leg(
                 work,
             ),
         )
+        if frame_candidates is not None:
+            frame_candidates.extend(frames)
+            frames = frames[:_MAX_FRAME_DEFINITIONS]
         rows: list[dict[str, Any]] = []
         for key, found in (
             ("frame_definitions", frames),
@@ -745,6 +769,59 @@ async def _definition_leg(
                 work[key] = len(fresh)
             rows += fresh
         span_attrs(sp, results=len(rows))
+    return rows
+
+
+def _lexical_frame_rank(
+    row: dict[str, Any],
+    by_id: dict[str, int],
+    by_scope: dict[tuple[str, str], int],
+    fallback: int,
+) -> int:
+    cid = str(row["chunk_id"])
+    if cid in by_id:
+        return by_id[cid]
+    return by_scope.get((str(row["path"]), str(row["scope"])), fallback)
+
+
+def prioritize_frame_definitions(
+    definition_rows: list[dict[str, Any]],
+    frame_candidates: list[dict[str, Any]],
+    lexical_rows: list[dict[str, Any]],
+    work: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Order a traceback's matched frames so library frames the lexical leg ranked higher
+    beat deeper crash frames that lexical ranked lower or missed (issue #10558). Preserves
+    innermost-first order when the lexical leg found none of the frames."""
+    frame_count = work.get("frame_definitions", 0)
+    if frame_count <= 0 or len(frame_candidates) <= 1 or not lexical_rows:
+        return definition_rows
+    by_id: dict[str, int] = {}
+    by_scope: dict[tuple[str, str], int] = {}
+    for rank, row in enumerate(lexical_rows):
+        by_id.setdefault(str(row["chunk_id"]), rank)
+        by_scope.setdefault((str(row["path"]), str(row["scope"])), rank)
+    absent = len(lexical_rows) + 1
+    lex_matched = [
+        (rank, idx, row)
+        for idx, row in enumerate(frame_candidates)
+        if (rank := _lexical_frame_rank(row, by_id, by_scope, absent)) < absent
+    ]
+    if not lex_matched:
+        return definition_rows
+    lex_matched.sort(key=lambda item: (item[0], item[1]))
+    chosen = [row for _, _, row in lex_matched[:_MAX_FRAME_DEFINITIONS]]
+    tail = definition_rows[frame_count:]
+    rows = list(chosen)
+    seen = {str(row["chunk_id"]) for row in rows}
+    for row in tail:
+        if len(rows) >= _MAX_PLACES:
+            break
+        cid = str(row["chunk_id"])
+        if cid not in seen:
+            seen.add(cid)
+            rows.append(row)
+    work["frame_definitions"] = len(chosen)
     return rows
 
 
