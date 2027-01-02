@@ -446,7 +446,7 @@ def _minified_scripts(ranked: list[CodeUnit]) -> set[str]:
         and u.symbol
         and u.path not in packed
         and detect_by_extension(u.path) in {"javascript", "typescript"}
-        and not _noise_path(u.path, prose=True)
+        and _source_mention(u.path)
         and not is_generated_file(u.path)
         for u in ranked
     ):

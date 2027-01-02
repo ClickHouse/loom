@@ -345,12 +345,24 @@ def test_source_function_outranks_an_anonymous_minified_script() -> None:
     assert page[0].body == source.body and page[1].elided
 
 
-def test_only_a_competing_source_function_displaces_a_minified_script() -> None:
+@pytest.mark.parametrize(
+    "other",
+    [
+        "README.md",
+        "tests/input.js",
+        "generated/api.js",
+        "e2e/loader.ts",
+        "cypress/support/loader.ts",
+        "ci/loader.js",
+        "docs/loader.js",
+    ],
+)
+def test_only_a_competing_source_function_displaces_a_minified_script(other: str) -> None:
     packed = _packed_script()
-    for other in ("README.md", "tests/input.js", "generated/api.js"):
-        source = _source_script().model_copy(update={"path": other})
-        ranked = _apply_fusion_signals([packed, source], "What does the loader return?")
-        assert ranked[0].path == packed.path
+    source = _source_script().model_copy(update={"path": other})
+    ranked = _apply_fusion_signals([packed, source], "What does the loader return?")
+    assert ranked[0].path == packed.path
+    assert ranked[0].score >= packed.score
 
 
 def test_script_answer_prefers_an_option_guard_to_a_table_of_defaults() -> None:
@@ -409,6 +421,28 @@ def test_a_split_script_function_keeps_the_part_that_checks_an_option() -> None:
     query = "I call api.read with {limit: 3}. What value does it return?"
     ranked = _apply_fusion_signals([_packed_script(), head, tail], query)
     assert ranked[0].start_line == tail.start_line
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What does cap({limit: 0}) return?",
+        "I call api.read with {limit: 0}. What value does it return?",
+    ],
+)
+def test_one_option_check_keeps_the_leading_function_part(query: str) -> None:
+    from server.code.app.search.window import _diversify
+
+    head, tail = _split_script()
+    head.body = "function cap(t) {\n    const rows = load();\n    if (t.limit === 0) return [];\n"
+    tail.body = (
+        "// … continued from function cap(t) {\n"
+        "    if (t.limit > 0) return rows.slice(0, t.limit);\n    return rows;\n}"
+    )
+    tail.end_line = 16
+    ranked = _apply_fusion_signals([head, tail], query)
+    page, _, _ = _diversify(ranked, 1)
+    assert [u.body for u in page] == [head.body]
 
 
 @pytest.mark.parametrize(

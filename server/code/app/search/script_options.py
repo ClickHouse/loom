@@ -34,9 +34,9 @@ _CONDITION = re.compile(r"\bif\s*\(((?:[^();{}\n]|\([^();{}\n]*\))*)\)")
 _OPTIONS_TABLE = re.compile(r"\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*\{")
 
 
-def _checks_fields(unit: CodeUnit, names: set[str]) -> bool:
+def _checks_fields(unit: CodeUnit, names: set[str], *, min_reads: int) -> bool:
     code = _code(unit)
-    return sum(key in names for key in _MEMBER_READ.findall(code)) >= 2 and any(
+    return sum(key in names for key in _MEMBER_READ.findall(code)) >= min_reads and any(
         key in names for test in _CONDITION.findall(code) for key in _MEMBER_READ.findall(test)
     )
 
@@ -82,8 +82,9 @@ def prefer_option_checks(
         reads += 1
         if reads > _MAX_READS:
             return
-        if _checks_fields(unit, shared) and not (
-            lead.kind == "function" and _checks_fields(lead, shared)
+        # A single early return can settle the call before the continuation runs.
+        if _checks_fields(unit, shared, min_reads=2) and not (
+            lead.kind == "function" and _checks_fields(lead, shared, min_reads=1)
         ):
             choices.setdefault(unit.path, []).append(i)
     for path, candidates in choices.items():
