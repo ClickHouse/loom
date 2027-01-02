@@ -322,16 +322,16 @@ def test_mining_rows_the_rollup_folded_count_once_and_marked_runs_as_marked_spen
             "memory.search": (1, 1.0),
             MINING: (5, mined),
         }
-        assert not held
     else:
         assert {r.operation: (r.ops, r.cost_usd) for r in out.rows} == {
             "memory.search": (1, 1.0),
             MINING: (2, 0.375),
         }
-        assert held
+    # Every summary holds its store figures back: each read tests its rows for labels.
+    assert held
     totals, held = _summary(monkeypatch, ["namespace", "day"], ch=_folded_ledger(), folded=True)
     assert [(r.ops, r.cost_usd) for r in totals.rows] == [(6, 1.921875)]
-    assert not held
+    assert held
 
 
 @sql_test
@@ -358,7 +358,7 @@ def test_by_group_a_viewer_reads_no_per_item_source_s_mining(
     mined = 0.96875 if org_admin else 0.375
     assert {r.idp_group: r.cost_usd for r in out.rows} == {"group:eng": 1.0, "": mined}
     assert out.total_cost_usd == 1.0 + mined
-    assert held is not org_admin
+    assert held  # as every summary: its reads test each row for labels
 
 
 @sql_test
@@ -373,7 +373,7 @@ def test_an_org_admin_reads_every_source_s_mining(
         GONE: 0.0625,
         "": 0.03125,
     }
-    assert not held
+    assert held  # as every summary: its reads test each row for labels
     assert registry == []
 
 
@@ -430,15 +430,15 @@ def test_complete_namespace_day_totals_count_every_row_and_read_no_sources(
     monkeypatch: pytest.MonkeyPatch, registry: list[list[str]]
 ) -> None:
     """Totals by namespace and day count every row, as the budget does; a summary of
-    another operation holds no mining row: neither asks the registry or holds its store
-    figures back."""
+    another operation holds no mining row: neither asks the registry. Each holds its store
+    figures back, as every summary does, since its reads test each row for labels."""
     out, held = _summary(monkeypatch, ["namespace", "day"])
     assert [(r.namespace, r.day, r.cost_usd) for r in out.rows] == [("team-a", TODAY, 1.96875)]
-    assert not held
+    assert held
     # One namespace's one day by day is the same total.
     assert _summary(monkeypatch, ["day"])[0].total_cost_usd == 1.96875
     out, held = _summary(monkeypatch, ["day"], operation="memory.search")
-    assert (out.total_cost_usd, held) == (1.0, False)
+    assert (out.total_cost_usd, held) == (1.0, True)
     assert registry == []
 
 

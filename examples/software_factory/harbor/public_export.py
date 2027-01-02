@@ -15,7 +15,6 @@ from examples.software_factory.factory.model import digest
 
 from .cache_start import study_cache_verified
 from .mcp_qualification import STARTUP_COUNTS
-from .native_environment import MCP_SCHEMA_PROFILES
 from .native_trace import COUNTERS as TRACE_COUNTERS
 from .native_trace import EVENTS as TRACE_EVENTS
 from .native_trace import TIMINGS as TRACE_TIMINGS
@@ -160,15 +159,17 @@ def public_metadata(value):
     }
     if "loom_mcp" in value:
         mcp = value["loom_mcp"]
-        profile = mcp["schema_profile"]
-        if profile not in MCP_SCHEMA_PROFILES:
-            raise ValueError("Invalid public Loom MCP schema profile")
+        catalogs = mcp["tool_catalog_sha256"]
+        if (
+            mcp["schema_profile"] != "plugin"
+            or not isinstance(catalogs, dict)
+            or not catalogs
+            or not set(catalogs) <= {"code", "both"}
+        ):
+            raise ValueError("Invalid public Loom plugin catalog")
         result["loom_mcp"] = {
-            "schema_profile": profile,
-            **{
-                key: hexdigest(mcp[key])
-                for key in ("tool_catalog_sha256", "standard_catalog_sha256")
-            },
+            "schema_profile": "plugin",
+            "tool_catalog_sha256": {plane: hexdigest(sha) for plane, sha in catalogs.items()},
         }
     if "project_guidance" in value:
         expected = guidance(suite["source_roots"])

@@ -1,8 +1,10 @@
 """Row-level integrity invariants of the memory plane.
 
-Four statements the state probe (`loom.integrity.*`, slow clock) and
-`loom integrity-repair` share, as the erasure invariants do: the gauge and
-the operator's closing line read the same SQL, so they cannot disagree.
+Five statements `loom integrity-repair` counts and lists by. The
+`loom.integrity.*` gauges read the integrity census, which counts the same
+rows a slice at a time with a statement of its own
+(`observability/integrity_census.py`); an integration test holds a finished
+walk's totals equal to these statements' counts.
 
 * **dim-0 with a vector** — a `memory_embeddings` row whose `embedding` holds
   a vector while `embedding_dim = 0`. `embedding_dim > 0` is a predicate on
@@ -22,6 +24,10 @@ the operator's closing line read the same SQL, so they cannot disagree.
 * **high with an embedding** — a live `sensitivity = 'high'` memory with a
   live `memory_embeddings` row. A `high` row is never embedded; the
   sensitivity sweep tombstones such an embedding row.
+* **high with a chunk** — a live `sensitivity = 'high'` memory whose writer has a
+  live chunk of the key's long value in `memory_chunks`. A `high` value is cut
+  into no chunk and a `high` write retires the key's chunks; the sensitivity
+  sweep retires such a chunk.
 
 `loom integrity-repair` also lists the authored links that end at a memory that is gone
 (`dangling_links`). That is no invariant: deleting a memory leaves its links in place, so
@@ -34,6 +40,7 @@ from typing import Any
 
 from server.core import naming
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.set_chunk_session import SESSION_PREFIX
 
 # Rows search can never return: a vector is present, the dim says none. The length test
 # reads the size subcolumn, not the vector.
@@ -77,29 +84,6 @@ INNER JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key
      AND m.memory_key = e.memory_key
 """
 
-GAUGES: tuple[str, ...] = (
-    "dim0_with_vector",
-    "tombstone_status_drift",
-    "active_past_valid_to",
-    "high_with_embedding",
-)
-
-
-def integrity_counts_sql() -> str:
-    """The four counts as one statement — the probe embeds it, the CLI runs it."""
-    return (
-        f"SELECT (SELECT count() FROM ({DIM0_WITH_VECTOR_SQL})) AS dim0_with_vector, "
-        f"(SELECT count() FROM ({TOMBSTONE_STATUS_DRIFT_SQL})) AS tombstone_status_drift, "
-        f"(SELECT count() FROM ({ACTIVE_PAST_VALID_TO_SQL})) AS active_past_valid_to, "
-        f"(SELECT count() FROM ({HIGH_WITH_EMBEDDING_SQL})) AS high_with_embedding"
-    )
-
-
-async def integrity_counts(*, ch: _CHClient | None = None) -> dict[str, int]:
-    ch = ch or _default_client()
-    row = await ch.query_one(integrity_counts_sql())
-    return {k: int((row or {}).get(k) or 0) for k in GAUGES}
-
 
 def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]:
     where = ""
@@ -111,6 +95,66 @@ def _scope(org: str | None, namespace: str | None) -> tuple[str, dict[str, Any]]
         where += " AND namespace = {ns:String}"
         params["ns"] = namespace
     return where, params
+
+
+def high_with_chunk_sql(*, org: str | None = None, namespace: str | None = None) -> str:
+    """The live `high` rows whose own writer has a live chunk of the key's long value, one
+    row a head whatever number of chunks it has, in `org` and `namespace` (None: every
+    one). The chunk is the head's writer's: its `agent` and `user_id` are the head's, so a
+    chunk another writer of the key stored lists no head. Both are compared as stored, so
+    a chunk stored with `-` lists a head stored with `-` alone, though the retirement of
+    any user's row of the key takes it (`set_chunks._key_chunks`).
+
+    The chunks are read by their sort key's prefix, in the chunk sessions of the keys that
+    hold a `high` version (`set_chunk_session_id`: one session a key, which every writer
+    of the key shares): without FINAL that is every key with a live `high` head and more.
+    The head read and both subqueries name the scope (`{org:String}`, `{ns:String}`), so a
+    scoped statement reads its scope's rows of each table; a condition outside the
+    statement reaches neither subquery."""
+    scope, _params = _scope(org, namespace)
+    return f"""
+SELECT org, namespace, agent, user_id, session_id, memory_key, version
+FROM loom.memory FINAL
+WHERE tombstoned_at IS NULL AND sensitivity = 'high'{scope}
+  AND (org, namespace, agent, user_id, memory_key) IN (
+      SELECT org, namespace, agent, user_id, parent_memory_key
+      FROM loom.memory_chunks FINAL
+      WHERE tombstoned_at IS NULL{scope}
+        AND session_id = concat('{SESSION_PREFIX}', parent_memory_key)
+        AND (org, namespace, session_id) IN (
+            SELECT org, namespace, concat('{SESSION_PREFIX}', memory_key)
+            FROM loom.memory
+            WHERE sensitivity = 'high'{scope}))
+"""
+
+
+# The chunk invariant over every org, as the five counts embed it.
+HIGH_WITH_CHUNK_SQL = high_with_chunk_sql()
+
+GAUGES: tuple[str, ...] = (
+    "dim0_with_vector",
+    "tombstone_status_drift",
+    "active_past_valid_to",
+    "high_with_embedding",
+    "high_with_chunk",
+)
+
+
+def integrity_counts_sql() -> str:
+    """The five counts as one statement, which `loom integrity-repair` reads."""
+    return (
+        f"SELECT (SELECT count() FROM ({DIM0_WITH_VECTOR_SQL})) AS dim0_with_vector, "
+        f"(SELECT count() FROM ({TOMBSTONE_STATUS_DRIFT_SQL})) AS tombstone_status_drift, "
+        f"(SELECT count() FROM ({ACTIVE_PAST_VALID_TO_SQL})) AS active_past_valid_to, "
+        f"(SELECT count() FROM ({HIGH_WITH_EMBEDDING_SQL})) AS high_with_embedding, "
+        f"(SELECT count() FROM ({HIGH_WITH_CHUNK_SQL})) AS high_with_chunk"
+    )
+
+
+async def integrity_counts(*, ch: _CHClient | None = None) -> dict[str, int]:
+    ch = ch or _default_client()
+    row = await ch.query_one(integrity_counts_sql())
+    return {k: int((row or {}).get(k) or 0) for k in GAUGES}
 
 
 async def dim0_with_vector_rows(
@@ -307,11 +351,13 @@ __all__ = [
     "ACTIVE_PAST_VALID_TO_SQL",
     "DIM0_WITH_VECTOR_SQL",
     "GAUGES",
+    "HIGH_WITH_CHUNK_SQL",
     "HIGH_WITH_EMBEDDING_SQL",
     "TOMBSTONE_STATUS_DRIFT_SQL",
     "dangling_links",
     "dim0_with_vector_rows",
     "drift_sample",
+    "high_with_chunk_sql",
     "integrity_counts",
     "integrity_counts_sql",
     "repair_dim0_rows",

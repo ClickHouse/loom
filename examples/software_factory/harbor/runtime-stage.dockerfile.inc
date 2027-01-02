@@ -19,4 +19,7 @@ RUN groupadd -r -g 999 loom && useradd -r -u 999 -g loom -d /app loom \
 ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/app PYTHONDONTWRITEBYTECODE=1 \
     LOOM_ENV_FILE= LOOM_LOCAL_EMBEDDING_MODEL_DIR=/models
 USER loom
-CMD ["/opt/venv/bin/uvicorn","server.main:app","--host","0.0.0.0","--port","7777","--loop","asyncio"]
+# The plugin's calls reach Loom through Harbor's egress proxy, which reuses an idle
+# upstream connection; one the server closed first resets the next call. An hour keeps
+# every gap between two Loom calls of an attempt but one of over an hour.
+CMD ["/opt/venv/bin/uvicorn","server.main:app","--host","0.0.0.0","--port","7777","--loop","asyncio","--timeout-keep-alive","3600"]

@@ -1005,8 +1005,9 @@ async def check_on_commit(
         )
 
 
-# Same-subject peers kept beside the cosine set. Enough for one subject's live row
-# and a short history; a larger set would retire rows the writer did not name.
+# Same-subject peers read beside the cosine set, and the most one correction supersedes:
+# one subject's live row and a short history.
+# not a setting: a larger value lets one correction retire rows the writer did not name
 _SUBJECT_EXTRA_CAP = 8
 
 

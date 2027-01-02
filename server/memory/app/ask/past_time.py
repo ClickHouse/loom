@@ -90,13 +90,18 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     retrieval_query, scaffold = split_answer_scaffold(input.query)
     if not scaffold:
         retrieval_query = input.query
-    search_input = _ask_search_input(
-        input,
-        retrieval_query,
-        uid=named(input.user_id),
-        rid=named(input.run_id),
-        sid=named(input.session_id),
-    ).model_copy(update={"stated_dates_only": input.stated_dates_only})
+    from server.memory.app.ask.seq_filter import with_seq_filter
+
+    search_input = await with_seq_filter(
+        _ask_search_input(
+            input,
+            retrieval_query,
+            uid=named(input.user_id),
+            rid=named(input.run_id),
+            sid=named(input.session_id),
+        ).model_copy(update={"stated_dates_only": input.stated_dates_only}),
+        input.query,
+    )
     found = await search_at(search_input, instants)
     keys = [h.memory_key for h in found.results]
     served: dict[str, Any] = {

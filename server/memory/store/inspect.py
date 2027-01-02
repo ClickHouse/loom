@@ -20,7 +20,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import TAGS_WITHOUT_VALUE_SQL
 from server.memory.store.lifecycle import served_rows
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 
 # The identity column each subject is matched on.
 SUBJECT_COLUMN: dict[str, str] = {"user": "user_id", "agent": "agent", "session": "session_id"}
@@ -254,19 +254,27 @@ async def subject_calls(
     the subject in the window, whoever made them, leaving out the consumers that inspect
     a namespace on a person's behalf."""
     col = SUBJECT_COLUMN[subject]
-    return await (ch or _default_client()).query_all(
+    ch = ch or _default_client()
+    where = (
+        "org = {org:String} AND namespace = {ns:String}"
+        " AND ts >= now() - INTERVAL {win:UInt32} SECOND"
+        f" AND {col} = {{id:String}} AND kind != 'worker'"
+        " AND consumer NOT IN {skip:Array(String)}"
+    )
+    params = _params(
+        org, subject_id, ns=namespace, win=int(window_seconds), skip=list(skip_consumers)
+    )
+    # A call filed here through a row the caller may not read counts only for a caller that
+    # row is served to (`event_reads.served_labels`).
+    params.update(await served_labels(org, where, params, ch=ch))
+    return await ch.query_all(
         f"""
         SELECT operation, count() AS calls, countIf(success) AS succeeded,
                min(ts) AS first_at, max(ts) AS last_at
         FROM {MASKED_EVENTS}
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ts >= now() - INTERVAL {{win:UInt32}} SECOND
-          AND {col} = {{id:String}} AND kind != 'worker'
-          AND consumer NOT IN {{skip:Array(String)}}
+        WHERE {where}
         GROUP BY operation ORDER BY calls DESC, operation
         LIMIT 200
         """,
-        params=_params(
-            org, subject_id, ns=namespace, win=int(window_seconds), skip=list(skip_consumers)
-        ),
+        params=params,
     )
