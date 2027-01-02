@@ -14,7 +14,7 @@ from server.core import label_scope, pg
 from server.core.ch_params import chunks
 from server.core.ch_writes import committed_insert_settings, partition_blocks
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_text
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -98,11 +98,12 @@ async def vector_models(
     namespace: str,
     ident: KeyInNamespace,
     content_sha256: str,
+    applies_when: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The embedding models of which the key at `ident` (agent, user_id, session_id,
-    memory_key) holds a live vector of the text whose hash is `content_sha256`, sorted:
+    memory_key) holds a live vector for the answer hash and ordered cues, sorted:
     memory.get's `embedding_models`. A vector stored with no content hash (written before
     hashes, or copied from such a row) counts, as search serves it; a stub
     (`embedding_dim = 0`), a tombstone and a vector of another text's hash do not. Only the
@@ -118,6 +119,7 @@ async def vector_models(
         PREWHERE {EMB_KEY_PREWHERE} AND scope = 'private'
         WHERE tombstoned_at IS NULL AND embedding_dim > 0
           AND (content_sha256 = {{sha:String}} OR NOT match(content_sha256, '^[0-9a-f]{{64}}$'))
+          AND arrayMap(c -> lower(hex(SHA256(c))), applies_when) = {{cues:Array(String)}}
         ORDER BY embedding_model
         LIMIT {VECTOR_MODELS_MAX}
         """,
@@ -129,6 +131,8 @@ async def vector_models(
             "s": session_id,
             "k": memory_key,
             "sha": content_sha256,
+            # Keep the saved phrases out of the query log.
+            "cues": [sha256_text(cue) for cue in applies_when],
         },
     )
     return [str(r["embedding_model"]) for r in rows]

@@ -1354,7 +1354,7 @@ async def _read_flagged_fields(
         # The vectors of the served row's own key, under the identity the read resolved,
         # that are of its text.
         out.embedding_models = await vector_models(
-            input.org, row.namespace, key_in_namespace(row), sha
+            input.org, row.namespace, key_in_namespace(row), sha, row.applies_when
         )
 
     async def shared() -> None:

@@ -305,8 +305,12 @@ async def test_include_embedding_models_names_the_models_holding_a_vector_of_the
     asked: list[tuple[Any, ...]] = []
     models: list[str] = []
 
-    async def vector_models(org: str, namespace: str, ident: Any, sha: str) -> list[str]:
-        asked.append((org, namespace, ident, sha))
+    env.row = env.row.model_copy(update={"applies_when": ["billing", "refund"]})
+
+    async def vector_models(
+        org: str, namespace: str, ident: Any, sha: str, cues: list[str]
+    ) -> list[str]:
+        asked.append((org, namespace, ident, sha, cues))
         return list(models)
 
     monkeypatch.setattr(mem, "vector_models", vector_models)
@@ -320,7 +324,7 @@ async def test_include_embedding_models_names_the_models_holding_a_vector_of_the
     assert out.model_dump()["embedding_models"] == ["m1"]
     sha = served_content_sha256({"text": "deploys on Tuesday"})
     assert out.content_sha256 == sha
-    assert asked == [("o", "ns", ("a", "-", "-", "k"), sha)] * 2
+    assert asked == [("o", "ns", ("a", "-", "-", "k"), sha, ["billing", "refund"])] * 2
     with pytest.raises(PastTimeUnsupportedError, match="include_embedding_models"):
         await mem.handle_memory_get(
             _input(include_embedding_models=True, known_as_of=datetime.now(UTC))
