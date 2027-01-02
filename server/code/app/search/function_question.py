@@ -247,12 +247,14 @@ def _implementation_request(text: str) -> bool:
 
 
 _QUOTED_INPUT = re.compile(r"""`[^`\n]*`|"(?:\\.|[^"\\\n])*"|(?<!\w)'[^'\n]*'(?!\w)""")
+_COMMAND = (
+    r"(?:find|locate|list|show|name|identify|give|cite|include|provide|write|add|point|link|"
+    r"trace|direct|check|open|read|see|walk|summarize|explain|describe)"
+)
 _REQUEST = re.compile(
     r"\b(?:how|what|which|where|who|why|when(?=\s+(?:do|does|will|would|are|is)\b))\b"
     r"|(?:^|,\s*)(?:is|are|does|do|can|will|would)\b"
-    r"|^(?:(?:please|also|then)\s+)*(?:find|locate|list|show|name|identify|give|"
-    r"cite|include|provide|write|add|point|link|trace|direct|check|open|read|see|"
-    r"walk|summarize|explain|describe)\b",
+    rf"|^(?:(?:please|also|then)\s+)*{_COMMAND}\b",
     re.I,
 )
 _OBSERVATION = re.compile(
@@ -287,14 +289,18 @@ _RUNTIME_CONDITION = re.compile(
 _EVIDENCE = re.compile(
     r"\b(?:links?|citations?|cite|call sites?|references?|lines?|locations?|sources?)\b", re.I
 )
-_EXTRA_REQUEST = re.compile(
-    r"^(?:(?:please|also|then|only|just) +)*"
-    r"(?:(?:I|we)(?: (?:also )?(?:need|want)|(?: would|['’]d) (?:also )?like)|"
-    r"return|list|(?:show|tell|give) (?:me|us)|show) +(?:(?:only|just) +)?"
+_REQUEST_OBJECT = (
     r"(?:(?:the|a|an|its|their|both|all|exact|full|relevant|corresponding|"
     r"source|relative|absolute) +){0,5}"
-    r"(?:files?|paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
-    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b",
+    r"(?:files?|(?:file )?paths?|callers?|call sites?|tests?|references?|locations?|definitions?|"
+    r"declarations?|line numbers?|citations?|links?|signatures?|modules?|(?:file|path)names?)\b"
+)
+_EXTRA_REQUEST = re.compile(
+    r"^(?:(?:please|also|and|then|only|just),?\s+)*"
+    r"(?:(?:(?:I|we)(?: (?:also )?(?:need|want)|(?: would|['’]d) (?:also )?like)|"
+    rf"(?:{_COMMAND}|tell|return)(?: (?:me|us))?) +"
+    rf"(?:(?:only|just) +)?{_REQUEST_OBJECT}|"
+    rf"{_REQUEST_OBJECT}(?:,? (?:only|please|too|as well))?[.!]?$)",
     re.I,
 )
 
