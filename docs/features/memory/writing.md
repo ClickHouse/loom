@@ -1340,7 +1340,10 @@ with 403. Every keep of a session memory in a namespace that is the decider's ow
 administrator's included, drops the `decision:proposed` tag and adds the user to the
 row's `source_role` tags, so the row reads as decided. Send `approved_sha256` to map
 each key to the `content_sha256` of the text the reviewer read. A missing hash or
-changed content leaves that key undecided.
+changed content leaves that key undecided. A proposal whose label the caller may not read
+is never decided and counts toward no limit of the call: its key answers as the same key
+without it (`not_found` when nothing the caller reads holds the key)
+([labels](../../architecture/labels.md)).
 
 For a saved plan, send `approved_rows` instead. Map every key to the `memory_id`,
 `version` and `content_sha256` of the full read. Compare the decimal `version_text`

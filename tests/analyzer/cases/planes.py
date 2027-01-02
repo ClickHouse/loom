@@ -4032,6 +4032,12 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace's name alone left rows.
     await store.shadow_keys(ORG, NS, 2000, after="k0", ch=ch)
     await store.shadow_edges(ORG, NS, ["k1"], ch=ch)
+    # Of a page's keys with no edge, the cascade's audit of a purge under the erasure
+    # cause, the keys a person wrote a version of there, and the history under the
+    # namespace's name of the rows living on there.
+    await store.erasure_purges_audited(ORG, NS, ["m1"], 1_700_000_000_000_000_000, ch=ch)
+    await store.written_by_people(ORG, NS, ["k1"], ch=ch)
+    await store.histories_here(ORG, NS, ["k1"], ch=ch)
     # The keys of the page's range whose edges an erasure's keep marked, with the page's
     # bound and without.
     await store.erasure_marks(ORG, NS, 2000, after="k0", ch=ch)

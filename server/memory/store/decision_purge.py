@@ -1717,6 +1717,20 @@ async def version_ids(
     }
 
 
+# What `versions_stating` takes without `every_through`: a version whose text is one of the texts
+# named, or that of one of the memory versions named of the same writer, or (appended) one an
+# actor named wrote.
+_STATING = (
+    "toStringCutToZero(content_sha256) IN {texts:Array(String)}"
+    " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
+    " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
+    " AND agent = {agent:String} AND user_id = {user:String}"
+    " AND session_id = {session:String} AND memory_key = {scrubbed_key:String}"
+    " AND version IN {scrubbed:Array(UInt64)}"
+    " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
+)
+
+
 async def versions_stating(
     org: str,
     key: MemoryKey,
@@ -1727,6 +1741,7 @@ async def versions_stating(
     scrubbed_key: str = "",
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
+    every_through: int | None = None,
     ch: _CHClient | None = None,
 ) -> dict[int, str]:
     """The versions of the decision `key` in `loom.memory_versions`, of every incarnation,
@@ -1734,46 +1749,46 @@ async def versions_stating(
     of the memory versions `scrubbed` of the same writer under the name `scrubbed_in` at
     `scrubbed_key` (the key's own for ''; a real hash, which a redaction keeps) or that of
     a version of the key one of the actors `written_by` wrote under either name of its
-    namespace (a move carries a text between them), and none of `keeping`, each with that
-    hash, ascending: the memory versions a purge of those texts redacts, which the
-    redaction's mutation leaves out of this read once it finishes. A decision read,
-    sequential."""
-    if not texts and not scrubbed and not written_by:
+    namespace (a move carries a text between them), or with `every_through` each at or
+    below that version whatever its text, and none of `keeping`, each with that hash,
+    ascending: the memory versions a purge of those texts redacts, which the redaction's
+    mutation leaves out of this read once it finishes. A decision read, sequential."""
+    if not texts and not scrubbed and not written_by and every_through is None:
         return {}
     namespace, agent, user_id, session_id, memory_key = key
     params = {
         **_scope(org, namespace, [memory_key], (agent, user_id, session_id)),
-        "texts": sorted(set(texts)),
-        "scrubbed": sorted(set(scrubbed)),
-        "scrubbed_in": scrubbed_in,
-        "scrubbed_key": scrubbed_key or memory_key,
         "keeping": sorted(set(keeping)),
     }
-    by = ""
-    if written_by:
-        # A redaction keeps the hash, so a text an actor wrote is found once redacted too.
-        by = (
-            " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
-            f" WHERE {_NAMES} AND agent = {{agent:String}} AND user_id = {{user:String}}"
-            f" AND session_id = {{session:String}}{_KEYS}"
-            " AND actor IN {written_by:Array(String)}"
-            " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
-        )
-        params |= {"written_by": sorted(set(written_by)), "names": key_names(namespace)}
+    if every_through is not None:
+        # A version written after the caller's read is not one it asked for.
+        where = " AND version <= {through:UInt64}"
+        params["through"] = every_through
+    else:
+        by = ""
+        if written_by:
+            # A redaction keeps the hash, so a text an actor wrote is found once redacted too.
+            by = (
+                " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
+                f" WHERE {_NAMES} AND agent = {{agent:String}} AND user_id = {{user:String}}"
+                f" AND session_id = {{session:String}}{_KEYS}"
+                " AND actor IN {written_by:Array(String)}"
+                " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
+            )
+            params |= {"written_by": sorted(set(written_by)), "names": key_names(namespace)}
+        where = f" AND ({_STATING}{by})"
+        params |= {
+            "texts": sorted(set(texts)),
+            "scrubbed": sorted(set(scrubbed)),
+            "scrubbed_in": scrubbed_in,
+            "scrubbed_key": scrubbed_key or memory_key,
+        }
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
             f" FROM loom.memory_versions WHERE {_MINE} AND redacted_at IS NULL"
             " AND toStringCutToZero(content_sha256) NOT IN {keeping:Array(String)}"
-            " AND (toStringCutToZero(content_sha256) IN {texts:Array(String)}"
-            " OR content_sha256 IN (SELECT content_sha256 FROM loom.memory_versions"
-            " WHERE org = {org:String} AND namespace = {scrubbed_in:String}"
-            " AND agent = {agent:String} AND user_id = {user:String}"
-            " AND session_id = {session:String} AND memory_key = {scrubbed_key:String}"
-            " AND version IN {scrubbed:Array(UInt64)}"
-            " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
-            f"{by})"
-            " ORDER BY version",
+            f"{where} ORDER BY version",
             params,
         )
     return {int(r["version"]): str(r["sha"]) for r in rows}

@@ -6396,6 +6396,76 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
     assert _pending() == []
 
 
+def test_a_proposal_its_label_hides_is_decided_by_no_admin_who_cannot_read_it(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A pending proposal carries a removal entry that lapsed. A human admin of the
+    namespace who does not read the removed namespace names its key with the hash of its
+    text, beside a key nothing holds: each decision answers the two keys alike, with no
+    status or id, and decides nothing. An admin who reads the removed namespace too then
+    decides it with the same hash, so the proposal was still pending and the calls above
+    were no malformed ones."""
+    base, tag = control_plane_url, uuid.uuid4().hex[:6]
+    org = unique_org("leak-decide-lapsed")
+    eng, removed = f"eng-{tag}", f"x-{tag}"
+    writer = mint_test_token(org=org, namespaces=[eng], roles=["writer"], subject="sa:writer")
+    key, absent = "badge_office", "badge_desk"
+    wrote = _post(
+        base,
+        writer,
+        "memory.set",
+        {
+            "labels": [],
+            "org": org,
+            "namespace": eng,
+            "agent": "a",
+            "memory_key": key,
+            "value": "Badges are issued on the second floor",
+            "proposed": True,
+        },
+    )
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
+    memory_id, sha = wrote.json()["memory_id"], wrote.json()["content_sha256"]
+    entry = lapsed_removal(ch_client, org, eng, removed)
+    removed_at = time.monotonic()
+    make_older(ch_client, org, eng, key, removed=entry)
+    # A call may reach any process, and each holds the org's removals for one cache life.
+    time.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
+
+    def _decide(token: str, decision: str) -> httpx.Response:
+        body = {"org": org, "namespace": eng, "memory_keys": [key, absent]}
+        hashes = {key: sha, absent: sha}
+        return _post(
+            base,
+            token,
+            "memory.proposal_decide",
+            {**body, "decision": decision, "approved_sha256": hashes},
+        )
+
+    admin = mint_test_token(
+        org=org, namespaces=[eng], roles=["admin"], subject="ada", is_service_account=False
+    )
+    for decision in ("accept", "reject"):
+        r = _decide(admin, decision)
+        assert r.status_code == 200, r.text[:300]
+        hidden, missing = r.json()["results"]
+        assert r.json()["decided"] == 0, r.text[:300]
+        assert (missing["code"], missing["status"], missing["memory_id"]) == ("not_found", "", "")
+        assert hidden == {**missing, "memory_key": key}, r.text[:300]
+        assert memory_id not in r.text
+
+    holder = mint_test_token(
+        org=org,
+        namespaces=[eng, removed],
+        roles=["admin"],
+        subject="ivy",
+        is_service_account=False,
+    )
+    decided = _decide(holder, "reject")
+    assert decided.status_code == 200 and decided.json()["decided"] == 1, decided.text[:300]
+    assert decided.json()["results"][0]["memory_id"] == memory_id
+
+
 def test_a_proposals_cursor_reads_back_only_in_its_own_scope(
     control_plane_url, mint_test_token
 ) -> None:
