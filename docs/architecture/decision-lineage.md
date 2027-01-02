@@ -1645,8 +1645,18 @@ their conflict rows: once `loom.memory_records` holds no row of a purged record,
 record write at the key finds no prior of it to pair with, so such a write does not undo
 the conflict delete that follows. The record history goes after both: the purge reads its
 record ids from it, so a call repeated after a failed statement reads the same ids. For
-the same reason the purge does not reach a conflict row whose record an older build's
-purge already deleted; such a row goes with its namespace's erasure.
+the same reason the purge does not reach a conflict row naming a record the history no
+longer holds. The `orphan_vector_reconcile` worker deletes it: each pass reads the
+conflict rows older than `orphan_vector_reconcile_grace_seconds` that name a record
+neither `loom.memory_records` nor `loom.memory_record_versions` holds at the row's org,
+namespace, schema and key, up to `orphan_vector_reconcile_max_keys_per_pass` keys, the
+orgs in turn, and deletes each key's rows naming such a record with the purge's statement
+(`record_conflicts.delete_naming`). It reads no row of an org that takes no work, nor of
+an org an absorb that has not landed brings, whose conflict rows the absorb copies in
+before its record rows. Such a row is gone within one
+`orphan_vector_reconcile_interval_seconds` of the later of its record's removal and its
+detection plus the grace, or later while its org is left out or more keys hold such rows
+than a pass takes.
 
 A decision's entities put its names in the alias map (`entity_canonical_map`), its
 blocking keys (`entity_name_keys`) and `entity_degree`. Before its fence, a group reads

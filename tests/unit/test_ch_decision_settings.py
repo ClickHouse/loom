@@ -381,6 +381,7 @@ from server.memory.store import code_links as code_link_store
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import declassify as declassify_store
 from server.memory.store import past_time as past_time_store
+from server.memory.store import record_conflicts as record_conflict_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.records import KindRecord
 from server.observability import invocation
@@ -4524,6 +4525,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
+    # Which conflict rows name a record no record table holds, whose rows the reconcile
+    # pass deletes.
+    "conflict rows naming no stored record": lambda c: record_conflict_store.dangling(
+        before=datetime(2026, 1, 1),
+        limit=10,
+        refused=["held"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which links of a memory a declassification retires before it widens the row.
     "declassified link retirement": lambda c: apart_turns.retire_links(
         "acme",

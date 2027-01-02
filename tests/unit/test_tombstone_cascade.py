@@ -489,13 +489,20 @@ def test_entity_vectors_are_re_emitted_not_mutated() -> None:
     assert "FROM loom.entity_vectors FINAL" in sql
     assert "memory_key IN {keys:Array(String)}" in sql
     assert "tombstoned_at IS NULL" in sql
-    # The whole worker is mutation-free: tombstones are new RMT versions.
+    # The worker sends no mutation: a tombstone is a new RMT version, and its conflict
+    # rows go by a lightweight delete.
     assert "ALTER TABLE" not in inspect.getsource(w)
 
 
+# The reads of the pass's step over the conflict rows: the absorbs begun here, and the
+# conflict rows themselves.
+_CONFLICT_STEP_READS = ("move_partitions", "FROM loom.memory_record_conflicts")
+
+
 class _FakeCH:
-    """Answers the orphan scan with `rows`, and the entity_vectors read with one
-    live row per key; records what gets inserted."""
+    """Answers the orphan scan with `rows`, the reads of the step over the conflict rows
+    with none (a record table's engine: not replicated), and the entity_vectors read with
+    one live row per key; records what gets inserted."""
 
     def __init__(
         self, rows: list[dict[str, Any]], drift: list[dict[str, Any]] | None = None
@@ -506,8 +513,12 @@ class _FakeCH:
         self.entity_reads: list[dict[str, Any]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
 
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        assert "FROM system.tables" in sql
+        return None
+
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         if "LEFT ANTI JOIN" in sql:
             assert params and params["limit"] >= 1
@@ -515,6 +526,8 @@ class _FakeCH:
         if "e.vmin != m.attested" in sql:
             self.drift_params.append(dict(params or {}))
             return self.drift
+        if any(read in sql for read in _CONFLICT_STEP_READS):
+            return []
         assert "FROM loom.entity_vectors FINAL" in sql and params
         self.entity_reads.append(dict(params))
         return [
@@ -617,10 +630,10 @@ async def test_reconcile_pass_keeps_entity_vectors_a_newer_write_created(
     ch = _FakeCH([{**ident, "namespace": "n1", "memory_key": "k1"}])
     later = datetime(2026, 8, 1, 0, 0, 1)
 
-    async def read(sql, params=None):
+    async def read(sql, params=None, **_):
         if "LEFT ANTI JOIN" in sql:
             return ch.rows
-        if "e.vmin != m.attested" in sql:
+        if "e.vmin != m.attested" in sql or any(r in sql for r in _CONFLICT_STEP_READS):
             return []
         base = {"org": "o", "namespace": "n1", "agent": "a", "user_id": "-", "memory_key": "k1"}
         return [

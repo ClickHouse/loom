@@ -41386,6 +41386,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_repo_remote_branches.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1511. **The reconcile worker deletes a conflict row that names a record no record table
+      holds** (no migration, no setting, no stored column, no wire field;
+      `orphan_vector_reconcile._delete_dangling_conflicts`, `record_conflicts.dangling`,
+      `record_conflicts.delete_naming`). N's `orphan_vector_reconcile` pass reads the
+      `loom.memory_record_conflicts` rows older than
+      `orphan_vector_reconcile_grace_seconds` that name a record neither
+      `loom.memory_records` nor `loom.memory_record_versions` holds at the row's org,
+      namespace, schema and key, up to `orphan_vector_reconcile_max_keys_per_pass` keys,
+      the orgs in turn, of the orgs that take work and that no absorb begun here brings,
+      and deletes each key's rows naming such a record with the statement its decision
+      purge sends for its own records; N-1's pass sends the table no statement. Where the
+      record tables are on ReplicatedMergeTree, N's pass first has the replica fetch their
+      parts (`SYSTEM SYNC REPLICA ... LIGHTWEIGHT`, which a grant of everything on
+      `loom.*` covers); a pass whose user lacks it deletes no such row and counts an
+      error. Nothing stored differs and both builds' passes can run: a pass of N deletes
+      such rows and a pass of N-1 leaves them, so during the upgrade such a row waits for
+      a pass of N, and a row N deleted reads on N-1 as one never written. N's pass also
+      stores three more counts in its outcome (`conflict_keys_seen`,
+      `conflict_records_seen`, `conflict_keys_cleared`), which `workers.status` serves
+      from the newest pass's row, so they are absent after a pass of N-1. A rollback needs
+      no step: the rows N deleted stay deleted, and a later such row stays until a pass of
+      N runs again. `tests/unit/test_record_conflict_reconcile.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

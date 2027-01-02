@@ -233,9 +233,20 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
-# The usage fold's cut always answers one row.
-_FOLD_CUT_ROWS = rows_by_substring(
-    {"max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}]}
+# The usage fold's cut always answers one row, and the reconcile pass's read of the
+# conflict rows one key, so the pass goes on to its delete.
+_WORKER_PASS_ROWS = rows_by_substring(
+    {
+        "max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}],
+        "FROM loom.memory_record_conflicts": [
+            {
+                "org": ORG,
+                "namespace": NS,
+                "memory_key": "decision:deploy",
+                "record_ids": ["6b47c9b7-0000-0000-0000-000000000001"],
+            }
+        ],
+    }
 )
 
 
@@ -1821,7 +1832,7 @@ def cases() -> list[Case]:
             "server.memory.workers.orphan_vector_reconcile",
             _worker_passes,
             {"scoped": (False, True)},
-            rows=_FOLD_CUT_ROWS,
+            rows=_WORKER_PASS_ROWS,
         ),
         Case(
             "ops.capacity_class_reading",

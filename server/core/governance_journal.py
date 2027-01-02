@@ -638,6 +638,19 @@ _PATHS: dict[str, PathRule] = {
             "publishing each one's closed version in its place; the new decision serves"
         ),
     ),
+    # The reconcile worker's step over the conflict rows (`record_conflicts.delete_naming`).
+    "record.conflict_reconcile": PathRule(
+        "housekeeping",
+        frozenset({"loom.memory_record_conflicts"}),
+        "worker",
+        reason=(
+            "deletes the conflict rows naming a record that neither record table holds at "
+            "their key, as the decision purge deletes those of its own records: a conflict "
+            "row copies its two records' values of one field, and a record the row still "
+            "names keeps its own; a row a restore brings back is deleted again by the next "
+            "pass once its record is gone again"
+        ),
+    ),
     "provider.index_reset": PathRule(
         "replace",
         frozenset(
