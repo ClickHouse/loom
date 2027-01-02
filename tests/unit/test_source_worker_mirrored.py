@@ -700,7 +700,7 @@ def test_each_call_of_a_mirrored_source_s_turn_is_marked(
     )
 
     src = _mirrored(world) if mirrored else world.assign()
-    turn = {"org": ops.ORG, "namespace": ops.HOME, "name": src.name}
+    org, ns, name = ops.ORG, ops.HOME, src.name
     claimed, marked, args = _booked(
         lambda: turns.handle_knowledge_source_worker_claim(
             KnowledgeSourceWorkerClaimInput(
@@ -712,17 +712,23 @@ def test_each_call_of_a_mirrored_source_s_turn_is_marked(
     assert (marked, args) == (mirrored, {"source_id": src.source_id})
     calls = {
         "stored": lambda: turns.handle_knowledge_source_worker_stored(
-            KnowledgeSourceWorkerStoredInput(**turn, claim=claimed.claim)
+            KnowledgeSourceWorkerStoredInput(org=org, namespace=ns, name=name, claim=claimed.claim)
         ),
         # With no list, a mirrored source's upload is refused before its mirror is made.
         "put": lambda: turns.handle_knowledge_source_worker_put(
-            KnowledgeSourceWorkerPutInput(**turn, claim=claimed.claim, **ops._upload())
+            KnowledgeSourceWorkerPutInput.model_validate(
+                {"org": org, "namespace": ns, "name": name, "claim": claimed.claim, **ops._upload()}
+            )
         ),
         "renew": lambda: turns.handle_knowledge_source_worker_renew(
-            KnowledgeSourceWorkerRenewInput(**turn, claim=claimed.claim, budget_want_rps=1.0)
+            KnowledgeSourceWorkerRenewInput(
+                org=org, namespace=ns, name=name, claim=claimed.claim, budget_want_rps=1.0
+            )
         ),
         "commit": lambda: turns.handle_knowledge_source_worker_commit(
-            KnowledgeSourceWorkerCommitInput(**turn, claim=claimed.claim, seq=1)
+            KnowledgeSourceWorkerCommitInput(
+                org=org, namespace=ns, name=name, claim=claimed.claim, seq=1
+            )
         ),
     }
     for name, call in calls.items():

@@ -840,7 +840,9 @@ whether or not anything was admitted. These mark it:
 - a `search.query` live leg, a native search of a connected source, and a fresh re-read
   of a mirrored copy or of a connected account;
 - connecting an account, and the MCP source worker's resource setup and protected reads;
-- a source worker's upload whose copy lands in the namespace's mirror;
+- a source worker's upload whose copy lands in the namespace's mirror, and each of its
+  calls that proves a turn of a source whose copies live there (`knowledge.source.worker.*`
+  of a source assigned with mirrored access), from the proof on;
 - an operation on a connected, crawl or worker source that checks its owner or operator,
   such as adding, checking, updating, rotating, pausing, removing or syncing it;
 - `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
@@ -859,9 +861,10 @@ included, is not exported, nor is a Langfuse score posted. A log line or metric 
 before the mark is kept.
 
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
-marked row as well, so its spend goes where a marked request's goes
-([cost and usage](../features/observability/cost-and-usage.md)). The run is not private
-work: only its ledger row is marked.
+marked row as well, and the re-derivation worker each call it books to such a source, so
+their spend goes where a marked request's goes
+([cost and usage](../features/observability/cost-and-usage.md)). The run or call is not
+private work: only its ledger row is marked.
 
 ## Fresh reads
 

@@ -18,7 +18,8 @@ from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.operations.base import Role
 
-# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+# No row of work on a source's items books to a source
+# (`test_cost_summary_item_work_withheld.py`).
 pytestmark = pytest.mark.usefixtures("no_mined_source")
 
 
@@ -110,20 +111,21 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     # the roll-up's states for the window ...
     # ... and the window months' sentinels, in one scan of the table ...
     assert sql.count("FROM loom.agent_cost_rollup_daily") == 1
-    # A viewer's roll-up and tail leave the decision mining rows out ...
+    # A viewer's roll-up and tail leave the rows of work on a source's items out ...
     assert (
         "FROM loom.agent_cost_rollup_daily WHERE (org = {org:String} AND day BETWEEN "
         "{from_d:Date} AND {to_d:Date} AND namespace = {ns:String} "
-        "AND operation != {mined_op:String}) OR (org = '' AND namespace = '' AND agent = '' "
-        "AND operation = '' AND day BETWEEN {last_month:Date} AND {this_month:Date})"
+        "AND operation NOT IN {cut_ops:Array(String)}) OR (org = '' AND namespace = '' "
+        "AND agent = '' AND operation = '' AND day BETWEEN {last_month:Date} AND "
+        "{this_month:Date})"
     ) in sql
     assert cost_store.ROLLUP_STATES in sql
     # ... UNION ALL the view's aggregation over the events each month's mark
-    # has not passed, after T, UNION ALL the window's decision mining rows the caller
-    # reads (`_cut_leg`), UNION ALL the window's ops with an unpriced call (each events
-    # leg reads the ordinary/private source union) ...
+    # has not passed, after T, UNION ALL the window's rows of work on a source's
+    # items the caller reads (`_cut_leg`), UNION ALL the window's ops with an
+    # unpriced call (each events leg reads the ordinary/private source union) ...
     assert sql.count("UNION ALL") == 6
-    assert "AND operation = {mined_op:String} AND args['source_id'] NOT IN" in sql
+    assert "AND operation IN {cut_ops:Array(String)} AND args['source_id'] NOT IN" in sql
     assert "FROM loom.agent_events UNION ALL" in sql
     assert "AND ts > {since:DateTime64(3)}" in sql
     assert "ingested_at > {last_mark:DateTime64(3)}" in sql
@@ -267,7 +269,7 @@ def test_the_rollup_statement_counts_unpriced_ops_by_the_callers_keys(monkeypatc
     assert (
         "toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date} AND unpriced_calls > 0 "
         "AND mirror_marked = 0 AND namespace = {ns:String} AND agent = {agent:String} "
-        "AND operation != {mined_op:String} GROUP BY org, day, operation ) )"
+        "AND operation NOT IN {cut_ops:Array(String)} GROUP BY org, day, operation ) )"
     ) in sql
     assert sql.count("toUInt64(0) AS unpriced") == 2 and "sum(unpriced) AS unpriced_ops" in sql
     assert [(r.operation, r.unpriced_ops) for r in out.rows] == [("memory.ask", 3)]

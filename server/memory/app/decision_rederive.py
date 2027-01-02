@@ -763,13 +763,16 @@ async def _call(
             raise _Stop(PROVIDER) from e
         finally:
             spend.usd, spend.calls = acc.cost_usd, acc.llm_calls
-            booked = {"org": org, "namespace": namespace, "operation": OPERATION}
             # A per-item source's words are read only by the readers each item's list
             # admits: the call's row is marked, as a mining run of the source is.
             if source is not None and spend_marked(source):
-                await write_marked_cost_event_for(**booked, started=started)
+                await write_marked_cost_event_for(
+                    org=org, namespace=namespace, operation=OPERATION, started=started
+                )
             else:
-                emit_worker_cost_event_for(**booked, started=started)
+                emit_worker_cost_event_for(
+                    org=org, namespace=namespace, operation=OPERATION, started=started
+                )
     parsed = dx.parse_restated(strip_code_fence(res.text))
     if parsed is None:
         raise _Stop(PROVIDER)

@@ -4456,9 +4456,10 @@ the public fallback. No reranking provider receives the provisional pools.
   ledger rows out whole: until the fold below carries a marked request's spend, a
   mirror's spend is in no fleet or consumer total.
 - **Private events have separate physical storage.** Ordinary events stay in
-  `agent_events`; marked requests, mirror workers and the decision mining worker's
-  runs of a per-item source, a marked row in the source's namespace, write
-  `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
+  `agent_events`; marked requests (a source worker's calls of a per-item source's turn
+  among them), mirror workers, and the decision mining worker's runs and the
+  re-derivation worker's calls booked to a per-item source, each a marked row in the
+  namespace it books to, write `agent_events_private`. The ordinary table's CHECK excludes marked rows and mirror
   namespaces. Analysts read ordinary events through a signed, namespace-scoped view.
   Their grants cover neither physical event table, so its storage metadata is also
   private.

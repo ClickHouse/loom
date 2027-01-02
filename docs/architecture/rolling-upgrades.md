@@ -40491,7 +40491,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no setting, no wire field; a per-item source's mining run is booked as a marked
       row; `sources._mining_uncounted`, `coverage_sources._recount`,
       `coverage_sources._queued_shown`, `served_counts.counted_namespaces`,
-      `cost._mining_cut`, `source_names.spend_withheld`, `source_names.spend_marked`,
+      `cost._source_cut`, `source_names.spend_withheld`, `source_names.spend_marked`,
       `catalog_costs.cost_views`). Of a source whose copies are in its namespace's
       mirror, mirrored or observed, whether it holds a shared credential or is assigned
       to a worker subject, each copy is read by the people its own list admits, and the
@@ -40548,6 +40548,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_coverage_sources.py`, `tests/unit/test_mining_view_lines.py` and
       `tests/unit/test_cli_knowledge_source_inspect.py` check N's side; the
       mixed-version gate does not check this rule.
+
+1490. **A per-item source's re-derivation calls and its source worker's calls of its turn
+      book marked rows, and a viewer's `cost.summary` leaves out those booked before** (no
+      migration, no setting, no stored form; on the wire, one value added: `mirrored`
+      `true` on the answer of a `knowledge.source.worker.*` call that proves a turn of a
+      source assigned with mirrored access; `source_worker_turns.booked_to`,
+      `decision_rederive._call`, `source_names.ITEM_WORK_OPERATIONS`, `cost._source_cut`,
+      `cost_store.source_cut`, `catalog_store.source_costs`). N marks each call of the
+      source worker that proves a turn of a source whose copies live in its namespace's
+      mirror (a claim that starts one, `stored`, `put`, `put_batch`, `put_identities`,
+      `commit`, `renew`) from the proof on: its row is a marked request's, in
+      `agent_events_private`, naming no source, and the rest of the request keeps its log
+      lines, metrics and spans out of shared sinks. N-1 marks only such a source's upload
+      whose copy lands in the mirror, and writes its other calls as ordinary rows in
+      `agent_events` booked to the source, with their latency, their reads and the size of
+      their answers. N books the re-derivation worker's call booked to a per-item source,
+      mirrored or observed, as a marked worker row
+      (`cost_event.write_marked_cost_event_for`), N-1 as an ordinary row. Both builds read
+      a marked row as any other: the roll-up folds it as marked spend, the SQL surface's
+      views and the event reads mask its work, and the budget and the cap read both
+      streams alike. N's `cost.summary` gives the rows of a decision mining run, a
+      re-derivation's call and a source worker's call of a turn booked to a per-item
+      source, to an id the registry does not hold as that namespace's source, or to no
+      source (a claim that started no turn among them), marked or not, only to an org
+      admin of the org on a token it uses itself and to complete namespace-day totals, and
+      reads all nine operations from the events beside the roll-up, with one probe of the
+      sources they book to. N-1 leaves out at most the mining rows (rule 1489), so it
+      shows a viewer the other eight operations' ordinary rows of such a source, and a
+      claim that started no turn, which N leaves out. N's catalogue card counts no row
+      booked to a per-item source, where N-1 counts its re-derivation rows. N's source
+      worker answers carry `mirrored`, which the source worker and the SDK's push session
+      read past. While both builds serve, the same viewer can be shown these rows by N-1
+      and not by N, and their spend in complete totals by both. The SQL surface's views
+      show the ordinary rows whole until they leave the 31 days, and a viewer's
+      `unpriced_ops` in `cost.budget_status` counts an ordinary re-derivation row with an
+      unpriced call for the 24 hours it stays in the window. A rollback needs no step: N-1
+      reads N's marked rows as marked spend, and books ordinary rows again.
+      `tests/unit/test_cost_summary_item_work_withheld.py`,
+      `tests/unit/test_decision_rederive.py`, `tests/unit/test_source_worker_mirrored.py`
+      and `tests/unit/test_catalog_costs.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 
