@@ -484,13 +484,15 @@ def test_scope_activity_counts_events_and_calls_per_namespace(ch: _Recorded) -> 
     ch.load("code_hook_events", [event(T0), event(T0, namespace="ns-b"), event(T0, org="other")])
     ch.load("code_search_trace", [trace(T0), trace(T0, client=""), trace(T0, namespace="ns-c")])
     repo = CodeRepo(ch)  # type: ignore[arg-type]
-    org_wide = _read(repo.scope_activity(ORG, WINDOW, REPORT_CLIENTS))
-    assert org_wide == {"ns-a": (1, 1), "ns-b": (1, 0), "ns-c": (0, 1)}
+    every = ["ns-a", "ns-b", "ns-c"]
+    assert _read(repo.scope_activity(ORG, WINDOW, REPORT_CLIENTS, namespaces=every)) == {
+        "ns-a": (1, 1),
+        "ns-b": (1, 0),
+        "ns-c": (0, 1),
+    }
     named = _read(repo.scope_activity(ORG, WINDOW, REPORT_CLIENTS, namespaces=["ns-b"]))
     assert named == {"ns-b": (1, 0)}
-    sql = ch.reads[-1][0]
-    assert sql.count("namespace IN {ns:Array(String)}") == 2
-    assert "namespace IN" not in ch.reads[-2][0]
+    assert all(sql.count("namespace IN {ns:Array(String)}") == 2 for sql, _ in ch.reads)
 
 
 @needs_clickhouse
@@ -501,7 +503,7 @@ def test_every_report_statement_runs_on_4_threads_and_final_keeps_its_indexes(
     q = _q()
 
     async def every() -> None:
-        await repo.scope_activity(ORG, WINDOW, REPORT_CLIENTS)
+        await repo.scope_activity(ORG, WINDOW, REPORT_CLIENTS, namespaces=["ns-a"])
         for read in (
             repo.funnel_rows,
             repo.answer_outcome_rows,

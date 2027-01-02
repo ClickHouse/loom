@@ -693,14 +693,30 @@ async def _label(org: str, namespace: str, edges: Sequence[LineageEdge]) -> Labe
 
 
 async def _source(org: str, edges: Sequence[LineageEdge]) -> KnowledgeSource | None:
-    """The registered source of the first remaining document that has one: the ledger and
-    the spend table book the call to it."""
-    from server.knowledge.app.source_names import source_named
+    """The source the ledger and the spend table book the call to: of the remaining
+    documents, by address, the first whose registered source is per item
+    (`source_names.spend_marked`), else the first that has a registered source, else the
+    uploads of the first upload's namespace (`mining.uploads_source`), which the mining
+    worker books an upload's work to; None when every remaining document names a source
+    no longer registered. The call reads every remaining edge's quotes, so when any of
+    them is a per-item source's words its row is marked (`_call`) and its spend is that
+    source's."""
+    from server.knowledge.app.source_names import source_named, spend_marked
+    from server.knowledge.domain import mining
 
-    for e in sorted(edges, key=lambda e: e.address):
-        if src := await source_named(org, e.doc_namespace, e.source_name):
+    found: dict[tuple[str, str], KnowledgeSource | None] = {}
+    ordered = sorted(edges, key=lambda e: e.address)
+    for e in ordered:
+        named = (e.doc_namespace, e.source_name)
+        if not e.source_name or named in found:
+            continue
+        found[named] = await source_named(org, *named)
+        if (src := found[named]) is not None and spend_marked(src):
             return src
-    return None
+    if registered := next((src for src in found.values() if src is not None), None):
+        return registered
+    upload = next((e for e in ordered if not e.source_name), None)
+    return None if upload is None else mining.uploads_source(org, upload.doc_namespace)
 
 
 @dataclass(slots=True)
@@ -720,17 +736,19 @@ async def _call(
 ) -> dx.Restated:
     """The one model call that states the version again, run as its own task so the cost
     accumulator it binds leaves the pass's as it was: booked to the decision's namespace,
-    to `source` and to the removal on the ledger, its spend kept in `spend`. It starts only
+    to `source` and to the removal on the ledger, in a marked row for a per-item `source`
+    (`source_names.spend_marked`), its spend kept in `spend`. It starts only
     with `call_seconds()` of the pass left and takes at most that long. Answers the
     restated decision with its quotes found in `windows`; `_Stop` otherwise, with
     `provider` (no model, a failed call or one past `call_seconds()`, or an unreadable
     reply), `support` (no scenario or outcome, or none of its quotes found), `cap` (an org
     hold, a wait) or `wait` (too little of the pass left to start it, which says nothing
     of the provider)."""
+    from server.knowledge.app.source_names import spend_marked
     from server.llm.client import get_llm_client
     from server.llm.json_text import strip_code_fence
     from server.memory.app.decision_extract import no_model_error
-    from server.workers.cost_event import emit_worker_cost_event_for
+    from server.workers.cost_event import emit_worker_cost_event_for, write_marked_cost_event_for
     from server.workers.status import set_worker_identity
 
     namespace, limit = row.key[0], call_seconds()
@@ -761,9 +779,16 @@ async def _call(
             raise _Stop(PROVIDER) from e
         finally:
             spend.usd, spend.calls = acc.cost_usd, acc.llm_calls
-            emit_worker_cost_event_for(
-                org=org, namespace=namespace, operation=OPERATION, started=started
-            )
+            # A per-item source's words are read only by the readers each item's list
+            # admits: the call's row is marked, as a mining run of the source is.
+            if source is not None and spend_marked(source):
+                await write_marked_cost_event_for(
+                    org=org, namespace=namespace, operation=OPERATION, started=started
+                )
+            else:
+                emit_worker_cost_event_for(
+                    org=org, namespace=namespace, operation=OPERATION, started=started
+                )
     parsed = dx.parse_restated(strip_code_fence(res.text))
     if parsed is None:
         raise _Stop(PROVIDER)
@@ -776,8 +801,10 @@ async def _call(
 async def _record_spend(
     org: str, row: Rederivation, source: KnowledgeSource | None, spend: _Spend
 ) -> None:
-    """The call's spend on its source's spend rows, kind `rederive`, under the removal;
-    a call of no registered source, or of none spent, writes none."""
+    """The call's spend on its source's spend rows, kind `rederive`, under the removal: a
+    registered source's, or a namespace's uploads' under the uploads id
+    (`mining.uploads_source`), where their mining spend goes; a call booked to no source,
+    or of none spent, writes none."""
     from server.knowledge.app.mining_budget import record_rederive
 
     if source is None or not spend.calls:

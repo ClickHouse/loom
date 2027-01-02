@@ -140,6 +140,7 @@ from server.core import (
     instances,
     leases,
     naming,
+    request_tail,
     request_work,
     source_context,
 )
@@ -219,6 +220,7 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_names,
     source_passes,
     source_profile,
     source_push_turns,
@@ -865,9 +867,16 @@ async def _first_started(
         if not claim:
             busy.add(key)
             continue
+        if source_names.spend_marked(src):
+            # From the lease on the claim reads a per-item source's copies under it, and its
+            # row keeps that work's timing and reads whether or not this source's turn
+            # starts: marked, the row goes where a marked request's goes, even when another
+            # source's turn is the one the claim answers. Marking only withholds more.
+            request_work.mark_mirrored()
         started = await start(found, claim)
         if started is not None:
-            source_context.note(src.source_id)
+            _booked_to(src)
+            _given_back_untold(claim, started, kind)
             return _claimed(claim, now, started, kind=kind)
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
@@ -876,6 +885,35 @@ async def _first_started(
             name="knowledge.source.worker.claim.release",
         )
     return None
+
+
+def _given_back_untold(claim: str, started: _Started, kind: TurnKind) -> None:
+    """Leave the turn lease `claim` took, and the turn's budget share, to the claim's
+    response: both are given back when it ends undelivered (`request_tail.after_response`):
+    a required step that failed, a status other than 2xx, or the server cancelling the
+    response before its last frame. A claim carries no idempotency key, so nobody replays an
+    answer nobody received, and no worker holds the claim to commit: a claim of a per-item
+    source waits on its marked ledger row's required write, and a write that fails would
+    otherwise hold the source's turns until the lease lapses and its share until the
+    budget's lease ends. A client that drops the connection reads as delivered, and so does
+    a handler error the MCP tool channel answers in a response of status 200: such a claim
+    keeps both until they lapse. The MCP transport refuses a claim in a batch of more than
+    one entry before it runs (the op retains no payload), so it never withholds a claim's
+    result as it does a marked call's in such a batch. Outside a response's tail nothing is
+    registered."""
+    src, holder = started.found.src, _holder(claim)
+
+    async def ended(delivered: bool) -> None:
+        if delivered:
+            return
+        if started.budget is not None:
+            budget = TurnBudget.of(
+                src, holder, started.found.detail, method_class=_METHOD_CLASS[kind]
+            )
+            await budget.end()
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), holder)
+
+    request_tail.after_response(ended)
 
 
 def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttention]) -> bool:
@@ -1560,7 +1598,7 @@ async def current(
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
-            source_context.note(src.source_id)
+            _booked_to(src)
             return turn
         raise _lost()
     try:
@@ -1570,9 +1608,19 @@ async def current(
         raise _lost() from None
     if row is None or row.holder != holder or row.stale:
         raise _lost()
-    # The call's ledger row books to the source whose turn it proved.
-    source_context.note(src.source_id)
+    _booked_to(src)
     return turn._replace(claimed_at=row.acquired_at)
+
+
+def _booked_to(src: KnowledgeSource) -> None:
+    """The call's ledger row books to `src`, the source whose turn it proved
+    (`source_context.note`). A per-item source's call is marked as well
+    (`source_names.spend_marked`, `request_work.mark_mirrored`): it reads or writes copies
+    that each item's list lets only some readers read, so its row, with its timing, its
+    reads and its answer's size, goes only where a marked request's row goes."""
+    source_context.note(src.source_id)
+    if source_names.spend_marked(src):
+        request_work.mark_mirrored()
 
 
 async def turn_at(

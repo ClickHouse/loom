@@ -10,11 +10,12 @@ writers' versions, a withdrawn one included, and a second run finds nothing; the
 withdrawn version stays withdrawn under another writer's head, which reads still serve; a
 write of an erased revision is refused, a new one that read no head lands; an active hold
 keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
-its key step cleared; a step that fails after its key step clears it; and a label reach
-ends every version of a document whose latest version it takes and the taken ones alone of
-another, whose rows the masking pass then deletes, strips a withdrawn version it reaches,
-leaves a held document a wait of its scope whose release ends those versions, and counts
-the versions its plan leaves and those stored after its read."""
+its key step cleared; a step that fails after its key step clears it; and a label reach ends
+every version of a document whose latest version it takes and the taken ones alone of
+another, whose rows the masking pass then deletes, ends what the cell ends of a document
+whose copy a move took back, strips a withdrawn version it reaches, leaves a held document a
+wait of its scope whose release ends those versions, and counts the versions its plan leaves
+and those stored after its read."""
 
 from __future__ import annotations
 
@@ -26,13 +27,20 @@ from typing import Any
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import content_directory, content_placement, leases, pg
+from server.core import (
+    ch,
+    content_directory,
+    content_placement,
+    governance_journal,
+    leases,
+    pg,
+)
 from server.core.content_directory import ShardRefused
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.naming import new_mirror_name, shadow_of
 from server.erasure.app import content_masking, label_reach
 from server.erasure.domain.scopes import ERASED
-from server.erasure.store import content_passes
+from server.erasure.store import content_passes, steps_labels
 from server.knowledge.app import (
     content_erasure,
     content_holds,
@@ -48,7 +56,7 @@ from server.knowledge.domain.content_postings import POSTING_TABLES, doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import source_tag
-from server.knowledge.store import permission_feeds, shard_writes
+from server.knowledge.store import permission_feeds, restore, shard_writes
 from server.knowledge.store.permission_feeds import FeedKey
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
@@ -478,6 +486,81 @@ async def test_a_label_reach_ends_a_documents_versions_by_its_latest_and_the_mas
         assert {k: head.row[k] for k in cb.ERASED_COLUMNS} == cb.ERASED_COLUMNS
     assert await _content_rows(entry, THEIRS, kept)
     assert await _text(org, THEIRS) == "v2 " + THEIRS
+
+
+async def _cell_ends_after_take_back(
+    org: str, labels: dict[str, tuple[int, int]]
+) -> dict[str, list[int]]:
+    """Stores each document of `labels` in `loom.documents` as versions 1 and 2, labelled
+    as `labels` says, and takes back version 2, the copy, as a move does, then answers the
+    versions the cell's label reach ends of each: every stored version of a document that
+    goes whole, else its hits."""
+    rows = [
+        {
+            "org": org,
+            "namespace": "docs",
+            "source_uri": uri,
+            "content": f"v{v} {uri}",
+            "version": v,
+            "label_set_id": label,
+            "ingested_at": datetime(2001, 1, 1),
+        }
+        for uri, pair in labels.items()
+        for v, label in enumerate(pair, 1)
+    ]
+    # One part, in a partition no other test writes: no merge folds version 1 into 2.
+    await ch.get_client().insert("loom.documents", rows, {"optimize_on_insert": 0})
+    # What `move._remove_copy` runs on the copy's row.
+    with governance_journal.not_journalled("knowledge.reingest"):
+        for uri in labels:
+            await restore.delete_row(org, "docs", uri, 2)
+    found = await steps_labels.reached_documents(org, "docs", [REACHED], [], None)
+    return {d.uri: list(d.versions) for d in found}
+
+
+async def test_a_label_reach_ends_what_the_cell_ends_of_a_document_whose_copy_was_taken_back(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a move took back does not decide its document, as the cell's take-back
+    deletes the copy's row: of the versions both stores keep, the shard ends those the cell
+    ends, and a reached copy ends either way, as its rows stay on the shard. Fails when the
+    copy decides: an unlabelled version under a labelled copy would end, and a labelled
+    version under an unlabelled copy would leave the copy's rows."""
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    entry = await _namespace("ce-label-taken-back")
+    labels = {MINE: (0, REACHED), THEIRS: (REACHED, 0)}
+    order: dict[str, list[int]] = {}
+    for uri, (first, second) in labels.items():
+        await _write_twice(entry, uri, first, second)
+        copy = (await _heads(entry, uri))[-1]
+        over = Read(copy.content_version, copy.head_version)
+        back = Entry(uri, Op.TAKE_BACK, over=over, content_version=copy.content_version)
+        assert await cw.submit(entry, [back]) == [None]
+        versions = await _versions(entry, uri)
+        assert [s for _, s in versions] == ["superseded", "taken_back"]
+        order[uri] = [v for v, _ in versions]
+        assert all([await _content_rows(entry, uri, v) for v in order[uri]])
+
+    assert await _cell_ends_after_take_back(entry.org, labels) == {THEIRS: [1]}
+    assert await content_erasure.end_label_reached_on_shards(
+        entry, [REACHED], [], None, saga=SAGA
+    ) == (3, {})
+    # By write order: the first version as the cell ends it, the copy ended either way.
+    assert await _versions(entry, MINE) == [
+        (order[MINE][0], "superseded"),
+        (order[MINE][1], "erased"),
+    ]
+    assert [s for _, s in await _versions(entry, THEIRS)] == ["erased", "erased"]
+    assert await content_erasure.left_on_shards(entry, [REACHED], [], None) == 0
+    assert await content_erasure.end_label_reached_on_shards(entry, [REACHED], [], None) == (0, {})
+
+    shard_id = entry.shard_of(doc_address(MINE))
+    c = await content_directory.writer_client(shard_id)
+    await content_masking.mask_shard(shard_id, content_masking.Result())
+    await content_masking.mask_postings(c, shard_id, await content_passes.now(c))
+    for uri, version in [(MINE, order[MINE][1]), *((THEIRS, v) for v in order[THEIRS])]:
+        assert await _content_rows(entry, uri, version) == 0, (uri, version)
+    assert await _content_rows(entry, MINE, order[MINE][0])
 
 
 async def test_a_label_reach_strips_a_withdrawn_version_so_the_census_finds_it_ended(

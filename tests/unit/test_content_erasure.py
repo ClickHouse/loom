@@ -1396,6 +1396,26 @@ async def test_the_release_sends_a_page_of_versions_a_batch(
     assert result.waits == 2
 
 
+async def test_the_release_reads_the_batch_setting_before_each_batch(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every batch of a call takes the size read at its start: a live change
+    would wait for the next call, however many versions its waits name."""
+    monkeypatch.setattr(settings, "content_erasure_page_versions", 2)
+    waits.rows = {11: [_scoped(1, b"B", "namespace", 1, 2, 3, 4, 5)]}
+    waits.heads = {b"B": [*((v, "superseded") for v in range(1, 5)), (5, "live")]}
+    sent = content_writer.submit
+
+    async def submit(entry: Directory, entries: Sequence[cb.Entry]) -> list[cb.Refusal | None]:
+        monkeypatch.setattr(settings, "content_erasure_page_versions", 3)
+        return await sent(entry, entries)
+
+    monkeypatch.setattr(content_writer, "submit", submit)
+    await ce.finish_waits(content_holds.Released(), FOREVER)
+    assert waits.batches == [2, 3]
+    assert [(uri, v) for uri, _, v in waits.ended] == [("doc://B", v) for v in range(1, 6)]
+
+
 async def test_a_refused_end_leaves_its_waits_for_a_later_pass(
     waits: _Waits, monkeypatch: pytest.MonkeyPatch
 ) -> None:

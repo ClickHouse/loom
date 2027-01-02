@@ -185,6 +185,42 @@ def test_a_hit_is_counted_by_what_answered_it(
     assert idempotency.outcomes()[("memory.test_idem_probe", counted)] == before + 1
 
 
+@pytest.mark.parametrize(
+    ("body", "marked"),
+    [({"mirrored": True, "ok": True}, True), ({"ok": True}, False)],
+    ids=["marked", "ordinary"],
+)
+def test_the_replay_of_a_marked_call_s_answer_is_marked(
+    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], marked: bool
+) -> None:
+    """Fails when the resend of a call whose answer carried the mark's flag
+    (`request_work.flag_response`), such as a source worker's batch upload into a mirror,
+    is replayed unmarked: no handler runs to mark it, and its ledger row, with its timing
+    and its answer's size, would go to every reader of the namespace's spend. A stored
+    answer without the flag replays unmarked."""
+    from server.core import request_work
+
+    hit = idempotency.CacheHit(status_code=200, body=body, headers={})
+
+    async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
+        return idempotency.CacheResult(hit=hit, conflict=False)
+
+    async def _admitted(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _go() -> bool:
+        request_work.begin()
+        decided = await gates.idempotency_check(
+            _op(idempotent=False), None, TARGET, "k", _In(), transport="http"
+        )
+        assert decided.hit is hit
+        return request_work.mirror_marked()
+
+    monkeypatch.setattr(idempotency, "check", _check)
+    monkeypatch.setattr(gates, "_stored_answer_admitted", _admitted)
+    assert asyncio.run(_go()) is marked
+
+
 @pytest.mark.parametrize("stored", ["team", "team~derived"], ids=["target", "shadow"])
 @pytest.mark.parametrize("held", [True, False])
 def test_a_committed_update_by_id_is_served_on_the_namespace_that_holds_its_row(

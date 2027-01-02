@@ -699,8 +699,8 @@ async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
-    then every report statement over one scope; code.agent_sessions' list, page 1 and a
+    """code.agent_use's reads: the scope's activity within its namespaces, then every
+    report statement over one scope; code.agent_sessions' list, page 1 and a
     later page, and which sessions have code rows; and code.session_timeline's reads of one
     session, its namespaces org-wide or among the readable ones."""
     from server.code.domain.agent_use import ReportQuery, Window
@@ -709,8 +709,8 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     repo = _repo(ch)
     window = Window(since=datetime(2026, 1, 1, tzinfo=UTC), until=datetime(2026, 1, 29, tzinfo=UTC))
+    await repo.scope_activity(ORG, window, REPORT_CLIENTS, namespaces=[NS, f"{NS}-26-1"])
     named = [NS, f"{NS}-26-1"] if c["scope"] == "named" else None
-    await repo.scope_activity(ORG, window, REPORT_CLIENTS, namespaces=named)
     q = ReportQuery(
         org=ORG,
         namespaces=(NS, f"{NS}-26-1"),

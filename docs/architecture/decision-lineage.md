@@ -4364,8 +4364,12 @@ copy of the worker holding an older read leaves the row to the copy that moved i
    label every worker-side derivation takes). A label the decision cannot keep fails the
    try (`label`).
 3. It makes one model call (`decision_extract.rederive_prompt`), booked on the ledger to
-   the decision's namespace with the remaining source's id and the removal's id
-   (`removal_id`), and on that source's spend rows with the kind `rederive`. The call
+   the decision's namespace with a remaining source's id and the removal's id
+   (`removal_id`), and on that source's spend rows with the kind `rederive`. The source
+   is a per-item one when any remaining source is (its row is then marked, as a per-item
+   source's work is), else the first registered one, else the uploads of the first
+   upload's namespace (`mining.uploads_source`), as the mining worker books an upload's
+   work (`decision_rederive._source`). The call
    may take as long as the deployment gives any model call (`llm_request_timeout_s`) and
    fails as the provider's past it. A pass starts tries in its first 40 seconds, and a
    call only with that whole time left: the pass's deadline holds one such call and its

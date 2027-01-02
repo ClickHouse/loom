@@ -96,7 +96,7 @@ WHERE org = $1 AND (namespace = $2 OR namespace IN (
 _CHUNKS = (
     "/* cutover:main_chunks */ SELECT source_uri, doc_version, chunk_idx, content, context, "
     "chunk_metadata, hidden, hidden_reason, hidden_passage, ingested_at, agent, user_id, "
-    "session_id, source_class, author_kind "
+    "session_id, source_class, author_kind, keys "
     "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     "AND embedding_model = {model:String} AND source_uri IN {uris:Array(String)} "
     "AND doc_superseded_at IS NULL "
@@ -373,6 +373,7 @@ def _chunk(row: Mapping[str, Any]) -> OldChunk:
         depth=meta.section_depth,
         section_idx=meta.section_idx,
         noise=meta.noise,
+        keys=tuple(str(k) for k in row["keys"]),
     )
 
 

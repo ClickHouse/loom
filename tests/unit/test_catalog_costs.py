@@ -2,7 +2,8 @@
 left null, and the statement, every value bound and the key's prefix filtered, run as real
 SQL on clickhouse-local: which rows book to a source and how a row's spend splits into
 embedding and extraction. A mirrored source's spend sits in its mirror's private rows, which
-no card reads, and what mining its copies spent, booked in its namespace, no card counts."""
+no card reads, and no card of a per-item source counts the rows of its work on its items
+booked in its namespace: what mining, a re-derivation or its source worker's calls spent."""
 
 from __future__ import annotations
 
@@ -16,9 +17,11 @@ from server.core.naming import MIRROR_PREFIX
 from server.knowledge.api.models_catalog import CostView
 from server.knowledge.app import catalog_costs
 from server.knowledge.domain.catalog_card import COST_WINDOW_DAYS, Viewer
+from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
 from server.knowledge.domain.mining import LEDGER_OPERATION as MINING
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
+from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -37,8 +40,8 @@ class _Ledger:
         self.fails = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
 
-    async def _home(self, org: str, namespace: str, ids: Any, *, unmined: Any) -> Any:
-        self.reads.append(("home", list(ids), list(unmined)))
+    async def _home(self, org: str, namespace: str, ids: Any, *, per_item: Any) -> Any:
+        self.reads.append(("home", list(ids), list(per_item)))
         if self.fails:
             raise RuntimeError("the ledger did not answer")
         return {"s-chat": (0.3, 0.05)}
@@ -56,8 +59,8 @@ def test_a_viewer_reads_no_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _views(VIEWER) == {} and ledger.reads == []
 
 
-# Fails when a namespace admin is shown a mirror's spend or what mining a mirrored source's
-# copies spent, or a mirrored source's figure stops saying it leaves the mirror out.
+# Fails when a namespace admin is shown a mirror's spend or a mirrored source's work on its
+# items, or a mirrored source's figure stops saying it leaves the mirror out.
 def test_a_namespace_admin_reads_the_namespaces_rows_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -95,11 +98,16 @@ def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
         catalog_store.source_costs(ORG, NS, ["s-dm", "s-chat"], ch=recorder)  # type: ignore[arg-type]
     ) == {"s-chat": (0.3, 0.05)}
     ((home, home_params),) = recorder.sent
-    assert "mined_op" not in home_params
+    assert "per_item" not in home_params
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
     assert home_params["ids"] == ["s-chat", "s-dm"]
-    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat"], unmined=["s-dm"], ch=recorder))  # type: ignore[arg-type]
-    assert recorder.sent[1][1]["unmined"] == ["s-dm"]
+    ch: Any = recorder
+    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=ch))
+    assert recorder.sent[1][1]["per_item"] == ["s-dm"]
+    assert recorder.sent[1][1]["item_work"] == list(ITEM_WORK_OPERATIONS)
+    # No source asked for reads nothing.
+    assert asyncio.run(catalog_store.source_costs(ORG, NS, [], ch=ch)) == {}
+    assert len(recorder.sent) == 2
     for sql, params in recorder.sent:
         assert params["days"] == COST_WINDOW_DAYS and params["n"] == len(params["ids"])
         assert set(re.findall(r"\{(\w+):", sql)) == set(params)
@@ -140,9 +148,10 @@ def _insert(table: str, *rows: str) -> str:
 
 
 # Fails when the statement does not run, counts a row its source's turns or operations did
-# not book, counts one outside the window or the namespace, a mirror's private row or a
-# per-item source's mining row, or splits a row's spend otherwise than by its model entries
-# (a row with none by whether it called a model).
+# not book, counts one outside the window or the namespace, a mirror's private row, a row
+# booked to a source not asked for or a per-item source's work on its items, or leaves out
+# another row of that source, or splits a row's spend otherwise than by its model entries (a
+# row with none by whether it called a model).
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     ch = LocalCH(
@@ -157,10 +166,13 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
             _row("s-chat", "0.7", days_ago=31),
             _row("s-chat", "0.9", namespace="finance"),
             _row("s-other", "0.4"),
-            _row("s-dm", "0"),
-            # Mining books in the namespace: a shared source's run counts, a per-item one's not.
+            _row("s-dm", "0.04", llm_calls=1),
+            # Mining, a re-derivation and a source worker's call book in the namespace: a
+            # shared source's count, a per-item source's do not.
             _row("s-chat", "0.03", operation=MINING, llm_calls=1),
             _row("s-dm", "0.6", operation=MINING, llm_calls=1),
+            _row("s-dm", "0.2", operation=REDERIVE, llm_calls=1),
+            _row("s-dm", "0.1", operation="knowledge.source.worker.put", kind="request"),
         ),
         _insert(
             "agent_events_private",
@@ -175,7 +187,14 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
         ),
     )
     home = asyncio.run(
-        catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], unmined=["s-dm"], ch=ch)  # type: ignore[arg-type]
+        catalog_store.source_costs(
+            ORG,
+            NS,
+            ["s-chat", "s-dm"],
+            per_item=["s-dm"],
+            ch=ch,  # type: ignore[arg-type]
+        )
     )
-    assert home.keys() == {"s-chat"}
+    assert home.keys() == {"s-chat", "s-dm"}
     assert home["s-chat"] == pytest.approx((0.4, 0.1))
+    assert home["s-dm"] == pytest.approx((0.0, 0.04))

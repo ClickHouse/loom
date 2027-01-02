@@ -153,33 +153,28 @@ _AGENT_TRACE = "route != 'validation_failed' AND positionCaseInsensitive(consume
 _DIRECT = "origin NOT IN ('hook', 'worker')"
 
 
-def _activity_sql(in_scope: str) -> str:
-    return f"""
+# Hook events and code calls per namespace, of the namespaces bound.
+_ACTIVITY_SQL = """
 SELECT namespace, sum(events) AS events_n, sum(calls) AS calls_n
 FROM
 (
     SELECT namespace, count() AS events, toUInt64(0) AS calls
     FROM loom.code_hook_events
-    WHERE org = {{org:String}}{in_scope}
-      AND ts >= {{since:DateTime64(3)}} AND ts < {{until:DateTime64(3)}}
-      AND client IN {{clients:Array(String)}}
+    WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+      AND ts >= {since:DateTime64(3)} AND ts < {until:DateTime64(3)}
+      AND client IN {clients:Array(String)}
     GROUP BY namespace
     UNION ALL
     SELECT namespace, toUInt64(0) AS events, count() AS calls
     FROM loom.code_search_trace
-    WHERE org = {{org:String}}{in_scope}
-      AND ts >= {{since_s:DateTime}} AND ts < {{until_s:DateTime}}
-      AND client IN {{clients:Array(String)}}
+    WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+      AND ts >= {since_s:DateTime} AND ts < {until_s:DateTime}
+      AND client IN {clients:Array(String)}
     GROUP BY namespace
 )
 GROUP BY namespace
 LIMIT 20000
 """
-
-
-# Org-wide, and within the scope's namespaces.
-_ACTIVITY_SQL = _activity_sql("")
-_SCOPE_ACTIVITY_SQL = _activity_sql(" AND namespace IN {ns:Array(String)}")
 
 _FUNNEL_SQL = f"""
 SELECT
@@ -666,16 +661,12 @@ class AgentUseMixin(CodeRepoBase):
         window: Window,
         clients: tuple[str, ...],
         *,
-        namespaces: list[str] | None = None,
+        namespaces: list[str],
     ) -> dict[str, tuple[int, int]]:
-        """(hook events, code calls) per namespace of the org in the window, of the
-        clients counted; within `namespaces` when given, else org-wide."""
-        params = _window(org, window, clients)
-        sql = _ACTIVITY_SQL
-        if namespaces is not None:
-            params["ns"] = namespaces
-            sql = _SCOPE_ACTIVITY_SQL
-        rows = await self._ch.query_all(sql, params, settings=_REPORT)
+        """(hook events, code calls) per namespace of `namespaces` in the window, of the
+        clients counted."""
+        params = {**_window(org, window, clients), "ns": namespaces}
+        rows = await self._ch.query_all(_ACTIVITY_SQL, params, settings=_REPORT)
         return {str(r["namespace"]): (int(r["events_n"]), int(r["calls_n"])) for r in rows}
 
     async def funnel_rows(self, q: ReportQuery) -> list[FunnelRow]:
