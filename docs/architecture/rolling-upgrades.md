@@ -40583,7 +40583,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step is needed. `tests/unit/test_document_rows_labels.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1484. **A per-item source's mining counts go to no caller, and a read's coverage lists a
+1491. **A per-item source's mining counts go to no caller, and a read's coverage lists a
       source's queued count only where list and inspect would show it** (no migration,
       no setting, no wire field; a per-item source's mining run is booked as a marked
       row; `sources._mining_uncounted`, `coverage_sources._recount`,
