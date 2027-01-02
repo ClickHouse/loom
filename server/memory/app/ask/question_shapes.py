@@ -440,10 +440,16 @@ def _is_first_person_question(question: str) -> bool:
 # a later comma does not move the head.
 _WH_WORD = r"(?:who|what|when|where|which)"
 _OPTIONAL_PREP = r"(?:(?:in|on|at|to|for|from|of)\s+)?"
+# "which the team wrote" is a relative clause, not the question, so the head
+# is the later wh-word ("..., what books").
+_NOT_RELATIVE = (
+    r"(?!\s+(?:the|a|an|this|that|these|those|we|i|you|he|she|they|it|"
+    r"my|our|your|his|her|their|its)\b)"
+)
 _FACT_HEAD_RE = re.compile(
     rf"^\s*(?:"
     rf"{_OPTIONAL_PREP}{_WH_WORD}\b"
-    rf"|[A-Za-z][^?]*?,\s*{_OPTIONAL_PREP}{_WH_WORD}\b"
+    rf"|[A-Za-z][^?]*?,\s*{_OPTIONAL_PREP}{_WH_WORD}\b{_NOT_RELATIVE}"
     rf")",
     re.IGNORECASE,
 )

@@ -102,6 +102,25 @@ def test_a_later_comma_does_not_move_the_head() -> None:
     assert not is_list_question(question)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "In the notes, which the team wrote, what books has Dana read?",
+        "In the narrative of the almanac, which the author wrote, which characters die?",
+        "In the chapter where the hero dies, which regions fall?",
+    ],
+)
+def test_a_relative_wh_word_does_not_hide_a_later_list(question: str) -> None:
+    assert is_list_question(question)
+    assert not is_single_fact_question(question)
+
+
+def test_a_relative_clause_still_leaves_one_fact() -> None:
+    question = "In the notes, which we updated, who is on call?"
+    assert is_single_fact_question(question)
+    assert not is_list_question(question)
+
+
 class _RecordingLLM:
     provider = "fake"
     model = "fake-llm"
