@@ -169,6 +169,14 @@ def _slice_destination(method: _Function, branch: Any, field: str, owners: set[s
     return destination if destination.isidentifier() else ""
 
 
+def _scope_end(step: Any) -> int:
+    # A grouped var declaration has a separate specification list.
+    scope = step.parent
+    while scope.type in {"var_spec_list", "var_declaration", "const_declaration"}:
+        scope = scope.parent
+    return int(scope.end_byte)
+
+
 def _slice_assignments(block: Any, field: str, value: str) -> bool:
     """A declaration in a nested block cannot authorize a later write outside it."""
     local_end: dict[str, int] = {}
@@ -192,8 +200,7 @@ def _slice_assignments(block: Any, field: str, value: str) -> bool:
                 ):
                     return False
         else:
-            scope = step.parent.parent if step.type == "var_spec" else step.parent
-            local_end[name] = scope.end_byte
+            local_end[name] = _scope_end(step)
     return True
 
 
@@ -271,7 +278,7 @@ def _passes_outer_value(
     for step, left in _writes(method.node):
         if step.start_byte >= block.start_byte:
             break
-        if step.parent.end_byte >= block.end_byte:
+        if _scope_end(step) >= block.end_byte:
             names.add(_text(left))
             name, expr = _binding(step)
             if returned and _text(left) == returned:

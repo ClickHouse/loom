@@ -445,6 +445,8 @@ async def test_a_slice_type_stays_with_its_dereferenced_value(
         "(row)",
         "row.Item",
         "alias",
+        "previous",
+        "grouped",
         "local",
         "second",
         "r.row",
@@ -459,6 +461,8 @@ async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) ->
     data = (
         "func (r *Reader) read(target reflect.Value, row *Record, record any, records []*Record) {\n"
         "    alias := row\n"
+        "    var previous *Record = r.current\n"
+        "    var (\n        grouped *Record = r.current\n    )\n"
         "    t := target.Type()\n"
         "    if t.Kind() == reflect.Slice {\n"
         "        items := reflect.MakeSlice(t, 0, 1)\n"
