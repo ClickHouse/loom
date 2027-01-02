@@ -6,6 +6,7 @@ import re
 from collections import Counter
 
 from server.code.app.search.java_context import (
+    _argument,
     _compatible,
     _Method,
     _method,
@@ -77,7 +78,7 @@ def _check(action: _Method, returned: str, peers: list[_Method]) -> tuple[str, _
     return (result, guards[0]) if len(guards) == 1 else None
 
 
-def _candidates(pool: list[CodeUnit], text: str) -> list[_Method]:
+def _candidates(pool: list[CodeUnit], text: str, counts: Counter[str]) -> list[_Method]:
     """Only inspect calls from the question, explicit guards and final dispatchers."""
     directory = pool[0].path.rpartition("/")[0]
     names = set(re.findall(r"\.([a-z]\w*) *\(", text))
@@ -93,6 +94,9 @@ def _candidates(pool: list[CodeUnit], text: str) -> list[_Method]:
         ):
             continue
         if method := _method(i, unit):
+            # An overload can handle the same arguments without forwarding them.
+            if "final void " in method.declaration and counts[unnumbered(unit.symbol)] != 1:
+                continue
             methods.append(method)
     return methods
 
@@ -118,9 +122,28 @@ def _direct(action: _Method, result: str, token: str) -> str:
     call = calls[0]
     # Only a declared local or a loop binding identifies the middle argument's type.
     prefix = action.body[: call.start()]
-    if not re.search(rf"(?:^|;|for *\() *(?:final )?{token} {call[2]} *(?:=(?!=)|:)", prefix):
+    binding = rf"(?:final )?{token} {call[2]} *"
+    # A loop variable leaves scope at the end of its single statement.
+    if not re.search(rf"(?:^|;) *{binding}=(?!=)", prefix) and not re.search(
+        rf"\bfor *\( *{binding}: *[^;()]+ *\) *[\w.]+$", prefix
+    ):
         return ""
     return call[1]
+
+
+def _matches_tail(caller: _Method, parameters: list[str], tail: str) -> bool:
+    arguments = tail.split(",")[1:]
+    if len(arguments) != len(parameters):
+        return False
+    for parameter, argument in zip(parameters, arguments, strict=True):
+        kind = parameter.split()[0]
+        value = argument.strip()
+        if value in {"true", "false", "null"} or value.isdecimal():
+            if not _argument(kind, value):
+                return False
+        elif not re.search(rf"[(,] *(?:final )?{kind} {value} *(?=[,)])", caller.declaration):
+            return False
+    return True
 
 
 def _invoked(
@@ -132,9 +155,9 @@ def _invoked(
 ) -> bool:
     """Look for a matching call on the reader or in its argument handlers."""
     name = dispatcher.name
-    extra = dispatcher.declaration.count(",") - 2
+    extra = dispatcher.declaration.split(",")[3:]
     if direct == name:
-        return extra == 0
+        return not extra
     _, token, returned = types
     for method in methods:
         if method.owner != action.owner or _INDIRECT.search(method.body):
@@ -143,11 +166,10 @@ def _invoked(
         if not params or re.search(rf"\b(?:{params[1]}|{params[2]}) *=(?!=)", method.body):
             continue
         call = re.search(
-            rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]}"
-            r"((?: *, *(?:#|\w+(?:\.\w+)*(?: *\( *\))?))*) *\) *;",
+            rf"\.{name} *\( *this *, *{params[1]} *, *{params[2]}\b((?: *, *\w+)*) *\) *;",
             method.body,
         )
-        if call and call[1].count(",") == extra:
+        if call and _matches_tail(method, extra, call[1]):
             return True
     return False
 
@@ -288,7 +310,7 @@ def select_java_validation(
         return ()
     pool = [*ranked, *duplicates]
     counts = Counter(unnumbered(u.symbol) for u in pool)
-    methods = _candidates(pool, text)
+    methods = _candidates(pool, text, counts)
     peers = [m for m in methods if m.owner == owner]
     entries = [m for m in peers if m.name == name and pool[m.index].symbol == target[1]]
     if len(entries) != 1:

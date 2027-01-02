@@ -270,22 +270,53 @@ def _forwarder() -> tuple[list[CodeUnit], _SearchState]:
     return rows, st
 
 
+def _indirect() -> tuple[list[CodeUnit], _SearchState]:
+    rows, st = _forwarder()
+    rows[5].body = rows[5].body.replace("stage.process", "stage.route")
+    rows[10].body = rows[10].body.replace("Frame frame)", "Frame frame, boolean valid)")
+    rows.append(
+        _function(
+            12,
+            "handle",
+            "void handle(String token, Frame frame) { field.process(this, token, frame, true); }",
+            "FrameReader",
+        )
+    )
+    return rows, st
+
+
 @pytest.mark.parametrize("indirect", [False, True])
 def test_the_base_can_forward_arguments_to_the_selected_rule(indirect: bool) -> None:
-    rows, st = _forwarder()
-    if indirect:
-        rows[5].body = rows[5].body.replace("stage.process", "stage.route")
-        rows[10].body = rows[10].body.replace("Frame frame)", "Frame frame, boolean valid)")
+    rows, st = _indirect() if indirect else _forwarder()
+    ordered = place_java_context(st, rows, _QUERY, [])
+    assert [u.unit_id for u in ordered[:5]] == ["1", "6", "7", "9", "10"]
+
+
+@pytest.mark.parametrize("case", ["type", "literal", "overload", "number", "missing", "unknown"])
+def test_extra_dispatcher_arguments_must_match_the_unique_signature(case: str) -> None:
+    rows, st = _indirect()
+    if case == "type":
+        rows[10].body = rows[10].body.replace("boolean valid", "int format")
+    elif case == "literal":
+        rows[11].body = rows[11].body.replace("true", "null")
+    elif case == "number":
+        rows[11].body = rows[11].body.replace("true", "5")
+    elif case == "missing":
+        rows[11].body = rows[11].body.replace(", true", "")
+    elif case == "unknown":
+        rows[11].body = rows[11].body.replace("true", "check()")
+    else:
         rows.append(
             _function(
-                12,
-                "handle",
-                "void handle(String token, Frame frame) { field.process(this, token, frame, true); }",
-                "FrameReader",
+                13,
+                "process",
+                "void process(FrameReader reader, String token, Frame frame, Boolean valid) { log(frame); }",
+                "Field",
             )
         )
     ordered = place_java_context(st, rows, _QUERY, [])
-    assert [u.unit_id for u in ordered[:5]] == ["1", "6", "7", "9", "10"]
+    assert [u.unit_id for u in ordered[:3]] == ["1", "6", "7"]
+    assert st.body_group == ("6", "7")
 
 
 @pytest.mark.parametrize(
@@ -301,6 +332,8 @@ def test_the_base_can_forward_arguments_to_the_selected_rule(indirect: bool) -> 
         (10, "Frame frame)", "Frame frame, boolean valid)"),
         (5, "stage.process", "stage.store"),
         (5, "stage.process", "stage.consumeSilently"),
+        (5, "stage.process", "register(token); for (Integer token : indexes) stage.process"),
+        (5, "stage.process", "register(token); stage.process"),
         (9, "token.isBlank()", "other.isBlank()"),
         (9, "token.isBlank()", "token() == null"),
         (9, "if (token", "token = other; if (token"),
