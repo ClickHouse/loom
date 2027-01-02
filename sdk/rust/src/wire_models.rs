@@ -53831,6 +53831,8 @@ pub struct ErasureExportOutput {
     pub counts: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_erasure_export_output_memory")]
     pub memory: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_memory_records")]
+    pub memory_records: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_knowledge")]
     pub knowledge: Option<ErasureExportSection>,
     #[serde(default = "default_erasure_export_output_conversations")]

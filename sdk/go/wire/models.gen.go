@@ -10031,6 +10031,7 @@ type ErasureExportOutput struct {
 	Requester           string                         `json:"requester"`
 	Counts              map[string]int64               `json:"counts"`
 	Memory              Optional[ErasureExportSection] `json:"memory,omitempty"`
+	MemoryRecords       Optional[ErasureExportSection] `json:"memory_records,omitempty"`
 	Knowledge           Optional[ErasureExportSection] `json:"knowledge,omitempty"`
 	Conversations       Optional[ErasureExportSection] `json:"conversations,omitempty"`
 	ConversationThreads Optional[ErasureExportSection] `json:"conversation_threads,omitempty"`

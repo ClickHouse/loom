@@ -37,6 +37,7 @@ _PURPOSE: Final = "erasure-export-cursor"
 # `speaker` export holds them only for an org-wide export of a Loom user.
 USER_SECTIONS: Final = (
     "memory",
+    "memory_records",
     "knowledge",
     "conversations",
     "conversation_threads",

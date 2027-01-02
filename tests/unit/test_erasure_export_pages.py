@@ -199,6 +199,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(h.pg, "enabled", lambda: False)
     monkeypatch.setattr(store_exports, "export_memory", _mem)
     for name in (
+        "export_memory_records",
         "export_knowledge",
         "export_conversation_threads",
         "export_agent_events",
@@ -227,7 +228,11 @@ async def test_a_continuation_answers_its_one_section_as_of_the_first_page(
     """The first page holds every section; memory names its next call, which answers
     memory alone, as of the first page, until its last page names none."""
     first = await h.handle_erasure_export(_input())
-    assert first.memory is not None and first.read_receipts is not None
+    assert (
+        first.memory is not None
+        and first.memory_records is not None
+        and first.read_receipts is not None
+    )
     assert [r["memory_key"] for r in first.memory.rows] == [f"k{n:02d}" for n in range(10)]
     assert first.knowledge is not None and first.knowledge.next is None
     seen = [r["memory_key"] for r in first.memory.rows]
@@ -242,6 +247,64 @@ async def test_a_continuation_answers_its_one_section_as_of_the_first_page(
     assert seen == [f"k{n:02d}" for n in range(25)] and pages == 3
     # Every page is audited; a continuation names its section.
     assert [a["subject"].get("section") for a in held["audit"]] == [None, "memory", "memory"]
+
+
+async def test_memory_records_continuation_pages_through_every_record_once(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `memory_records` section walks its UUID-terminated `RECORD_KEY` through sealed
+    cursors, serving every record once across pages."""
+    stored = [
+        {
+            "org": ORG,
+            "namespace": "ns",
+            "schema_id": "00000000-0000-0000-0000-000000000010",
+            "schema_name": "contact" if n < 3 else "decision",
+            "memory_key": f"k{n:02d}",
+            "memory_id": None,
+            "record_id": f"00000000-0000-0000-0000-{n + 1:012d}",
+            "identity_agent": "desk",
+            "user_id": "u1",
+            "session_id": "-",
+            "record_json": f'{{"n":{n}}}',
+            "status": "active",
+            "valid_at": None,
+            "valid_to": None,
+            "version": 1,
+            "created_at": AS_OF.replace(tzinfo=None),
+            "updated_at": AS_OF.replace(tzinfo=None),
+            "tombstoned_at": None,
+            "source_class": "asserted",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": [],
+        }
+        for n in range(5)
+    ]
+
+    async def _records(org, scope_type, scope_value, *, include_tombstoned, limit, shown, after):
+        rows = [r for r in stored if after is None or store_exports.RECORD_KEY.of(r) > tuple(after)]
+        return rows[:limit]
+
+    monkeypatch.setattr(store_exports, "export_memory_records", _records)
+    first = await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG,
+            scope_type="user_id",
+            scope_value="u1",
+            requester="ops@example.com",
+            section_limit=2,
+        )
+    )
+    assert first.memory_records is not None and first.memory_records.next is not None
+    seen = [r["record_id"] for r in first.memory_records.rows]
+    follow = first.memory_records.next
+    while follow is not None:
+        page = await h.handle_erasure_export(ErasureExportInput(**follow.arguments))
+        assert page.memory is None and page.memory_records is not None
+        seen += [r["record_id"] for r in page.memory_records.rows]
+        follow = page.memory_records.next
+    assert seen == [r["record_id"] for r in stored]
 
 
 async def test_a_cursor_of_another_scope_is_not_issued(held: dict[str, Any]) -> None:

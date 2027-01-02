@@ -8016,6 +8016,7 @@ export interface ErasureExportOutput {
   requester: string;
   counts: Record<string, number>;
   memory?: ErasureExportSection | null;
+  memory_records?: ErasureExportSection | null;
   knowledge?: ErasureExportSection | null;
   conversations?: ErasureExportSection | null;
   conversation_threads?: ErasureExportSection | null;

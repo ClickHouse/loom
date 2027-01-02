@@ -699,18 +699,57 @@ async def _export_memory(
     return _page(rows, limit, erasure_exports.MEMORY_KEY)
 
 
-# The label columns a memory row is read with, for its audit row alone (`_audit_high_rows`).
+async def _export_memory_records(
+    org: str,
+    scope_type: str,
+    scope_value: str,
+    *,
+    include_tombstoned: bool,
+    limit: int,
+    shown: erasure_exports.Shown,
+    after: Sequence[Any] | None = None,
+) -> _KeyPage:
+    # Under Postgres the authority's active keyed heads plus ClickHouse's unkeyed and
+    # historical rows: ClickHouse may trail committed writes and deletes.
+    read = (
+        erasure_exports.export_memory_record_heads
+        if pg.enabled()
+        else erasure_exports.export_memory_records
+    )
+    records = await read(
+        org,
+        scope_type,
+        scope_value,
+        include_tombstoned=include_tombstoned,
+        limit=limit + 1,
+        shown=shown,
+        after=after,
+    )
+    rows, last = _page(records, limit, erasure_exports.RECORD_KEY)
+    await asyncio.to_thread(_label_records_high, rows)
+    return rows, last
+
+
+# The label columns a memory or record row is read with, for its audit row (`_audit_high_rows`).
 _MEMORY_LABEL = ("input_namespaces", "label_set_id", "reach_removed")
-# Conversation rows carry no label; their text decides, as for raw evidence.
+_LABELLED_SECTIONS = frozenset({"memory", "memory_records"})
+# Conversation rows carry no sensitivity column; their text decides, as for raw evidence.
 _CONVERSATION_TEXT = ("content", "reasoning", "metadata")
 _THREAD_TEXT = ("title", "metadata")
 _MEMORY_SUBJECT = {"memory_key": "memory_key", "memory_id": "memory_id", "version": "version"}
+_RECORD_SUBJECT = {
+    "record_id": "record_id",
+    "schema_name": "schema_name",
+    "memory_key": "memory_key",
+    "version": "version",
+}
 # The sections whose rows can be high: memories (a person's derived memories, quoting
-# decisions and added rows too) and conversation text. Each maps the fields of a high
-# row's `memory.sensitive_read` subject to the row's fields that hold them: a person's
-# derived rows and quoting decisions hold the memory's key as `key`.
+# decisions and added rows too), typed records and conversation text. Each maps the fields
+# of a high row's `memory.sensitive_read` subject to the row's fields that hold them: a
+# person's derived rows and quoting decisions hold the memory's key as `key`.
 _HIGH_SUBJECTS: dict[str, Mapping[str, str]] = {
     "memory": _MEMORY_SUBJECT,
+    "memory_records": _RECORD_SUBJECT,
     "derived_rows": _MEMORY_SUBJECT | {"memory_key": "key"},
     "decisions": _MEMORY_SUBJECT | {"memory_key": "key"},
     "added_rows": _MEMORY_SUBJECT,
@@ -775,6 +814,35 @@ def _label_high(rows: list[dict[str, object]], fields: tuple[str, ...]) -> None:
     labelled memory row carries it, so the export audits it the same way."""
     for r in rows:
         r["sensitivity"] = "high" if any(reads_high(str(r[f])) for f in fields) else ""
+
+
+def _json_values_high(value: object) -> bool:
+    """Whether any string leaf inside a decoded `record_json` value reads as high."""
+    if isinstance(value, str):
+        return reads_high(value)
+    if isinstance(value, Mapping):
+        return any(_json_values_high(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_json_values_high(v) for v in value)
+    return False
+
+
+def _record_reads_high(raw: str) -> bool:
+    """Whether a typed record's JSON text reads as high, either raw or after JSON
+    decoding (so escaped newlines or quotes inside field values still match)."""
+    if reads_high(raw):
+        return True
+    try:
+        decoded = json.loads(raw) if raw else None
+    except ValueError:
+        return False
+    return _json_values_high(decoded)
+
+
+def _label_records_high(rows: list[dict[str, object]]) -> None:
+    """Set `sensitivity` to 'high' on each typed record whose JSON reads as high."""
+    for r in rows:
+        r["sensitivity"] = "high" if _record_reads_high(str(r.get("record_json") or "")) else ""
 
 
 async def _export_conversations(
@@ -1084,6 +1152,16 @@ async def _user_rows(
             shown=shown,
             after=after,
         )
+    if section == "memory_records":
+        return await _export_memory_records(
+            org,
+            scope_type,
+            scope_value,
+            include_tombstoned=export.request.include_tombstoned,
+            limit=limit,
+            shown=shown,
+            after=after,
+        )
     if section == "knowledge":
         page = await _export_knowledge(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after
@@ -1105,6 +1183,7 @@ async def _user_rows(
 
 _SECTION_KEYS: dict[str, erasure_exports.Key] = {
     "memory": erasure_exports.MEMORY_KEY,
+    "memory_records": erasure_exports.RECORD_KEY,
     "knowledge": erasure_exports.KNOWLEDGE_KEY,
     "conversations": erasure_exports.CONVERSATION_KEY,
     "conversation_threads": erasure_exports.THREAD_KEY,
@@ -1217,8 +1296,8 @@ async def _served(
     read by key is. Called once every section of the page is read, so a page that a read
     refuses or fails writes no `memory.sensitive_read` row."""
     if subject := _HIGH_SUBJECTS.get(section):
-        await _audit_high_rows(export.org, rows, subject, labelled=section == "memory")
-    if section == "memory":
+        await _audit_high_rows(export.org, rows, subject, labelled=section in _LABELLED_SECTIONS)
+    if section in _LABELLED_SECTIONS:
         # Read for the audit rows alone: no reader is served a row's label columns.
         return [{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in rows]
     return rows

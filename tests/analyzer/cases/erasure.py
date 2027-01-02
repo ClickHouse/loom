@@ -528,6 +528,9 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_memory(
         ORG, scope_type, value, include_tombstoned=c["include_tombstoned"], limit=100, ch=ch
     )
+    await erasure_exports.export_memory_records(
+        ORG, scope_type, value, include_tombstoned=c["include_tombstoned"], limit=100, ch=ch
+    )
     await erasure_exports.export_conversations(
         ORG,
         scope_type,

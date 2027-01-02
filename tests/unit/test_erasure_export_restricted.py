@@ -28,6 +28,7 @@ from tests.unit.memory_rows import CONTENT_KEY, sealed
 ORG, PRIV, STD = "clickhouse", "tracker-ops-restricted", "support-bot"
 # The handler's memory and audit reads, which the `exports` fixture replaces.
 _EXPORT_MEMORY = h._export_memory
+_EXPORT_MEMORY_RECORDS = h._export_memory_records
 _EXPORT_AUDIT_LOG = h._export_audit_log
 
 
@@ -42,6 +43,7 @@ def exports(monkeypatch):
         return [], None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h, "_export_memory_records", _empty)
     monkeypatch.setattr(h, "_export_knowledge", _empty)
 
     async def _no_turns(*_a, **_k):
@@ -1416,3 +1418,242 @@ def test_under_postgres_a_scope_postgres_cannot_store_exports_no_memory(monkeypa
             )
         )
         assert rows == []
+
+
+@pytest.mark.asyncio
+async def test_a_user_export_carries_their_typed_records_and_decisions_and_audits_the_high_ones(
+    exports, monkeypatch
+) -> None:
+    """A user's typed records (`loom.memory_records`) — custom schemas and decisions with
+    `owner`, `category`, `decision_maker`, `due` — are exported with their field values;
+    unreadable restricted namespaces are left out, the user's personal collection is kept,
+    high-sensitivity records (including JSON-escaped values) are labelled 'high' and
+    audited with their row labels, and label columns are stripped from every served row."""
+    import json
+
+    from server.core.principals import personal_name
+
+    key = "AKIA" + "ABCDEFGHIJKLMNOP"
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\n-----END PRIVATE KEY-----"
+    removal = "finance#0:default_label"
+    mine = personal_name(ORG, "user:u-42")
+
+    def rec(
+        ns: str,
+        schema: str,
+        memory_key: str,
+        rid: str,
+        payload: dict,
+        *,
+        reach_removed: list[str] | None = None,
+    ) -> dict:
+        return {
+            "org": ORG,
+            "namespace": ns,
+            "schema_id": "00000000-0000-0000-0000-000000000010",
+            "schema_name": schema,
+            "memory_key": memory_key,
+            "memory_id": None,
+            "record_id": rid,
+            "identity_agent": "desk",
+            "user_id": "u-42",
+            "session_id": "-",
+            "record_json": json.dumps(payload, sort_keys=True),
+            "status": "active",
+            "valid_at": None,
+            "valid_to": None,
+            "version": 1,
+            "created_at": datetime(2026, 2, 1),
+            "updated_at": datetime(2026, 2, 1),
+            "tombstoned_at": None,
+            "source_class": "asserted",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": list(reach_removed or []),
+        }
+
+    stored = [
+        rec(
+            STD,
+            "contact",
+            "contact:u-42",
+            "00000000-0000-0000-0000-000000000001",
+            {"home_address": "12 Elm Street", "phone": "+1 555 0100"},
+        ),
+        rec(
+            STD,
+            "decision",
+            "decision:billing:refund",
+            "00000000-0000-0000-0000-000000000002",
+            {
+                "category": "billing",
+                "scenario": "Refund for a late order",
+                "outcome": "Refund in full",
+                "reasoning": "The carrier lost it",
+                "owner": "Ana Ruiz",
+                "decision_maker": "Sam Lee",
+                "due": "2026-03-01",
+            },
+        ),
+        rec(
+            STD,
+            "credential",
+            "cred:aws",
+            "00000000-0000-0000-0000-000000000003",
+            {"token": f"use {key}"},
+            reach_removed=[removal],
+        ),
+        rec(
+            mine,
+            "credential",
+            "cred:pem",
+            "00000000-0000-0000-0000-000000000004",
+            {"private_key": pem},
+        ),
+        rec(
+            PRIV,
+            "contact",
+            "contact:hidden",
+            "00000000-0000-0000-0000-000000000005",
+            {"home_address": "99 Secret Ln"},
+        ),
+    ]
+
+    async def _records(
+        org, scope_type, scope_value, *, include_tombstoned, limit, shown, after=None, ch=None
+    ):
+        assert scope_type == "user_id" and scope_value == "u-42" and include_tombstoned
+        return [r for r in stored if _visible(shown, r["namespace"])][:limit]
+
+    audited: list[tuple[str, list[dict]]] = []
+
+    async def _emit_many(event, **kw):
+        assert event == "memory.sensitive_read"
+        audited.append((kw["namespace"], kw["subjects"]))
+
+    async def _readable(auth, org):
+        return []
+
+    monkeypatch.setattr(h.pg, "enabled", lambda: False)
+    monkeypatch.setattr(h.erasure_exports, "export_memory_records", _records)
+    monkeypatch.setattr(h, "_export_memory_records", _EXPORT_MEMORY_RECORDS)
+    monkeypatch.setattr(h.sharing, "readable", _readable)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+
+    out = await h.handle_erasure_export(
+        ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u-42", requester="dpo@x.com")
+    )
+    assert out.memory_records is not None
+    rows = out.memory_records.rows
+    assert out.counts["memory_records"] == 4
+    dumped = out.model_dump_json()
+    for expected in (
+        "12 Elm Street",
+        "+1 555 0100",
+        "Ana Ruiz",
+        "billing",
+        "Sam Lee",
+        "2026-03-01",
+    ):
+        assert expected in dumped
+    assert "99 Secret Ln" not in dumped
+    assert [(r["schema_name"], r["memory_key"], r["sensitivity"]) for r in rows] == [
+        ("contact", "contact:u-42", ""),
+        ("decision", "decision:billing:refund", ""),
+        ("credential", "cred:aws", "high"),
+        ("credential", "cred:pem", "high"),
+    ]
+    assert all(
+        "input_namespaces" not in r and "label_set_id" not in r and "reach_removed" not in r
+        for r in rows
+    )
+    expected_label = {
+        "namespace": STD,
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    assert audited == [
+        (
+            STD,
+            [
+                {
+                    "record_id": "00000000-0000-0000-0000-000000000003",
+                    "schema_name": "credential",
+                    "memory_key": "cred:aws",
+                    "version": 1,
+                    "row_labels": [expected_label],
+                }
+            ],
+        ),
+        (
+            mine,
+            [
+                {
+                    "record_id": "00000000-0000-0000-0000-000000000004",
+                    "schema_name": "credential",
+                    "memory_key": "cred:pem",
+                    "version": 1,
+                    "row_labels": [],
+                }
+            ],
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_export_memory_records_filters_tombstoned_and_uses_skip_index_settings() -> None:
+    """`export_memory_records` queries `loom.memory_records FINAL` with `FINAL_SKIPS_RESERVED`,
+    applies `Shown` before `LIMIT`, excludes tombstoned rows when `include_tombstoned=False`,
+    and stringifies UUID columns."""
+    from uuid import UUID
+
+    from server.core.naming import FINAL_SKIPS_RESERVED
+
+    sent: list[tuple[str, dict, dict | None]] = []
+
+    class _CH:
+        async def query_all(self, sql, params=None, settings=None, **_k):
+            sent.append((sql, dict(params or {}), settings))
+            return [
+                {
+                    "org": ORG,
+                    "namespace": STD,
+                    "schema_id": UUID("00000000-0000-0000-0000-000000000010"),
+                    "schema_name": "contact",
+                    "memory_key": "k1",
+                    "memory_id": UUID("00000000-0000-0000-0000-000000000020"),
+                    "record_id": UUID("00000000-0000-0000-0000-000000000030"),
+                    "identity_agent": "desk",
+                    "user_id": "u-42",
+                    "session_id": "-",
+                    "record_json": '{"phone":"+1 555 0100"}',
+                    "status": "active",
+                    "valid_at": None,
+                    "valid_to": None,
+                    "version": 1,
+                    "created_at": datetime(2026, 2, 1),
+                    "updated_at": datetime(2026, 2, 1),
+                    "tombstoned_at": None,
+                    "source_class": "asserted",
+                    "input_namespaces": [],
+                    "label_set_id": 0,
+                    "reach_removed": [],
+                }
+            ]
+
+    shown = Shown(hidden=(PRIV,), collections=("col-open",))
+    rows = await store_exports.export_memory_records(
+        ORG, "user_id", "u-42", include_tombstoned=False, limit=10, shown=shown, ch=_CH()
+    )
+    assert len(rows) == 1
+    assert rows[0]["record_id"] == "00000000-0000-0000-0000-000000000030"
+    assert rows[0]["schema_id"] == "00000000-0000-0000-0000-000000000010"
+    assert rows[0]["memory_id"] == "00000000-0000-0000-0000-000000000020"
+    [(sql, params, settings_used)] = sent
+    assert "FROM loom.memory_records FINAL" in sql
+    assert "tombstoned_at IS NULL AND status != 'tombstoned'" in sql
+    assert "ORDER BY namespace, schema_name, memory_key, record_id" in sql
+    assert settings_used == FINAL_SKIPS_RESERVED
+    assert params["shown_hidden"] == [PRIV] and params["shown_collections"] == ["col-open"]

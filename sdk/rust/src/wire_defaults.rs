@@ -9069,6 +9069,9 @@ fn default_erasure_export_section_next() -> Option<NextCall> {
 fn default_erasure_export_output_memory() -> Option<ErasureExportSection> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_export_output_memory_records() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_export_output_knowledge() -> Option<ErasureExportSection> {
     serde_json::from_str("null").expect("schema default")
 }

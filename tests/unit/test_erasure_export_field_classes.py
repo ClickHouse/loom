@@ -102,7 +102,7 @@ def sections(monkeypatch: pytest.MonkeyPatch) -> Iterator[Sections]:
 
     monkeypatch.setattr(h, "_export_memory", memory)
     monkeypatch.setattr(h, "_export_knowledge", knowledge)
-    for name in ("conversations", "threads", "agent_events", "audit_log"):
+    for name in ("memory_records", "conversations", "threads", "agent_events", "audit_log"):
         section = "conversation_threads" if name == "threads" else name
         monkeypatch.setattr(h, f"_export_{name}", empty(section))
     monkeypatch.setattr(h, "_receipts_page", empty(export_pages.RECEIPTS))

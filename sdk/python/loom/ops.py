@@ -21826,6 +21826,7 @@ class ErasureExportOutput(TypedDict, total=False):
     requester: Required[str]
     counts: Required[dict[str, int]]
     memory: NotRequired[Optional["ErasureExportSection"]]
+    memory_records: NotRequired[Optional["ErasureExportSection"]]
     knowledge: NotRequired[Optional["ErasureExportSection"]]
     conversations: NotRequired[Optional["ErasureExportSection"]]
     conversation_threads: NotRequired[Optional["ErasureExportSection"]]
