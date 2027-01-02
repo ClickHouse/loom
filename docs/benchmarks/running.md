@@ -2630,7 +2630,7 @@ and hosted days here.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
     --writer <insert-host:port> --search <search-host:port> --approve-spend \
     --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
-    --texts corpus.jsonl --model model.json --keep-services \
+    --texts corpus.jsonl --model model.json --loaders 40 --keep-services \
     --rung-l bench/out/content_scale/l.json --rung-l bench/out/content_scale/rig.json \
     --rung-l bench/out/content_scale/answers.json \
     --rung-l bench/out/content_scale/transitions.json \
@@ -2673,7 +2673,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
 # The generator's run, on services and a Postgres directory of its own (a fresh
 # LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
-    --rig bench/out/content_scale/rig.json --leg growth \
+    --rig bench/out/content_scale/rig.json --leg growth --loaders 40 \
     --writer <generator-insert-host:port> --search <generator-search-host:port> \
     --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
     --service <generator-search-id> --hourly-usd <usd> --model model.json \
@@ -2827,16 +2827,19 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
 - On documents of about 10 windows of random words, with the fake embedder, a loader spends
   about 60 to 66 ms of CPU a document (`cpu_s_a_document`). At the default 5-second timeout
-  and `--batch 200`, one loader's second batch held its loop up to 1.5 s at a time, so it
+  and `--batch 200`, one loader's second batch held its loop up to 0.66 s at a time, so it
   kept one batch in flight; its loop's lag p99 was 0.28 s, and it loaded about 15 documents
-  a second. At `--batch 50` one loader kept two batches in flight, its lag at most 0.63 s,
-  and four loaders of about 250 documents each measured blocks of 0.12 to 0.26 s and set 2
-  to 5 writes in flight over the three batches each had left, with lag p99 0.13 to 0.29 s
-  and at most 0.44 s. Peak RSS was 1.1 to 1.35 GB a loader at `--batch 200` and under 600 MB
-  for each of the four at `--batch 50`. Rung `H1`'s 10^8 documents take about 1,700 to 1,830
+  a second. At `--batch 50` the one loader's block was 0.32 s, so it also kept one in
+  flight, with lag p99 0.17 s, and four loaders of about 250 documents each measured blocks
+  of 0.13 to 0.25 s and set 2 to 4 writes in flight over the three batches each had left,
+  with lag p99 0.11 to 0.29 s. Peak RSS was 1.1 to 1.35 GB a loader at `--batch 200` and
+  about 600 MB at `--batch 50`. Rung `H1`'s 10^8 documents take about 1,700 to 1,830
   core-hours: over 40 loaders, at which the busiest holds its even share, their CPU takes
   about 42 to 46 hours, inside the 48-hour target, and their peak RSS up to about 54 GB at
-  `--batch 200`; over 30 loaders their CPU takes about 56 to 61 hours.
+  `--batch 200`; over 30 loaders their CPU takes about 56 to 61 hours. Run 40 loaders on a
+  host of at least 42 vCPUs, as the commands above do: the busiest loader holds whole
+  buckets, so a nearby count is not a nearby time. At 38 loaders the busiest holds 2.78
+  million documents, 46 to 51 hours; at 41 to 46 it holds the 2.5 million it holds at 40.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
