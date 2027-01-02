@@ -30,12 +30,14 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench.knowledge_retrieval import digest
+from server.auth import fanout
 from server.core import content_directory
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import content_search
+from server.knowledge.app import access_scope, content_search, copy_freshness, readable
 from server.knowledge.app.search_legs import fused_rows
+from server.knowledge.domain import access_groups
 from server.knowledge.domain.access_groups import PRINCIPAL_ALL, PRINCIPAL_NAMESPACE
 from server.knowledge.domain.content_seal import doc_address
 from server.llm.embedding_route import Reads
@@ -700,12 +702,11 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
     async def opened(*args, **kw) -> Any:
         raise AssertionError("the run went on past today's probe")
 
-    asked: list[tuple[str, str, int]] = []
+    asked: list[tuple[list[str], str, int]] = []
 
     async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
-        [namespace] = namespaces
-        asked.append((namespace, query, top_k))
-        return [{"source_uri": "beir:d1"}] if namespace == "beir-scidocs" else []
+        asked.append((list(namespaces), query, top_k))
+        return [{"source_uri": "beir:d1"}] if namespaces[0] == "beir-scidocs" else []
 
     monkeypatch.setattr(answers, "read_set", lambda name, report, data_dir: _h1_set(name))
     monkeypatch.setattr(answers.pg, "enabled", lambda: True)
@@ -719,10 +720,13 @@ async def test_an_h1_run_whose_todays_search_finds_nothing_refuses_before_it_wri
         with pytest.raises(SystemExit, match="found nothing in beir-arguana"):
             await answers.run(args)
 
-    # Each set's namespace asked once, for its first test query, at the tool's page.
+    # Each set's namespace asked for its first test query at the tool's page, once alone and
+    # once with all_mine, which reads the other set too; the second set's all_mine search is
+    # not sent once its own search finds nothing.
     assert asked == [
-        ("beir-scidocs", "scidocs query 0", agents.PAGE),
-        ("beir-arguana", "arguana query 0", agents.PAGE),
+        (["beir-scidocs"], "scidocs query 0", agents.PAGE),
+        (["beir-scidocs", "beir-arguana"], "scidocs query 0", agents.PAGE),
+        (["beir-arguana"], "arguana query 0", agents.PAGE),
     ]
 
 
@@ -1084,6 +1088,23 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     assert "run r0: the agents' model calls: $2" in found.checks[0].detail
 
 
+def _read_by(rows: Sequence[tuple[bytes, str]], asked: list[frozenset[bytes]]) -> Any:
+    """content_search.search over `rows`, each the principal that reads it and its address:
+    a search's hits are the rows its principals read, in order, and its principals go to
+    `asked`."""
+
+    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
+        asked.append(principals)
+        hits = [
+            SimpleNamespace(source_uri=uri, title=f"t{i}", text="passage", score=1.0 / (i + 1))
+            for i, (principal, uri) in enumerate(rows)
+            if principal in principals
+        ]
+        return SimpleNamespace(hits=hits)
+
+    return search
+
+
 async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_each_path(
     monkeypatch, tmp_path
 ) -> None:
@@ -1097,24 +1118,44 @@ async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_
     shard: list[frozenset[bytes]] = []
     today_asked: list[list[str]] = []
 
-    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
-        shard.append(principals)
-        return SimpleNamespace(hits=[])
-
     async def today(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
         today_asked.append(list(namespaces))
         return []
 
-    monkeypatch.setattr(content_search, "search", search)
+    # Each set's document under its set's group, and a distractor in each reader's draw.
+    arguana, scidocs = answers.SET_BASE["arguana"], answers.SET_BASE["scidocs"]
+    rows = [
+        (answers.set_principal("arguana"), f"ladder://doc/{arguana}"),
+        (answers.set_principal("scidocs"), f"ladder://doc/{scidocs}"),
+        (b"arguana draw", "ladder://doc/1"),
+        (b"scidocs draw", "ladder://doc/2"),
+    ]
+    monkeypatch.setattr(content_search, "search", _read_by(rows, shard))
+    served: list[tuple[list[str], list[tuple[str, str]]]] = []
+    shard_tool = answers.shard_tool
+
+    def recorded(entry: Any, placed: Any) -> agents.Search:
+        search = shard_tool(entry, placed)
+
+        async def tool(namespaces: Sequence[str], query: str, top_k: int) -> Any:
+            hits = await search(namespaces, query, top_k)
+            served.append((list(namespaces), [(h["namespace"], h["source_uri"]) for h in hits]))
+            return hits
+
+        return tool
+
+    monkeypatch.setattr(answers, "shard_tool", recorded)
     readers = {
-        name: answers.Reader(frozenset({f"{name} draw".encode()}), 1, 0.3)
+        name: answers.Reader(
+            frozenset({answers.set_principal(name), f"{name} draw".encode()}), 1, 0.3
+        )
         for name in ("arguana", "scidocs")
     }
     placed = {
         name: answers.H1Set(
             dataclasses.replace(_set(), name=name, queries={"q1": f"{name} query"}),
             [],
-            [],
+            [f"{name}:d0"],
             {},
             reader=reader,
         )
@@ -1136,14 +1177,60 @@ async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_
             lambda r: None,
         )
 
-    # Each call reached both sets on either path, the addressed one first, and on the shard
-    # path as its set's reader with the other set's documents.
-    assert sorted(today_asked) == [both, both[::-1]]
-    assert len(shard) == 2
+    # On the shard path each call read as its set's reader with the other set's documents:
+    # both sets' documents, each named by its set, and the distractor of the addressed set's
+    # reader alone, named by the addressed set.
     assert set(shard) == {
         readers["arguana"].principals | {answers.set_principal("scidocs")},
         readers["scidocs"].principals | {answers.set_principal("arguana")},
     }
+    assert sorted(served) == [
+        (
+            both,
+            [
+                ("beir-arguana", "arguana:d0"),
+                ("beir-scidocs", "scidocs:d0"),
+                ("beir-arguana", "ladder://doc/1"),
+            ],
+        ),
+        (
+            both[::-1],
+            [
+                ("beir-arguana", "arguana:d0"),
+                ("beir-scidocs", "scidocs:d0"),
+                ("beir-scidocs", "ladder://doc/2"),
+            ],
+        ),
+    ]
+    assert sorted(today_asked) == [both, both[::-1]]
+
+    # Today's server reads the same calls' namespaces as the one caller the token is: the
+    # fan-out over a token that reads both sets reads the addressed set, then the other; one
+    # scope over both, with the caller's principals and both namespaces ordinary; and a call
+    # that names the other set reads the same two.
+    async def nothing_withheld(org: str, namespaces: Sequence[str], **kw: Any) -> Any:
+        return copy_freshness.Withheld()
+
+    async def admitted(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(copy_freshness, "withheld", nothing_withheld)
+    monkeypatch.setattr(readable.authz, "check_authorized", admitted)
+    ns_ids = {"beir-arguana": 11, "beir-scidocs": 12}
+    caller = access_groups.principals(subject="bench-agent")
+    cap = settings.knowledge_search_max_namespaces
+    for addressed, other in (both, both[::-1]):
+        split = fanout.Fanout("bench", tuple(both), cap).split(addressed)
+        assert split == fanout.Split([addressed, other], [])
+        scope = await access_scope.shard_scope(
+            "bench", {ns: ns_ids[ns] for ns in split.read}, caller
+        )
+        assert scope.principals == caller
+        assert set(scope.terms) == set(scope.ordinary) == {11, 12}
+        assert await readable.readable_namespaces("bench", addressed, [other]) == [
+            addressed,
+            other,
+        ]
 
 
 async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
@@ -1457,21 +1544,19 @@ async def test_the_shard_tool_reads_the_sets_a_call_reaches_at_one_readers_distr
 ) -> None:
     asked: list[frozenset[bytes]] = []
     arguana, scidocs = answers.SET_BASE["arguana"], answers.SET_BASE["scidocs"]
-
-    async def search(org, namespaces, query, principals, *, limit, lexical_weight) -> Any:
-        asked.append(principals)
-        hits = [
-            SimpleNamespace(source_uri=uri, title=f"t{i}", text="passage", score=1.0 / (i + 1))
-            for i, uri in enumerate(
-                (f"ladder://doc/{scidocs}", "ladder://doc/99", f"ladder://doc/{arguana + 1}")
-            )
-        ]
-        return SimpleNamespace(hits=hits)
-
-    monkeypatch.setattr(content_search, "search", search)
+    # Each set's documents under its set's group, and a distractor in each reader's draw.
+    rows = [
+        (answers.set_principal("scidocs"), f"ladder://doc/{scidocs}"),
+        (b"arguana draw", "ladder://doc/99"),
+        (answers.set_principal("arguana"), f"ladder://doc/{arguana + 1}"),
+        (b"scidocs draw", "ladder://doc/98"),
+    ]
+    monkeypatch.setattr(content_search, "search", _read_by(rows, asked))
     # Each reader's own draw of distractor groups beside its set's group.
     readers = {
-        name: answers.Reader(frozenset({name.encode(), f"{name} draw".encode()}), 1, 0.3)
+        name: answers.Reader(
+            frozenset({answers.set_principal(name), f"{name} draw".encode()}), 1, 0.3
+        )
         for name in ("arguana", "scidocs")
     }
     placed = {
@@ -1495,13 +1580,18 @@ async def test_the_shard_tool_reads_the_sets_a_call_reaches_at_one_readers_distr
         readers["arguana"].principals | {answers.set_principal("scidocs")},
         readers["scidocs"].principals | {answers.set_principal("arguana")},
     ]
-    # Each set's hit named by its set, a corpus hit by the namespace the call addressed.
+    # Each set's hit named by its set, a corpus hit by the namespace the call addressed, and
+    # the other reader's draw left out.
     assert [(h["namespace"], h["source_uri"], h["title"]) for h in found] == [
         ("beir-scidocs", "scidocs:d0", "t0"),
         ("beir-arguana", "ladder://doc/99", "t1"),
         ("beir-arguana", "arguana:d1", "A arguana paper"),
     ]
-    assert [h["namespace"] for h in again] == ["beir-scidocs", "beir-scidocs", "beir-arguana"]
+    assert [(h["namespace"], h["source_uri"]) for h in again] == [
+        ("beir-scidocs", "scidocs:d0"),
+        ("beir-arguana", "arguana:d1"),
+        ("beir-scidocs", "ladder://doc/98"),
+    ]
 
 
 # -- the H1 run ------------------------------------------------------------------------------

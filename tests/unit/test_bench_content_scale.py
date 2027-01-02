@@ -28,7 +28,10 @@ started once the masking pass took the versions an earlier run ended, and stoppe
 that failed; and the code partitions' parts read after the load and recorded. The rig's
 vector-growth section holds the recall across shards and, with a model, after 30 days of
 inserts. The results saver makes its file's directory when it is made. A resumed rung H1
-starts from the results and points the run it resumes saved. No server and no spend."""
+starts from the results and points the run it resumes saved. A fresh hosted run refuses
+results that record services still billing. While another process holds a run's lock, a run
+refuses before any check and a drop and a guard refuse, and the kernel lets go of the lock
+once that process is killed. No server and no spend."""
 
 from __future__ import annotations
 
@@ -37,8 +40,11 @@ import contextlib
 import functools
 import inspect
 import json
+import os
 import pickle
 import re
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -655,12 +661,14 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     assert earlier == json.loads(out.read_text())
     assert [(p.n, m) for p, m in found] == [(1e5, meta)]
 
-    # Not while another run writes the same results.
+    # Not while another run, a drop or a guard's reading holds the same results, nor after
+    # reading its services.
     with cli.run_lock(out) as held:
         assert held
         assert cli.main([*argv, "--resume"]) == 2
-    assert f"refused: another run, or a drop, writes {out}" in capsys.readouterr().err
+    assert f"refused: {cli.LOCK_HELD} {out}" in capsys.readouterr().err
     assert len(resumed) == 1
+    assert read == ["svc-w", "svc-s"]
 
 
 def test_drop_stops_the_kept_services_or_one_and_adds_each_ones_hours_to_the_spend(
@@ -1013,6 +1021,117 @@ def test_guard_skips_its_readings_while_a_resumed_run_writes_and_takes_them_once
     ]
     assert not {"started_at", "running", "kept"} & set(found)
     assert "no service is kept" not in capsys.readouterr().err
+
+
+def _hosted_argv(tmp_path: Path, out: Path) -> list[str]:
+    """A fresh rung H1 run to `out` that passes every check on the Cloud API `_cloud_finds`
+    finds svc-w and svc-s in."""
+    model = _written(tmp_path, "model.json", {**passing_model(), "narrowest_draws": 40})
+    return [
+        *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "svc-w=5", "--service", "svc-s=4"),
+        *("--hourly-usd", "9", "--spend-cap-usd", "500"),
+        *("--texts", _texts(tmp_path), "--model", model),
+        *("--rung-l", _written(tmp_path, "l.json", passing_results())),
+    ]
+
+
+def test_a_fresh_hosted_run_refuses_results_that_record_services_still_billing(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    def no_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(hosted, "rung", no_run)
+    read = _cloud_finds(monkeypatch, {"svc-w": "w.cloud", "svc-s": "s.cloud"})
+    out = tmp_path / "h1.json"
+    argv = _hosted_argv(tmp_path, out)
+
+    # Services a run kept, and a killed run's, which drop and guard find only in its
+    # results: a fresh run would replace them, and they would bill on.
+    for record in (_kept_results, _killed_results):
+        record(out)
+        before = out.read_bytes()
+
+        assert cli.main(argv) == 2
+
+        err = capsys.readouterr().err
+        assert err.startswith(f"refused: {out} records services still billing")
+        assert f"`content_scale.py drop --results {out}`" in err and "--resume" in err
+        assert out.read_bytes() == before
+        assert read == []
+
+    out.write_text("[]")
+    assert cli.main(argv) == 2
+    assert capsys.readouterr().err == f"refused: {out}: not a JSON object\n"
+    assert read == []
+
+    # An ended run's results, its spend logged and its services dropped, are replaced.
+    async def rung(args: Any, save: Any, keep: Any, *, earlier: Any, points: Any) -> Any:
+        assert (earlier, points) == ({}, [])
+        save({"rung": "H1"})
+        return {"rung": "H1"}
+
+    monkeypatch.setattr(hosted, "rung", rung)
+    spend = [{"what": "rung H1", "hours": 1.0, "dollars": 9.0}]
+    out.write_text(json.dumps({"rung": "H1", "spend": spend}))
+    assert cli.main(argv) == 0
+    assert json.loads(out.read_text()) == {"rung": "H1"}
+    assert read == ["svc-w", "svc-s"]
+
+
+def test_a_lock_held_in_another_process_refuses_run_drop_and_guard_before_any_check(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    def no_run(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(hosted, "rung", no_run)
+    read = _cloud_finds(monkeypatch, {"svc-w": "w.cloud", "svc-s": "s.cloud"})
+    out = tmp_path / "h1.json"
+    _killed_results(out)
+    before = out.read_text()
+    # A process of its own holds the lock, as a run, a drop or a guard's reading does.
+    holder = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from bench import content_scale as cli\n"
+        "with cli.run_lock(Path(sys.argv[1])) as held:\n"
+        "    print('held' if held else 'free', flush=True)\n"
+        "    time.sleep(600)\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    child = subprocess.Popen(
+        [sys.executable, "-c", holder, str(out)],
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(root)},
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == "held\n"
+
+        # Refused before any check: the billing record and the Cloud API go unread.
+        assert cli.main(_hosted_argv(tmp_path, out)) == 2
+        assert capsys.readouterr().err == f"refused: {cli.LOCK_HELD} {out}\n"
+        assert read == []
+        for command in ("drop", "guard"):
+            assert cli.main([command, "--results", str(out)]) == 2
+            assert capsys.readouterr().err == f"refused: {cli.RUN_LIVE}\n"
+        assert out.read_text() == before
+    finally:
+        child.kill()
+        child.wait()
+
+    # The kernel let go of the lock of the process killed while it held it.
+    with cli.run_lock(out) as held:
+        assert held
 
 
 def _points(
