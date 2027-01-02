@@ -3652,6 +3652,14 @@ class MemoryOps:
             "_ops.MemoryGetByIdOutput", await self._agent.call("memory.get_by_id", body, **options)
         )
 
+    async def grant(
+        self, body: _ops.MemoryReadersBody | None = None, /, **options: Any
+    ) -> _ops.MemoryReadersOutput:
+        """`memory.grant`."""
+        return cast(
+            "_ops.MemoryReadersOutput", await self._agent.call("memory.grant", body, **options)
+        )
+
     async def health(
         self, body: _ops.MemoryHealthBody | None = None, /, **options: Any
     ) -> _ops.MemoryHealthOutput:
@@ -3951,6 +3959,14 @@ class MemoryOps:
         """`memory.restore`."""
         return cast(
             "_ops.MemoryRestoreOutput", await self._agent.call("memory.restore", body, **options)
+        )
+
+    async def revoke(
+        self, body: _ops.MemoryReadersBody | None = None, /, **options: Any
+    ) -> _ops.MemoryReadersOutput:
+        """`memory.revoke`."""
+        return cast(
+            "_ops.MemoryReadersOutput", await self._agent.call("memory.revoke", body, **options)
         )
 
     async def search(

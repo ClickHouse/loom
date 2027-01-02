@@ -2763,9 +2763,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     user, so the gate reaches the services as the run did, with `LOOM_CH_USER` and
     `LOOM_CH_PASSWORD`, and adds that user to the cell's replicas, which start with the dev
     user. `LOOM_CONTENT_CLOUD_API_KEY` is a key of the ladder's organization that can view
-    the services and their backups, with which the gate finds the writer's service and the
-    servers read its backup configuration. It is not the ladder's key, which stops and
-    deletes the services, and no server gets that one.
+    the services and their backups, with which the gate finds the writer's service, matched
+    by the host's first DNS label as the run matches it, and the servers read its backup
+    configuration. It is not the ladder's key, which stops and deletes the services, and no
+    server gets that one.
 - The answers (`bench/content_scale_answers.py --rung H1`) run on the kept services too,
   under the run's `LOOM_PG_DSN`, with the ClickHouse of rung `L`'s answers server at
   `LOOM_CH_*`, whose windows they read as [rung `L`'s answers](#rung-ls-answers) do. They
@@ -2918,8 +2919,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   them, so a resumed leg ends those still live; once its masking pass started, `run` refuses
   to resume with the leg, which needs a fresh load. The
   resumed run keeps the results and points of the run it resumes, and adds to the spend the
-  hours that run kept its services, at their prices, or, when it was killed before it
-  logged its spend, the hours since it started, at `--hourly-usd`.
+  hours that run kept its services, at their prices, or, when it was killed before it logged
+  its spend, the hours since it started, at the `--hourly-usd` it recorded, or at the
+  resumed run's when it recorded none.
 - `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
   rows by default), and once more when the whole corpus is in, the load's writes drain, the
   slice is trained on the rows it holds, as the rig trains its lists at each size, and its
@@ -3032,26 +3034,43 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   of `heads` and `postings` are rows read a thread-second over every merge the part log
   holds.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
-  run that fails keeps what it measured. On the way out, whether the run ended or failed,
-  it logs its spend and stops its services, then deletes them one at a time in the reverse
-  of the order `--service` names them, each gone before the next, since Cloud deletes a
-  service after the call answers and a warehouse's first service only once its others are
-  gone; a delete it refuses is tried again once another is gone. The insert service, the
-  warehouse's first, is named first: the delete order and `drop --service`'s refusal below
-  take the first service named to be the warehouse's first. A drop counts a service the API
-  no longer finds as gone, as when Cloud finished its delete after the drop stopped waiting:
-  the run read each service before it started. A service left standing is named and recorded
-  as kept, with no endpoints, so `drop` and `guard` find it. With `--keep-services` it keeps
-  them instead, so the leakage suite, the fault gate's cases that act on the ClickHouse
-  service and the other gates that need the loaded rung run on them; `drop` then stops and
-  deletes them, and adds the hours since the run kept them to the results' spend at their
-  prices. `drop --service <id>` drops that service alone and leaves the others kept with
-  their endpoints, so the search service goes before the migration suite, which needs the
-  writer alone; it refuses the first service the run recorded while another stays kept. A
-  drop that takes a service adds the hours since the last one to the spend at the prices of
-  every service kept over them, so no two entries hold the same hour. A service a drop
-  leaves standing stays kept for the next `drop`. A drop acts only on the service ids the
-  run recorded, never on a name or a prefix, and refuses an id they do not hold.
+  run that fails keeps what it measured, and the results once before the run spends, with
+  its start and what it runs on (`running`: `--cloud-org`, each `--service` at its price and
+  `--hourly-usd`). On the way out, whether the run ended or failed, it logs its spend,
+  records its services as kept from then, with no endpoints, until its drop takes them, and
+  stops them, then deletes them one at a time in the reverse of the order `--service` names
+  them, each gone before the next, since Cloud deletes a service after the call answers and
+  a warehouse's first service only once its others are gone; a delete it refuses is tried
+  again once another is gone. The insert service, the warehouse's first, is named first: the
+  delete order and `drop --service`'s refusal below take the first service named to be the
+  warehouse's first. A drop counts a service the API no longer finds as gone, as when Cloud
+  finished its delete after the drop stopped waiting: the run read each service before it
+  started. A service left standing is named and stays kept, as do all of them when the run
+  is killed in its drop's waits, so `drop` and `guard` find them. Every id, `--cloud-org`'s
+  too, reaches the Cloud API quoted as one path segment, so an id such as `abc/backups` or
+  `..` addresses no other resource. With `--keep-services` it keeps them instead, so the
+  leakage suite, the fault gate's cases that act on the ClickHouse service and the other
+  gates that need the loaded rung run on them; `drop` then stops and deletes them, and adds
+  the hours since the run kept them to the results' spend at their prices.
+  `drop --service <id>` drops that service alone and leaves the others kept with their
+  endpoints, so the search service goes before the migration suite, which needs the writer
+  alone; it refuses the first service the run recorded while another stays kept. A drop that
+  takes a service adds the hours since the last one to the spend at the prices of every
+  service kept over them, so no two entries hold the same hour. A service a drop leaves
+  standing stays kept for the next `drop`. A drop acts only on the service ids the run
+  recorded, never on a name or a prefix, and refuses an id they do not hold.
+- A run killed before it logged its spend (with `SIGKILL`, by the out-of-memory killer or
+  with its host) leaves its start and `running` in the results. `drop` and `guard` take
+  those services: they add the hours since the run started to the spend at its
+  `--hourly-usd` (`services of a run killed before its spend, until dropped`, which counts
+  the embedder and the hours past the kill, as a resumed run counts them) and keep the
+  services from then, at their prices, then drop or meter them as kept ones. A run holds a
+  lock on its results (`<out>.run`) while it lives, which the kernel lets go of however it
+  dies. `drop` and `guard` refuse, with exit 2, while a run holds it, and so does a second
+  `run` on the same `--out`. `drop`, and each reading of a guard, hold the lock too, over
+  the drop, so no run resumes on services being deleted. A guard's reading skips while a
+  resumed run holds the lock, as that run meters itself, and takes the services of a run
+  killed since.
 - The spend cap. Every minute the run reads its spend against `--spend-cap-usd`: the
   results' spend entries, a resumed run's among them, and its hours at `--hourly-usd`. On
   reaching the cap it stops its work, saves its results, drops its services even with

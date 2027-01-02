@@ -1676,6 +1676,30 @@ Fetch a memory by its UUID (not memory_key).
 | `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `entity_types` | `dict[str, str] \| None` | With with_entity_types: entity -> type for each of the row's entities that has one (the entities memory.get serves), as on memory.get; {} for a 'high' row answered without its value, whose entity names are withheld with it; null when the… |
 
+## `memory.grant`
+
+One memory, by key, or every live memory carrying `tag`.
+
+`POST /v1/memory.grant` · MCP `loom_memory_grant` · role `writer` · idempotent · audited · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `memory_key` | `str \| None` | `None` |  |
+| `tag` | `str \| None` | `None` |  |
+| `principal` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `updated` | `int` |  |
+| `readers` | `list[str]` |  |
+| `memory_keys` | `list[str]` |  |
+
 ## `memory.health`
 
 Knowledge-base health for (org, namespace): how much of what is stored is ever recalled, what is silent, what earns its keep. agent + user_id are sentinels — the report aggregates across them.
@@ -2374,6 +2398,7 @@ WHAT: Save a standing fact and protect it.
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `readers` | `list[str] \| None` | `None` | Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids can read it. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |
@@ -2925,6 +2950,30 @@ Reverse an automatic retirement or a withdrawal when no refusal blocks the value
 | `redacted` | `bool` | True when the deleted row's text was redacted: there is nothing to bring back. |
 | `from_status` | `str` | What the row was restored FROM: "tombstoned" (a tombstone with no refusal, such as an expiry, a decision retired with its document, a conflict drop, a duplicate resolve or a withdrawal) or "superseded" (an automatic retirement reversed). |
 
+## `memory.revoke`
+
+One memory, by key, or every live memory carrying `tag`.
+
+`POST /v1/memory.revoke` · MCP `loom_memory_revoke` · role `writer` · idempotent · audited · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `memory_key` | `str \| None` | `None` |  |
+| `tag` | `str \| None` | `None` |  |
+| `principal` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `updated` | `int` |  |
+| `readers` | `list[str]` |  |
+| `memory_keys` | `list[str]` |  |
+
 ## `memory.search`
 
 Search the namespace's memories.
@@ -3252,6 +3301,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
 | `tags` | `list[str]` | *(computed)* | Flexible classification, filterable at recall via MemorySearchInput.tags; per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry. |
+| `readers` | `list[str] \| None` | `None` | Principal ids allowed to read this memory: left out keeps the stored list, empty keeps today's reach, and any other list replaces that reach so only these ids can read it. |
 | `stage` | `Literal['', 'decided', 'undecided']` | `''` | `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. |
 | `only_for` | `Literal['', 'session', 'branch']` | `''` | Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. |
 | `private` | `bool` | `False` | Save this for the person only: their own namespace, shown beside this one. |

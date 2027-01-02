@@ -93,6 +93,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "memory.grant",
+        true,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
+        "memory.revoke",
+        true,
+        false,
+        &["namespace", "org"],
+        &["agent", "run_id", "session_id", "user_id"],
+    ),
+    (
         "memory.pin",
         true,
         false,
@@ -3928,6 +3942,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("on_expire", ""),
             ("pinned", ""),
             ("proposed", ""),
+            ("readers", ""),
             ("relations", ""),
             ("sensitivity", ""),
             ("seq", ""),
@@ -16143,6 +16158,12 @@ pub struct MemorySetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub readers: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub stage: Option<MemorySetInputStage>,
@@ -16336,6 +16357,7 @@ impl MemorySetInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            readers: None,
             stage: None,
             only_for: None,
             private: None,
@@ -16449,6 +16471,14 @@ impl MemorySetInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(Some(readers.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn readers_null(mut self) -> Self {
+        self.readers = Some(None);
         self
     }
     pub fn stage(mut self, stage: MemorySetInputStage) -> Self {
@@ -108726,6 +108756,12 @@ pub struct BulkSetEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub readers: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub stage: Option<BulkSetEntryStage>,
@@ -108860,6 +108896,7 @@ impl BulkSetEntry {
             evidence_class: None,
             ttl_seconds: None,
             tags: None,
+            readers: None,
             stage: None,
             only_for: None,
             entities: None,
@@ -108940,6 +108977,14 @@ impl BulkSetEntry {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(Some(readers.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn readers_null(mut self) -> Self {
+        self.readers = Some(None);
         self
     }
     pub fn stage(mut self, stage: BulkSetEntryStage) -> Self {
@@ -115494,6 +115539,133 @@ impl MemoryGetByIdInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct MemoryReadersOutput {
+    #[serde(default = "default_memory_readers_output_updated")]
+    pub updated: Integer,
+    #[serde(default = "default_memory_readers_output_readers")]
+    pub readers: Vec<String>,
+    #[serde(default = "default_memory_readers_output_memory_keys")]
+    pub memory_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryReadersInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub memory_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tag: Option<Option<String>>,
+    pub principal: String,
+}
+impl MemoryReadersInput {
+    pub fn new(principal: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            memory_key: None,
+            tag: None,
+            principal: principal.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(Some(memory_key.into()));
+        self
+    }
+    pub fn memory_key_null(mut self) -> Self {
+        self.memory_key = Some(None);
+        self
+    }
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(Some(tag.into()));
+        self
+    }
+    pub fn tag_null(mut self) -> Self {
+        self.tag = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryReadersOutput>, crate::CallFailure> {
+        client.call("memory.grant", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryHealthTypeRow {
     pub memory_type: String,
     pub live: Integer,
@@ -121612,6 +121784,12 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub readers: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub stage: Option<MemoryPinInputStage>,
@@ -121805,6 +121983,7 @@ impl MemoryPinInput {
             memory_type: None,
             value: value.into(),
             tags: None,
+            readers: None,
             stage: None,
             only_for: None,
             private: None,
@@ -121918,6 +122097,14 @@ impl MemoryPinInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn readers(mut self, readers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.readers = Some(Some(readers.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn readers_null(mut self) -> Self {
+        self.readers = Some(None);
         self
     }
     pub fn stage(mut self, stage: MemoryPinInputStage) -> Self {
@@ -125807,6 +125994,122 @@ impl MemoryRestoreInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryRestoreOutput>, crate::CallFailure> {
         client.call("memory.restore", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub memory_key: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tag: Option<Option<String>>,
+    pub principal: String,
+}
+impl MemoryRevokeInput {
+    pub fn new(principal: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            session_id: None,
+            run_id: None,
+            memory_key: None,
+            tag: None,
+            principal: principal.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn memory_key(mut self, memory_key: impl Into<String>) -> Self {
+        self.memory_key = Some(Some(memory_key.into()));
+        self
+    }
+    pub fn memory_key_null(mut self) -> Self {
+        self.memory_key = Some(None);
+        self
+    }
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(Some(tag.into()));
+        self
+    }
+    pub fn tag_null(mut self) -> Self {
+        self.tag = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryReadersOutput>, crate::CallFailure> {
+        client.call("memory.revoke", &self, options).await
     }
 }
 
