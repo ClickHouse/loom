@@ -286,7 +286,7 @@ operation that names another `result` answers a feed as it answers any other tex
   document that is not well-formed XML and one whose root is neither `<rss>` nor Atom's
   `<feed>` answer `unavailable: upstream_error` ([answers](#answers)).
 - The worker parses at most the operation's `max_result_bytes`, past which the call is
-  `cut_off: bytes`, and stops at the entry past 1,001. The rows keep `max_rows` and the
+  `cut_off: bytes`, and reads at most 1,001 entries. The rows keep `max_rows` and the
   reply's byte bound as any operation's do, and the answer reads `truncated` when some
   are left out.
 - A feed operation names no `result_path`. Its HTTP request reads text and sends

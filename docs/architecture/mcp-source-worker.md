@@ -424,22 +424,6 @@ request whose path and query pass 2,048 characters once percent-encoded is refus
 `param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
 `false` and `""` are sent, and only an absent or null one is left out.
 
-An operation whose `result` is `feed` reads its answer, an HTTP body or a tool's one
-text, as an RSS 2.0 or Atom feed (`feed.entries`), and its result is the list of the
-feed's entries, each an object with the keys `id`, `title`, `link`, `published`,
-`updated` and `summary`, null where the entry holds none. Only the format's own elements
-fill a key, as children of the item or entry, and a date, RFC 822 or RFC 3339, is
-written in UTC with `Z`, null when it is neither. HTML text reads as its text through
-the converter pages read through (`readers/html_text.py`). The parser is the standard
-library's expat, with a handler that refuses a document type declaration where it
-starts: no entity beyond XML's predefined ones is expanded, and no external entity or
-DTD is fetched. That refusal, a document that is not well-formed XML, and one whose root
-is neither `<rss>` nor Atom's `<feed>` are `unavailable: upstream_error`. The bytes
-parsed are the answer's, within `max_result_bytes`, and reading stops at the entry past
-1,001, one more than the most rows an operation answers, so a feed of many small entries
-makes no more objects than that and still reads `truncated`. An operation that names
-another `result` reads a feed's answer as it reads any text.
-
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
 JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
@@ -457,6 +441,22 @@ budget's allow-list; a tool call's answer carries none. The upstream's
 `403`, to a request or to any message of a tool call's session, is `denied` with the
 `upstream_access` reason, its `401` is `reconnect`, and any other failure is
 `unavailable: upstream_error`, with no upstream text.
+
+An operation whose `result` is `feed` reads its answer, an HTTP body or a tool's one
+text, as an RSS 2.0 or Atom feed (`feed.entries`), and its result is the list of the
+feed's entries, each an object with the keys `id`, `title`, `link`, `published`,
+`updated` and `summary`, null where the entry holds none. Only the format's own elements
+fill a key, as children of the item or entry, and a date, RFC 822 or RFC 3339, is
+written in UTC with `Z`, null when it is neither. HTML text reads as its text through
+the converter pages read through (`readers/html_text.py`). The parser is the standard
+library's expat, with a handler that refuses a document type declaration where it
+starts: no entity beyond XML's predefined ones is expanded, and no external entity or
+DTD is fetched. That refusal, a document that is not well-formed XML, and one whose root
+is neither `<rss>` nor Atom's `<feed>` are `unavailable: upstream_error`. The bytes
+parsed are the answer's, within `max_result_bytes`, and the parser reads at most 1,001
+entries, one more than the most rows an operation answers, so a feed of many small
+entries makes no more objects than that and still reads `truncated`. An operation that
+names another `result` reads a feed's answer as it reads any text.
 
 ## Field profiles
 
