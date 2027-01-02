@@ -30196,6 +30196,21 @@
       "string"
      ]
     },
+    "entries[].readers": {
+     "default": null,
+     "maxItems": 64,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "entries[].readers[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "entries[].relations": {
      "required": false,
      "type": [
@@ -31507,6 +31522,21 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "readers": {
+     "default": null,
+     "maxItems": 64,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "readers[]": {
+     "required": true,
+     "type": [
+      "string"
      ]
     },
     "relations": {

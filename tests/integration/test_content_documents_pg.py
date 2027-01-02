@@ -1,18 +1,24 @@
 """Knowledge writes as batches of their namespace's content writers (`content_documents`) on
 a Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
-(docs/architecture/content-writers.md#knowledge-writes): a write reads back every field of
-its document, sealed ones opened under its key, and its hidden passages as a read serves
-them; a head change and a delete read back through the shard read and the content search,
-and a write over a head its writer did not read sends nothing; a restore is found by both
-legs again, its term counts equal to a recount; a move killed between its batches leaves
-two copies and its rerun one, and one whose tombstone is refused takes its copy back,
-erasing it so the masking pass deletes its rows when the source was erased or its namespace
-is being erased; an upload's original opens to bytes of its SHA-256; a write's per-document
-rows and a carry's read back at their version, sealed columns opened under its document key,
-and a carry onto an erased version is refused; a held tombstone and a dropped held source
-tag answer 423 by row beside the rows written, and unreadable holds 503; a shared copy's
-list and parts metadata read back as its row stored them; and a turn's sync entries land
-with its batch, a refused row's too, or alone, read through its head."""
+(docs/architecture/content-writers.md#knowledge-writes).
+
+A write reads back every field of its document, sealed ones opened under its key, and its
+hidden passages as a read serves them. A head change and a delete read back through the
+shard read and the content search, and a write over a head its writer did not read sends
+nothing. A restore is found by both legs again, with term counts equal to a recount, and
+one undone under an erasure is erased.
+
+A move's copy lands before its source's tombstone, so a move cut off between them leaves
+two copies and its rerun one. A copy of an erased source writes nothing. A copy whose
+tombstone is refused is taken back; when its source's namespace is being erased, it is
+erased instead, so the masking pass deletes its rows.
+
+An upload's original opens to bytes of its SHA-256. A write's per-document rows and a
+carry's read back at their version, sealed columns opened under its document key, and a
+carry onto an erased version is refused. A held tombstone and a dropped held source tag
+answer 423 by row beside the rows written, and unreadable holds 503. A shared copy's list
+and parts metadata read back as its row stored them. A turn's sync entries land with its
+batch, a refused row's too, or alone, read through its head."""
 
 from __future__ import annotations
 
@@ -50,6 +56,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Embedded, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.hidden_text import (
     HiddenSpan,
     ServedPassage,
@@ -349,6 +356,12 @@ async def test_a_head_change_and_a_delete_read_back_through_the_read_and_the_sea
     assert await _found(entry) == []
 
 
+def _admitted(row: dict[str, Any]) -> DocumentAdmission:
+    """The suites' admission of `row`'s text, as a write reads it before its commit."""
+    pairs = frozenset({(str(row["source_uri"]), str(row["content_sha256"]))})
+    return DocumentAdmission(str(row["org"]), str(row["namespace"]), pairs)
+
+
 async def test_a_restore_is_found_by_both_legs_with_the_term_counts_of_a_recount(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -370,7 +383,8 @@ async def test_a_restore_is_found_by_both_legs_with_the_term_counts_of_a_recount
     _embeds(monkeypatch, entry)
     assert await _found(entry) == []
 
-    await content_documents.restore(entry.org, entry.namespace, URI, version)
+    back = _row(entry, TEXT)
+    await content_documents.restore(back, admission=_admitted(back), over=version)
     [hit] = await _found(entry)
     assert (hit.source_uri, hit.text) == (URI, TEXT)
     assert hit.lexical_rank == 1 and hit.vector_rank == 1
@@ -378,63 +392,70 @@ async def test_a_restore_is_found_by_both_legs_with_the_term_counts_of_a_recount
     assert await content_recount.recount_now(shard, entry.org_id, entry.ns_id, "it-restore") == 0
     # A second restore finds the head live, not the deleted version it restores.
     with pytest.raises(HeadMoved):
-        await content_documents.restore(entry.org, entry.namespace, URI, version)
+        await content_documents.restore(back, admission=_admitted(back), over=version)
 
 
-async def test_a_move_killed_between_its_batches_leaves_two_copies_and_its_rerun_one(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+async def _copy(
+    source: content_directory.Entry, target: content_directory.Entry, version: int, over: int = 0
+) -> dict[str, Any]:
+    """A move's copy of URI, version `version` in `source`, into `target` over `over`; the
+    copy's row."""
+    row = _row(target, TEXT)
+    await content_documents.copy(
+        row,
+        admission=_admitted(row),
+        over=over,
+        source=source.namespace,
+        source_over=version,
+    )
+    return row
+
+
+async def test_a_moves_copy_lands_before_its_tombstone_so_a_crash_between_leaves_two_copies(
+    shards: Shards,
 ) -> None:
     source = await _namespace(shards, "kd-move")
     target = await directory_cases.place(source.org, "archive", shards.pooled[0])
     version = await _write(source)
-    copy, tombstone = _row(target, TEXT), _tombstone(source)
-    submit = content_documents._submit
-    sent: list[int] = []
-
-    async def killed(entry: content_directory.Entry, entries: Any) -> dict[str, Exception]:
-        sent.append(len(entries))
-        if len(sent) == 2:
-            raise RuntimeError("killed between the batches")
-        return await submit(entry, entries)
-
-    monkeypatch.setattr(content_documents, "_submit", killed)
-    with pytest.raises(RuntimeError):
-        await content_documents.move(
-            copy, tombstone, copy_over=0, source_over=version, text=_cut(TEXT)
-        )
-    assert sent == [1, 1]
+    await _copy(source, target, version)
+    # A move cut off here leaves both copies; its rerun finds the copy and copies over it.
     assert (await _read(target)) is not None and (await _read(source)) is not None
-
-    monkeypatch.setattr(content_documents, "_submit", submit)
     copied = await _head(target)
     assert copied is not None
-    await content_documents.move(
-        copy, tombstone, copy_over=copied.content_version, source_over=version, text=_cut(TEXT)
-    )
+    await _copy(source, target, version, over=copied.content_version)
+    await content_documents.insert_one(_tombstone(source), admission=NO_NEW_TEXT, over=version)
     got = await _read(target)
     assert got is not None and got.text == TEXT
     assert await _read(source) is None
 
 
-async def test_a_move_whose_source_was_erased_erases_its_copy_whose_rows_the_masking_deletes(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+async def test_a_copy_of_an_erased_source_is_refused_with_nothing_written(
+    shards: Shards,
 ) -> None:
     source = await _namespace(shards, "kd-move-erased")
     target = await directory_cases.place(source.org, "archive", shards.pooled[0])
     version = await _write(source, user_id="ann")
     assert await content_erasure.erase_user(source.org, "ann", ["ann"]) == 1
     with pytest.raises(DocumentErased):
-        await content_documents.move(
-            _row(target, TEXT, user_id="ann"),
-            _tombstone(source),
-            copy_over=0,
-            source_over=version,
-            text=_cut(TEXT),
-        )
-    await _copy_erased_then_masked(target, monkeypatch)
+        await _copy(source, target, version)
+    assert await _head(target) is None
 
 
-async def test_a_move_whose_sources_namespace_is_being_erased_erases_its_copy(
+async def _delete_source(
+    source: content_directory.Entry, copy: dict[str, Any], version: int
+) -> None:
+    """A move's tombstone of URI in `source` as its call site sends it once switched
+    (`move._delete_and_record`): a refusal takes the copy back, erasing it on an erasure's,
+    and is raised."""
+    try:
+        await content_documents.insert_one(_tombstone(source), admission=NO_NEW_TEXT, over=version)
+    except content_documents.MOVE_REFUSALS as e:
+        erased = isinstance(e, content_documents.MOVE_ERASED)
+        await content_documents.take_back(copy, 0, erased=erased)
+        raise
+
+
+async def test_a_copy_whose_sources_namespace_is_being_erased_is_erased_on_its_take_back(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An erasure drops the source's namespace once the copy landed: the tombstone is
@@ -443,30 +464,34 @@ async def test_a_move_whose_sources_namespace_is_being_erased_erases_its_copy(
     source = await _namespace(shards, "kd-move-dropping")
     target = await directory_cases.place(source.org, "archive", shards.pooled[0])
     version = await _write(source)
-    delete_source = content_documents._delete_source
-
-    async def dropping(*args: Any) -> None:
-        async with content_directory.writing() as w:
-            await content_directory.set_state(w, source.org, source.namespace, "dropping")
-        content_directory.forget(source.org)  # as the state's notice makes a process do
-        await delete_source(*args)
-
-    monkeypatch.setattr(content_documents, "_delete_source", dropping)
+    copy = await _copy(source, target, version)
+    async with content_directory.writing() as w:
+        await content_directory.set_state(w, source.org, source.namespace, "dropping")
+    content_directory.forget(source.org)  # as the state's notice makes a process do
     with pytest.raises(ErasureRunningError):
-        await content_documents.move(
-            _row(target, TEXT),
-            _tombstone(source),
-            copy_over=0,
-            source_over=version,
-            text=_cut(TEXT),
-        )
-    await _copy_erased_then_masked(target, monkeypatch)
+        await _delete_source(source, copy, version)
+    await _erased_then_masked(target, monkeypatch)
 
 
-async def _copy_erased_then_masked(
+async def test_a_restore_undone_under_an_erasure_is_erased_and_served_nowhere(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure may reach a document its restore wrote back (`restore._drop_restored`):
+    the version made live again is erased at once, whatever the erasure passed."""
+    entry = await _namespace(shards, "kd-restore-undo")
+    version = await _write(entry)
+    assert await content_documents.commit([_tombstone(entry)], over={URI: version}) == {}
+    back = _row(entry, TEXT)
+    await content_documents.restore(back, admission=_admitted(back), over=version)
+    assert await _read(entry) is not None
+    await content_documents.drop_restored(entry.org, entry.namespace, URI, version)
+    await _erased_then_masked(entry, monkeypatch)
+
+
+async def _erased_then_masked(
     target: content_directory.Entry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The move's copy in `target` is erased, served nowhere, and its rows, which hold the
+    """URI's version in `target` is erased, served nowhere, and its rows, which hold the
     erased text, go at the next masking pass."""
     assert await _head(target) is None
     assert await _read(target) is None
@@ -480,19 +505,16 @@ async def _copy_erased_then_masked(
     assert await _segment_count(target, copy.content_version) == 0
 
 
-async def test_a_move_whose_source_is_held_takes_its_copy_back(shards: Shards) -> None:
+async def test_a_copy_whose_sources_tombstone_a_hold_refuses_is_taken_back(
+    shards: Shards,
+) -> None:
     source = await _namespace(shards, "kd-move-held")
     target = await directory_cases.place(source.org, "archive", shards.pooled[0])
     version = await _write(source, tags=[source_tag("drive")])
+    copy = await _copy(source, target, version)
     await _place_hold(source.org, 1, Target("source", "drive"))
     with pytest.raises(LegalHoldError) as held:
-        await content_documents.move(
-            _row(target, TEXT),
-            _tombstone(source),
-            copy_over=0,
-            source_over=version,
-            text=_cut(TEXT),
-        )
+        await _delete_source(source, copy, version)
     assert str(held.value) == PRESERVED["delete"]
     assert await _head(target) is None
     assert await _read(target) is None
