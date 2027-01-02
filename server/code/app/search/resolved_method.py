@@ -28,7 +28,7 @@ from server.code.store.index import CodeRepo
 
 _TYPE_SUBJECT = re.compile(
     r"\b(?:attributes?|properties|fields?|members?|methods?|functions?|"
-    r"constructors?|classes|class|traits?|types?|interfaces?|subclasses)\b",
+    r"constructors?|construction|initiali[sz](?:ers?|ation)|classes|class|traits?|types?|interfaces?|subclasses)\b",
     re.I,
 )
 
@@ -232,6 +232,10 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
     paths, _ = spelled_names(prose, 3)
     if (
         len(paths) != 2
+        # An independent request can need the type even without naming it.
+        or any(
+            part.strip() and not re.search(r"(?:\.|::)\w+ *\(", part) for part in request.split("?")
+        )
         or any(len(p) != 2 for p in paths)
         or paths[0][0] != paths[1][0]
         or any(
