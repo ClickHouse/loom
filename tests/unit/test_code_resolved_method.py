@@ -259,6 +259,39 @@ async def test_one_call_keeps_a_requested_member(
     assert await _reply(st, page, cap, f"{query} {question}") == before
 
 
+async def test_a_multiline_signature_keeps_the_field_after_it() -> None:
+    parsed = parse_python(
+        "stream.py",
+        b"""class Queue:
+    def __init__(
+        self, items: list[int]
+    ) -> None:
+        self.items = items
+
+    capacity = 7
+
+    def take_one(self):
+        if self.items:
+            return self.items.pop()
+        return None
+""",
+    )
+    rows = [asdict(c) | {"chunk_id": c.chunk_id("ns")} for c in chunk_file(parsed)]
+    outline = next(row for row in rows if row["kind"] == "class_skeleton")
+    method = next(row for row in rows if row["scope"].endswith("::take_one"))
+    page = [unit_from_chunk(outline), unit_from_chunk(method)]
+    page[0].via = "both"
+    st = _state()
+    st.definition_rows = [method]
+    st.work["named_definitions"] = 1
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = estimate_unit_tokens(page[0]) + estimate_unit_tokens(cards[1])
+    query = "I use Queue.take_one. What does it return?"
+    assert (await _reply(st, page, cap, query))[0].elided
+    after = await _reply(st, page, cap, query + " What is the default capacity?")
+    assert "capacity = 7" in after[0].body and after[1].elided
+
+
 async def test_a_method_that_cannot_fit_does_not_trade_away_other_bodies() -> None:
     st, page, cap = _example()
     page[1].body = "    // source\n" * 200 + page[1].body
@@ -471,6 +504,8 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     "query",
     [
         _PAIR + " What is the default capacity?",
+        _PAIR + " What is the default value of capacity?",
+        _PAIR + " What capacity does it use by default?",
         _PAIR.replace("What does", "Tell me the default capacity. What does"),
         _PAIR[:-1] + " (and what's the default capacity)?",
     ],
@@ -479,6 +514,7 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     "declaration",
     [
         "capacity = 7",
+        "_capacity = 7",
         "limit = capacity = 7",
         "CAPACITY = 7\n    def __init__(self, limit=CAPACITY):",
         "DEFAULT_CAPACITY = 7\n    def __init__(self, limit=DEFAULT_CAPACITY):",
@@ -560,6 +596,17 @@ async def test_a_pair_preserves_the_public_field_type(visibility: str) -> None:
     before, _ = budget_units(page, cap)
     assert "capacity: usize" in before[1].body and before[-1].elided
     assert await _reply(st, page, cap, query) == before
+
+
+async def test_a_private_helper_can_share_the_called_methods_spelling() -> None:
+    st, page, _ = _siblings()
+    page[1].body += "\n    def _get(self): ...\n"
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*page[:3], cards[3]]))
+    after = await _reply(st, page, cap, _PAIR)
+    assert after[1].elided and after[3].body == page[3].body
+    query = _PAIR + " What about _get?"
+    assert await _reply(st, page, cap, query) == budget_units(page, cap)[0]
 
 
 async def test_a_method_parameter_is_not_a_python_class_field() -> None:
@@ -727,6 +774,10 @@ async def test_an_unverified_swap_keeps_the_page_out_of_the_memo(reason: str) ->
         (
             "DEFAULT_CAPACITY = 7\n    def reverse(self): ...",
             "What do q.get(reverse=True) and q.take_one(reverse=True) return by default?",
+        ),
+        (
+            "DEFAULT_CAPACITY = 7\n    def reverse(self): ...",
+            "I set the capacity. What do q.get(reverse=True) and q.take_one() return by default?",
         ),
     ],
 )

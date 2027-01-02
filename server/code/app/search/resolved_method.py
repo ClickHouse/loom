@@ -17,7 +17,7 @@ from server.code.app.search.related_methods import _eligible
 from server.code.app.search.rust_evidence import _scope_matches
 from server.code.app.search.state import _FIRST_PAGE, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
-from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.extract.chunker import _ELIDE_DEFAULT, _ELIDE_MARKER, continuation_prefixes
 from server.code.domain.extract.tokenize import _subtokens
 from server.code.domain.idents import spelled_names
 from server.code.domain.index.state import IndexState
@@ -60,8 +60,10 @@ def _requests(query: str) -> str:
 
 
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
-    # A typed parameter can look like a field, even at the start of a line.
-    fields = _without_arguments(outline.body)
+    # An outline keeps only the first line of each method. Its closing
+    # parenthesis may be missing, but the next field is outside the signature.
+    marker = _ELIDE_DEFAULT if outline.path.endswith(".py") else _ELIDE_MARKER["rust"]
+    fields = "\n".join(_without_arguments(part) for part in outline.body.split(marker))
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     if outline.path.endswith(".py"):
         members.update(re.findall(r"(?m)(?:^|=)[ \t]*(\w+)[ \t]*(?=:|=(?!=))", fields))
@@ -76,13 +78,22 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         members.update(
             re.findall(r"(?m)(?:^|[{,])[ \t]*(?:pub[ \t]+)?(\w+)[ \t]*(?::(?!:)|=(?!=|>))", fields)
         )
-    # "Default capacity" names DEFAULT_CAPACITY. "Default" alone can describe any argument.
-    prose = " " + " ".join(re.findall(r"\w+", subject.casefold())) + " "
+    sentences = [
+        re.findall(r"\w+", part) for part in re.split(r"(?<=[.?!])\s+", subject.casefold())
+    ]
+    prose = "\n".join(" " + " ".join(words) + " " for words in sentences)
+    defaults = [set(words) for words in sentences if "default" in words]
     for name in members - targets - {bare_name(outline.symbol)}:
         if f" {name.casefold()} " in prose:
             return True
-        parts = _subtokens(name)
-        if len(parts) > 1 and f" {' '.join(parts).casefold()} " in prose:
+        # Calling read() need not request the private _read() helper.
+        if name.lstrip("_") in targets:
+            continue
+        parts = [part.casefold() for part in _subtokens(name)]
+        if parts and f" {' '.join(parts)} " in prose:
+            return True
+        # "What capacity does it use by default?" names DEFAULT_CAPACITY.
+        if "default" in parts and any(words.issuperset(parts) for words in defaults):
             return True
     return False
 
