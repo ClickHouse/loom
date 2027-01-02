@@ -254,8 +254,66 @@ def _stable(
     return True
 
 
+def _setup_calls(method: _Function) -> set[str] | None:
+    """Follow construction, skipping the bodies of callbacks installed for later."""
+    from server.code.domain.extract.lang_typescript_nodes import _unwrap
+
+    calls: set[str] = set()
+    for node in named_descendants(method.body, stop_at="arrow_function"):
+        if node.type != "call_expression":
+            continue
+        fn = _unwrap(node.child_by_field_name("function"))
+        if fn.type not in {"member_expression", "subscript_expression"}:
+            continue
+        obj = _unwrap(fn.child_by_field_name("object"))
+        if obj.type != "this":
+            continue
+        if fn.type != "member_expression":
+            return None
+        calls.add(fn.child_by_field_name("property").text.decode())
+    return calls
+
+
+def _other_setup(
+    st: _SearchState,
+    ctor: _Function,
+    helper: str,
+    pool: list[CodeUnit],
+    cls: CodeUnit,
+    span: tuple[int, int],
+) -> list[_Function] | None:
+    # Another constructor call can undo the installation. Require its
+    # implementation in the same class and stop at one hop.
+    calls = _setup_calls(ctor)
+    if calls is None or helper not in calls or len(calls) + 4 > _MAX_READS:
+        return None
+    methods = []
+    for name in sorted(calls - {helper}):
+        symbol = f"{unnumbered(cls.symbol)}::{name}"
+        matches = [u for u in pool if u.path == cls.path and unnumbered(u.symbol) == symbol]
+        if len(matches) != 1:
+            return None
+        unit = matches[0]
+        if (
+            unit.kind != "function"
+            or unit.symbol != symbol
+            or not span[0] < unit.start_line <= unit.end_line <= span[1]
+            or not (source := _method([unit]))
+            or not (method := _parse(source, st.result.budget))
+            or _setup_calls(method) != set()
+        ):
+            return None
+        methods.append(method)
+    return methods
+
+
 def _installed(
-    initializer: _Function, target: str, worker: _Function, ctor: _Function, caller: _Function
+    initializer: _Function,
+    target: str,
+    worker: _Function,
+    ctor: _Function,
+    caller: _Function,
+    others: list[_Function],
 ) -> bool:
     """The same initializer must install the second call and a private call made by the first."""
     assigned: dict[str, Any] = {}
@@ -280,7 +338,7 @@ def _installed(
     protected = {*dependencies, first, target}
     return all(
         _stable(fn, assigned, protected, caller=fn is caller)
-        for fn in (initializer, worker, ctor, caller)
+        for fn in (initializer, worker, ctor, caller, *others)
     )
 
 
@@ -319,6 +377,15 @@ def _trace(
         not re.fullmatch(r"#[a-zA-Z_]\w*", helper)
         or helper in names
         or any(i >= _POOL_KEEP or pool[i].via != "both" for i in selected)
+        # Another method on this class may change the state observed by
+        # either call. Keep it when it already ranks on the first page.
+        or any(
+            i not in selected
+            and u.kind == "function"
+            and u.path == cls.path
+            and u.symbol.startswith(prefix)
+            for i, u in enumerate(pool[:_FIRST_PAGE])
+        )
         or any(
             u is not pool[installer]
             and u.path == cls.path
@@ -341,9 +408,12 @@ def _trace(
         or not (ctor := _parse(methods[found["constructor"]], deadline))
         or not _activated(ctor, helper, positive)
         or not (init := _parse(methods[installer], deadline))
+        or _setup_calls(init) != set()
+        or _setup_calls(entry.method) != {private}
         or not (body := _parse(methods[worker], deadline))
         or not _parse(methods[found[example.second]], deadline)
-        or not _installed(init, example.second, body, ctor, entry.method)
+        or (others := _other_setup(st, ctor, helper, pool, cls, span)) is None
+        or not _installed(init, example.second, body, ctor, entry.method, others)
     ):
         return ()
     return selected

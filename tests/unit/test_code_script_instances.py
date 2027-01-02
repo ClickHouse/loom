@@ -251,6 +251,44 @@ async def test_the_private_call_and_method_installation_must_be_direct(
     assert not st.body_group
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "this.record = () => 0",
+        'Reflect.deleteProperty(this, "total")',
+        "this.#adjust = value => value",
+        "this.#other()",
+    ],
+)
+@pytest.mark.parametrize("on_page", [False, True])
+async def test_a_constructor_helper_can_replace_installed_methods(
+    change: str, on_page: bool
+) -> None:
+    source = _SOURCE.replace(
+        "this.#install()", "this.#install()\n      if (factor > 2) this.#disable()"
+    ).replace("  #install() {", f"  #disable() {{ {change} }}\n\n  #install() {{")
+    st, hits = _pool(source, split_class=True)
+    other = next(i for i, u in enumerate(hits) if u.symbol.endswith("::#disable"))
+    if on_page:
+        hits[2], hits[other] = hits[other], hits[2]
+    ranked = await _order(st, hits, _QUERY)
+    assert ranked[1] == hits[2]
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("visible", [False, True])
+async def test_a_second_setup_method_needs_visible_source(visible: bool) -> None:
+    source = _SOURCE.replace("this.#install()", "this.#install()\n      this.#reset()").replace(
+        "  #install() {", "  #reset() { this.#values.clear() }\n\n  #install() {"
+    )
+    st, hits = _pool(source)
+    if not visible:
+        hits = [u for u in hits if not u.symbol.endswith("::#reset")]
+    ranked = await _order(st, hits, _QUERY)
+    assert bool(st.body_group) is visible
+    assert ranked[1].symbol.endswith("::record") is visible
+
+
 async def test_a_second_class_can_supply_the_same_instance_methods() -> None:
     st, hits = _pool()
     hits.append(
