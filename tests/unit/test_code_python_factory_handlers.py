@@ -2583,6 +2583,49 @@ async def test_a_helper_can_call_a_job_method_that_changes_the_input(
     await _check_delegated_input(state, rows, call, changed=True)
 
 
+@pytest.mark.parametrize(
+    ("call", "params"),
+    [
+        ("prepare(self, data)", "job, items"),
+        ("prepare(data, self)", "items, job"),
+        ("prepare(data, job=self)", "items, *, job"),
+    ],
+)
+@pytest.mark.parametrize("guard_in_helper", [True, False])
+async def test_a_delegate_can_skip_the_handler(
+    call: str, params: str, guard_in_helper: bool
+) -> None:
+    state, rows = _job_case("pass")
+    rows[0].body = f"    def apply_rules(self, data): return {call}\n"
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
+    if guard_in_helper:
+        helper = f"def prepare({params}):\n    if items: return job.adjust(items[0])\n    return 7"
+        adjust = "    def adjust(self, value): return ops.round_off(self, value)"
+    else:
+        helper = f"def prepare({params}): return job.adjust(items)"
+        adjust = (
+            "    def adjust(self, items):\n"
+            "        if items: return ops.round_off(self, items[0])\n"
+            "        return 7"
+        )
+    rows.append(_unit("api", "prepare", helper, 30))
+    rows.append(_unit("api", "Job::adjust", adjust, 36))
+    rows.append(_unit("api", "", "from cart import ops", 42, "other"))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
+    assert not state.body_group
+
+
+@pytest.mark.parametrize("bind", ["if job is None: job = Job()", "job = use_default(job)"])
+async def test_the_explicit_job_parameter_can_be_reassigned(bind: str) -> None:
+    state, rows = _job_case("pass")
+    helper = f"def prepare(items, *, job=None):\n    {bind}\n    job.reset()"
+    rows.append(_unit("api", "prepare", helper, 30))
+    rows.append(_unit("api", "Job::reset", "    def reset(self): self.data = {'base': 3}", 36))
+    await _check_delegated_input(state, rows, "prepare(data, job=self)", changed=True)
+
+
 async def _check_delegated_input(
     state: _SearchState, rows: list[CodeUnit], call: str, *, changed: bool
 ) -> None:

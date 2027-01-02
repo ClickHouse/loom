@@ -412,6 +412,8 @@ def _entry_nodes(
         return None
     receiver = params[0].arg if bound else ""
     parameter = current.job_parameter(params, receiver)
+    if parameter and counts[parameter] != 1:
+        return None
     defaults = zip(reversed(params), reversed(fn.args.defaults), strict=False)
     optional = {
         p.arg
@@ -910,10 +912,10 @@ def _callback_sources(
                 else:
                     pending.update(direct)
             elif current.owns_job or current.job_arg is not None:
-                if current.owns_job and _competing_exit(
+                if _competing_exit(
                     method,
                     body,
-                    root.name if current != root else "",
+                    root.name if current.owns_job and current != root else "",
                     handler=current.scope == module and current.name in handlers,
                 ):
                     return None, False
