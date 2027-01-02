@@ -45,7 +45,6 @@ from typing import Any, Final, Literal, TypeGuard, cast, get_args
 
 from server.core.digit_checks import luhn, mod97
 from server.memory.domain import chunk_shape
-from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 
 HIGH: Final = "high"
 MEDIUM: Final = "medium"
@@ -1076,17 +1075,6 @@ def inherited_sensitivity(source_levels: Iterable[str | None], text: str) -> Sen
 
 
 SENSITIVITY_TAG_PREFIX: Final = "sensitivity:"
-# Tags that say what a row's text holds: the note a person wrote about the row, and the
-# labels a write sets from the text.
-TAGS_ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
-
-
-def without_tags_about_the_text(tags: Iterable[str]) -> list[str]:
-    """`tags` as a read lists them for a row it serves without its text: every tag but
-    those `TAGS_ABOUT_THE_TEXT` names."""
-    return [t for t in tags if not t.startswith(TAGS_ABOUT_THE_TEXT)]
-
-
 _CONTACT_INTENT = re.compile(
     r"\b(?:reach|contact|e-?mail(?:s|ed|ing)?|phone|get (?:a )?hold of|"
     r"call (?:him|her|them|me|us|the)|"

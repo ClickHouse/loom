@@ -86,7 +86,6 @@ from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.recall import query_tokens
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
-from server.memory.domain.sensitivity import without_tags_about_the_text
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
@@ -361,10 +360,24 @@ def seats(
     return {seat.key: seat for seat in cap_rows_per_key(ranked, cap)}
 
 
-def _tags(row: MemoryRow, answer: KeyAnswer) -> list[str]:
-    """The tags a hit lists: the version's, less those that say what its text holds when
-    the text is refused, as `memory.history` lists a version without its text."""
-    return without_tags_about_the_text(row.tags) if answer.refused else list(row.tags)
+def _about_the_text(input: MemorySearchInput, answer: KeyAnswer, row: MemoryRow) -> dict[str, Any]:
+    """The fields of a hit that hold the version's text or say something of it: its
+    excerpt, the date the text names, the start its writer stated, its source, whether
+    an attestation binds it, and its tags. A hit whose text is refused carries none of
+    them, as a read by key serves that version (`get_output.past_output`)."""
+    if answer.refused:
+        return {"content_excerpt": "", "tags": [] if input.include_tags else None}
+    return {
+        "content_excerpt": _text(row),
+        "temporal_anchor": _iso(row.temporal_anchor),
+        "temporal_confidence": float(row.temporal_confidence or 0.0),
+        "valid_at": _iso(row.valid_at),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        "verified": attests(row.verified_by, row.verified_sha256, row.content_sha256),
+        "source_resource_id": row.source_resource_id or "",
+        "tags": list(row.tags) if input.include_tags else None,
+    }
 
 
 def _hit(
@@ -382,14 +395,10 @@ def _hit(
     hit = _MemorySearchHit(
         memory_key=row.memory_key,
         memory_type=row.memory_type,
-        content_excerpt="" if answer.refused else _text(row),
         distance=distance,
         similarity=max(0.0, 1.0 - distance),
         rank_score=seat.rank_score,
         score_components=seat.score_components,
-        temporal_anchor=_iso(row.temporal_anchor),
-        temporal_confidence=float(row.temporal_confidence or 0.0),
-        valid_at=_iso(row.valid_at),
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
@@ -398,11 +407,6 @@ def _hit(
         version=row.version,
         created_at=_iso(row.created_at),
         source_class=fenced_class(row.source_class),
-        # whether an attestation binds the text of the version served, which memory.ask
-        # at that time reads for its probation
-        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
-        source_resource_id=row.source_resource_id or "",
-        tags=_tags(row, answer) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
         matched_on="vector" if by_vector else "words",
         recorded_at=answer.recorded_at,
@@ -413,6 +417,7 @@ def _hit(
         since="current" if answer.since == "current" else "changed",
         status_dated=decision.status_dated,
         withheld="refused" if answer.refused else None,
+        **_about_the_text(input, answer, row),
     )
     hit._row_tags = tuple(row.tags)
     hit._row_identity = (row.agent, row.user_id, row.session_id)

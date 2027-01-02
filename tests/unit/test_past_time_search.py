@@ -18,14 +18,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
-from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
-from server.memory.domain.sensitivity import (
-    ATTRIBUTE_TAG_PREFIX,
-    SENSITIVITY_TAG_PREFIX,
-    TAGS_ABOUT_THE_TEXT,
-)
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -1097,20 +1091,24 @@ async def test_a_past_time_hit_sends_its_ranking_terms_only_under_explain(
 
 
 @pytest.mark.parametrize("include_tags", [True, False])
-async def test_a_hit_served_without_its_text_lists_no_tag_about_the_text(
+async def test_a_hit_served_without_its_text_carries_no_field_about_the_text(
     monkeypatch: pytest.MonkeyPatch, include_tags: bool
 ) -> None:
-    """A hit whose text matches a deletion is served without it, and under `include_tags`
-    without its set-aside note and the labels a write set from the text; a hit served
-    with its text lists every tag, and no hit lists tags unasked. Fails when the hit
-    without its text lists a tag `TAGS_ABOUT_THE_TEXT` names."""
-    assert TAGS_ABOUT_THE_TEXT == (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
-    others = ["team:support", "set-aside:priority"]
-    about = [f"{prefix}{word}" for prefix, word in zip(TAGS_ABOUT_THE_TEXT, "abc", strict=True)]
-    kept = [
-        (key, row.model_copy(update={"tags": [*others, *about]}))
-        for key, row in _session_rows(_days(2))
-    ]
+    """A hit whose text matches a deletion is served without it, and without the date the
+    text names, the start its writer stated, its source, its attestation and its tags. A
+    hit served with its text carries each, and no hit lists tags unasked. Fails when the
+    hit without its text carries one of them."""
+    named = NOW - timedelta(days=40)
+    about = {
+        "tags": ["team:support", "attribute:a"],
+        "temporal_anchor": named,
+        "temporal_confidence": 0.8,
+        "source_resource_id": "doc-1",
+        "verified_by": "human:reviewer",
+        "verified_sha256": "abc",
+    }
+    stated = _days(2)
+    kept = [(key, row.model_copy(update=about)) for key, row in _session_rows(stated)]
     _sessions_held(monkeypatch, kept)
 
     async def _first_refused(_org: str, _ns: str, answers: dict[Any, Any], _sized: Any) -> set[Any]:
@@ -1123,11 +1121,19 @@ async def test_a_hit_served_without_its_text_lists_no_tag_about_the_text(
     with degradations.unit():
         out = await past_time.search_at(asked, INSTANTS)
     hits = {h.withheld: h for h in out.results}
-    assert set(hits) == {"refused", None} and hits["refused"].content_excerpt == ""
+    assert set(hits) == {"refused", None}
+    without, served = hits["refused"], hits[None]
+    assert (without.content_excerpt, bool(served.content_excerpt)) == ("", True)
+    assert (without.temporal_anchor, served.temporal_anchor) == ("", named.isoformat())
+    assert (without.temporal_confidence, served.temporal_confidence) == (0.0, 0.8)
+    assert stated[1] is not None
+    assert (without.valid_at, served.valid_at) == ("", stated[1].isoformat())
+    assert (without.source_resource_id, served.source_resource_id) == ("", "doc-1")
+    assert (without.verified, served.verified) == (False, True)
     if include_tags:
-        assert (hits["refused"].tags, hits[None].tags) == (others, [*others, *about])
+        assert (without.tags, served.tags) == ([], about["tags"])
     else:
-        assert (hits["refused"].tags, hits[None].tags) == (None, None)
+        assert (without.tags, served.tags) == (None, None)
 
 
 async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_kept(

@@ -39611,15 +39611,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       answered. A rollback needs no step. `frontend/src/views/CatalogueCard.test.tsx` and
       `tests/unit/test_sdk_cli_catalog.py` check N's side; the mixed-version gate does not
       check this rule.
-1467. **A `memory.search` with a time field lists no set-aside note or label set from the
-      text on a hit it serves without its text** (no migration, no setting, no wire field;
-      no stored row changes; `_tags` in `server/memory/app/search/past_time.py`,
-      `sensitivity.without_tags_about_the_text`). On N a hit with `withheld: "refused"`
-      lists, under `include_tags`, its tags without any `set-aside-note:`, `sensitivity:`
-      or `attribute:` tag, as `memory.history` lists a version without its text (rule
-      1465); a hit served with its text lists every tag. N-1 lists such a hit's tags as
-      stored while it serves the call, so while both builds serve, the same hit can list
-      those tags in one answer and not in the next. A rollback needs no step.
+1467. **A hit a `memory.search` with a time field serves without its text carries no field
+      that says something of the text** (no migration, no setting, no wire field; no
+      stored row changes; `_about_the_text` in `server/memory/app/search/past_time.py`).
+      On N a hit with `withheld: "refused"` carries an empty `temporal_anchor`, `valid_at`
+      and `source_resource_id`, a `temporal_confidence` of 0, `verified: false` and, under
+      `include_tags`, an empty `tags`, as a read by key of that version carries none of
+      them; a hit served with its text carries each as before. While both builds serve, a
+      call gets the answer of the build that serves it, so those fields of the same hit
+      can differ between two answers. A rollback needs no step.
       `tests/unit/test_past_time_search.py` checks N's side; the mixed-version gate does
       not check this rule.
 

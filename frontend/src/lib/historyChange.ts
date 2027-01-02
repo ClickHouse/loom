@@ -17,7 +17,7 @@ export function listedWithoutText(h: MemoryHistoryEntry): boolean {
 
 // The tags the history leaves out of a version it lists without its text: a set-aside's
 // note and the labels a write sets from the text (the server's
-// `sensitivity.TAGS_ABOUT_THE_TEXT`), and, of a key with a `high` version, the people tags
+// `curation._ABOUT_THE_TEXT`), and, of a key with a `high` version, the people tags
 // (`decision_schema.OWNER_TAG`, `MAKER_TAG`).
 const LEFT_OUT_WITHOUT_TEXT = ["set-aside-note:", "sensitivity:", "attribute:", "decision:owner:", "decision:maker:"];
 

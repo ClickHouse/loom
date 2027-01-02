@@ -968,8 +968,7 @@ class _MemorySearchHit(
     author: str | None = None
     # The row's tags, present only under `include_tags=true`:
     # a list (possibly empty for chunk / digest / derived hits) when asked,
-    # absent from the payload otherwise. A hit whose text is `withheld` lists no
-    # `set-aside-note:`, `sensitivity:` or `attribute:` tag.
+    # absent from the payload otherwise. A hit whose text is `withheld` lists none.
     tags: Annotated[list[str] | None, CONTENT] = None
     # Reliance counters, present only under `include_usage=true`; absent from the
     # payload otherwise. A chunk / digest / derived hit reads 0 / false.
@@ -1068,7 +1067,9 @@ class _MemorySearchHit(
     since: Literal["current", "changed", "deleted"] | None = None
     # False when the time the version's status took effect is not recorded.
     status_dated: bool | None = None
-    # `refused` when the version's text matches a deletion: the hit carries no text.
+    # `refused` when the version's text matches a deletion: the hit carries no text, and
+    # its `temporal_anchor`, `temporal_confidence`, `valid_at`, `source_resource_id`,
+    # `verified` and `tags` are left at their defaults.
     withheld: Literal["refused"] | None = None
     version: int = 0
     # Exact decimal revision. Unknown revisions have no wire value or schema default.

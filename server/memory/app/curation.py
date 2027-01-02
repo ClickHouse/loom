@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -118,7 +118,7 @@ from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
-from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.record_kinds import KINDS, SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     is_content_hash,
@@ -126,9 +126,10 @@ from server.memory.domain.redaction_lineage import (
     same_text,
 )
 from server.memory.domain.sensitivity import (
+    ATTRIBUTE_TAG_PREFIX,
+    SENSITIVITY_TAG_PREFIX,
     listed_text,
     value_reads_high,
-    without_tags_about_the_text,
 )
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
@@ -638,13 +639,18 @@ def _served_sha256(r: HistoryVersion) -> str:
     return served_hash({"value": r.value, "value_json": r.value_json})
 
 
+# Tags that say what a version's text holds: the note a person wrote about the row, and
+# the labels a write sets from the text.
+_ABOUT_THE_TEXT: Final = (SET_ASIDE_NOTE, SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
+
+
 def _tags_without_text(r: HistoryVersion, guard: HistoryGuard) -> list[str]:
     """The tags of a revision memory.history lists without its text: every tag but its
     set-aside note, free text a person wrote about the row, its `sensitivity:` and
     `attribute:` labels, which a write sets from the text, and, of a key with a `high`
     version, its people tags, which name the owner and the decision maker as the text
     does."""
-    tags = without_tags_about_the_text(r.tags)
+    tags = [t for t in r.tags if not t.startswith(_ABOUT_THE_TEXT)]
     return without_people_tags(tags) if guard.high_key(r) else tags
 
 
@@ -1376,6 +1382,7 @@ async def redact_version(
     gated: bool = True,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -1388,7 +1395,10 @@ async def redact_version(
     decision it keeps, and its replay) only a typed record that states a redacted
     version's text is purged: the erasure judged each record of the decision by its own
     texts, emptied those it scrubbed and keeps the others as written, one stamped in the
-    redacted version's span included. The live head is refused either way."""
+    redacted version's span included. With `keep_requests` (a decision move's redaction of
+    the history of a row kept under its source's derived shadow) the key's change requests
+    stay: the move's purge carries each one the store it moves the decision to lacks, then
+    deletes them, under its own check. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     identity = _key_identity(org, target)
@@ -1434,6 +1444,7 @@ async def redact_version(
                 redacted_by=redacted_by,
                 stated_only=stated_only,
                 announce=announce,
+                keep_requests=keep_requests,
             )
 
 
@@ -1451,6 +1462,7 @@ async def _scrub_version(
     redacted_by: str,
     stated_only: bool = False,
     announce: bool = True,
+    keep_requests: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it; `heads` are the key's live
     heads it read (`live_heads`)."""
@@ -1537,7 +1549,10 @@ async def _scrub_version(
     ]
     # A request is filed under the name of the head it was refused on, or the target a
     # caller names, so the key's requests are purged under both of its names.
-    await change_requests.purge_keys(org, tuple(naming.key_names(target.namespace)), asked_about)
+    if not keep_requests:
+        await change_requests.purge_keys(
+            org, tuple(naming.key_names(target.namespace)), asked_about
+        )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer. Every row of the org that lists the key is
     # deleted here: windows hold bare keys, a scrubbed profile key may be the only row of a
