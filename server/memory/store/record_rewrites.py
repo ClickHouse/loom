@@ -39,6 +39,11 @@ SELECT toString(record_id) AS rid, version
 FROM loom.memory_records FINAL
 WHERE {_KEY} AND {_IDS}
 LIMIT {{lim:UInt32}}"""
+_STATES: Final = f"""
+SELECT toString(record_id) AS rid, toString(status) AS state
+FROM loom.memory_records FINAL
+WHERE {_KEY} AND {_IDS}
+LIMIT {{lim:UInt32}}"""
 _ACTIVE: Final = f"""
 SELECT toString(record_id) AS rid
 FROM loom.memory_records FINAL
@@ -230,25 +235,6 @@ async def stored(
     return records, {str(r["rid"]) for r in active}, by_record
 
 
-async def record_versions(
-    org: str,
-    namespace: str,
-    schema: str,
-    memory_key: str,
-    record_ids: Collection[str],
-    *,
-    ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """Read sequentially: the version of each record of `record_ids` the key holds, any
-    status; no column else."""
-    client = ch or _default_client()
-    ids = sorted(set(record_ids))
-    params = _params(org, namespace, schema, memory_key) | {"ids": ids}
-    with own_write_reads():
-        rows = await client.query_all(_VERSIONS, params | {"lim": len(ids)})
-    return {str(r["rid"]): int(r["version"]) for r in rows}
-
-
 async def versions(
     org: str,
     namespace: str,
@@ -259,13 +245,33 @@ async def versions(
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, int], set[str]]:
     """Read sequentially: the version of each record of `record_ids` the key holds, any
-    status (`record_versions`), and the key's active record ids; no column else."""
+    status, and the key's active record ids; no column else."""
     client = ch or _default_client()
-    held = await record_versions(org, namespace, schema, memory_key, record_ids, ch=client)
-    params = _params(org, namespace, schema, memory_key) | {"ids": sorted(set(record_ids))}
+    ids = sorted(set(record_ids))
+    params = _params(org, namespace, schema, memory_key) | {"ids": ids}
     with own_write_reads():
+        rows = await client.query_all(_VERSIONS, params | {"lim": len(ids)})
         active = await client.query_all(_ACTIVE, params | {"lim": 1_000})
-    return held, {str(r["rid"]) for r in active}
+    return {str(r["rid"]): int(r["version"]) for r in rows}, {str(r["rid"]) for r in active}
+
+
+async def record_states(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """Read sequentially: the status of each record of `record_ids` the key holds; no
+    column else."""
+    client = ch or _default_client()
+    ids = sorted(set(record_ids))
+    params = _params(org, namespace, schema, memory_key) | {"ids": ids}
+    with own_write_reads():
+        rows = await client.query_all(_STATES, params | {"lim": len(ids)})
+    return {str(r["rid"]): str(r["state"]) for r in rows}
 
 
 async def restamp(

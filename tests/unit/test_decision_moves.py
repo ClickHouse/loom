@@ -2513,7 +2513,7 @@ def test_a_copy_whose_source_holds_no_record_landed_when_a_redaction_took_each_t
         ),
     ],
 )
-@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("where", ["clickhouse", "postgres", "pending"])
 def test_a_record_the_target_still_holds_is_never_left_out(
     world: _World,
     held: _Records,
@@ -2521,24 +2521,27 @@ def test_a_record_the_target_still_holds_is_never_left_out(
     history: list[Version],
     stamps: list[RecordStamp],
     kept: list[RecordStamp],
-    authority: str,
+    where: str,
 ) -> None:
     """The collection holds a copy's record that a redaction there kept, and a person
-    erasure at the source scrubbed the record since, so it states no text. Under Postgres
-    the authority holds the record's head and its send has not delivered the row to
-    ClickHouse yet. Fails when the move leaves the record out as one a redaction took,
-    which keeps the collection's unerased copy over the erasure's rewrite: a redaction's
-    purge deletes a record's row first, under Postgres the authority's head, so one the
-    collection holds there no redaction began to take."""
+    erasure at the source scrubbed the record since, so it states no text. The copy is
+    superseded: under Postgres the key's head is the live record's, and the copy is in
+    `loom.memory_records`, or only in a row a pending send carries. Fails when the move
+    leaves the record out as one a redaction took, which keeps the collection's unerased
+    copy over the erasure's rewrite: a redaction's purge deletes a record there first, so
+    one the collection holds there no redaction began to take."""
     monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
     world.target_history = list(history)
-    world.target_stamps = list(stamps)
     world.source_stamps = list(kept)
-    if authority == "postgres":
-        world.pg = held.pg = True
-        held.pg_heads_there = [s.record_id for s in stamps]
+    copies = {s.record_id: s.first_version for s in stamps}
+    if where == "clickhouse":
+        held.there = copies
     else:
-        held.there = {s.record_id: s.first_version for s in stamps}
+        world.pg = held.pg = True
+        held.pg_heads_there = [_RID]
+        held.there = {_RID: 45, **copies} if where == "postgres" else {_RID: 45}
+        if where == "pending":
+            held.owed_there = [{"memory_key": KEY, "record_id": r} for r in copies]
     found = _target_redacted(world)
     assert found.scrubbed and found.records == frozenset()
 
@@ -2547,12 +2550,12 @@ def test_a_record_the_target_still_holds_is_never_left_out(
 def test_a_record_a_purge_in_the_target_stopped_partway_through_is_still_left_out(
     world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
-    """A redaction of the copy's earlier version in the collection took its record, and the
-    purge of that record stopped partway: it deleted the record's row, under Postgres the
-    authority's head, and failed before the version mirror, which a read of the key over
-    both record tables still finds it in. Fails when the move reads the record as one the
-    collection holds and copies it back from the source, with the text the redaction
-    removed."""
+    """A redaction of the copy's earlier version in the collection took its superseded
+    record, and the purge of that record stopped partway: it deleted the record's row in
+    `loom.memory_records` and failed before the version mirror, which a read of the key
+    over both record tables still finds it in. Under Postgres the key's head, the live
+    record's, stands. Fails when the move reads the record as one the collection holds and
+    copies it back from the source, with the text the redaction removed."""
     monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
     _earlier_redacted(world)
     world.target_stamps = [
@@ -2562,9 +2565,28 @@ def test_a_record_a_purge_in_the_target_stopped_partway_through_is_still_left_ou
     held.there = {_RID: 45}
     if authority == "postgres":
         world.pg = held.pg = True
-        held.there[_OLD] = 45
         held.pg_heads_there = [_RID]
     assert _target_redacted(world).records == frozenset({_OLD})
+
+
+def test_an_active_record_whose_head_a_purge_in_the_target_deleted_is_still_left_out(
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres, a redaction of the copy's newest text in the collection took the
+    head's record, and the purge of that record stopped partway: its first step deleted the
+    authority's head, and it failed before the record's row in `loom.memory_records`,
+    which still reads active. Fails when the move reads the record as one the collection
+    holds and copies it back from the source, with the text the redaction removed."""
+    monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
+    world.target_history = list(_NEWEST_SCRUBBED)
+    world.source_stamps = list(_STAMPS)
+    world.target_stamps = [
+        RecordStamp(_OLD, 45, _EARLIER_JSON, SCHEMA_NAME),
+        RecordStamp(_RID, 45, _NOW_JSON, SCHEMA_NAME),
+    ]
+    world.pg = held.pg = True
+    held.there = {_RID: 45, _OLD: 45}
+    assert _target_redacted(world).records == frozenset({_RID})
 
 
 def _target_redacted(world: _World) -> decision_moves._Redacted:
@@ -2584,38 +2606,44 @@ def _target_redacted(world: _World) -> decision_moves._Redacted:
     )
 
 
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 def test_a_repeat_writes_an_erasures_rewrite_over_a_copy_the_target_still_holds(
-    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch
+    world: _World, held: _Records, monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
     """A key left `purging` with the source's head standing. A redaction in the collection
     scrubbed the copy's earlier version while a later version restated its text, so it
     kept the copy's record, and a person erasure at the source then rewrote that record at
-    a newer version. Fails when the next assignment's move leaves the record out as one the
-    redaction took, or writes other than the erasure's rewrite over the copy: the
-    collection would keep the unerased text."""
+    a newer version. Under Postgres the key's head is the live record's, and the copy is a
+    superseded record in `loom.memory_records`. Fails when the next assignment's move
+    leaves the record out as one the redaction took, or writes other than the erasure's
+    rewrite over the copy: the collection would keep the unerased text."""
     monkeypatch.setattr(records, "copy_records", _COPY_RECORDS)
     monkeypatch.setattr(records, "records_held", _RECORDS_HELD)
-    _left_purging(world, monkeypatch, "clickhouse")
-    copied = {str(r["record_id"]): int(r["version"]) for r in held.inserted}
+    held.pg = authority == "postgres"
+    _left_purging(world, monkeypatch, authority)
+    copied = {str(r["record_id"]): int(r["version"]) for r in _sent(held)}
     _earlier_redacted(world)
     world.target_history = [*world.target_history, Version(50, EARLIER)]
     world.source_stamps = [
         RecordStamp(_OLD, 41, _ERASED_JSON, SCHEMA_NAME),
         RecordStamp(_RID, 42, _NOW_JSON, SCHEMA_NAME),
     ]
-    world.target_stamps = [
-        RecordStamp(_OLD, 3, _EARLIER_JSON, SCHEMA_NAME),
-        RecordStamp(_RID, copied[_RID], _NOW_JSON, SCHEMA_NAME),
-    ]
     world.records_there = True
     held.texts = {_OLD: _ERASED_JSON}
-    held.there, held.inserted = {_RID: copied[_RID], _OLD: 3}, []
+    held.there, held.pg_heads_there = {_RID: copied[_RID], _OLD: 3}, [_RID]
+    held.inserted, held.sent = [], []
     assert _move() == decision_moves.Moved(KEY, "")
     # The erasure's rewrite, which states no text, under the keys a widening sets.
     rewrite = {**json.loads(_ERASED_JSON), **decision_moves.WIDENED}
-    assert [(r["record_id"], json.loads(r["record_json"])) for r in held.inserted] == [
+    assert [(r["record_id"], json.loads(r["record_json"])) for r in _sent(held)] == [
         (_OLD, rewrite)
     ]
+
+
+def _sent(held: _Records) -> list[dict[str, Any]]:
+    """The record rows a copy wrote: under Postgres those it sent through the authority's
+    copy of the heads, else those it inserted."""
+    return held.sent if held.pg else held.inserted
 
 
 def test_a_copy_adds_the_chunks_the_planner_writes_for_the_source_heads_value() -> None:
@@ -4712,9 +4740,10 @@ _FIELDS = {
 @dataclass
 class _Records:
     """The source's records of the key (each at version 5, stating its text of `texts`
-    where it has one), what the target holds (record id -> version) and receives, and
-    under Postgres the authority's heads at the source and at the target, the rows its jobs
-    owe ClickHouse and the rows each copy of the heads was sent."""
+    where it has one), what the target holds in `loom.memory_records` (record id ->
+    version; a copy keeps each record's status) and receives, and under Postgres the
+    authority's heads at the source and at the target, the rows its jobs owe ClickHouse
+    there, the ids and the rows each copy of the heads was sent."""
 
     ids: list[str] = field(default_factory=lambda: sorted([_RID, _OLD]))
     heads_copied: list[list[str]] = field(default_factory=list)
@@ -4727,6 +4756,8 @@ class _Records:
     pg_heads_there: list[str] = field(default_factory=list)
     texts: dict[str, str] = field(default_factory=dict)
     owed: list[dict[str, Any]] = field(default_factory=list)
+    owed_there: list[dict[str, Any]] = field(default_factory=list)
+    sent: list[dict[str, Any]] = field(default_factory=list)
     keys_read: list[str] = field(default_factory=list)
 
 
@@ -4752,11 +4783,11 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         state.keys_read.append(key)
         return {r: v for r, v in state.there.items() if r in wanted}, set(state.active_there)
 
-    async def record_versions(
+    async def record_states(
         org: str, namespace: str, schema: str, key: str, wanted: Any
-    ) -> dict[str, int]:
+    ) -> dict[str, str]:
         assert namespace == COLLECTION
-        return {r: v for r, v in state.there.items() if r in wanted}
+        return {r: rows[r][0] for r in state.there if r in wanted}
 
     async def stored(org: str, namespace: str, schema: str, key: str, wanted: Any, names: Any):
         assert namespace == MIRROR
@@ -4795,8 +4826,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
         state.fields += fields_
 
     async def pending(org: str, namespace: str, keys: Any, schemas: Any, writer: Any) -> list:
-        assert (namespace, list(keys), list(schemas)) == (MIRROR, [KEY], ["decision"])
-        return list(state.owed)
+        assert (list(keys), list(schemas)) == ([KEY], ["decision"])
+        return list(state.owed if namespace == MIRROR else state.owed_there)
 
     async def heads(org: str, namespace: str, keys: Any, schemas: Any, writer: Any) -> list:
         rids = state.pg_heads if namespace == MIRROR else state.pg_heads_there
@@ -4805,7 +4836,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
     monkeypatch.setattr(records.record_store, "writer_record_ids", ids)
     monkeypatch.setattr(records, "_active_schema", schema)
     monkeypatch.setattr(records.record_rewrites, "versions", versions)
-    monkeypatch.setattr(records.record_rewrites, "record_versions", record_versions)
+    monkeypatch.setattr(records.record_rewrites, "record_states", record_states)
     monkeypatch.setattr(records.record_rewrites, "stored", stored)
     monkeypatch.setattr(records.record_store, "insert_copies", insert)
     monkeypatch.setattr(records.pg, "enabled", lambda: state.pg)
@@ -4813,6 +4844,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
 
     async def copy_heads(org: str, schema: str, key: str, **kw: Any) -> Any:
         state.heads_copied.append(sorted(str(r["record_id"]) for r in kw["rows"]))
+        state.sent += kw["rows"]
         return "job"
 
     async def send_held(job: Any) -> None:

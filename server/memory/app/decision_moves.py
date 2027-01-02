@@ -1418,12 +1418,12 @@ def _paired_at(held: Sequence[Version], stamp: RecordStamp, upto: int) -> int:
     stamped at the newest version at or below `upto` holding the text of the version its own
     stamp falls on, the newest non-tombstone version the target holds at or before the older
     of its stamp and `upto`. Only a copy the target no longer holds where a purge of records
-    deletes first is decided by this pairing (`_target_redacted` keeps every other), and
-    both steps are needed for it: its own version's text, where a redaction of that version
-    took the copy though the newest version stands, and the newest version up to `upto`
-    holding that text, where a pin of it took the copy with the pin. A version above `upto`
-    that repeats the text after another text is not counted: the redaction kept a copy such
-    a version stood for, and that copy the target still holds."""
+    deletes it first (`records.records_held`) is decided by this pairing (`_target_redacted`
+    keeps every other), and both steps are needed for it: its own version's text, where a
+    redaction of that version took the copy though the newest version stands, and the newest
+    version up to `upto` holding that text, where a pin of it took the copy with the pin. A
+    version above `upto` that repeats the text after another text is not counted: the
+    redaction kept a copy such a version stood for, and that copy the target still holds."""
     if not record_is_scrubbed(stamp.record_json):
         return upto
     marks = [v for v in held if not v.tombstoned and v.version <= upto]
@@ -1476,13 +1476,14 @@ async def _target_redacted(
     head there (`there`), as for a first move. The versions the target holds
     (`key_versions`, under the Postgres authority the journal's too), with those the copy
     adds (`versions`), tell whether one is scrubbed and which is the live head once the copy
-    lands; the source's records and the target's code links are read only where one is,
-    and the target's records only where the pairing (`_records_gone`) names one taken. A
-    record the target still holds in the stores a purge of records deletes first
-    (`records.records_held`) is one no redaction there began to take, so it is never left
-    out, whatever the pairing names: the source's state of it, such as an erasure's
-    rewrite, is copied over it. One a purge that stopped partway left only in the later
-    stores, such as the version mirror, goes as the pairing names it."""
+    lands; the source's records and the target's code links are read only where one is, and
+    the target's records only where the pairing (`_records_gone`) names one taken. A record
+    the target still holds where a purge of records deletes it first
+    (`records.records_held`: its row in `loom.memory_records`; under the Postgres authority
+    the key's head, a row a pending send carries, or a row there at a status other than
+    active) is one no redaction there began to take, so it is never left out, whatever the
+    pairing names: the source's state of it, such as an erasure's rewrite, is copied over
+    it. One a purge stopped partway through goes as the pairing names it."""
     if there is None:
         return _NOTHING_REDACTED
     ids = sorted(versions.ids | {str(there.memory_id)})
