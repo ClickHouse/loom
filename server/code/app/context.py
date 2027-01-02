@@ -365,6 +365,11 @@ async def _build_map_text(
         degradations.partial("code_index", "most_called_dropped", e)
         hubs = []
     if hubs:
+        from server.code.domain.package_tour import CALL_NOTE
+
+        # An empty weekly section must not trim a complete package example.
+        keep_tour = len(lines) > 2 and lines[2] == CALL_NOTE
+        start = len(lines)
         head = "## Most-called symbols" + (f" under {module_prefix}" if module_prefix else "")
         lines.extend(["", head + " (non-test call sites; weekly)"])
         for h in hubs:
@@ -374,6 +379,8 @@ async def _build_map_text(
             )
             if token_budget and estimate_tokens("\n".join(lines)) > token_budget:
                 lines.pop()
+                if keep_tour and len(lines) == start + 2:
+                    del lines[start:]
                 break
     text, cut = fit_pack_budget("\n".join(lines), token_budget)
     end = 1 + len(entries)
@@ -420,10 +427,13 @@ async def _map_example(
     ]
     original = "\n".join(entries)
     # Skip the graph read when there is little room even for the paths and test.
-    if len(original) - len("\n".join(compact)) < 160:
+    labels = "\n".join(compact)
+    savings = len(original) - len(labels)
+    if savings < 160:
         return []
     try:
-        example = await reading_list(repo, org, ns, model, 0, ranked=roots)
+        room = min(savings - 1, reply_chars(original) - reply_chars(labels) - 2)
+        example = await reading_list(repo, org, ns, model, max(1, room // 4), ranked=roots)
     except Exception as exc:  # noqa: BLE001 — the ranked files still answer
         degradations.partial("code_index", "entry_modules_dropped", exc)
         return []

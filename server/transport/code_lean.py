@@ -44,6 +44,7 @@ from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES, CodeEditContex
 from server.code.app.grep_source import match_revisions
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.extract.py_notebooks import is_notebook_path
+from server.code.domain.package_tour import CALL_NOTE
 from server.code.domain.scope import current_code_scope
 from server.code.domain.symbol_documentation import description_repeats_body
 from server.code.domain.units import estimate_json_tokens
@@ -1024,8 +1025,12 @@ def tour_evidence(out: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
             "source": "Numbered excerpts are indexed source. Cite their locations directly.",
             "paths": "Call sites and target spans come from static analysis. "
             "Dynamic dispatch and branch execution can differ.",
-            "selection": "Ranked examples. Test links use imports or matching names. "
-            "They do not establish test coverage.",
+            "selection": (
+                "Tests call the entry or implementation. Coverage is unknown."
+                if paths.startswith(CALL_NOTE + "\n")
+                else "Ranked examples. Test links use imports or matching names. "
+                "They do not establish test coverage."
+            ),
         },
         "next": {
             "action": "answer",
