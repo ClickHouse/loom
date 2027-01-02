@@ -7691,9 +7691,9 @@ a refusal and in the decision row, count the rows that carry no labels.
 
 `cost.summary` reads the same statement whatever its window holds. The daily roll-up folds
 no row that carries labels (`agent_cost_rollup_refresh` counts them apart, in
-`labelled_ops_state`, which no read serves), the roll-up statement's tail reads the rows
-that carry none, and a leg of its own reads the window's rows whose labels the request is
-served; a summary read from the events binds the same labels. Every read tests each row
+`labelled_ops_state`, which no read serves), and the roll-up statement's tail leg reads,
+with the rows past the roll-up's marks that carry none, the window's rows whose labels the
+request is served; a summary read from the events binds the same labels. Every read tests each row
 of its window, so the rows and bytes it reads grow with a row its caller is not served: a
 summary holds its store figures back (`request_work.withhold_store_parts`). The analyst
 views that `insights.query` reads, and the SQL surface's `sql_v1_agent_events` and
