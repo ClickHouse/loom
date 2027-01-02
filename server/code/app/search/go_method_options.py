@@ -208,7 +208,9 @@ def _base_name(expr: Any) -> str:
     return _text(expr)
 
 
-def _passes_outer_value(method: _Function, block: Any, field: str, destination: str) -> bool:
+def _passes_outer_value(
+    method: _Function, block: Any, field: str, destination: str, kept: set[int]
+) -> bool:
     """A call inside an initializer can mutate a parameter or a bound pointer."""
     names = {
         _text(n)
@@ -242,17 +244,22 @@ def _passes_outer_value(method: _Function, block: Any, field: str, destination: 
     for node in named_descendants(block):
         if node.type != "call_expression":
             continue
-        receiver = _text(_field(node, "function"), "operand")
-        if receiver in names:
+        receiver = _field(_field(node, "function"), "operand")
+        if _base_name(receiver) in names:
             arg = _one(node, "arguments")
             if (
-                receiver != collector
+                _text(receiver) != collector
                 or node.parent.type != "expression_statement"
                 or not arg
                 or arg.type != "composite_literal"
                 or _text(arg, "type") != result
             ):
-                return True
+                # Keep a direct lookup in full. A nested call also needs
+                # its controlling statement, so keep the original body.
+                step = node.parent.parent
+                if not step or _binding(step)[1] != node or step.parent.parent != block:
+                    return True
+                kept.update(range(step.start_point[0], step.end_point[0] + 1))
         if any(_base_name(a) in names for a in _parts(node, "arguments")):
             return True
     return False
@@ -336,7 +343,7 @@ def _slice_gap(
         if (
             not destination
             or not (kept := _slice_writes(block, steps, field, destination))
-            or _passes_outer_value(method, block, field, destination)
+            or _passes_outer_value(method, block, field, destination, kept)
         ):
             return []
         return [unit.start_line + i for i in range(start, end) if i not in kept]

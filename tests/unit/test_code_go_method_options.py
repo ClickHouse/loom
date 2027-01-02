@@ -423,6 +423,35 @@ async def test_an_initializer_can_write_a_field_through_a_pointer(value: str) ->
     assert "json.Unmarshal" in got[0].body
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        "if err := r.row.UnmarshalJSON(nextRaw()); err != nil { return }",
+        "if err := r.rows[0].read(); err != nil { return }",
+        "item := r.row.load()",
+    ],
+)
+async def test_a_nested_receiver_can_change_the_record(call: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        f"        {call}\n"
+        + "        items = reflect.Append(items, item)\n" * 60
+        + "        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert call in got[0].body
+    if call.startswith("if"):
+        assert got == budget_units(page, budget)[0]
+    else:
+        assert got[0].granularity == "preview"
+
+
 @pytest.mark.parametrize("local", [True, False])
 async def test_a_returned_error_collection_is_distinct_from_a_row_alias(local: bool) -> None:
     page = _page()
