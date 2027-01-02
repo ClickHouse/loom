@@ -69,7 +69,7 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     spec = corpus.Spec(seed=5, dims=load.width(entries[hosted.FIXED]), topics=4, words=30)
     total = 4 * len(load.DEAL)
     source = hosted.generator_source(spec, 2)
-    run_args = Namespace(rung="H1", in_flight=2, neighbour_documents=0, batch=8)
+    run_args = Namespace(rung="H1", in_flight=2, neighbour_documents=0)
     h1 = hosted.Run(
         run_args,
         entries,

@@ -378,7 +378,7 @@ async def test_the_second_batchs_block_sets_the_writes_in_flight_at_the_default_
     # Half the default timeout, 2.5 s, over four times the block, from 1 to 8; a given
     # --in-flight is kept.
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
-    run = _run(in_flight=given, batch=10)
+    run = _run(in_flight=given)
     timed: list[list[int]] = []
     beside: dict[int, set[int]] = {}  # the batches writing as each starts
     running: list[int] = []
@@ -419,7 +419,7 @@ async def test_the_second_batchs_longest_loop_block_is_measured_and_the_first_is
     # up between them: its longest block is about 30 ms, which gives 8, not the 120 ms of
     # them all, which would give 5.
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
-    run = _run(in_flight=None, batch=10)
+    run = _run(in_flight=None)
 
     def held(seconds: float) -> None:
         ends = time.perf_counter() + seconds
@@ -616,7 +616,7 @@ async def test_the_directory_namespace_deals_a_generated_document_by_its_topic(
 
     monkeypatch.setattr(load, "write_batch", write_batch)
     monkeypatch.setattr(hosted, "DEAL_SAMPLE", 2)
-    run = _run(batch=50)
+    run = _run()
     run.layouts = hosted.layouts(400)
 
     await hosted.load_corpus(run, generator_batches(SPEC, 400, 50), (), at_mark)

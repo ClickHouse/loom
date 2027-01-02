@@ -29,15 +29,16 @@ fixed count.
 
 The load runs over `--loaders` processes (`content_scale_loaders`), each writing the
 documents of its writer buckets in batches of `--batch`. A loader writes its first two
-batches alone, and with no `--in-flight` it then writes as many at once as a block four
-times the longest its loop was held at a time while the second ran, for each, fits in half
-the Postgres statement timeout. It writes each batch's namespaces at once, and draws and
-embeds the next batches while those write (`load_corpus`), each namespace's chunks embedded
-as text stored in it, so the org's content embedding route carries them. A growth, org or
-sweep mark is a barrier: each loader with documents of the first namespace stops at its
-share of the mark, and the mark runs once they all have. Each bucket's record of its
-documents sent and written lets `--resume` continue a run that stopped, measuring each mark
-whose measure that run did not save (`marks_left`).
+batches alone, timing the longest its loop was held at a time while the second ran. With no
+`--in-flight` it then writes floor(`lag_bound_s()` / (`BLOCK_MARGIN` x that block)) batches
+at once, from 1 to `MOST_IN_FLIGHT` (`in_flight_for`): a write gives the loop up at each
+await, so the writes in flight each wait for about one block. It writes each batch's
+namespaces at once, and draws and embeds the next batches while those write (`load_corpus`),
+each namespace's chunks embedded as text stored in it, so the org's content embedding route
+carries them. A growth, org or sweep mark is a barrier: each loader with documents of the
+first namespace stops at its share of the mark, and the mark runs once they all have. Each
+bucket's record of its documents sent and written lets `--resume` continue a run that
+stopped, measuring each mark whose measure that run did not save (`marks_left`).
 
 The legs (`--leg`, every one of the rung's by default):
 - growth: as the load passes each checkpoint (the first namespace's rows at 10^5 to 10^8 at
@@ -971,10 +972,9 @@ def lag_bound_s() -> float:
 
 def in_flight_for(longest_s: float) -> int:
     """The writes a loader keeps in flight when a batch held its loop at most `longest_s` at
-    a time: as many as hold it no longer than `lag_bound_s` should a block `BLOCK_MARGIN`
-    times as long come due for each at once, as after a wait every write in flight shared,
-    at least one and at most `MOST_IN_FLIGHT`. A write gives the loop up at each await, so
-    the others hold one that waits for about a block each, not for their whole batches."""
+    a time: floor(`lag_bound_s()` / (`BLOCK_MARGIN` x `longest_s`)), from 1 to
+    `MOST_IN_FLIGHT`. A write gives the loop up at each await, so the writes in flight each
+    wait for about one block, not for the others' whole batches."""
     block = BLOCK_MARGIN * longest_s
     if block * MOST_IN_FLIGHT <= lag_bound_s():
         return MOST_IN_FLIGHT

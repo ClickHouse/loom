@@ -2821,19 +2821,22 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   loop. A loader writes its first two batches alone. The first opens its connections and
   starts its executor's threads, a hold no later batch repeats, and is not timed; while the
   second runs, the loader records the longest its loop was held at a time. With no
-  `--in-flight` it then keeps as many batches in flight as a block four times that long, for
-  each, fits in half the timeout, at least one and at most eight. Each loader wakes its loop
-  every 50 ms and stops the run, naming the lag, once a wake comes half the timeout late:
-  lower `--batch` or `--in-flight`.
+  `--in-flight` it then keeps floor(half the timeout / (4 x that block)) batches in flight,
+  from 1 to 8: a write gives the loop up at each await, so the writes in flight each wait
+  for about one block. Each loader wakes its loop every 50 ms and stops the run, naming the
+  lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
 - On documents of about 10 windows of random words, with the fake embedder, a loader spends
-  about 60 ms of CPU a document (`cpu_s_a_document`). At `--batch 200` and the default
-  5-second timeout, one loader's second batch held its loop up to 1.5 s at a time, so it
+  about 60 to 66 ms of CPU a document (`cpu_s_a_document`). At the default 5-second timeout
+  and `--batch 200`, one loader's second batch held its loop up to 1.5 s at a time, so it
   kept one batch in flight; its loop's lag p99 was 0.28 s, and it loaded about 15 documents
-  a second. Four loaders of about 250 documents each, whose second batches held about 50,
-  measured 0.12 to 0.25 s and kept 2 to 5 batches in flight. A loader's peak RSS was 1.1 to
-  1.35 GB: 30 loaders on one host take up to about 40 GB. The target is rung `H1`'s 10^8
-  documents in 48 hours over 30 loaders, about 52 ms of a loader a document: at 60 ms the
-  loaders' CPU alone takes about 56 hours.
+  a second. At `--batch 50` one loader kept two batches in flight, its lag at most 0.63 s,
+  and four loaders of about 250 documents each measured blocks of 0.12 to 0.26 s and set 2
+  to 5 writes in flight over the three batches each had left, with lag p99 0.13 to 0.29 s
+  and at most 0.44 s. Peak RSS was 1.1 to 1.35 GB a loader at `--batch 200` and under 600 MB
+  for each of the four at `--batch 50`. Rung `H1`'s 10^8 documents take about 1,700 to 1,830
+  core-hours: over 40 loaders, at which the busiest holds its even share, their CPU takes
+  about 42 to 46 hours, inside the 48-hour target, and their peak RSS up to about 54 GB at
+  `--batch 200`; over 30 loaders their CPU takes about 56 to 61 hours.
 - The load runs over `--loaders` processes, the host's cores less two by default, at either
   hosted rung. Before anything is written, each namespace takes the writer-bucket count that
   deals the corpus most evenly over the loaders, up to the 16 a namespace on one shard
