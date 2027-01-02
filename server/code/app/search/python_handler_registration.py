@@ -292,6 +292,8 @@ def _result_proof(
     methods: set[str],
 ) -> bool | public_import.RankedSources:
     """Require one outer return and one binding of its result, excluding nested returns."""
+    if field and not _published_class_intact(units, registration, field, methods):
+        return False
     scope = _binding_nodes(ast.Module(body=factory.body, type_ignores=[]))
     last = factory.body[-1]
     if not isinstance(last, ast.Return) or any(
@@ -389,7 +391,6 @@ def _registration(
                 and (
                     checked := _factory_nodes(units, factory, table[0], bindings, imports.bindings)
                 )
-                and _published_table_intact(units, unit, checked.field)
             ):
                 return unit, table[1], checked, factory
     return None
@@ -545,13 +546,14 @@ def _delegate_imports(units: list[CodeUnit]) -> _CallImports:
     return _CallImports(paths, statements, declared, {})
 
 
-def _published_table_intact(units: list[CodeUnit], registration: CodeUnit, field: str) -> bool:
-    """A later module statement can update the class table through a separate alias."""
-    if not field:
-        return True
+def _published_class_intact(
+    units: list[CodeUnit], registration: CodeUnit, field: str, methods: set[str]
+) -> bool:
+    """A module can replace a method or update the table through a separate alias."""
     directory = registration.path.rpartition("/")[0]
+    protected = methods | {"__init__"}
     for path in {registration.path, f"{directory}/__init__.py"}:
-        pieces = _statements(units, path, {field}, registration)
+        pieces = _statements(units, path, protected | {field}, registration)
         if pieces is None:
             return False
         nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
@@ -560,7 +562,7 @@ def _published_table_intact(units: list[CodeUnit], registration: CodeUnit, field
             if pieces is None:
                 return False
             nodes.extend(n for _, tree in pieces for n in _binding_nodes(tree))
-        if _mutated(nodes, field):
+        if writes_attribute(nodes, protected) or _mutated(nodes, field):
             return False
     return True
 

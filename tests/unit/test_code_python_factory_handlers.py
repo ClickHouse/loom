@@ -936,6 +936,9 @@ async def test_forwarded_callback_must_be_an_unchanged_parameter(
         "Plan.RULES = {'round': apply_fixed_rounding}",
         "del Plan.RULES['round']",
         "if enabled: Plan.RULES['round'] = apply_fixed_rounding",
+        "Plan.apply_rules = apply_fixed_rounding",
+        "setattr(Plan, 'apply_rules', apply_fixed_rounding)",
+        "Plan.__init__ = prepare",
     ],
 )
 @pytest.mark.parametrize("hidden", [True, False])
@@ -3593,9 +3596,21 @@ async def test_a_loop_must_keep_the_constructor_mapping_until_it_collects_handle
 
 
 @pytest.mark.parametrize("inherited", [True, False])
-@pytest.mark.parametrize("change", ["pass", "self.data = {'base': 11}", "data.clear()"])
+@pytest.mark.parametrize(
+    ("change", "forwarded"),
+    [
+        ("pass", True),
+        ("self.value = self.data['round']", True),
+        ("self.data = {'base': 11}", False),
+        ("data.clear()", False),
+        ("self.prepare()", False),
+        ("other = self; other.prepare()", False),
+        ("prepare = self.prepare; prepare()", False),
+        ("configure(self)", False),
+    ],
+)
 async def test_a_constructor_can_change_the_mapping_before_dispatch(
-    inherited: bool, change: str
+    inherited: bool, change: str, forwarded: bool
 ) -> None:
     if inherited:
         params = "data, meter, handlers"
@@ -3607,12 +3622,23 @@ async def test_a_constructor_can_change_the_mapping_before_dispatch(
         rows.append(base)
     else:
         state, rows = _job_case(change)
+    rows.extend(
+        [
+            _unit(
+                "api",
+                "Job::prepare",
+                "    def prepare(self): self.data = {'base': self.data.pop('round')}",
+                21,
+            ),
+            _unit("api", "configure", "def configure(job): job.prepare()", 24),
+        ]
+    )
     rows[0] = _loop_entry()
     rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
     rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
-    if change == "pass":
+    if forwarded:
         assert [u.unit_id for u in order[2:4]] == ["round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]
@@ -3986,6 +4012,50 @@ async def test_a_generated_copy_can_change_the_mapping_returned_by_setdefault(ch
     rows[9].body = "def bundle(job, parts): return job.copy(data=parts).execute()\n"
     order = await _order(state, rows, _CALLBACK)
     if change == "pass":
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
+@pytest.mark.parametrize(
+    ("collected", "passed", "reentry", "matches"),
+    [
+        ("v", "value", "[]", True),
+        ("v", "value", "[], None", True),
+        ("v", "value", "[], options=None", True),
+        ("v", "value", "[], {'base': 11}", False),
+        ("v", "value", "[], options={'base': 11}", False),
+        ("v", "value", "[], **overrides", False),
+        ("{'base': 11}", "value", "[]", False),
+        ("v", "{'base': 11}", "[]", False),
+    ],
+)
+async def test_reentry_must_use_the_value_collected_for_the_nested_key(
+    collected: str, passed: str, reentry: str, matches: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 30
+    rows[6].body = rows[6].body.replace("ops.round_off", "ops.round_off, 'base': ops.fixed_round")
+    rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)
+    rows[3] = _factory_loop(
+        "        def copy(self, data): return self.__class__(data, self.meter)\n"
+        f"        def execute(self): return list(self.apply_rules({reentry}))"
+    )
+    rows[3].body = (
+        rows[3]
+        .body.replace(
+            "def apply_rules(self, data):",
+            "def apply_rules(self, data, options=None):\n"
+            "            if options is None: options = self.data",
+        )
+        .replace("v) for k, v in self.data.items()", f"{collected}) for k, v in options.items()")
+        .replace("transform(self, value)", f"transform(self, {passed})")
+    )
+    rows[3].end_line += 1
+    rows[9].body = "def bundle(job, parts): return job.copy(data=parts).execute()\n"
+    order = await _order(state, rows, _CALLBACK)
+    if matches:
         assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
     else:
         assert order[:5] == rows[:5]

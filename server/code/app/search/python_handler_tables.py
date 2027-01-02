@@ -646,6 +646,43 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
     return False
 
 
+def _exposes_receiver(
+    nodes: list[ast.AST], receiver: str, stored: set[str], forwarded: set[ast.AST]
+) -> bool:
+    """A helper can replace stored fields through the object or a bound method."""
+    uses = {
+        n.value
+        for n in nodes
+        if isinstance(n, ast.Attribute) and (isinstance(n.ctx, ast.Store) or n.attr in stored)
+    }
+    bases = {
+        call.func.value
+        for call in forwarded
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+    }
+    # Explicit namespace writes are checked separately for each field.
+    for node in nodes:
+        match node:
+            case ast.Call(func=ast.Attribute(value=obj, attr="__setattr__" | "__delattr__")):
+                uses.add(obj)
+                if isinstance(obj, ast.Name) and obj.id == "object" and node.args:
+                    uses.add(node.args[0])
+            case ast.Call(func=ast.Name(id="setattr" | "delattr"), args=[obj, *_]):
+                uses.add(obj)
+            case ast.Subscript(value=ns) | ast.Call(func=ast.Attribute(value=ns)) if _namespace(ns):
+                if isinstance(ns, ast.Attribute):
+                    uses.add(ns.value)
+                elif isinstance(ns, ast.Call):
+                    uses.update(ns.args)
+    for node in nodes:
+        match node:
+            case ast.Name(id=name) if name == receiver and node not in uses:
+                return True
+            case ast.Call(func=ast.Name(id="super")) if node not in bases:
+                return True
+    return False
+
+
 def _method_sources(
     method: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
@@ -717,7 +754,12 @@ def _method_sources(
                     and value.value.id == receiver
                 ):
                     forwarded.add(dest)
-    if method.decorator_list or isinstance(method, ast.AsyncFunctionDef):
+    if (
+        method.decorator_list
+        or isinstance(method, ast.AsyncFunctionDef)
+        or method.name == "__init__"
+        and _exposes_receiver(nodes, receiver, supplied, forwarded)
+    ):
         supplied.clear()
     visible = [n for n in nodes if n not in forwarded] + inherited
     # Storing the constructor input does not preserve it across later writes.

@@ -136,7 +136,10 @@ def _exits_before(nodes: list[ast.AST], loop: ast.For, inputs: _LoopInput) -> bo
     return bool(exits)
 
 
-def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call]) -> set[int]:
+def _handler_slots(
+    value: ast.expr, source: _LoopInput, iterations: set[ast.Call]
+) -> tuple[int, int] | None:
+    """Locate both the handler and the input it receives in each collected tuple."""
     if (
         isinstance(value, ast.IfExp)
         and isinstance(value.body, ast.List)
@@ -149,13 +152,13 @@ def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call
         or not isinstance(value.elt, ast.Tuple)
         or len(value.generators) != 1
     ):
-        return set()
+        return None
     loop = value.generators[0]
     match loop.target:
-        case ast.Tuple(elts=[ast.Name(id=key), _]):
+        case ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=item)]) if key != item:
             pass
         case _:
-            return set()
+            return None
     # A membership check on this table cannot drop a registered key.
     match loop.ifs:
         case []:
@@ -169,7 +172,7 @@ def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call
         ] if checked == key and obj == source.receiver and table == source.field:
             pass
         case _:
-            return set()
+            return None
     match loop.iter:
         case ast.Call(func=ast.Attribute(value=mapping, attr="items"), args=[], keywords=[]):
             pass
@@ -178,7 +181,7 @@ def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call
         ):
             pass
         case _:
-            return set()
+            return None
     if not (
         isinstance(mapping, ast.Name)
         and mapping.id in source.aliases
@@ -187,16 +190,22 @@ def _handler_slots(value: ast.expr, source: _LoopInput, iterations: set[ast.Call
         and mapping.value.id == source.receiver
         and mapping.attr == source.mapping
     ):
-        return set()
+        return None
     iterations.add(loop.iter)
-    slots = set()
+    handler_slot = value_slot = None
     for i, part in enumerate(value.elt.elts):
         match part:
             case ast.Subscript(
                 value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name(id=index)
             ) if owner == source.receiver and name == source.field and index == key:
-                slots.add(i)
-    return slots
+                handler_slot = i
+            case ast.Name(id=name) if name == item:
+                value_slot = i
+            case ast.Starred():
+                return None
+    if handler_slot is None or value_slot is None:
+        return None
+    return handler_slot, value_slot
 
 
 def _fresh_cache(owner: ast.ClassDef | None, name: str) -> bool:
@@ -231,13 +240,13 @@ def _fresh_cache(owner: ast.ClassDef | None, name: str) -> bool:
 
 def _collected(
     nodes: list[ast.AST], source: ast.Name, inputs: _LoopInput, bindings: int
-) -> set[int]:
+) -> tuple[int, int] | None:
     """Every assignment must read the same table or the cache filled from that table."""
     iterations: set[ast.Call] = set()
     reads = {source}
     caches: set[ast.Attribute] = set()
     loaded: set[str] = set()
-    slots: set[int] | None = None
+    slots = None
     for node in nodes:
         match node:
             case ast.Compare(
@@ -256,9 +265,9 @@ def _collected(
                     loaded.add(value.attr)
                     continue
                 indices = _handler_slots(value, inputs, iterations)
-                if not indices:
-                    return set()
-                slots = indices if slots is None else slots & indices
+                if not indices or (slots and slots != indices):
+                    return None
+                slots = indices
                 for target in targets:
                     if (
                         isinstance(target, ast.Attribute)
@@ -280,7 +289,7 @@ def _collected(
             for n in nodes
         )
     ):
-        return set()
+        return None
     # A generated iterator can read the mapping. Other calls can change it before collection.
     last = max((call.lineno, call.col_offset) for call in iterations)
     before: list[ast.AST] = [
@@ -298,11 +307,11 @@ def _collected(
         isinstance(n, ast.Name) and n.id == inputs.receiver and n not in reads_of_job
         for n in before
     ):
-        return set()
-    return set() if _mutated(before, inputs.mapping) else slots
+        return None
+    return None if _mutated(before, inputs.mapping) else slots
 
 
-def _calls_handler(stmt: ast.stmt, handlers: set[str], receiver: str | None) -> bool:
+def _calls_handler(stmt: ast.stmt, handlers: set[str], receiver: str | None, item: str) -> bool:
     """The first statement must evaluate a handler before any branch can skip it."""
     match stmt:
         case ast.Assign(value=value) | ast.Return(value=value) | ast.Expr(value=value):
@@ -311,8 +320,14 @@ def _calls_handler(stmt: ast.stmt, handlers: set[str], receiver: str | None) -> 
             if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
                 value = value.values[0]
             match value:
-                case ast.Call(func=ast.Name(id=callee), args=[ast.Name(id=arg), *_]):
-                    return callee in handlers and (receiver is None or arg == receiver)
+                case ast.Call(
+                    func=ast.Name(id=callee), args=[ast.Name(id=arg), ast.Name(id=part), *_]
+                ):
+                    return (
+                        callee in handlers
+                        and part == item
+                        and (receiver is None or arg == receiver)
+                    )
     return False
 
 
@@ -340,20 +355,26 @@ def _iterates_handlers(
             isinstance(loop, ast.For)
             and isinstance(loop.iter, ast.Name)
             and isinstance(loop.target, ast.Tuple)
+            and not any(isinstance(t, ast.Starred) for t in loop.target.elts)
             and not _exits_before(nodes, loop, inputs)
             and (slots := _collected(nodes, loop.iter, inputs, counts[loop.iter.id]))
         ):
             continue
-        handlers = {
-            item.id
+        # Comprehension targets have their own scope, often with the same names.
+        targets = binding_counts(ast.walk(loop.target))
+        names = {
+            i: item.id
             for i, item in enumerate(loop.target.elts)
-            if i in slots and isinstance(item, ast.Name) and counts[item.id] == 1
+            if i in slots and isinstance(item, ast.Name) and targets[item.id] == 1
         }
         if multiple and any(
             isinstance(n, (ast.Break, ast.Return, ast.Raise)) for n in ast.walk(loop)
         ):
             continue
-        if _calls_handler(loop.body[0], handlers, receiver):
+        handler, value = slots
+        if len(names) == 2 and _calls_handler(
+            loop.body[0], {names[handler]}, receiver, names[value]
+        ):
             return True
     return False
 
@@ -534,7 +555,7 @@ def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> boo
             continue
         match loop.target, loop.iter:
             case (
-                ast.Tuple(elts=[ast.Name(id=key), _]),
+                ast.Tuple(elts=[ast.Name(id=key), ast.Name(id=item)]),
                 ast.Call(
                     func=ast.Attribute(value=ast.Name(id=part), attr="items"), args=[], keywords=[]
                 )
@@ -571,7 +592,7 @@ def _table_loop(fn: ast.FunctionDef, factory: _Factory, inputs: set[str]) -> boo
                     # A nested dispatch can build the handler's receiver lazily.
                     continue
                 case _:
-                    if _calls_handler(child, calls, None):
+                    if _calls_handler(child, calls, None, item):
                         return True
                     break
     return False
@@ -591,17 +612,31 @@ def _nested_values(nodes: list[ast.AST], value: str) -> set[str]:
     return parts
 
 
-def _calls_entry(fn: ast.FunctionDef, entry: str, mapping: str) -> bool:
+def _calls_entry(fn: ast.FunctionDef, entry: str, mapping: str, factory: _Factory) -> bool:
     params = fn.args.posonlyargs + fn.args.args
     if not params or _nested_writes(list(ast.walk(fn)), {mapping}):
         return False
-    return any(
-        isinstance(n, ast.Call)
+    methods = [m for m in factory.methods if m.name == entry]
+    calls = [
+        n
+        for n in _recursive_sites(fn, set())
+        if isinstance(n, ast.Call)
         and isinstance(n.func, ast.Attribute)
         and n.func.attr == entry
         and isinstance(n.func.value, ast.Name)
         and n.func.value.id == params[0].arg
-        for n in _recursive_sites(fn, set())
+    ]
+    if len(methods) != 1 or len(calls) != 1:
+        return False
+    # The copied job can call the same entry with an explicit replacement mapping.
+    method, call = methods[0], calls[0]
+    return _arguments(method, call, bound=True) is not None and _iterates_handlers(
+        method,
+        list(ast.walk(method)),
+        factory,
+        [factory.constructor] if factory.constructor else [],
+        call,
+        multiple=False,
     )
 
 
@@ -823,7 +858,7 @@ def _recursive_factory(
                 m.name == owner.func.attr and _constructs_copy(factory, m, owner, value)
                 for m in methods
             )
-            and _calls_entry(matches[0], entry, mapping)
+            and _calls_entry(matches[0], entry, mapping, factory)
         ):
             protected.update((owner.func.attr, node.func.attr))
             return True
