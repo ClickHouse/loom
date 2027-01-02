@@ -329,6 +329,19 @@ async def test_an_ordinary_verb_does_not_request_a_special_method() -> None:
     assert await _reply(st, page, cap, query + " What about __call__?") == before
 
 
+@pytest.mark.parametrize("field", ["_items", "ITEMS", "DEFAULT_ITEMS"])
+async def test_a_private_collection_can_share_a_word_with_the_input(field: str) -> None:
+    st, page, cap = _example(True)
+    page[0].body = page[0].body.replace(
+        "# An unrelated entry in the outline.", f"{field}: list[int]", 1
+    )
+    before, _ = budget_units(page, cap)
+    assert field in before[0].body and before[1].elided
+    query = "What does Queue.take_one return when there are no items?"
+    assert (await _reply(st, page, cap, query))[1] == page[1]
+    assert await _reply(st, page, cap, query + f" What about {field}?") == before
+
+
 async def test_a_split_method_name_can_describe_the_input() -> None:
     st, page, cap = _example(True)
     page[0].body = page[0].body.replace(

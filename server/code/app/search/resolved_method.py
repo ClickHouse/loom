@@ -116,38 +116,28 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
         members.update(
             re.findall(r"(?m)(?:^|[{,])[ \t]*(?:pub[ \t]+)?(\w+)[ \t]*(?::(?!:)|=(?!=|>))", fields)
         )
-    sentences = [
-        re.findall(r"\w+", part) for part in re.split(r"(?<=[.?!])\s+", subject.casefold())
-    ]
-    prose = "\n".join(" " + " ".join(words) + " " for words in sentences)
-    defaults = [set(words) for words in sentences if "default" in words]
-    # A bare name can denote an explicitly supplied argument. Only infer
-    # a default from that name for a separate question about the member.
-    requests = re.split(r"\?|\band\b", _requests(subject).casefold())
-    properties = [
-        set(re.findall(r"\w+", s))
-        for s in requests
-        if re.search(r"\b(?:what(?:'s| is| are)?|which|how|is|are)\b", s)
-        and not re.search(r"\b(?:return\w*|get|when|if|given|with [0-9])\b", s)
-    ]
+    # Match exact spellings throughout. Only expand private fields and
+    # constants in a request for a property or its default. An empty
+    # collection can have "no items" without asking for its _items field.
+    exact = set(re.findall(r"\w+", subject))
+    properties = []
+    for clause in re.split(r"[?!.]|\band\b", subject.casefold()):
+        if re.search(r"\bdefaults?\b", clause) or (
+            re.search(r"\b(?:what|which|how|is|are)\b", clause)
+            and not re.search(r"\b(?:return\w*|get|when|if|given)\b", clause)
+        ):
+            properties.append(re.findall(r"\w+", clause))
     for name in members - targets - {bare_name(outline.symbol)}:
-        if f" {name.casefold()} " in prose:
+        if name in exact:
             return True
         # Match methods by spelling. Neither "call" nor "is empty"
         # asks for a method named __call__ or is_empty.
         if name in methods or name.strip("_") in targets:
             continue
         parts = [part.casefold() for part in _subtokens(name)]
-        if parts and f" {' '.join(parts)} " in prose:
-            return True
-        # "What capacity does it use by default?" names DEFAULT_CAPACITY.
-        if "default" in parts and any(words.issuperset(parts) for words in defaults):
-            return True
-        if (
-            len(parts) > 1
-            and parts[0] == "default"
-            and any(words.issuperset(parts[1:]) for words in properties)
-        ):
+        if len(parts) > 1 and parts[0] == "default":
+            parts = parts[1:]
+        if parts and any(f" {' '.join(parts)} " in f" {' '.join(words)} " for words in properties):
             return True
     return False
 
