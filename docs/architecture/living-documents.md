@@ -2269,8 +2269,12 @@ corpus of globs and paths.
 
 **Scope in the statement.** The read is bounded by `namespace IN scope`. `namespace`
 follows `qualified_name` in the sort key, so it narrows the point ranges; on a path range
-it is a filter. Either way the `LIMIT` (2,000, ordered by kind and glob rank,
-`anchors_capped`) is never spent on rows the caller cannot read. The hook scope is the
+it is a filter. An anchor carries no label, so where the caller's label scope leaves rows
+of a namespace in scope out, the read keeps an anchor only at an address holding a live
+document that scope admits there, read under `FINAL` at the anchors' addresses alone, and
+holds the request's store figures back by the scope. Either way the `LIMIT` (2,000,
+ordered by kind and glob rank, `anchors_capped`) is never spent on rows the caller cannot
+read. The hook scope is the
 trunk code namespace, the session namespace and the namespaces and collections the caller
 took up (`namespace_membership.taken_up_document_namespaces`, at most 500,
 `take_up_capped`); the request's `namespaces` widen the read only, each checked by

@@ -458,11 +458,13 @@ its entry gives, by a link form, a link pattern or the address itself. A retired
 answers `retired` whatever the bound.
 
 The stored-link read has no `FINAL`, so a retired document's link is found, and its label
-condition judges each stored version rather than the head. `loom.documents` is partitioned
-by month and no merge crosses a partition, so an earlier version of a document whose
-newest row carries a removal entry it lacks stays readable. Such a version, and a document
-the withhold bound leaves out, can take a place in the bound of 17 rows and set `more`,
-though the answer names neither.
+condition judges each stored version. `loom.documents` is partitioned by month and no merge
+crosses a partition, so an earlier version of a document whose newest row carries a
+removal entry the caller lacks stays readable: where the caller's label scope leaves rows
+of the namespace out, the read also judges each address's newest row, deleted or not,
+under `FINAL` at the addresses it finds, before its bound of 17 rows a link, so such a
+document takes no place in the bound. A document the withhold bound leaves out, the same
+for every reader, can still take a place and set `more`, though the answer names it not.
 
 Each address answers the first state that holds:
 

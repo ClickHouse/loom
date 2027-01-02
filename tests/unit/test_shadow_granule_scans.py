@@ -159,6 +159,13 @@ async def _inspected_withheld(ch: Any) -> Any:
     await source_ops._fill_inspected_sync(ASSIGNED, output, {})
 
 
+async def _source_documents(ch: Any) -> Any:
+    """A source's documents as `knowledge.source.inspect` reads them, under the request's
+    scope of the namespace."""
+    labels = await label_scope.scope(ORG, [NS])
+    return await sources.source_documents(ORG, NS, "source-id:s1", labels=labels, ch=ch)
+
+
 async def _listed_withheld(ch: Any) -> Any:
     """`knowledge.source.list`'s counts of its withheld assigned sources' copies."""
     entry = KnowledgeSourceEntry(
@@ -242,6 +249,7 @@ SCOPED: dict[str, Read] = {
     "sources.sample_source_uris": lambda ch: sources.sample_source_uris(
         ORG, NS, "source-id:s1", 5, ch=ch
     ),
+    "sources.source_documents": _source_documents,
     # the withheld copies of an assigned source, counted for the caller
     "knowledge.source.inspect's withheld count": _inspected_withheld,
     "knowledge.source.list's withheld counts": _listed_withheld,
@@ -305,7 +313,6 @@ NAMED: dict[str, Read] = {
     "document_marks.precision_counts": lambda ch: document_marks.precision_counts(
         ORG, "r1", [NS], since=AT, ch=ch
     ),
-    "sources.source_documents": lambda ch: sources.source_documents(ORG, NS, "source-id:s1", ch=ch),
     "sources.count_documents": lambda ch: sources.count_documents(ORG, NS, "source-id:s1", ch=ch),
     "sources.count_items": lambda ch: sources.count_items(ORG, NS, "source-id:s1", ch=ch),
     "sources.count_assigned_copies": lambda ch: sources.count_assigned_copies(
@@ -357,6 +364,7 @@ TARGETS_ONLY = {
     "knowledge.source.inspect's withheld count",
     "knowledge.source.list's withheld counts",
     "source_documents.uris_by_link",
+    "sources.source_documents",
     "vector_copy.candidates",
 }
 

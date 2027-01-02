@@ -307,23 +307,23 @@ async def insert(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = No
         await (ch or _default_client()).insert(TABLE, [dict(r) for r in rows])
 
 
-# not a setting: the distinct holder namespaces one report judges; a target held only past
-# them counts unresolved
+# not a setting: the distinct holder namespaces the caller reads that one report judges; a
+# target held only past them counts unresolved
 HOLDER_SCAN_MAX: Final = 1_000
 HOLDER_NAMESPACES: Final = (
     f"SELECT DISTINCT arrayJoin(holders) AS h FROM {TABLE} WHERE {_NS} "
-    "ORDER BY h LIMIT {n:UInt32}"
+    "AND h > {after:String} ORDER BY h LIMIT {n:UInt32}"
 )
 
 
 async def holder_namespaces(
-    org: str, namespace: str, *, n: int, ch: _CHClient | None = None
+    org: str, namespace: str, *, n: int, after: str = "", ch: _CHClient | None = None
 ) -> list[str]:
     """The ordinary namespaces any check row of the namespace names as a holder, sorted,
-    `n` at most. Raw rows, without FINAL, each version the label scope admits: a superset
-    is enough, since the caller's reach of each decides which count and the report judges
-    each row again."""
-    params: dict[str, Any] = {"n": n}
+    those after `after`, `n` at most: a page, the next one read after its last name. Raw
+    rows, without FINAL, each version the label scope admits: a superset is enough, since
+    the caller's reach of each decides which count and the report judges each row again."""
+    params: dict[str, Any] = {"n": n, "after": after}
     sql = await _filled(HOLDER_NAMESPACES, params, org, namespace)
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [str(r["h"]) for r in rows]

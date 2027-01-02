@@ -402,45 +402,70 @@ async def covering_candidates(
     """Live, resolvable anchors of repository `cns` that cover `files`: rows on `paths`
     (symbol and file anchors of a path lookup) or at one of `points` ((path,
     qualified_name): symbol targets, file anchors and glob buckets), of the documents in
-    `scope`, nearest kinds first, at most `limit`. A `#regex:` bucket row is kept only
-    when its glob matches one of `files`.
+    `scope` the request's label condition admits, nearest kinds first, at most `limit`. A
+    `#regex:` bucket row is kept only when its glob matches one of `files`.
 
     Each path and each point is one range of the sort key after `(org, code_namespace)`.
     `namespace` follows `qualified_name` in the key, so `namespace IN scope` narrows the
     point ranges; on every range it keeps the LIMIT off rows outside `scope`. The filters
     on columns outside the key run after FINAL, so a tombstoned newest version hides its
-    older live ones."""
+    older live ones. An anchor carries no label, so where the request's scope leaves rows
+    of a namespace of `scope` out (`LabelScope.narrows`), an anchor is kept only at an
+    address holding a live document the condition admits there (`_admitted_at`), before
+    the LIMIT: an anchor of a document the caller is not served takes none of its places.
+    The statement then reads the anchors and documents at the candidates' addresses, a
+    hidden one's too, so the request's store figures are decided by the scope and the org
+    first (`request_work.decided_scope`)."""
     if not scope or not (paths or points):
         return []
+    labels = await request_work.decided_scope(org, sorted(set(scope)))
+    params: dict[str, Any] = {
+        "org": org,
+        "cns": cns,
+        "paths": sorted(set(paths)),
+        "points": sorted(set(points)),
+        "scope": sorted(set(scope)),
+        "files": sorted(set(files)),
+        "limit": limit,
+    }
+    where = """
+            WHERE org = {org:String}
+              AND code_namespace = {cns:String}
+              AND (path IN {paths:Array(String)}
+                   OR (path, qualified_name) IN {points:Array(Tuple(String, String))})
+              AND namespace IN {scope:Array(String)}
+              AND tombstoned_at IS NULL
+              AND resolvable = 1
+              AND (glob_class != 'regex'
+                   OR arrayExists(f -> match(f, glob_re2), {files:Array(String)}))"""
+    admitted = _admitted_at(labels, params, where) if labels.narrows else ""
     return list(
         await (ch or _default_client()).query_all(
             f"""
             SELECT namespace, source_uri, section_key, section_path, section_sha256,
                    anchor_key, channel, kind, declared, path, qualified_name, start_line,
                    end_line, state, glob_class, glob_rank, tracks, cited_names
-            FROM {TABLE} FINAL
-            WHERE org = {{org:String}}
-              AND code_namespace = {{cns:String}}
-              AND (path IN {{paths:Array(String)}}
-                   OR (path, qualified_name) IN {{points:Array(Tuple(String, String))}})
-              AND namespace IN {{scope:Array(String)}}
-              AND tombstoned_at IS NULL
-              AND resolvable = 1
-              AND (glob_class != 'regex'
-                   OR arrayExists(f -> match(f, glob_re2), {{files:Array(String)}}))
+            FROM {TABLE} FINAL{where}{admitted}
             ORDER BY kind, glob_rank DESC
             LIMIT {{limit:UInt32}}
             """,
-            {
-                "org": org,
-                "cns": cns,
-                "paths": sorted(set(paths)),
-                "points": sorted(set(points)),
-                "scope": sorted(set(scope)),
-                "files": sorted(set(files)),
-                "limit": limit,
-            },
+            params,
         )
+    )
+
+
+def _admitted_at(labels: label_scope.LabelScope, params: dict[str, Any], where: str) -> str:
+    """The term that keeps an anchor the statement's `where` selects only at an address
+    holding a live document of its namespace the condition of `labels` admits there, over
+    the targets' own rows (`without_shadows`), each value bound in `params`. The documents
+    are read at the addresses of the anchors `where` selects alone, on the documents'
+    key."""
+    admitted = label_scope.namespaces_sql(label_scope.without_shadows(labels), params, prefix="sd")
+    return (
+        "\n              AND (namespace, source_uri) IN ("
+        "SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND {admitted} AND superseded_at IS NULL"
+        f" AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM {TABLE} FINAL{where}))"
     )
 
 

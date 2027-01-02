@@ -5671,7 +5671,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # The source's live documents a read serves the caller, most recently ingested first,
     # at most 200: of a source every reader of the namespace reads, the 200 the sync most
-    # recently wrote, less those a read leaves out for the caller.
+    # recently wrote of those the caller's labels admit, less those a read withholds.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None

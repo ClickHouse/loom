@@ -897,11 +897,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "every copy for a retention plan, which acts on each whatever a reader may see, and "
         "for a mirrored source's exclusion, whose mirror copies carry no label column"
     ),
-    "server.knowledge.store.sources:source_documents": (
-        "a source's sync and retirement read every copy the source wrote, which they keep or "
-        "delete whatever a reader may see; inspect, which names them to every reader of the "
-        "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
-    ),
     "server.knowledge.store.source_access:distinct_lists": (
         "the distinct access lists of a source's copies read per item and how many copies "
         "hold each, for an audience binding's dry run by an administrator of the source's "
@@ -1212,6 +1207,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _OWNER_HEAD,
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
+    "server.knowledge.store.source_documents:_admitted_heads": _BUILDER,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
     "server.memory.store.curator:_read_rows": _BUILDER,
     "server.memory.app.evidence_transfer:read_admitted": (
@@ -1743,6 +1739,10 @@ PLAIN_SCOPE: dict[str, str] = {
         "only with no loader installed or bound (unit tests, the CLI), where "
         "`label_scope.scope` gives the same; a search query whose scope was never loaded is "
         "refused otherwise"
+    ),
+    "server.knowledge.app.source_sync:_retire_all": (
+        "a removed source's retirement reads every live copy the source wrote, which it "
+        "retires or defers whatever a reader may see; it serves no row"
     ),
     "server.knowledge.app.link_audits:_draw_starts": (
         "the addresses a source's audit draws start from, the same for every caller so the "

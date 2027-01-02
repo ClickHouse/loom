@@ -573,8 +573,8 @@ async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
     table does not fill: under FINAL the new version would serve that column's DEFAULT.
     The table fills `version`, and `found_at` with the time of the write: a pass stores a
     set again only when its state differs from the one the pass read, so a set stored as
-    gone was found then, and the one read of `found_at` takes the sets stored as gone
-    alone."""
+    gone was found then, and the reads of `found_at`, a page of a shadow's gone sets and
+    those among a person's kept sets, take the sets stored as gone alone."""
     recorded = RecordingCH().install(monkeypatch)
     await store.write_states("acme", [(SHADOW, 1, True), (SHADOW, 2, False)])
     gone, back = recorded.inserted(store.GONE)
@@ -587,7 +587,8 @@ async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
     reads = [
         sql for name, sql in vars(store).items() if name.endswith("_SQL") and "found_at" in sql
     ]
-    assert reads == [store._GONE_IN_SQL] and "AND removed = 0" in store._GONE_IN_SQL
+    assert reads == [store._GONE_IN_SQL, store._GONE_AMONG_SQL]
+    assert all("AND removed = 0" in sql for sql in reads)
 
 
 # --- The worklist ---------------------------------------------------------------------------
@@ -610,13 +611,29 @@ def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "rows": {},
         "asked_rows": [],
         "asked_by_id": [],
+        "asked_among": [],
+        "pages": [],
     }
 
-    async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
+    def longest_gone() -> list[tuple[int, datetime]]:
+        # The longest gone first, as the statements order them.
+        return sorted(state["found"].items(), key=lambda kv: (kv[1], kv[0]))
+
+    async def gone_in(
+        org: str, shadow: str, limit: int, *, after: tuple[datetime, int] = store.GONE_START
+    ) -> dict[int, datetime]:
         assert shadow == SHADOW
-        # The longest gone first, as the statement orders them.
-        found = sorted(state["found"].items(), key=lambda kv: (kv[1], kv[0]))
-        return dict(found[:limit])
+        state["pages"].append(after)
+        return dict([(i, at) for i, at in longest_gone() if (at, i) > after][:limit])
+
+    async def gone_among(org: str, shadow: str, ids: Any) -> dict[int, datetime]:
+        assert shadow == SHADOW
+        state["asked_among"].append(sorted(ids))
+        return {i: at for i, at in longest_gone() if i in set(ids)}
+
+    async def kept_sets(org: str, person: str) -> dict[str, frozenset[int]]:
+        entry = label_scope.kept_entry(person)
+        return {SHADOW: frozenset(i for i, e in state["sets"].items() if entry in e)}
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         held = tuple(ShadowSet(i, state["sets"][i]) for i in state["loaded"])
@@ -638,6 +655,8 @@ def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {p: state["ties"][p] for p in people if p in state["ties"]}
 
     monkeypatch.setattr(store, "gone_in", gone_in)
+    monkeypatch.setattr(store, "gone_among", gone_among)
+    monkeypatch.setattr(items_gone.namespace_labels, "kept_sets", kept_sets)
     monkeypatch.setattr(items_gone.namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(items_gone.namespace_labels, "sets_by_id", sets_by_id)
     monkeypatch.setattr(store, "rows_carrying", rows_carrying)

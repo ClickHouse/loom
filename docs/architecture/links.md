@@ -3227,9 +3227,12 @@ report of the links its items assert whose target the admin cannot read
 | `complete`     | false while the worker's first walk of the namespace's links runs                                                                            |
 
 **Reach.** A target counts as resolved only when a namespace the admin reads holds it. The
-holder namespaces any check row of the namespace names, 1,000 at most, and the admin's
-own namespace are each judged once with the admin's viewer grant; a grant that cannot be
-verified counts as unread and is noted `identity: unresolved_reach_unverified`. A target
+holder namespaces any check row of the namespace names are read a page of 1,001 at a time
+in name order, and each page, with the admin's own namespace, is judged with the admin's
+viewer grant before the next page is read, until 1,000 holders the admin reads are found or
+none is left; a grant that cannot be verified counts as unread and is noted
+`identity: unresolved_reach_unverified`. So a holder the admin does not read takes no place
+among the 1,000, and a target held only past them counts as unresolved. A target
 held only outside the admin's reach counts as unresolved, and so does one only a mirror
 or another reserved namespace holds, since a check row never names those. The report
 names nothing of the holding item: no title, no namespace, no address but the link's own.
@@ -3265,9 +3268,9 @@ check time of a row moves only when the row is looked up again, which happens to
 no namespace holds and never to one held only outside the admin's reach, so the report
 reads no row's own. The worker's first turn of a namespace rotates before it walks, over
 no check row, so that lap ends at once: until the next lap ends, at least 15 minutes
-later, `checked_at` predates every check the counts hold. The holder namespaces are cached
-a minute per namespace for every caller whose label scope hides no check row of the
-namespace. The report is cached a minute per namespace, set of sources, set of readable
+later, `checked_at` predates every check the counts hold. Each page of holder namespaces
+is cached a minute per namespace for every caller whose label scope hides no check row of
+the namespace. The report is cached a minute per namespace, set of sources, set of readable
 namespaces, sample count, `complete` and `checked_at`, each read before the report, for a
 caller whose scope also hides nothing on its readable holders: two admins with different
 reach never share an answer, and counts read before the first walk or a lap ended are

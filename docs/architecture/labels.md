@@ -11623,8 +11623,11 @@ The worklist lists those rows by id, never by content or item
   label, each row kept for a writer identity that names no person, and each row kept for a
   person who left, labelled with the person. `ref` and `target_key` are the row's id,
   `state` is `kept` or `labelled`, and `waiting_since` is when the set was found gone. A
-  listing reads at most 10,000 gone sets, the longest gone first, and 10,000 rows, those of
-  the longest gone sets first, and says it is capped past either. When an admin's read of
+  listing takes at most 10,000 gone sets the caller is listed, the longest gone first, and
+  10,000 rows, those of the longest gone sets first, and says it is capped past either. A
+  set the caller is not listed takes no place: a caller who is no admin reads the sets
+  that hold their own kept entry alone (`namespace_labels.kept_sets`), and an admin reads
+  the gone sets a page at a time, each page judged before the next. When an admin's read of
   the people who left fails, the rows kept for them are left out, the listing says it is
   capped, and `degraded` names `departed_unread`.
 - `kept_person_inactive`: to the namespace's admins, one entry per live row of the

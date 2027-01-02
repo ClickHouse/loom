@@ -408,11 +408,13 @@ async def uris_by_link(
     read under the request's label condition over the namespace's own rows
     (`without_shadows`): a row whose removal lapsed for the caller is not read, and no row
     of the derived shadow is read. With no FINAL the condition judges each stored version,
-    not the head: the table is partitioned by month and no merge crosses a partition, so
-    an earlier version of a document whose newest row carries an entry it lacks stays
-    readable. That version, like a document the withhold bound leaves out, can take a row
-    of a link's bound, which the caller's `more` then counts, though the caller names
-    neither. The links are bound a part that fits one value at a time
+    and the table is partitioned by month with no merge across a partition, so where the
+    condition leaves rows of the namespace out (`LabelScope.narrows`) it also judges each
+    address's newest row, deleted or not, under FINAL at the addresses the read finds
+    (`_admitted_heads`), before the bound: a document whose newest row the condition hides
+    takes no row of a link's bound. A document the withhold bound leaves out, the same for
+    every reader, can still take one, which the caller's `more` then counts, though the
+    caller names it not. The links are bound a part that fits one value at a time
     (`ch_params.chunks`), a statement each. Each scans the namespace by its name, so the
     read holds the request's store figures back by its scope
     (`request_work.withhold_store_parts_under`)."""
@@ -428,17 +430,32 @@ async def uris_by_link(
             "n": len(part) * per_link,
         }
         names = label_scope.namespaces_sql(own, params)
-        rows = await get_client().query_all(
-            "SELECT DISTINCT source_uri, source_link FROM loom.documents "
-            f"WHERE org = {{org:String}} AND {names} "
+        linked = (
+            f"FROM loom.documents WHERE org = {{org:String}} AND {names} "
             "AND source_link IN {links:Array(String)} "
-            "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+            "AND ({tag:String} = '' OR has(tags, {tag:String}))"
+        )
+        heads = _admitted_heads(names, linked) if own.narrows else ""
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT source_uri, source_link {linked}{heads} "
             "ORDER BY source_link, source_uri LIMIT {per:UInt32} BY source_link LIMIT {n:UInt32}",
             params=params,
             settings={"max_execution_time": _LINK_READ_SECONDS},
         )
         out.extend((str(r["source_uri"]), str(r["source_link"])) for r in rows)
     return out
+
+
+def _admitted_heads(names: str, linked: str) -> str:
+    """The term that keeps a row of `linked`, a link read of one namespace under the label
+    condition `names`, only at an address whose newest row, deleted or not, `names` admits:
+    the heads are read under FINAL at the addresses `linked` finds alone, on the table's
+    key."""
+    return (
+        " AND source_uri IN (SELECT source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{org:String}} AND {names}"
+        f" AND source_uri IN (SELECT source_uri {linked}))"
+    )
 
 
 @asynccontextmanager

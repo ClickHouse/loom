@@ -80,6 +80,7 @@ from server.knowledge.app import (
     source_gates,
     source_items_view,
     source_notices,
+    source_passes,
     source_probes,
 )
 from server.knowledge.app import source_sync as sync
@@ -1457,17 +1458,19 @@ async def _optout_change(
 ) -> bool:
     """Whether the update writes `name`, refused before the lease: unreadable controls;
     a new non-empty name without `confirm` = the source's name (CONFIRM_REQUIRED, with the
-    source's document count: Loom cannot count the threads that carry the reaction before
-    it reads Slack); a token without reactions:read. Clearing needs neither."""
+    source's document count where its caller is shown it: Loom cannot count the threads
+    that carry the reaction before it reads Slack); a token without reactions:read.
+    Clearing needs neither."""
     stored = (await _stored_controls(src)).controls
     if name == stored.optout_reaction:
         return False
     if not name:
         return True
     if domain.normalize_name(input.confirm) != domain.normalize_name(src.name):
-        documents = await store.count_documents(src.org, *domain.home(src))
+        documents = await _documents_shown(src)
+        counted = {} if documents is None else {"documents": documents}
         raise ValidationError(
-            _optout_confirm_message(name, documents), code="CONFIRM_REQUIRED", documents=documents
+            _optout_confirm_message(name, documents), code="CONFIRM_REQUIRED", **counted
         )
     auth = await _auth(source_ops._stored_credential(src))
     if "reactions:read" not in auth.scopes:
@@ -1475,13 +1478,26 @@ async def _optout_change(
     return True
 
 
-def _optout_confirm_message(name: str, documents: int) -> str:
+async def _documents_shown(src: KnowledgeSource) -> int | None:
+    """How many documents `src` holds, for the opt-out's confirm: None, with no count read,
+    to a caller not shown what the source's passes count (`source_passes.counts_shown_to`),
+    since the count takes every copy, those the caller's labels hide and, of a source whose
+    copies live in the mirror, those its access lists keep from the caller too."""
+    counted = await source_passes.counts_decided(
+        src.org, src.namespace, [src], op="knowledge.source.update"
+    )
+    if not source_passes.counts_shown_to(src, counted=counted):
+        return None
+    return await store.count_documents(src.org, *domain.home(src))
+
+
+def _optout_confirm_message(name: str, documents: int | None) -> str:
+    held = "" if documents is None else f"This source holds {documents:,} documents. "
     return (
         f"Setting an opt-out reaction removes from Loom every stored thread whose first "
         f"message carries :{name}:, and every unthreaded message that carries it, the next "
-        f"time Loom reads its channel (within a day). This source holds {documents:,} "
-        "documents. Loom cannot count the ones that carry the reaction before it reads "
-        "Slack. Send confirm with the source name to set it."
+        f"time Loom reads its channel (within a day). {held}Loom cannot count the ones that "
+        "carry the reaction before it reads Slack. Send confirm with the source name to set it."
     )
 
 

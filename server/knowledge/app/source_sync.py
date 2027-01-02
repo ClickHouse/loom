@@ -153,7 +153,15 @@ from server.clients._checked_access import Credential
 from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
-from server.core import instances, leases, org_quota, org_registry, source_context, upstream_budget
+from server.core import (
+    instances,
+    label_scope,
+    leases,
+    org_quota,
+    org_registry,
+    source_context,
+    upstream_budget,
+)
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.document_formats import MEDIA_FORMATS
@@ -5910,7 +5918,10 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
     if held is None:
         return
     namespace = home(src)[0]
-    docs = await store.source_documents(src.org, *home(src))
+    # Every copy the source wrote retires, whatever a reader may see.
+    docs = await store.source_documents(
+        src.org, *home(src), labels=label_scope.every_row(namespace)
+    )
     kept: dict[str, tuple[int, ...]] = {}
     retiring: list[str] = []
     for doc in docs:

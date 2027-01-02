@@ -260,10 +260,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return copy_freshness.Withheld(org=ORG, tagged=frozenset({(NS, WITHHELD)}))
 
     async def source_documents(
-        org: str, namespace: str, tag: str, *, ch: Any = None
+        org: str, namespace: str, tag: str, *, labels: LabelScope, ch: Any = None
     ) -> list[dict[str, Any]]:
-        """The documents a source wrote (`store.source_documents`): every row of the
-        namespace, whatever label columns it carries."""
+        """The documents a source wrote (`store.source_documents`), counted: every row of
+        the namespace, whatever label columns it carries, which leaves the label condition
+        to the judgement after the read."""
         found = [dict(r) for (ns, _u), r in state["rows"].items() if ns == namespace]
         _counted(state, len(found), "sources.source_documents")
         return found

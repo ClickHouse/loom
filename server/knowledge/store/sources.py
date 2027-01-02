@@ -3128,26 +3128,39 @@ async def _state_written_since(
 
 
 async def source_documents(
-    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tag: str,
+    *,
+    labels: label_scope.LabelScope,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live documents the sync wrote under `tag` (`domain.home`), newest first, at
-    most DOCUMENTS_LIMIT, each with the class it stores ('' for none).
-    A tag filter over the namespace's key prefix: `metadata` is a JSON string
-    the table's key does not cover. The read scans the namespace by name, so it holds the
-    request's store figures back where the org may hold a labelled row
-    (`request_work.withhold_store_parts_in`)."""
-    await request_work.withhold_store_parts_in(org)
+    most DOCUMENTS_LIMIT of those `labels`, a scope over `namespace`, admits of the
+    namespace's own rows (`without_shadows`), each with the class it stores ('' for none).
+    The condition applies before the bound, so a row it leaves out takes none of its
+    places; a sync or a retirement, which reads every copy, passes the plain filter
+    (`label_scope.every_row`). A tag filter over the namespace's key prefix: `metadata` is
+    a JSON string the table's key does not cover. The read scans the namespace by its
+    names, so it holds the request's store figures back by that scope
+    (`request_work.withhold_store_parts_under`)."""
+    if labels.targets != (namespace,):
+        raise ValueError("a source's documents take a label scope over their namespace alone")
+    own = label_scope.without_shadows(labels)
+    await request_work.withhold_store_parts_under(org, own)
+    params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR}
+    names = label_scope.namespaces_sql(own, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, tags, source_class, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, ingested_at "
         "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
         "ORDER BY ingested_at DESC, source_uri "
         f"LIMIT {DOCUMENTS_LIMIT}",
-        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR},
+        params=params,
     )
     return [dict(r) for r in rows]
 

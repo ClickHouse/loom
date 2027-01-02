@@ -448,7 +448,7 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def latest(org: str, ns: str, name: str) -> Any:
         return world.current.get((org, ns, name))
 
-    async def docs(org: str, ns: str, tag: str) -> Any:
+    async def docs(org: str, ns: str, tag: str, **_: Any) -> Any:
         return [{"source_uri": uri} for uri in world.docs.get((org, ns, tag), [])]
 
     async def count(org: str, ns: str, tag: str) -> int:

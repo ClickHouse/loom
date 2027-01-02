@@ -424,13 +424,17 @@ def no_items_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     """No label set of the org lost an item and nobody left its directory: the listers of
     the memories that read for nobody read nothing."""
 
-    async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
+    async def gone_in(org: str, shadow: str, limit: int, **_: Any) -> dict[int, datetime]:
+        return {}
+
+    async def kept_sets(org: str, person: str) -> dict[str, frozenset[int]]:
         return {}
 
     async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
         return {}, False
 
     monkeypatch.setattr(items_gone.store, "gone_in", gone_in)
+    monkeypatch.setattr(items_gone.namespace_labels, "kept_sets", kept_sets)
     monkeypatch.setattr(decision_owners_app, "departed_people", departed_people)
 
 

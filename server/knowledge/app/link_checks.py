@@ -693,13 +693,13 @@ async def _withdraw(org: str, ns: str, keys: Sequence[CheckKey], counts: Counts)
     )
 
 
-# (org, namespace) -> the holder namespaces its check rows name: the same for every caller
-# whose label scope hides no check row of the namespace, so one read a minute serves them
-# all; reach is judged from it on every call.
-_HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
+# (org, namespace, after) -> a page of the holder namespaces its check rows name, those
+# after `after`: the same for every caller whose label scope hides no check row of the
+# namespace, so one read a minute serves them all; reach is judged from it on every call.
+_HOLDERS: TtlCache[tuple[str, str, str], list[str]] = TtlCache(
     REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
 )
-_HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
+_HOLDER_READS: SingleFlight[tuple[str, str, str], list[str]] = SingleFlight()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -791,46 +791,59 @@ async def fill_unresolved(
 
 
 async def _readable(org: str, namespace: str, *, shared: bool) -> list[str]:
-    """The namespace and those of its holders the caller reads, sorted; the holders from
-    the cache only when `shared` (`_holders`)."""
-    holders = await _holders(org, namespace) if shared else await _read_holders(org, namespace)
-    return await authz.readable_among(
-        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
-    )
-
-
-async def _holders(org: str, namespace: str) -> list[str]:
-    """The namespace's holder namespaces, cached, else read once for every caller that asks
-    while the read runs (`_read_holders`)."""
-    held = _HOLDERS.get((org, namespace))
-    if held is None:
-        held = await _HOLDER_READS.run((org, namespace), lambda: _kept_holders(org, namespace))
-    return held
-
-
-async def _kept_holders(org: str, namespace: str) -> list[str]:
-    """`_read_holders`, kept for the minute."""
-    started = time.monotonic()
-    held = await _read_holders(org, namespace)
-    _HOLDERS.put((org, namespace), held, started=started)
-    return held
-
-
-async def _read_holders(org: str, namespace: str) -> list[str]:
-    """The namespace's holder namespaces, of the check rows the caller's label scope
-    admits, HOLDER_SCAN_MAX at most: past it the rest are dropped, so a target held only
-    there counts unresolved, and a warning says so."""
-    held = await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1)
+    """The namespace and the first `store.HOLDER_SCAN_MAX` of its holder namespaces the
+    caller reads, sorted. The holders are read a page at a time in name order, from the
+    cache only when `shared` (`_holders`), and each page's reach is judged before the next
+    is read, so a holder the caller does not read takes no place among them. Past the bound
+    the rest are dropped, so a target held only there counts unresolved, and a warning says
+    so."""
+    readable: set[str] = set()
+    after, first = "", True
+    while True:
+        page = await (_holders if shared else _read_holders)(org, namespace, after)
+        asked = [*page, namespace] if first else page
+        readable.update(
+            await authz.readable_among(org, asked, unverified="unresolved_reach_unverified")
+        )
+        held = sorted(readable - {namespace})
+        if len(held) > store.HOLDER_SCAN_MAX or len(page) <= store.HOLDER_SCAN_MAX:
+            break
+        after, first = page[-1], False
     if len(held) > store.HOLDER_SCAN_MAX:
         log.warning(
-            "unresolved report: %s/%s has more than %d holder namespaces; targets held "
-            "only past them count unresolved",
+            "unresolved report: %s/%s has more than %d holder namespaces the caller reads; "
+            "targets held only past them count unresolved",
             org,
             namespace,
             store.HOLDER_SCAN_MAX,
         )
-        held = held[: store.HOLDER_SCAN_MAX]
+    return sorted({*held[: store.HOLDER_SCAN_MAX], *(readable & {namespace})})
+
+
+async def _holders(org: str, namespace: str, after: str) -> list[str]:
+    """A page of the namespace's holder namespaces, those after `after`, cached, else read
+    once for every caller that asks while the read runs (`_read_holders`)."""
+    held = _HOLDERS.get((org, namespace, after))
+    if held is None:
+        held = await _HOLDER_READS.run(
+            (org, namespace, after), lambda: _kept_holders(org, namespace, after)
+        )
     return held
+
+
+async def _kept_holders(org: str, namespace: str, after: str) -> list[str]:
+    """`_read_holders`, kept for the minute."""
+    started = time.monotonic()
+    held = await _read_holders(org, namespace, after)
+    _HOLDERS.put((org, namespace, after), held, started=started)
+    return held
+
+
+async def _read_holders(org: str, namespace: str, after: str) -> list[str]:
+    """A page of the namespace's holder namespaces, of the check rows the caller's label
+    scope admits, those after `after` in name order, `store.HOLDER_SCAN_MAX + 1` at most:
+    one more than the bound, so a page of that many may have a next."""
+    return await store.holder_namespaces(org, namespace, n=store.HOLDER_SCAN_MAX + 1, after=after)
 
 
 async def _reports(key: _ReportKey) -> _Reports:

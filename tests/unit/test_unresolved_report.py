@@ -84,9 +84,11 @@ class _Checks:
         self.gate: asyncio.Event | None = None
         self.entered = asyncio.Event()
 
-    async def holder_namespaces(self, org: str, namespace: str, *, n: int) -> list[str]:
+    async def holder_namespaces(
+        self, org: str, namespace: str, *, n: int, after: str = ""
+    ) -> list[str]:
         self.holder_reads.append((org, namespace, n))
-        return list(self.holders[:n])
+        return sorted(h for h in self.holders if h > after)[:n]
 
     async def report(
         self,
@@ -389,13 +391,31 @@ async def test_holders_past_the_scan_bound_are_dropped_with_a_warning(
     checks.holders = [f"ns{n:04}" for n in range(store.HOLDER_SCAN_MAX + 5)]
     with caplog.at_level(logging.WARNING, logger=link_checks.log.name):
         await _fill([_source("tracker_a")])
+    # The first page holds one more readable holder than the bound: no page follows it.
     assert checks.holder_reads == [(ORG, ENG, store.HOLDER_SCAN_MAX + 1)]
     judged = sorted(checks.reach_asked)
-    assert judged == sorted([*checks.holders[: store.HOLDER_SCAN_MAX], ENG])
+    assert judged == sorted([*checks.holders[: store.HOLDER_SCAN_MAX + 1], ENG])
+    [report] = checks.reports
+    assert report["readable"] == sorted([*checks.holders[: store.HOLDER_SCAN_MAX], ENG])
     assert any(
         "more than 1000 holder namespaces" in r.getMessage() and r.levelno == logging.WARNING
         for r in caplog.records
     )
+
+
+async def test_holders_the_caller_does_not_read_take_no_place_in_the_scan_bound(
+    checks: _Checks,
+) -> None:
+    """A whole page of holders the caller does not read sorts before the one it reads: the
+    holders are read a page at a time until the bound holds readable ones or none are left,
+    so the readable holder resolves its links."""
+    hidden = [f"a{n:04}" for n in range(store.HOLDER_SCAN_MAX)]
+    checks.holders = [*hidden, "zz"]
+    checks.reach = dict.fromkeys(hidden, False)
+    await _fill([_source("tracker_a")])
+    assert checks.holder_reads == [(ORG, ENG, store.HOLDER_SCAN_MAX + 1)] * 2
+    [report] = checks.reports
+    assert report["readable"] == [ENG, "zz"]
 
 
 async def test_a_report_is_cached_per_readable_set_and_reach_is_judged_every_call(

@@ -319,6 +319,7 @@ from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.provenance import fenced_class
 from server.observability import audit, degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
+from server.observability.genai import current_operation
 from server.operations.base import Role
 from server.settings import settings
 
@@ -3778,13 +3779,16 @@ async def _served_documents(src: KnowledgeSource) -> list[dict[str, Any]]:
     """The stored documents of a source shown to every reader of its namespace
     (`store.source_documents`), less those a read leaves out for the caller: a source
     withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
-    condition hides (`documents.label_hidden`). Every reader of the namespace calls
-    inspect, so it names no document a search would not serve them. The documents read
-    takes every row under the source's tag whatever label columns it carries, so the
-    request holds its store figures back by the target's scope and the org before it
-    (`documents.judged_scope`)."""
+    condition hides. Every reader of the namespace calls inspect, so it names no document a
+    search would not serve them. The documents read applies the condition before its bound,
+    so a row it hides takes no place among those listed, and the heads are judged again
+    after (`documents.label_hidden`), which reads a head the store committed above the row
+    the read found. The request holds its store figures back by the target's scope and the
+    org before the read (`documents.judged_scope`)."""
     scope = await documents_repo.judged_scope(src.org, src.namespace)
-    docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
+    docs = await store.source_documents(
+        src.org, src.namespace, domain.source_tag(src.name), labels=scope
+    )
     uris = [str(d.get("source_uri") or "") for d in docs]
     served = await copy_freshness.served(src.org, src.namespace, uris)
     hidden = await documents_repo.label_hidden(src.org, src.namespace, served, scope=scope)
@@ -4977,7 +4981,8 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
     """Refuse a taken name, a full namespace, a name an earlier source's live documents
     still carry, the name of a removed assignment whose copies are still queued for
     retirement (SOURCE_RETIRING), and that of a removed source whose copies a revocation
-    purge is deleting (`_require_unpurged`)."""
+    purge is deleting (`_require_unpurged`). A refusal over the documents names how many
+    are left only to a caller `_left_shown` answers it."""
     with sequential_reads():
         if await store.get_source(org, namespace, name) is not None:
             raise ValidationError(
@@ -5039,9 +5044,9 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
     # its sync would rewrite or retire them.
     if documents and earlier is not None and earlier.pending_delete:
         raise ValidationError(
-            f"documents of the removed source {name!r} are still waiting to be removed "
-            f"({documents} left); register the new source under another name, or once "
-            "they are gone",
+            f"documents of the removed source {name!r} are still waiting to be removed"
+            f"{await _left_shown(org, namespace, documents)}; register the new source under "
+            "another name, or once they are gone",
             code="SOURCE_DELETE_PENDING",
         )
     # Live documents left or not: the purge walks the retired copies too, which a new row
@@ -5050,12 +5055,21 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
         await _require_unpurged(org, namespace, name, earlier)
     if documents:
         raise ValidationError(
-            f"the removed source {name!r} kept its documents ({documents} left); "
-            "knowledge.source.remove with delete_documents=true removes them for good, which "
-            "cannot be undone, before the name is reused; or register the source under "
-            "another name",
+            f"the removed source {name!r} kept its documents"
+            f"{await _left_shown(org, namespace, documents)}; knowledge.source.remove with "
+            "delete_documents=true removes them for good, which cannot be undone, before the "
+            "name is reused; or register the source under another name",
             code="SOURCE_DOCUMENTS_KEPT",
         )
+
+
+async def _left_shown(org: str, namespace: str, documents: int) -> str:
+    """How many documents of a removed source `_require_free`'s refusal names, as
+    ` (N left)`: the count takes every copy under the name, those the caller's labels hide
+    too, so it goes only to a caller answered counts over every document of the namespace
+    (`served_counts.counts_whole`); any other caller is refused with no number."""
+    op = current_operation() or "knowledge.source.add"
+    return f" ({documents} left)" if await served_counts.counts_whole(org, namespace, op=op) else ""
 
 
 async def _require_unpurged(org: str, namespace: str, name: str, earlier: KnowledgeSource) -> None:

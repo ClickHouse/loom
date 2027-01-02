@@ -592,6 +592,9 @@ async def test_the_holder_namespaces_are_each_named_once_in_order(tmp_path: Path
     )
     assert await store.holder_namespaces(ORG, NS, n=10, ch=ch) == ["ops", "sales"]
     assert await store.holder_namespaces(ORG, NS, n=1, ch=ch) == ["ops"]
+    # The next page starts after the last name of the one before.
+    assert await store.holder_namespaces(ORG, NS, n=1, after="ops", ch=ch) == ["sales"]
+    assert await store.holder_namespaces(ORG, NS, n=1, after="sales", ch=ch) == []
 
 
 def _scoped(monkeypatch: pytest.MonkeyPatch, unheld: tuple[str, ...]) -> None:

@@ -184,7 +184,7 @@ class _Store:
     ):
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
 
-    async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
+    async def source_documents(self, org: str, ns: str, tag: str, **_: Any) -> list[dict[str, Any]]:
         return [
             {
                 "source_uri": "https://x/1",
@@ -1747,7 +1747,7 @@ def test_inspect_lists_no_document_a_read_leaves_out(
     hidden: set[str] = set()
     held = {"withheld": copy_freshness.Withheld()}
 
-    async def source_documents(org: str, ns: str, tag_: str) -> list[dict[str, Any]]:
+    async def source_documents(org: str, ns: str, tag_: str, **_: Any) -> list[dict[str, Any]]:
         return [{"source_uri": u, "title": t, "tags": [tag_]} for u, t in stored.items()]
 
     async def tags_of(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, list[str]]:
@@ -2640,10 +2640,19 @@ def test_statements_read_final_on_the_key_prefix(monkeypatch: pytest.MonkeyPatch
     asyncio.run(store.list_sources(ORG, NS))
     asyncio.run(store.get_source(ORG, NS, "d"))
     asyncio.run(store.read_states(ORG, NS, {"d": "id-d"}))
-    asyncio.run(store.source_documents(ORG, NS, domain.source_tag("d")))
     for st in ch.statements("FROM loom."):
         assert "FINAL" in st.sql and "org = {org:String} AND namespace = {ns:String}" in st.sql
     assert ch.statements("FROM loom.code_index_state")[0].params["keys"] == ["knowledge_source:d"]
+    # A source's documents are read under the label condition of the namespace's own rows.
+    asyncio.run(
+        store.source_documents(ORG, NS, domain.source_tag("d"), labels=LabelScope(targets=(NS,)))
+    )
+    [listed] = ch.statements("FROM loom.documents")
+    assert (
+        "FINAL" in listed.sql
+        and "org = {org:String} AND (namespace = {ls_t0:String})" in listed.sql
+    )
+    assert listed.params["ls_t0"] == NS
     # A source's documents are those the sync worker wrote, never a caller's tagged ones.
     asyncio.run(store.count_documents(ORG, NS, domain.source_tag("d")))
     asyncio.run(store.count_items(ORG, NS, domain.source_tag("d")))

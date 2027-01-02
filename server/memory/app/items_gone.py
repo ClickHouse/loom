@@ -190,48 +190,19 @@ async def gone_waiting(
     whose label set the upkeep stored as gone, the longest gone first, those the caller may
     delete (module docstring). Each names the row by its id (`target_key`, `ref`), its writer
     agent, whether it is kept or labelled (`state`), who it is kept for (`label`) and since
-    when the upkeep found its set gone. None to a bot's token. A count past the sets or rows
-    one read takes is a floor, and so is an admin's whose directory read failed, which
-    leaves out the rows kept for people who left and notes `departed_unread`."""
+    when the upkeep found its set gone. None to a bot's token. The sets the caller may not
+    delete are left out before the sets' bound, so a count past the sets or rows one read
+    takes is a floor over the caller's own, and so is an admin's whose directory read
+    failed, which leaves out the rows kept for people who left and notes
+    `departed_unread`."""
     if is_bot():
         return 0, False, []
     shadow = naming.shadow_of(namespace)
-    found = await store.gone_in(org, shadow, store.SETS_LISTED_MAX + 1)
-    if not found:
-        return 0, False, []
-    capped = len(found) > store.SETS_LISTED_MAX
-    if capped:
-        found.popitem()  # the one past the bound: the most recently gone
-    entries_of = await _entries(org, shadow, found)
     me = labels.request_person()
-    admin = caller.role == "admin"
-    persons = {i: label_rules.kept_person(e) for i, e in entries_of.items()}
-    left: Mapping[str, datetime] = {}
-    if admin:
-        others = {p for p in persons.values() if p and p != me}
-        try:
-            left = await _left(org, others)
-        except Exception as e:  # noqa: BLE001 — the other rows are still listed; the count is a floor
-            log.warning("people who left of org %s unread: %s", log_value(org), error_summary(e))
-            # The rows kept for people who left are left out: a smaller answer.
-            degradations.partial("namespace.worklist", "departed_unread", LABEL_ITEM_GONE)
-            capped = True
-    # In the order the sets were found gone, so the rows read keep the longest gone.
-    shown: dict[int, tuple[str, str]] = {}
-    for set_id in found:
-        if (entries := entries_of.get(set_id)) is None:
-            continue
-        kept, person = label_scope.holds_kept(entries), persons[set_id]
-        if kept and person and person == me:
-            shown[set_id] = (KEPT, KEPT_FOR_YOU)
-        elif not admin:
-            continue
-        elif not kept:
-            shown[set_id] = (LABELLED, "")
-        elif not person:
-            shown[set_id] = (KEPT, KEPT_FOR_A_WRITER)
-        elif person in left:
-            shown[set_id] = (KEPT, person)
+    if caller.role == "admin":
+        found, shown, capped = await _listed_to_admin(org, shadow, me)
+    else:
+        found, shown, capped = await _kept_for(org, shadow, me)
     if not shown:
         return 0, capped, []
     rows = await store.rows_carrying(org, shadow, shown, store.ROWS_LISTED_MAX + 1)
@@ -255,6 +226,78 @@ async def gone_waiting(
         key=lambda e: (e.waiting_since, e.ref),
     )
     return len(listed), capped, listed[: max(0, limit)]
+
+
+_Listed = tuple[dict[int, datetime], dict[int, tuple[str, str]], bool]
+
+
+async def _kept_for(org: str, shadow: str, me: str) -> _Listed:
+    """The gone sets of `shadow` kept for `me`, a caller who is no admin of its target, the
+    longest gone first, at most `store.SETS_LISTED_MAX`, each with when it was found and
+    its entry's state and label, and whether more are: read among the sets that hold the
+    person's kept entry alone (`namespace_labels.kept_sets`), so no other set takes a place.
+    Nothing for a request that reads as no person."""
+    if not me:
+        return {}, {}, False
+    mine = (await namespace_labels.kept_sets(org, me)).get(shadow, frozenset())
+    gone = await store.gone_among(org, shadow, mine) if mine else {}
+    found = dict(list(gone.items())[: store.SETS_LISTED_MAX])
+    return found, dict.fromkeys(found, (KEPT, KEPT_FOR_YOU)), len(gone) > len(found)
+
+
+async def _listed_to_admin(org: str, shadow: str, me: str) -> _Listed:
+    """`_kept_for` of a namespace admin, `me`: the gone sets it is listed (`_admin_shown`),
+    read a page of `store.SETS_LISTED_MAX` at a time, each page judged before the next is
+    read, so a set kept for a person who has not left, which no admin is listed, takes no
+    place. Capped past the bound, and where a page's directory read failed."""
+    found: dict[int, datetime] = {}
+    shown: dict[int, tuple[str, str]] = {}
+    capped, after = False, store.GONE_START
+    while page := await store.gone_in(org, shadow, store.SETS_LISTED_MAX, after=after):
+        judged, unread = await _admin_shown(org, shadow, page, me)
+        capped = capped or unread
+        # In the order the sets were found gone, so the rows read keep the longest gone.
+        for set_id in (i for i in page if i in judged):
+            if len(shown) == store.SETS_LISTED_MAX:
+                return found, shown, True
+            shown[set_id], found[set_id] = judged[set_id], page[set_id]
+        if len(page) < store.SETS_LISTED_MAX:
+            break
+        last = next(reversed(page))
+        after = (page[last], last)
+    return found, shown, capped
+
+
+async def _admin_shown(
+    org: str, shadow: str, page: Mapping[int, datetime], me: str
+) -> tuple[dict[int, tuple[str, str]], bool]:
+    """Of `page`, gone sets of `shadow`, those a namespace admin, `me`, is listed, each with
+    its entry's state and label: a set kept for the admin, a labelled set, one kept for a
+    writer identity and one kept for a person who left; and whether the directory read
+    failed, which leaves out the sets kept for people who left, noted."""
+    entries_of = await _entries(org, shadow, page)
+    persons = {i: label_rules.kept_person(e) for i, e in entries_of.items()}
+    unread = False
+    left: Mapping[str, datetime] = {}
+    try:
+        left = await _left(org, {p for p in persons.values() if p and p != me})
+    except Exception as e:  # noqa: BLE001 — the other rows are still listed; the count is a floor
+        log.warning("people who left of org %s unread: %s", log_value(org), error_summary(e))
+        # The rows kept for people who left are left out: a smaller answer.
+        degradations.partial("namespace.worklist", "departed_unread", LABEL_ITEM_GONE)
+        unread = True
+    shown: dict[int, tuple[str, str]] = {}
+    for set_id, entries in entries_of.items():
+        kept, person = label_scope.holds_kept(entries), persons[set_id]
+        if kept and person and person == me:
+            shown[set_id] = (KEPT, KEPT_FOR_YOU)
+        elif not kept:
+            shown[set_id] = (LABELLED, "")
+        elif not person:
+            shown[set_id] = (KEPT, KEPT_FOR_A_WRITER)
+        elif person in left:
+            shown[set_id] = (KEPT, person)
+    return shown, unread
 
 
 async def _entries(org: str, shadow: str, ids: Collection[int]) -> dict[int, tuple[str, ...]]:
