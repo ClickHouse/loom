@@ -39909,6 +39909,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_past_time_search.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1475. **A relation read at a past time counts no link of a version at or below its key's
+      newest version an `anonymize` expiry wrote** (no migration, no setting, no stored
+      form, no wire field; `support_sql` in `server/memory/store/graph_support.py`).
+      With `as_of`, N's `facts.list`, `facts.related` and a `facts.traverse` with
+      `labeled` or `relations` leave out of the support test the links of every version
+      of a key at or below the key's newest version whose `redaction_reason` starts with
+      `expired:anonymize`, beside the links of a redacted version, which both builds
+      leave out: where the test applies, those reads serve at no `as_of` a relation only
+      such versions stated. N reads that version from `loom.memory_versions`, under the
+      namespace the read is made in and not its derived shadow, by the aggregate the
+      guards of a read of memory at another time use
+      (`expire_reasons.ANONYMIZED_THROUGH_SQL`). N-1 leaves out the links of a redacted
+      version alone and serves the wider answer while it serves, so during the upgrade a
+      read's answer is that of the build that serves it. N's statement reads
+      `loom.memory_versions` twice where N-1's reads it once, first for the linked keys
+      that hold a version with a redaction time or reason and then, of those keys, for
+      the versions a link names, and binds one more parameter. A read with no `as_of`
+      sends the statement N-1 sends. Both builds read the same stored rows and the
+      change stores nothing, so a rollback needs no step.
+      `tests/unit/test_graph_support_past_local_ch.py`,
+      `tests/unit/test_fact_relations_sql.py` and `tests/unit/test_facts_handlers.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
