@@ -662,10 +662,16 @@ class _Report:
         self.calls.append("rows_for_namespace")
         return [dict(self.row)]
 
-    async def namespace_stats(self, org: str, ns: str, **kw: Any) -> gr.GapStats:
+    async def namespace_stats(self, org: str, ns: str, *, branches: list[str]) -> gr.GapStats:
         self.calls.append("namespace_stats")
         at = self.row["computed_at"]
-        return gr.GapStats(fixes=1, rows=1, last_computed=at, first_computed=at)
+        return gr.GapStats(
+            fixes=1,
+            rows=1,
+            last_computed=at,
+            first_computed=at,
+            branch_last=dict.fromkeys(branches, at),
+        )
 
 
 @dataclasses.dataclass
