@@ -1347,6 +1347,9 @@ async def _real_redactions(
     async def no_rows(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def no_copies(*_: Any, **__: Any) -> tuple[bool, set[str]]:
+        return False, set()
+
     async def none_deleted(*_: Any, **__: Any) -> int:
         return 0
 
@@ -1357,7 +1360,7 @@ async def _real_redactions(
     monkeypatch.setattr(governance_journal, "removal", removal)
     monkeypatch.setattr(curation, "gate_row", nothing)
     monkeypatch.setattr(curation, "_live_link_inputs", no_links)
-    monkeypatch.setattr(curation, "_scrub_shared_copies", no_rows)
+    monkeypatch.setattr(curation, "_scrub_shared_copies", no_copies)
     monkeypatch.setattr(webhooks, "announce", announce)
     monkeypatch.setattr(definition_review, "redact_candidates", nothing)
     monkeypatch.setattr(link_suggestions, "scrub_redacted", nothing)

@@ -1847,6 +1847,7 @@ async def retire_headless(
         held = await memory_repo.retire_tombstoned_dependents(
             org, namespace, memory_key, ch=ch, apply=apply
         )
+    last = max((d.version for d in memory_types.values()), default=0)
     if unjudged and apply:
         held += sum(
             await memory_repo.downgrade_consolidated_dependents(
@@ -1855,13 +1856,13 @@ async def retire_headless(
                 memory_key,
                 ch=ch,
                 strict=True,
-                carried=memory_repo.CarriedDelete(
-                    key, max(d.version for d in memory_types.values()), unjudged
-                ),
+                carried=memory_repo.CarriedDelete(key, last, unjudged),
             )
         )
-    elif unjudged:
-        held += len(unjudged)
+    elif unjudged:  # but one no apply can write: it stays, unless it is tombstoned
+        quoting = await memory_repo.refused_heads(list(unjudged), ch=ch)
+        gone = await memory_repo.deleted_with_source(key, last, quoting, ch=ch)
+        held += len(unjudged) - len(quoting.keys() - gone)
     chunks = 0
     if not cleared:
         chunks = await retire_unheaded_chunks(

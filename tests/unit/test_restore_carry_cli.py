@@ -2867,15 +2867,19 @@ def test_the_audit_row_of_a_carried_delete_or_redaction_takes_the_label_of_its_r
         assert row["subject"][audit_label.FIELD] == expected
 
 
-@pytest.mark.parametrize("held", [False, True], ids=["lacked", "held with no label"])
+@pytest.mark.parametrize(
+    ("held", "readers"),
+    [(False, []), (True, []), (True, ["user:erin"])],
+    ids=["lacked", "held with no label", "held with readers alone"],
+)
 def test_the_rows_of_a_labelled_version_the_copy_lacks_take_the_record_s_label(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: bool, readers: list[str]
 ) -> None:
     """The store's row of a redacted version, and of a deleted one, carries a removal. The
     copy lacks both: the history rows the apply keeps of them, and the redaction's audit
     row, carry the removal, so no reader it hides the store's row from is served them, and
     those history rows name each row's writer and class. Where the copy holds the version
-    with no label, the audit row carries it too."""
+    with no label, though it names readers, the audit row carries it too."""
     import server.memory.store as memory_repo
     from server.core import audit_label
     from server.memory.app import handlers
@@ -2885,6 +2889,12 @@ def test_the_rows_of_a_labelled_version_the_copy_lacks_take_the_record_s_label(
     ch = RecordingCH().on("AS lowest FROM loom.memory_embeddings", [key | {"lowest": 3}])
     if not held:
         ch.on("AND (memory_id, version) IN", [])
+    elif readers:
+        rows = _versions(None)
+        ch.on(
+            restore_carry._COPY_VERSIONS,
+            lambda sql, params: [r | {"readers": readers} for r in rows(sql, params)],
+        )
     copy = _Copy(monkeypatch, _copy(ch))
 
     async def one(*_: Any, **__: Any) -> int:
@@ -3661,6 +3671,7 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
         ("after it, flagged, another source of it live", False, False),
         ("after it, flagged, another source removed since", False, False),
         ("after it, flagged, another source removed before", False, True),
+        ("after it, a value live that the delete did not check", False, False),
         ("after it, another source of it live", False, True),
         ("after it, flagged, a person behind it", False, False),
         ("after it, the key written again", False, False),
@@ -3680,7 +3691,8 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     summary built from it. Written before the delete, flagged by an earlier one or not, a
     backup copied it between the two: the carry judges it as the delete did.
     Written after the delete, it may be a later value's of the key, a live row of which says
-    so, as may an older version under the namespace's other name, or a copy of the deleted
+    so, as may a value a memory.delete_version of v5 did not check, which the copy holds at
+    v7, or an older version under the namespace's other name, or a copy of the deleted
     text, or a write the store kept: with no such row it is named and left, and the run
     exits 3, but one redacted since, which holds no text. So is a flagged one, a copy of one an earlier delete
     flagged maybe, unless the delete would have flagged it too: another of its sources is
@@ -3705,6 +3717,7 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
             summary | {"namespace": "n~derived", "version": 5},
         ],
         "after it, the key written again later still": [summary | {"version": 15}],
+        "after it, a value live that the delete did not check": [summary | {"version": 7}],
     }.get(case, [])
     ch = RecordingCH().on("FROM loom.memory FINAL ARRAY JOIN", [row])
     ch.on(restore_carry._LIVE_SOURCES[:80], [r | {"memory_key": "k1"} for r in live])
@@ -3753,6 +3766,8 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         entry |= {"removed_types": []}
     elif case.endswith("does not prove"):
         entry |= {"unproven": True}
+    elif case.endswith("did not check"):
+        entry |= {"checked": 5}
     for apply in (False, True):
         asked.clear()
         rc = _run(_record(tmp_path, entry), apply=apply, ch=copy.ch)
@@ -3768,6 +3783,77 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         named = "  summary o/n s v12: left: written after the store's tombstone of its source k1,"
         assert (named in captured.out) is left, captured.out
         assert ("1 summaries of deleted keys are left" in captured.err) is (left or quoting)
+
+
+@pytest.mark.parametrize(
+    ("case", "named"),
+    [
+        ("a delete since the point", True),
+        ("an old delete", False),
+        ("an old delete this run carries", True),
+        ("a delete of a kept version beside another", False),
+        ("a clear", False),
+        ("a summary written since", False),
+        ("a flagged one", False),
+        ("a redacted one", False),
+        ("a deleted one", False),
+        ("one that quotes no refused value", False),
+    ],
+)
+def test_an_apply_names_the_summaries_it_judged_and_could_not_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    named: bool,
+) -> None:
+    """A summary of k1 at v3 is live and unflagged when the apply ends: one that quotes a
+    refused value is named, with exit 3, where a delete of k1 at v10 judged it here. A
+    delete from before the point judged it before the backup, unless this run carries it
+    over a head the copy still holds live; a delete of a kept version beside another live
+    one and a clear judge none."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    who = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    again = case == "a summary written since"
+    row = who | {"memory_key": "s", "version": 20 if again else 3}
+    row |= {"source": "src:k1", "gone": int("deleted" in case)}
+    row |= {"redacted": int("redacted" in case), "flagged": int("flagged" in case)}
+    beside = "kept version" in case
+    ch = RecordingCH().on("FROM loom.memory FINAL ARRAY JOIN", [row])
+    other = who | {"user_id": "u2", "memory_key": "k1", "version": 4}
+    written = who | {"memory_key": "k1", "version": 15}
+    ch.on(restore_carry._LIVE_SOURCES[:80], [other] * beside + [written] * again)
+    copy = _Copy(monkeypatch, _copy(ch))
+
+    async def retire_headless(key: Any, types: Any, **_: Any) -> int:
+        return 0
+
+    async def refused_heads(keys: Any, *, ch: Any) -> dict[Any, int]:
+        return {} if "no refused" in case else dict.fromkeys(keys, 3)
+
+    async def no_rows(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(memory_repo, "live_rows_for_keys", no_rows)
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    monkeypatch.setattr(memory_repo, "refused_heads", refused_heads)
+    copy.heads = {"k1": _head(10, tombstoned=True), "s": _head(int(row["version"]))}
+    old = case.startswith("an old delete")
+    entry = _delete(POINT - timedelta(days=2) if old else AFTER, "k1", 10)
+    if case.endswith("this run carries"):
+        copy.heads["k1"] = _head(1)
+    elif again:
+        copy.heads["k1"] = _head(15)
+    elif beside:
+        entry |= {"label": {"input_namespaces": ["user:u1#kept"]}}
+    elif case == "a clear":
+        entry |= {"removed_types": []}
+    rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
+    out = capsys.readouterr().out
+    assert ("s v3: left: it quotes a value a delete refused," in out) is named, out
+    assert rc == (restore_carry.UNCARRIED_EXIT if named else 0), out
 
 
 @pytest.mark.parametrize(

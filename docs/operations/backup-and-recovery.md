@@ -2168,9 +2168,9 @@ move of that key leads to, serves when the version's row or the head has no hash
 the evidence, rejection reason, set-aside note and extracted terms that head holds when it
 may serve the version's value, which give away a short or guessable value to anyone who
 hashes the candidates, and in clear the keys, the writer (`actor`), the class
-(`source_class`) and the label entries and removals the removed rows carry, the ids of the
-typed records the store holds of such a key or of a redacted version's key that a typed
-record may copy, with that key's versions and their content hashes, the keys and versions
+(`source_class`), the readers and the label entries and removals the removed rows carry, the
+ids of the typed records the store holds of such a key or of a redacted version's key that a
+typed record may copy, with that key's versions and their content hashes, the keys and versions
 of the shared copies promoted from a redacted key, user ids, each with unsalted hashes of
 the emails and names an erasure of it pinned, which confirm a guessed one, erasure scopes
 with the namespaces a namespace erasure's plan reaches, the reference (ticket id) a request
@@ -2439,11 +2439,11 @@ apply's tombstone names that rule, which a later export of the copy carries.
 
 Before it retires any rows of a key the copy holds no live row of, or of one under a later
 version, the apply writes the tombstone of the file's newest delete of the key into the
-copy's history alone. That tombstone holds no value. It holds the writer, the class and
-the label entries and removals the removed row carried, a sweep's marker for a sweep's, and
-the bound its trace names. A later export of the copy then carries the delete, and a
-restore of the same backup again retires the rows again. Its version is the delete's, or
-the one above where the history holds the store's tombstone, which no call in a copy's
+copy's history alone. That tombstone holds no value. It holds the writer, the class, the
+readers and the label entries and removals the removed row carried, a sweep's marker for a
+sweep's, and the bound its trace names. A later export of the copy then carries the delete,
+and a restore of the same backup again retires the rows again. Its version is the delete's,
+or the one above where the history holds the store's tombstone, which no call in a copy's
 audit log may prove. Under a later version it goes below that head, above the version the
 delete checked, at the highest free version when the delete's is not below it, its trace
 naming its own. When none is free, the line says the tombstone is not kept, an export of
@@ -2488,7 +2488,8 @@ the backup.
 
 To flag a summary is to write it again, which the store refuses for one that quotes a value
 a delete refused. The apply carries the delete all the same, names each such summary of it on
-every run and exits 3, until the summary is deleted. The dry run does not name them.
+every run and exits 3, until the summary is deleted. One of a delete stamped before the point
+is named once, by the apply that removes the key. The dry run does not name them.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after
@@ -2535,20 +2536,20 @@ bounds them by it, not by the apply's time.
 
 Before it scrubs them, the apply writes the version's history row as the redaction leaves
 it, with the version's hash, the writer and class the store's row names, so a read of it
-fences its text as the store does, the label entries and removals that row carries, which
-its `memory.redact` row takes too, the redaction's time and the store's mark as it is (its
-`memory.redact` row names the reason and the actor, split by the actor the store's row
-names, the row of the same call for a profile version the call marked; two calls that
-redacted versions of one memory in one second mark them with one time, and each version
-takes the row of its own call, told by the actor that row names and the length of the
-reason it records. When that call stopped before it wrote one, it takes that of another
-call that named the version, or that redacted the same value for the same reason as the
-same actor, in that second, or none, and names no actor where the rows of two fit alike; a
-mark whose call the audit log no longer holds is split at its one separator, or kept whole
-as the reason when it holds more, with no actor), naming in its trace the record schemas
-of the version's typed records and the shared copies of its key the file names, with the
-store's next shared version of each, and once it scrubbed them its `memory.redact` row: a
-later export of the copy carries the redaction and those copies from it, so a restore of
+fences its text as the store does, the readers and the label entries and removals that row
+carries, of which its `memory.redact` row takes the label's too, the redaction's time and
+the store's mark as it is (its `memory.redact` row names the reason and the actor, split by
+the actor the store's row names, the row of the same call for a profile version the call
+marked; two calls that redacted versions of one memory in one second mark them with one
+time, and each version takes the row of its own call, told by the actor that row names and
+the length of the reason it records. When that call stopped before it wrote one, it takes
+that of another call that named the version, or that redacted the same value for the same
+reason as the same actor, in that second, or none, and names no actor where the rows of two
+fit alike; a mark whose call the audit log no longer holds is split at its one separator, or
+kept whole as the reason when it holds more, with no actor), naming in its trace the record
+schemas of the version's typed records and the shared copies of its key the file names, with
+the store's next shared version of each, and once it scrubbed them its `memory.redact` row:
+a later export of the copy carries the redaction and those copies from it, so a restore of
 the same backup again scrubs them again, and a later apply of the file finds the version
 redacted, or scrubs again when the last stopped before that row.
 

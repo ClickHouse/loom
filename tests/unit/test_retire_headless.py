@@ -236,6 +236,42 @@ async def test_each_type_s_records_and_runs_go_by_its_own_last_delete(
     assert found == 2 and asked == [("decision", 8), ("runs", first)]
 
 
+def test_a_dry_run_counts_no_summary_an_apply_leaves(
+    monkeypatch: pytest.MonkeyPatch, copy: dict[str, Any]
+) -> None:
+    """Of three live summaries to judge, two quote a value a delete refused. The apply
+    tombstones one of them, the last source of which went, and can write no flag on the
+    other: the count leaves that one out, so a dry run after the apply owes nothing."""
+    flagged, orphaned, left = (("acme", "shop", "a", "u", "-", k) for k in ("s1", "s2", "s3"))
+
+    async def refused_heads(keys: Any, **_: Any) -> dict[Any, int]:
+        return {k: 3 for k in keys if k != flagged}
+
+    async def deleted_with_source(removed: Any, version: int, asked: Any, **_: Any) -> set[Any]:
+        assert (removed, version) == (KEY, 10)
+        return {orphaned} & set(asked)
+
+    monkeypatch.setattr(memory_repo, "refused_heads", refused_heads)
+    monkeypatch.setattr(memory_repo, "deleted_with_source", deleted_with_source)
+
+    def count(*unjudged: Any) -> int:
+        return asyncio.run(
+            handlers.retire_headless(
+                KEY,
+                {"semantic": Removed(10, BEFORE)},
+                version=10,
+                before=BEFORE,
+                checked=False,
+                apply=False,
+                summaries=False,
+                unjudged=frozenset(unjudged),
+            )
+        )
+
+    assert count(flagged, orphaned, left) == 2
+    assert count(left) == 0
+
+
 _SKIP = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse not installed")
 
 

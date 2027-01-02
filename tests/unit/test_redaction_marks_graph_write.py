@@ -135,6 +135,9 @@ def scrubbed(monkeypatch: pytest.MonkeyPatch, marks: _Marks) -> list[int]:
     async def no_rows(*_: Any, **__: Any) -> list[Any]:
         return []
 
+    async def no_copies(*_: Any, **__: Any) -> tuple[bool, set[str]]:
+        return False, set()
+
     async def none_deleted(*_: Any, **__: Any) -> int:
         return 0
 
@@ -147,7 +150,7 @@ def scrubbed(monkeypatch: pytest.MonkeyPatch, marks: _Marks) -> list[int]:
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", nothing)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", no_rows)
     monkeypatch.setattr(memory_repo, "run_scrubs", nothing)
-    monkeypatch.setattr(curation, "_scrub_shared_copies", no_rows)
+    monkeypatch.setattr(curation, "_scrub_shared_copies", no_copies)
     monkeypatch.setattr(definition_review, "redact_candidates", nothing)
     monkeypatch.setattr(link_suggestions, "scrub_redacted", nothing)
     monkeypatch.setattr(change_requests, "purge_keys", nothing)

@@ -12,14 +12,14 @@ of deleted and redacted values, of the value the head of a redacted version's ke
 the live head a move of that key leads to, serves when the version's row or the head has
 no hash, and of the evidence, rejection reason, set-aside note and terms that head holds
 when it may serve the version's value, which give away a short or guessable one to
-enumeration, and in clear the keys, the writer, class and label entries and removals the
-removed rows carry, the ids of the typed records the store holds of a redacted version's
-key whose head may serve its value, user ids, each with unsalted hashes of the emails and
-names an erasure of it pinned, which confirm a guessed one, erasure scopes with the
-namespaces a namespace erasure's plan reaches, the references requests named, blacklist patterns,
-grant subjects, the actors and requesters of the removals and the reasons given for
-redactions and patterns, because issuing them again needs them: it is written
-owner-only.
+enumeration, and in clear the keys, the writer, class, readers and label entries and
+removals the removed rows carry, the ids of the typed records the store holds of a
+redacted version's key whose head may serve its value, user ids, each with unsalted hashes
+of the emails and names an erasure of it pinned, which confirm a guessed one, erasure
+scopes with the namespaces a namespace erasure's plan reaches, the references requests
+named, blacklist patterns, grant subjects, the actors and requesters of the removals and
+the reasons given for redactions and patterns, because issuing them again needs them: it
+is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -111,8 +111,9 @@ _SUMMARY_ROWS = (
 )
 # The apply's exit code when nothing failed and it names an erasure it does not carry, a
 # key it leaves that the record does not prove a delete of, a summary it leaves that nothing
-# tells whether a delete judged, or a delete whose tombstone the copy's history keeps no
-# version free for, or the point is older than the session erasures the record holds.
+# tells whether a delete judged or that it could not flag, or a delete whose tombstone the
+# copy's history keeps no version free for, or the point is older than the session erasures
+# the record holds.
 UNCARRIED_EXIT = 3
 
 # Every org with a refusal or a memory version: a sweep's tombstone records no refusal.
@@ -128,18 +129,19 @@ _REFUSALS = (
     "GROUP BY namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
     "source_class, created_at ORDER BY created_at"
 )
-# The columns that say who a memory row is served to: the entries of its label, their set
-# and the removals it carries (`audit_label`), and the principals it names
+# A memory row's label: its entries, their set and the removals it carries (`audit_label`).
+_LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed")
+# The columns that say who a memory row is served to: its label and the principals it names
 # (`memory_readers`). The record keeps those a removed row holds, so the history and audit
 # rows an apply writes of a version the copy lacks are served to the readers the store's row
 # was (`_label`).
-_LABEL_COLUMNS = ("input_namespaces", "label_set_id", "reach_removed", "readers")
+_SERVED_COLUMNS = (*_LABEL_COLUMNS, "readers")
 # Who wrote a memory row's value and the class of what it was written from, which a removal
 # leaves on its row: the record keeps a removed row's, so the history row an apply writes of
 # a version the copy lacks names them as the store's row does. A read takes a row that names
 # no class for text copied from outside Loom (`provenance.fenced_class`).
 _WRITER_COLUMNS = ("actor", "source_class")
-_ROW_COLUMNS = (*_WRITER_COLUMNS, *_LABEL_COLUMNS)
+_ROW_COLUMNS = (*_WRITER_COLUMNS, *_SERVED_COLUMNS)
 # A delete or clear the writer asked for, a tombstone whose value a point refusal of its
 # own identity holds, a blacklist sweep's, which records none, or an apply's, which keeps
 # the value of the copy's head it tombstoned, older than the one the delete refused, and
@@ -1035,11 +1037,11 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "to, serves when the version's row or the head has no hash, and of the evidence, "
         "rejection reason, set-aside note and terms that head holds when it may serve the "
         "version's value, which give away a short or guessable one to enumeration, and in clear "
-        "the keys, the writer, class and label entries and removals the removed rows carry, the "
-        "ids of the typed records the store holds of such a key, user ids, each with unsalted "
-        "hashes of the emails and names an erasure of it pinned, which confirm a guessed one, "
-        "erasure scopes with the namespaces a namespace erasure's plan reaches, the references "
-        "requests named, "
+        "the keys, the writer, class, readers and label entries and removals the removed rows "
+        "carry, the ids of the typed records the store holds of such a key, user ids, each with "
+        "unsalted hashes of the emails and names an erasure of it pinned, which confirm a guessed "
+        "one, erasure scopes with the namespaces a namespace erasure's plan reaches, the "
+        "references requests named, "
         "blacklist patterns, grant subjects, the actors and requesters of the removals and the "
         "reasons given for redactions and patterns. Stop every server and worker first. Reads "
         "only.",
@@ -1653,13 +1655,13 @@ def _redaction_entry(
 
 
 def _label(r: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The `_LABEL_COLUMNS` taken off a removed version's row `r`, as its entry's `label`:
+    """The `_SERVED_COLUMNS` taken off a removed version's row `r`, as its entry's `label`:
     those that hold something, and no `label` when none does."""
     from server.core import label_scope
 
-    columns = {c: label_scope.HEAD_COLUMNS.get(c, ()) for c in _LABEL_COLUMNS}
+    columns = {c: label_scope.HEAD_COLUMNS.get(c, ()) for c in _SERVED_COLUMNS}
     held = {c: v for c, v in label_scope.carried(r, columns).items() if v}
-    for c in _LABEL_COLUMNS:
+    for c in _SERVED_COLUMNS:
         r.pop(c, None)
     return {"label": held} if held else {}
 
@@ -4021,19 +4023,17 @@ async def _unjudged(
     rows = await query_all_sliced(run.ch, _LIVE_SOURCES, params, "keys") if asked else []
     held = [(identity_key({"org": org, **r}), int(r["version"])) for r in rows]
 
-    def sourced(s: _Summary, key: IdentityKey, version: int) -> bool:
-        """Whether the copy holds a live row it may be built from, but the deleted one's: an
-        older one of the key under its other name too, which the delete kept, or whose own
-        tombstone the apply carries with it (`_other_name`), judging the summary."""
-        return any(
-            (target_of(k[1]), k[5]) == s.source and v < s.version and (v > version or k != key)
-            for k, v in held
-        )
+    def sourced(s: _Summary) -> bool:
+        """Whether the copy holds a live row it may be built from: of these entries' keys,
+        only one the delete did not remove (`_bound`), or the key's under its other name,
+        which the delete kept or whose own tombstone the apply carries with it
+        (`_other_name`), judging the summary."""
+        return any((target_of(k[1]), k[5]) == s.source and v < s.version for k, v in held)
 
     unjudged: dict[tuple[Any, ...], _Unjudged] = {}
     for at, (key, version, named) in found.items():
         later = [s for s in named if s.version >= version and not s.redacted]
-        since = [s for s in later if not sourced(s, key, version)]
+        since = [s for s in later if not sourced(s)]
         flagged = {s.key: s.version for s in since if s.flagged}
         doubtful = await memory_repo.deleted_with_source(key, version, flagged, ch=run.ch)
         unjudged[at] = _Unjudged(
@@ -4939,7 +4939,9 @@ async def _unflagged(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset[str]
     proves, each with its version and the deleted keys it was built from: the write fence
     refuses to write again one that quotes a value a delete refused
     (`downgrade_consolidated_dependents`). Read from the copy as the run leaves it, so each
-    later apply names one until it goes. A dry run, which judges none, names none."""
+    later apply names one until it goes, but one of a delete stamped before the point,
+    which only the apply that removes the key names. A dry run, which judges none, names
+    none."""
     import server.memory.store as memory_repo
     from server.core.naming import target_of
 
@@ -4947,8 +4949,10 @@ async def _unflagged(run: _Apply) -> dict[IdentityKey, tuple[int, frozenset[str]
         return {}
     judged: dict[str, dict[tuple[str, str], int]] = {}
     for key, (at, types) in run.deleted.items():
-        # A delete from before the backup judged its summaries there (`_unjudged`).
-        if types and key not in run.apart and as_aware_utc(at) >= run.since:
+        # A delete from before the backup judged its summaries there (`_unjudged`), unless
+        # its tombstone landed after the copy of its row, so this run removed the key.
+        here = key in run.tombstoned or as_aware_utc(at) >= run.since
+        if types and here and key not in run.apart:
             source, by_source = (target_of(key[1]), key[5]), judged.setdefault(key[0], {})
             last = max(d.version for d in types.values())
             by_source[source] = max(by_source.get(source, 0), last)

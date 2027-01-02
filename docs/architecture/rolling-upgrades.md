@@ -41521,6 +41521,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_delete_by_key.py`, `tests/unit/test_memory_clear.py` and
       `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate
       does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
