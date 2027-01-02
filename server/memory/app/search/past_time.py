@@ -595,7 +595,8 @@ class _Ranked:
     # full.
     unseen_private: float | None
     unseen_shared: float | None
-    # The second the set of the namespace's own rows tested the readable heads today
+    # The second the set of the namespace's own rows tested the readable heads today,
+    # and for a reader of the shadow the life of each name's version at the time asked,
     # against the retention window at, which the guards refuse to read past
     # (`read_ranked`); None where it tested none, as for a caller with nothing to leave
     # out, whose set tests its deletes alone at that second.

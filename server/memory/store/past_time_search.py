@@ -135,8 +135,9 @@ class AsOfSet:
     sql: str
     params: dict[str, Any]
     # The second the statement tests the retention window of the readable heads today at
-    # (`HeadsToday.now_s`); None where it tests no head today against the window: a scope
-    # with nothing to leave out, whose statement reads none, or no window can apply.
+    # (`HeadsToday.now_s`), and, for a reader of the shadow, the life of each name's head
+    # at the bound; None where it tests no head today against the window: a scope with
+    # nothing to leave out, whose statement reads none, or no window can apply.
     due_by_s: int | None = None
 
     def by_hash(self) -> str:
@@ -529,9 +530,10 @@ def _by_name(
     version though the namespace's is newer, and where the shadow's head at the bound is a
     delete it judges the namespace's. The check and the window are judged at
     `today.now_s`, at or after the guards' instant, so a head that falls due between the
-    two counts as removed here and served there. The anonymizing expiry is tested against
-    the highest of the heads of the names that count, which that order does not move, as
-    the one-name statement tests it against the key's head.
+    two, or a head at the bound of a life the window passes between the two, counts as
+    removed here and served there. The anonymizing expiry is tested against the highest of
+    the heads of the names that count, which that order does not move, as the one-name
+    statement tests it against the key's head.
 
     Each name's head at the bound, its rows, whether they differ and their count are
     those of the versions the request may read, and a name gives the key a head only
