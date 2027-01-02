@@ -70,6 +70,7 @@ from server.memory.app.set_commit import (
     _set_embed,
     _set_merge,
     _set_plain_insert,
+    _set_revert,
     _SetWrite,
     _store_label_state,
     as_said,
@@ -1531,6 +1532,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # '' for any other request (`idempotency.client_op_id`).
         "client_op_id": idempotency.client_op_id(),
     }
+    if "seq" in input.model_fields_set:
+        # Omitted keeps the stored position on a revision and stores none on a new row.
+        memory_row["seq"] = input.seq
+    # None keeps the stored list. A list, including an empty one, replaces it.
+    if input.readers is not None:
+        memory_row["readers"] = list(input.readers)
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     memory_row |= _stored_support(w, source_trace, source_resource_id)
@@ -2125,6 +2132,17 @@ async def _set_decided(
 
         if conflict_result.verdict == "merge":
             return await _set_merge(w, ch, _cfg, conflict_result, peers_out)
+        if conflict_result.verdict == "reverts":
+            reverted = await _set_revert(w, ch, conflict_result, peers_out)
+            if reverted is not None:
+                return reverted
+            conflict_result = dataclasses.replace(
+                conflict_result,
+                verdict="clear",
+                peers=[],
+                refined_peers=[],
+                restore_peer=None,
+            )
 
         # duplicate tier: very-high similarity, canonical-form mismatch.
         # Insert proceeds (unlike merge) with status='duplicate' +

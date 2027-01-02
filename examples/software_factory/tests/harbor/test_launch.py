@@ -16,6 +16,7 @@ from examples.software_factory.harbor import launch
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.build_recipe import COMPILER_INSTALL
 from examples.software_factory.harbor.catalog import load_evaluation
+from examples.software_factory.harbor.native_environment import FACTORY_AGENT
 
 
 class FakeDocker:
@@ -183,7 +184,7 @@ class PublicLauncher(unittest.TestCase):
         self.assertEqual(plan["native_model"], "claude-sonnet-5-5")
         native = plan["native_solver"]
         agent = launch.read(launch.ROOT / launch.HERE / "agent.json")
-        self.assertEqual(native["name"], agent["name"])
+        self.assertEqual(native["import_path"], FACTORY_AGENT)
         self.assertEqual(native["options"]["version"], agent["version"])
         self.assertEqual(native["options"]["append_system_prompt"], agent["append_system_prompt"])
         self.assertEqual(plan["arms"], list(PRIMARY))
@@ -211,12 +212,6 @@ class PublicLauncher(unittest.TestCase):
         for task in ("unknown", "pallets__flask-4045"):
             with self.subTest(task), self.assertRaises(launch.LaunchError):
                 launch.plan(pilot_task=task)
-
-    def test_pilot_can_freeze_the_compact_catalog(self):
-        result = launch.plan(pilot_task="pallets__flask-4230", loom_schema_profile="compact")
-        self.assertEqual(result["loom_schema_profile"], "compact")
-        self.assertEqual(result["total_attempts"], 5)
-        self.assertFalse(result["paid_requests"])
 
     def test_run_is_one_command_with_owned_images_and_identical_readonly_paths(self):
         docker = FakeDocker()
@@ -413,14 +408,10 @@ class PublicLauncher(unittest.TestCase):
             )
         )
 
-    def test_source_and_treatment_changes_block_resume(self):
+    def test_source_changes_block_resume(self):
         docker = FakeDocker(interrupt=True)
         launch.execute("run", self.output, root=self.root, docker=docker, max_spend_usd="5")
         before = len(docker.calls)
-        with self.assertRaisesRegex(launch.LaunchError, "frozen Loom MCP schema profile"):
-            launch.execute(
-                "resume", self.output, root=self.root, docker=docker, loom_schema_profile="compact"
-            )
         (self.root / "server/public.py").write_text("changed = True\n")
         with self.assertRaises(launch.LaunchError):
             launch.execute("resume", self.output, root=self.root, docker=docker)

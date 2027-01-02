@@ -1285,8 +1285,9 @@ holds a title, an address, an upstream id or an unkeyed hash of an address. The 
 leg's `knowledge.delete` row names its documents by their keyed hashes in
 `address_hmacs`, with reason `legal_hold_released` and its pass id, and so do the
 `knowledge.delete` row of a source retirement that lists its documents and a
-`knowledge.source.exclude` row (`address_hmacs` for the addresses excluded,
-`released_hmacs` for those let back in), a `knowledge.document.rewritten` row and an
+`knowledge.source.exclude` row (`address_hmacs` for the entries it lists, an email
+thread at its first part's address, `released_hmacs` for those let back in; neither on a
+mirrored source's row), a `knowledge.document.rewritten` row and an
 `erasure.hold_wait.finished` row (`address_hmac`). A sync's retirement of one document
 outside a mirror (`source_sync.retire`) writes a `knowledge.delete` row that names the
 address in `source_uri`, as a person's delete does. A copy of a source assigned to a

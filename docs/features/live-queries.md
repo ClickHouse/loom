@@ -901,6 +901,46 @@ or endpoint changed reads `refused: mapping_changed` until it is approved again.
 does, its hits read from the columns its `item` roles name. A mapped operation is not
 estimated: a call with `estimate_only` answers `estimable` false and sends nothing.
 
+### Feeds
+
+A mapped operation whose `result` is `feed` reads an RSS 2.0 or Atom feed, such as the
+incident history of a public status page, as one row per entry. An operation that reads
+the same answer as `text` answers the whole feed as one cell. This operation, in a live
+profile whose `origin` is `https://status.example.com`, reads
+`https://status.example.com/history.rss` and sends no credential:
+
+```json
+{
+  "name": "incident_history",
+  "description": "The incidents of the status history feed, in the feed's order.",
+  "kind": "query",
+  "credential_mode": "none",
+  "call": { "path": ["history.rss"] },
+  "result": "feed",
+  "parameters": { "type": "object", "properties": {}, "additionalProperties": false },
+  "golden": {},
+  "columns": [
+    { "name": "id", "path": "$.id" },
+    { "name": "title", "path": "$.title" },
+    { "name": "link", "path": "$.link" },
+    { "name": "published", "path": "$.published", "type": "datetime" },
+    { "name": "summary", "path": "$.summary" }
+  ],
+  "max_rows": 200
+}
+```
+
+Called as `ops/status/incident_history`, for a source `status` in the namespace `ops`, it
+answers one row per `<item>` or `<entry>`: its `id`, `title`, `link`, `published` in UTC
+and `summary` as Markdown text, as the page reader writes a page, so a caller asking which
+incidents happened this week reads `published` rather than the feed's XML. The rows keep
+the operation's bounds: more than `max_rows` entries, or rows past what fits
+`max_result_bytes`, answer `truncated`; a feed past `max_result_bytes` answers
+`cut_off: bytes`; and a malformed feed, or one that declares a document type, answers
+`unavailable: upstream_error`. The rows then pass the same checks and
+[audience](#read-for-an-audience) rules as any live row. Each key and how each format
+fills it: [read a feed](../guides/live-mapped-operations.md#read-a-feed).
+
 ## What the source sees
 
 Every statement Loom sends to a source carries, in the source's `system.query_log`:

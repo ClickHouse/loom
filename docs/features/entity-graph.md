@@ -337,11 +337,14 @@ including, its `valid_to`.
 keeps no history of which row stood behind a fact at a past time. An observation with no recorded end counts while
 a live row states the fact now. An observation with a recorded end counts while a row that stated the fact, at any
 of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
-not `high`. For a triple, an observation of either kind counts on no link of a redacted version, nor of a version at
-or below its key's newest version an expiry anonymized, as `memory.history` lists both kinds without their text; that
-version is read in the namespace itself, not in its derived shadow. A later version of the key that holds the same
-text again shares that link, which counts at no `as_of` either. A deleted row's facts are served at no time. A fact
-that only a value written before rows were linked to facts stated is not served at a past time when that value was
+not `high`. For a pair and for a triple, an observation of either kind counts on no link of a redacted version, nor
+of a version at or below its key's newest version an expiry anonymized, as `memory.history` lists both kinds without
+their text; that version is read in the namespace itself, not in its derived shadow. A later version of the key that
+holds the same text again shares that link, which counts at no `as_of` either. `facts.list`, `facts.related`, a walk
+and a path over pairs read under that rule, and so does a search's graph expansion at the date the search resolves
+for the query (the first date its text resolves to, else its `observation_date`); a `facts.path` with `labeled` or
+`relations` tests no row at any time ([limits](#limits)). A deleted row's facts are served at no time. A fact that
+only a value written before rows were linked to facts stated is not served at a past time when that value was
 replaced before the `graph_relink` worker linked its row. An answer read with `as_of` carries a coverage statement
 that names the graph at level `today_only` and is never complete; `known_as_of` is refused
 ([past-time reads](./memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
@@ -786,7 +789,7 @@ pair or a relation counts only while a live row states it in its current value.
 
 | Reader                           | Under the test                                                                                                                                                                                      |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. With `query_date` the pair is tested as a walk with `as_of` tests it.                                                         |
+| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. At the date the search resolves for the query, the pair is tested as a walk with `as_of` tests it.                            |
 | `memory.search` triple match     | A row is boosted for a matched relation only while its current value states that relation.                                                                                                          |
 | `namespace.summary` top entities | An entity is listed only while a pair a live row names holds it.                                                                                                                                    |
 | `memory.outline` hubs            | The same.                                                                                                                                                                                           |
@@ -974,8 +977,12 @@ has swept it.
 A link to an entity address (`entity:<kind>/<value>`, as an extractor writes a mention) resolves when it is read,
 for the caller who reads it: by the record's key or a declared alias (`exact`), by a value a record holds as a
 verified key (`verified`), or to several records that stay leads (`tied`) unless the kind's tie rule picks one by the
-mentioning item's facet or by recency. A links read carries the answer on each entity edge as `entity`, with
-`targets`, `strength`, `outcome` and the `rule` that chose
+mentioning item's facet or by recency. When the rule picks none, the leads are the records it keeps: those that share
+the item's facet, when any does, then those within the rule's window of the newest of them. Of three records tied under
+one address, two in region `eu` and one in `us`, a mention from an item in `eu` lists the two `eu` records when they
+were seen within the window, its `rule` `context:region`. A links read carries the answer on each entity edge as
+`entity`, with `targets`, `strength`, `outcome` and the `rule` that chose the target or, for leads, the rules that
+removed a record from them, comma-separated
 ([resolving a mention](../architecture/entity-identity.md#resolving-a-mention)).
 
 A mention that names no record, only a name, never resolves to one. The `entity_resolution` worker pairs it with the

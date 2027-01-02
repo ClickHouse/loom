@@ -4112,11 +4112,16 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
-    # Document versions a user erasure reads from a content shard at a time
-    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
-    # to its writers as one batch per writer bucket, with a head row per version. Read at
-    # each page; the default is an estimate.
+    # Document versions a user erasure reads from a content shard at a time, and those a
+    # label reach or the release of a held erasure ends at a time
+    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to
+    # its writers as one batch per writer bucket, with a head row per version. Read at each
+    # page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents a label reach reads from a content shard at a time, each with the versions
+    # it ends there (docs/architecture/content-shards.md#erasure). Read at each page; the
+    # default is an estimate.
+    content_label_reach_page_documents: Annotated[int, LIVE] = Field(default=1000, ge=1, le=10_000)
     # Released legal holds a release pass takes, the rest waiting for the next pass, and
     # the waiting documents of a content namespace, or the finished waits of a shard the
     # compaction pass deletes, read at a time
@@ -5885,6 +5890,11 @@ class MemorySettings(BaseModel):
     # for text-embedding-3-*; 1.0 disables. Per-namespace override:
     # loom.namespaces.conflict_threshold.
     conflict_threshold: float = 0.85
+    # Active memories that share a write's subject phrase (the words before its
+    # copula or value) join its conflict peers down to this cosine, below
+    # `conflict_threshold`. Correction wording then supersedes the older row; undo
+    # wording restores the superseded value. 0 disables the subject peer read.
+    conflict_subject_floor: float = Field(default=0.45, ge=0.0, le=1.0)
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
@@ -11974,6 +11984,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    # The row, one version that changes only its reader list, the embedding rows
+    # restated at that version, and the audit row.
+    "memory.grant": 200,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for
@@ -12041,6 +12054,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.related": 120,
     "memory.resolve_orphan_duplicates": 5000,
     "memory.restore": 80,
+    # The same work as memory.grant: one version, its embedding rows, the audit row.
+    "memory.revoke": 200,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
     # own latency, and builtin:local's in-process inference counts as a provider

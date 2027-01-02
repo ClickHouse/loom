@@ -29,6 +29,10 @@ from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
+# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 ALICE, BOB, CAROL = "alice@example.com", "bob@example.com", "carol@example.com"

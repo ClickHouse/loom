@@ -3173,7 +3173,9 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
         "once per question; the answer's memory_keys are the handles for update.\n"
         "WHEN NOT: You already hold the key — memory.get is cheaper.\n"
         "ARGS: `tags` restricts the memories read to rows carrying any of them "
-        "(a subsystem, a kind); `tags_soft: true` makes them a boost instead."
+        "(a subsystem, a kind); `tags_soft: true` makes them a boost instead. "
+        "`citations` is `inline` (each cited key written as [key] in the answer, "
+        "the default) or `none` (no markers; the keys are only in memory_keys)."
     ),
     "working_memory.set": (
         "WHAT: Write your SCRATCHPAD for this run: current goal, what you have "

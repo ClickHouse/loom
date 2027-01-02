@@ -3,8 +3,9 @@ Drive change list the permissions suite drains, refusing an expired token and ev
 an earlier sequence, its unchanged files sharing one list; main's chunks the migration suite
 writes, which lie end to end over the text and hold no vector; the leakage suite's run with
 its section's plugin and the left-out cases deselected; each suite refused without the kept
-services, the Postgres authority or what it needs itself; and the suite command wiring the
-process before a suite runs."""
+services, the Postgres authority or what it needs itself, or when its estimated spend passes
+what the run's cap leaves; and the suite command naming a spend file not written yet and
+wiring the process before a suite runs."""
 
 from __future__ import annotations
 
@@ -29,7 +30,10 @@ from server.settings import settings
 
 pytest_plugins = ("pytester",)
 
-KEPT = {"kept": {"writer": "w.invalid:8443", "search": "s.invalid:8443", "database": "ladder"}}
+ENDPOINTS = {"writer": "w.invalid:8443", "search": "s.invalid:8443", "database": "ladder"}
+SERVICES = {"services": {"svc-w": 5.0, "svc-s": 4.0}, "at": 0.0}
+# Kept since the epoch, a spend the cap leaves room for.
+KEPT = {"kept": {**ENDPOINTS, **SERVICES}, "spend": [], "spend_cap": {"usd": 1e9}}
 
 
 async def test_the_stub_change_list_pages_its_sequence_and_refuses_old_tokens() -> None:
@@ -104,18 +108,19 @@ def test_main_s_rows_of_a_document_hold_its_text_and_leave_the_vectors_to_the_co
 def _args(tmp_path: Path, name: str, results: dict[str, Any], **extra: Any) -> Any:
     path = tmp_path / "h1.json"
     path.write_text(json.dumps(results))
-    return SimpleNamespace(name=name, results=str(path), texts="", **extra)
+    return SimpleNamespace(
+        name=name, results=str(path), texts="", **{"hours": 1.0, "spend_file": None, **extra}
+    )
 
 
 @pytest.mark.parametrize(
     "results",
     [
         {"rung": "H1"},
-        # What a partial drop leaves kept: the services still standing, no endpoints.
-        {"kept": {"cloud_org": "org-1", "services": ["svc-s"], "hourly_usd": 9.0, "at": 0}},
+        {"kept": {"cloud_org": "org-1", "search": "s.invalid:8443", "database": "ladder"}},
         {"kept": {"writer": "w.invalid:8443", "search": "s.invalid:8443"}},
     ],
-    ids=["no-kept-record", "partly-dropped", "no-database"],
+    ids=["no-kept-record", "no-writer", "no-database"],
 )
 def test_a_suite_is_refused_without_every_kept_service(
     results: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -131,6 +136,37 @@ def test_a_suite_is_refused_without_the_postgres_authority(
     assert suites.refusal(_args(tmp_path, "permissions", KEPT)) is None
     monkeypatch.setattr(pg, "enabled", lambda: False)
     assert "LOOM_PG_DSN" in str(suites.refusal(_args(tmp_path, "permissions", KEPT)))
+
+
+def test_a_suite_whose_estimated_spend_passes_the_caps_remainder_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    now = 2 * 3600.0
+    results = {
+        "kept": {**ENDPOINTS, **SERVICES},
+        "spend": [{"what": "rung H1", "hours": 5.0, "dollars": 50.0}],
+        "spend_cap": {"usd": 100.0},
+    }
+    # $50 spent and two hours kept at $9 an hour leave $32 of the cap.
+    assert suites.cap_refusal(results, [], 3.0, now) is None
+    assert suites.cap_refusal(results, [], 4.0, now) == (
+        "its 4 h at the kept services' $9.00 an hour, $36.00, pass the $32.00 left of the spend cap"
+    )
+    # The answers' model dollars count toward the cap too.
+    answers = {"spend": [{"what": "the agents' model calls", "hours": 0.0, "dollars": 10.0}]}
+    assert "pass the $22.00 left" in str(suites.cap_refusal(results, [answers], 3.0, now))
+    uncapped = {**results, "spend_cap": {}}
+    assert "recorded no spend cap" in str(suites.cap_refusal(uncapped, [], 0.0, now))
+
+    # The suite command refuses before it starts, the answers' file read with the run's.
+    monkeypatch.setattr(suites, "time", SimpleNamespace(time=lambda: now))
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(answers))
+    args = _args(tmp_path, "permissions", results, hours=3.0, spend_file=[str(path)])
+    assert "pass the $22.00 left" in str(suites.refusal(args))
+    args.spend_file = None
+    assert suites.refusal(args) is None
 
 
 def test_the_migration_suite_writes_main_s_tables_on_the_kept_writer(
@@ -221,9 +257,13 @@ def test_the_suite_command_names_its_refusal(
     results = tmp_path / "h1.json"
     results.write_text(json.dumps({"rung": "H1"}))
     out = tmp_path / "permissions.json"
-    argv = ["suite", "permissions", "--results", str(results), "--out", str(out)]
-    assert cli.main(argv) == 2
-    assert "refused: the suites run on the services a run kept" in capsys.readouterr().err
+    argv = ["suite", "permissions", "--results", str(results), "--out", str(out), "--hours", "2"]
+    # A spend file not written yet is named, so a mistyped one shows beside the refusal.
+    later = tmp_path / "h1-answer.json"
+    assert cli.main([*argv, "--spend-file", str(later)]) == 2
+    err = capsys.readouterr().err
+    assert f"spend files not written yet, counted as none: {later}" in err
+    assert "refused: the suites run on the services a run kept" in err
     assert not out.exists()
 
 
@@ -242,5 +282,5 @@ def test_the_suite_command_wires_the_process_before_a_suite_runs(
 
     monkeypatch.setattr(suites, "run", run)
     argv = ["suite", "migration", "--results", str(tmp_path / "h1.json"), "--out", "m.json"]
-    assert cli.main([*argv, "--texts", "corpus.jsonl"]) == 0
+    assert cli.main([*argv, "--texts", "corpus.jsonl", "--hours", "12"]) == 0
     assert stampers == [retention_stamp.stamp_rows]

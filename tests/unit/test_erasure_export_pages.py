@@ -189,6 +189,9 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _no_turns(*_a, **_k):
         return [], False
 
+    async def _no_events(*_a, **_k):
+        return [], None
+
     async def _no_receipts(x, after):
         return [], None
 
@@ -201,11 +204,11 @@ def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for name in (
         "export_knowledge",
         "export_conversation_threads",
-        "export_agent_events",
         "export_audit_by_subject_substring",
         "export_audit_namespaces",
     ):
         monkeypatch.setattr(store_exports, name, _nothing)
+    monkeypatch.setattr(store_exports, "export_agent_events", _no_events)
     monkeypatch.setattr(store_exports, "export_conversations", _no_turns)
     monkeypatch.setattr(h, "_receipts_page", _no_receipts)
     monkeypatch.setattr(h.audit, "emit", _emit)

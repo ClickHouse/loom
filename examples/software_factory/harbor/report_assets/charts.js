@@ -409,7 +409,9 @@ function render() {
   const group = data.cohorts.groups[byId("cohort").value];
   byId("study-disclosure").textContent = [
     data.study_role ? `Study role: ${data.study_role}.` : "",
-    data.loom_schema_profile ? `All Loom arms use the ${data.loom_schema_profile} MCP catalog.` : "",
+    data.loom_plugin_version
+      ? `Loom arms run the Loom plugin ${data.loom_plugin_version} with session memory off: code-only arms on its code plane, memory arms on both.`
+      : "",
     data.loom_source_verified === false ? "At least one Loom session ended without recorded indexed source." : "",
     data.attempt_budget_usd
       ? `Each coding session had a per-attempt budget cap of ${data.attempt_budget_usd} USD.`

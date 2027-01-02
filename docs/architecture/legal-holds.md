@@ -1360,10 +1360,10 @@ whose keys went makes a key with the next number, so a held version still names 
 sealed it.
 
 **A user erasure** skips each version of a document an active hold names, with a
-`hold_waits` row per hold, naming the erasure's saga and the erased user, which the
-document's writer writes into the batch log as well as the shard. A content restore that
-writes what a user erasure may have missed over a batch of unknown outcome skips a held
-document the same way, with the same rows on the shard
+`hold_waits` row per hold, naming the erasure's saga, its scope (`user_id`) and the erased
+user, which the document's writer writes into the batch log as well as the shard. A content
+restore that writes what a user erasure may have missed over a batch of unknown outcome
+skips a held document the same way, with the same rows on the shard
 ([restore](content-shards.md#restore)). The erasure reports `completed` while such a row
 still waits: the hold fields of its status (`held_skipped`, `waiting_on_holds`) and the
 hold's waiting erasures (`legal_holds.waiting_by_hold`) count the cell's
@@ -1378,40 +1378,45 @@ in key order from one picked at random and wrapping round to the first, so the h
 leaves in place do not fill every page. For each it applies the rule above, under the writer
 leases, to every content namespace the hold covered, then deletes the hold's key and the
 source keys under it: what the hold alone kept is erased and unreadable, and the masking
-pass removes its rows and `held_keys` rows. It then runs the user step on each document
-whose `hold_waits` rows no active hold names any more, and writes the rows' done versions,
-`content_hold_release_page` waiting rows of a namespace a read until they or its share of
-the pass's time run out. A pass takes the shards, and a shard's namespaces, in an order it
-draws at random, and walks the waiting rows of a namespace with more than a page of them
-from one picked at random, wrapping round once. Each shard has an even share of the time the
-pass has left when its turn comes, and each namespace an even share of its shard's, so a
-walk that ends early passes its time on. The rows a hold still names, which every pass reads
-again, then do not keep the walk from the rows after them, nor from the namespaces after
-theirs while their shard's share lasts: a namespace whose rows outlast its share is read to
-the end of the page that passes it, one page at least, and every other one is walked whose
-turn comes before the shard's share runs out. A shard with more namespaces than its share
-has page reads for leaves the last of them, in the order drawn, to a later pass, which draws
-another. A hold whose release fails, a shard that cannot be read, and a namespace whose
-holds cannot be read or whose step fails each wait for a later pass, while the others run.
-Each of these is noted on the pass as a failure, except holds that cannot be read. A
-namespace being restored or dropped, or [moved](content-shards.md#moving-a-namespace) and
-not flipped yet, leaves each hold that covers it for a later pass, counted `not_active` in
-the pass outcome. The hold's active namespaces get the rule at once and not again at each
-pass that leaves the hold: the worker's process keeps a record of each hold it left in
-place, with the namespaces it ruled, each by its id, generation and shard entries, for an
-hour after its last write and for 10,000 holds by default. A namespace is so ruled once more
-when one of the three changes, as after a restore, a move's flip, its org's
-[move between cells](cells.md#content-shards), a change of its writer-bucket count or a
-namespace erasure while no target of an active hold applies to it (a mirror takes its
-parent's `source` targets alone), which gives it a fresh id, and each active one where the
-record is gone: after a restart, in another process that takes the workers lease, after that
-hour, or once the bound dropped it. A hold is named, by org, namespace and number, in an
-info log line by the first pass that leaves it while its record lives, and at debug by the
-later ones. A pass cut short runs again to the same end. The
-[compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
-id with them, 90 days after its done row, and with `erasure_reclaim_enabled` off the masking
-pass does, with its daily step. A done row goes to the shard alone: a restore that loses it
-leaves the wait to a later pass, whose user step finds nothing left to end.
+pass removes its rows and `held_keys` rows. It then runs on each document whose `hold_waits`
+rows no active hold names any more the step of each row's scope, and writes the rows' done
+versions: the user step for a user erasure's, and an `erased` head on each version the row
+names for a namespace's, a list's or a label reach's, whose waits the [cutover
+copy](content-shards.md#the-cutover-copy) carries from the cell with the versions it copied
+or the label reach named, and the label reach step writes on the shard with the versions it
+would end ([erasure](content-shards.md#erasure)). A version written after those stays. A row
+of a scope the build has no step for stays waiting. It reads `content_hold_release_page`
+waiting rows of a namespace at a time until they or its share of the pass's time run out. A
+pass takes the shards, and a shard's namespaces, in an order it draws at random, and walks
+the waiting rows of a namespace with more than a page of them from one picked at random,
+wrapping round once. Each shard has an even share of the time the pass has left when its
+turn comes, and each namespace an even share of its shard's, so a walk that ends early
+passes its time on. The rows a hold still names, which every pass reads again, then do not
+keep the walk from the rows after them, nor from the namespaces after theirs while their
+shard's share lasts: a namespace whose rows outlast its share is read to the end of the page
+that passes it, one page at least, and every other one is walked whose turn comes before the
+shard's share runs out. A shard with more namespaces than its share has page reads for
+leaves the last of them, in the order drawn, to a later pass, which draws another. A hold
+whose release fails, a shard that cannot be read, and a namespace whose holds cannot be read
+or whose step fails each wait for a later pass, while the others run. Each of these is noted
+on the pass as a failure, except holds that cannot be read. A namespace being restored or
+dropped, or [moved](content-shards.md#moving-a-namespace) and not flipped yet, leaves each
+hold that covers it for a later pass, counted `not_active` in the pass outcome. The hold's
+active namespaces get the rule at once and not again at each pass that leaves the hold: the
+worker's process keeps a record of each hold it left in place, with the namespaces it ruled,
+each by its id, generation and shard entries, for an hour after its last write and for
+10,000 holds by default. A namespace is so ruled once more when one of the three changes, as
+after a restore, a move's flip, its org's [move between cells](cells.md#content-shards), a
+change of its writer-bucket count or a namespace erasure while no target of an active hold
+applies to it (a mirror takes its parent's `source` targets alone), which gives it a fresh
+id, and each active one where the record is gone: after a restart, in another process that
+takes the workers lease, after that hour, or once the bound dropped it. A hold is named, by
+org, namespace and number, in an info log line by the first pass that leaves it while its
+record lives, and at debug by the later ones. A pass cut short runs again to the same end.
+The [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the
+user's id with them, 90 days after its done row, and with `erasure_reclaim_enabled` off the
+masking pass does, with its daily step. A done row goes to the shard alone: a restore that
+loses it leaves the wait to a later pass, whose step finds nothing left to end.
 
 The leg marks the pass behind, so the next one runs
 `knowledge_source_governance_behind_interval_seconds` later, only for work a pass can do at

@@ -23,6 +23,7 @@ from server.core import ch_params, label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
+from server.insights.app import audit as audit_app
 from server.knowledge.api.models_source_worker import (
     THREAD_ENTRIES_MAX,
     KnowledgeSourceWorkerPutBatchInput,
@@ -32,12 +33,14 @@ from server.knowledge.app import discussion_writes, mail_access, mail_guard, wor
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.item_links_write import normalised
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain import email_thread, issue_thread
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.mail_guard import Attestation, Facts, MailConfig
+from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import documents as documents_repo
@@ -1069,6 +1072,49 @@ def test_excluding_a_thread_retires_every_part_and_each_put_is_counted(
     assert batches._statuses(batches._batch(claim, entry)) == ["unchanged"]
     assert lane.copies(src.source_id) == []
     assert box.outcomes == ["stored", "unchanged", "unchanged"]
+
+
+@pytest.mark.parametrize(
+    "named", [[1], [1, 2], [2, 0]], ids=["later part", "two later parts", "both kinds"]
+)
+def test_a_thread_excluded_by_a_later_part_is_keyed_by_its_entry_alone(
+    world: ops._World,
+    lane: ops._Library,
+    maps: dict[str, TurnMap],
+    heads: dict[str, dict[str, Any]],
+    copies: None,
+    exclusion_rows: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    named: list[int],
+) -> None:
+    """Fails when the audit row of an exclusion that names an email thread by the address
+    of a later part keys that address or counts the thread more than once: a reader whose
+    labels hide that part, who is served the row, would be told by it, and by a document
+    check of the part's address, that the hidden copy exists. The row keys the entry the
+    list holds, at the first part's address, which inspect shows every reader of the
+    namespace, and a check of that address finds it."""
+    src = world.assign()
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    monkeypatch.setattr(settings, "knowledge_mail_messages_per_thread_max", 10)
+    claim = _admitted(world, HELP)
+    assert ops._put(claim, _thread(_long(23), "conv-2")).status == "stored"
+    uris = _parts(src, "conv-2", 3)
+    answer, subject = exclusions._audited(exclusions._host(), add=[uris[i] for i in named])
+    assert sorted(answer.retired) == sorted(uris)
+    (entry,) = exclusions._stored(exclusion_rows)
+    assert entry.source_uri == uris[0]
+    assert (subject["add"], subject["released_hmacs"]) == (1, [])
+    assert subject["address_hmacs"] == [address_hmac(exclusions.ORG, exclusions.HOME, uris[0])]
+
+    def checked(uri: str) -> bool:
+        """Whether a document check of `uri` finds the row: by the keyed hash of an
+        address the value names, in `address_hmacs` or `released_hmacs`."""
+        addresses = document_addresses(uri)
+        match = audit_app._match_of(exclusions.ORG, addresses, (exclusions.HOME,), addresses)
+        return bool(set(match.hmacs) & {*subject["address_hmacs"], *subject["released_hmacs"]})
+
+    assert [checked(uri) for uri in uris] == [True, False, False]
 
 
 @pytest.mark.parametrize("hidden", [0, 2], ids=["first-part", "last-part"])

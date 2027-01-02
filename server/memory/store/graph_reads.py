@@ -70,10 +70,11 @@ def expansion_hop_sql(not_expired: str, *, supported: bool = False, past: bool =
     `supported`: a pair of a namespace in `{tested:Array(String)}` is followed only
     while a live row of that namespace names both ends in its current value
     (`graph_support.SCOPED_PAIRS`), tested on the pairs of the seeds before the rank;
-    `past`, for a hop at the query's date, tests it as a walk with `as_of` does. A pair
-    of another namespace of the scope is followed on its interval, and an asserted link
-    is its writer's, with no row behind it. A seed is no hub (the caller drops those),
-    so the pairs tested do not grow with the namespace."""
+    `past`, for a hop at the query's date, tests it as a walk with `as_of` does, each
+    pair against the versions of its own namespace, and binds `{anonymized:String}`. A
+    pair of another namespace of the scope is followed on its interval, and an asserted
+    link is its writer's, with no row behind it. A seed is no hub (the caller drops
+    those), so the pairs tested do not grow with the namespace."""
     dated = _dated(not_expired)
     if not supported:
         return f"""
@@ -130,7 +131,7 @@ def expansion_hop_sql(not_expired: str, *, supported: bool = False, past: bool =
         WHERE dst NOT IN {{exclude:Array(String)}}
         GROUP BY namespace, src, dst"""
     columns = ["namespace", "src", "dst", "pair_w", *(("open_rows", "ended_rows") if past else ())]
-    return f"""{support_sql(pairs, columns, fact=SCOPED_PAIRS)}
+    return f"""{support_sql(pairs, columns, fact=SCOPED_PAIRS, past=past)}
     SELECT neighbor, sum(w) AS weight,
            argMax(seed, w) AS via_seed
     FROM (

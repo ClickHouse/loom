@@ -2,10 +2,11 @@
 task run by an agent command under the agent command contract (`bench/agent_command.py`)
 once with its one search tool on each path, and the verdict of the pairs (`paired_runs`).
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
-`knowledge.search` is asked once before anything is written (`today_probe`), and this
-process relays the agents' calls to it, noting the runs in which it left a call unanswered
-(`relay_app`, `Unanswered`). Each reply's model dollars are priced from its usage
-(`reply_usd`).
+`knowledge.search` is asked once before anything is written, with the namespaces the
+agent's token reads there (`today_probe`), and this process relays the agents' calls to it,
+noting the runs in which it left a call unanswered (`relay_app`, `Unanswered`). Each run's
+model dollars are priced from its reply's usage, or from the usage file a run that ended
+with no reply kept (`reply_usd`, `unreplied_usd`).
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import asyncio
 import contextlib
 import os
 import socket
+import sys
+import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -36,6 +39,7 @@ from bench.bootstrap import paired_bootstrap
 from bench.content_scale_gates import ANSWER_MARGIN, ANSWER_QUERIES
 from server.auth.jwt import AuthInfo
 from server.core.numbers import FROM_THE_WIRE
+from server.identity.api.models import NamespaceListAccessibleOutput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
 from server.operations.base import Role
@@ -51,7 +55,9 @@ INSTRUCTION = (
 )
 PATHS = ("shard", "today")
 # Broken tasks are replaced by the next ones while they stay within this share of the tasks
-# asked; past it the agent command is taken as broken and the verdict stays unresolved.
+# asked; past it the verdict stays unresolved. A run today's server left unanswered is
+# broken too (`relay_app`), so reaching the share may mean today's server failed, not the
+# agent command.
 BROKEN_MAX = 0.1
 PROBE_S = 60.0  # the bound of today's probe search
 # Each run reaches its path's tool under a prefix of its own: the run's index in the tasks.
@@ -63,8 +69,9 @@ HOP_HEADERS = frozenset(
 # httpx hands on today's body decoded, and this process's server stamps its own date and
 # server headers.
 REPLY_DROPPED = HOP_HEADERS | {"content-encoding", "date", "server"}
-# A path's search: (namespace, query, top_k) to knowledge.search's results.
-Search = Callable[[str, str, int], Awaitable[list[dict[str, Any]]]]
+# A path's search: (namespaces, query, top_k) to knowledge.search's results, the namespace a
+# call addressed first, then the others it reaches.
+Search = Callable[[Sequence[str], str, int], Awaitable[list[dict[str, Any]]]]
 
 
 @dataclass(frozen=True)
@@ -158,6 +165,39 @@ def reply_usd(reply: Mapping[str, Any]) -> float:
     )
 
 
+class Unread(ValueError):
+    """An agent's run that ended with no reply and no usage file to price it from: its
+    spend could not be counted."""
+
+
+def unreplied_usd(task: Task, path: str, usage_file: str, held: Sequence[str]) -> float:
+    """The model dollars of `task`'s run on `path` that ended with no reply, priced from
+    the usage file it kept (`agent_command.read_usage`, which quotes a file it refuses with
+    the tokens `held` replaced): Unread when it kept none, or one outside the contract,
+    since under the contract every command writes it first, before anything else."""
+    run = f"task {task.set}/{task.query_id}'s run on the {path} path ended with no reply"
+    try:
+        usage = agent_command.read_usage(usage_file, held)
+    except agent_command.ReplyError as e:
+        raise Unread(f"{run}: {e}: its spend cannot be counted") from e
+    if usage is None:
+        raise Unread(f"{run} and no usage file: its spend cannot be counted")
+    return reply_usd(usage)
+
+
+def _cancelled(
+    task: Task, path: str, usage_file: str, held: Sequence[str], record: Callable[[float], None]
+) -> None:
+    """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`; a run
+    whose usage file prices nothing is named on stderr, as the tasks are stopping anyway."""
+    try:
+        usd = unreplied_usd(task, path, usage_file, held)
+    except ValueError as e:  # Unread or Unpriced
+        print(f"model dollars not counted: {e}", file=sys.stderr)
+        return
+    record(usd)
+
+
 def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> dict[str, Any]:
     """The agents' verdict from each task's success on the shard path and on today's:
     `pass` when the paired bootstrap's lower bound of the shard path minus today's, in
@@ -196,11 +236,12 @@ def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> d
 
 
 async def agent_run(
-    task: Task, served: Served, held: Sequence[str], args: argparse.Namespace
+    task: Task, served: Served, held: Sequence[str], args: argparse.Namespace, usage_file: str
 ) -> agent_command.CommandResult:
-    """`task` run once by the agent command with the search tool `served`. Both paths send
-    the same request but for its endpoint's address: today's org and the set's namespace
-    there, whose name the shard path's tool reads as the set."""
+    """`task` run once by the agent command with the search tool `served`, keeping its
+    usage in `usage_file`. Both paths send the same request but for its endpoint's address
+    and usage file: today's org and the set's namespace there, whose name the shard path's
+    tool reads as the set."""
     endpoint = {
         "base_url": served.base_url,
         "org": args.org,
@@ -213,6 +254,7 @@ async def agent_run(
         {"request": task.text, "instruction": INSTRUCTION},
         endpoint,
         {"max_seconds": args.agent_seconds, "max_calls": args.agent_calls},
+        usage_file,
     )
     env = agent_command.child_environment(os.environ, held, served.token, served.base_url, args.org)
     return await agent_command.run_command(
@@ -226,28 +268,38 @@ async def paired_runs(
     served: Mapping[str, Served],
     args: argparse.Namespace,
     spent: Callable[[float], None],
+    record: Callable[[float], None],
 ) -> dict[str, Any]:
     """The first `want` of `tasks` run by the agent command once on each path `served`,
     `--agent-concurrency` tasks at once, and the verdict of each task's pair
     (`agents_row`). Task `i`'s run reaches a path's tool under `/{i}` (`ROUTE`), and a run
     whose path left a call unanswered is broken. A task broken on either path is left out
     and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
-    `want`; past it no task starts and the verdict is unresolved. Each reply's model
-    dollars go to `spent` as it arrives; a run that ended with no reply leaves its dollars
-    unread, and is counted."""
+    `want`; past it no task starts and the verdict is unresolved. Each run's model dollars
+    go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`, Unread
+    for a run with neither). A run cancelled in flight, as the others are once one raises,
+    hands its usage file's dollars to `record`, which must not raise. The usage files are in
+    a temporary directory, removed once the tasks end or stop."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
-    unread = unanswered = 0
+    unreplied = unanswered = 0
 
     async def one(i: int) -> None:
-        nonlocal unread, unanswered
+        nonlocal unreplied, unanswered
         found: dict[str, bool | None] = {}
         for path in PATHS:
             tool = served[path]
             reached = replace(tool, base_url=f"{tool.base_url}/{i}")
-            result = await agent_run(tasks[i], reached, held, args)
+            usage_file = os.path.join(usage_dir, f"{i}-{path}.json")
+            try:
+                result = await agent_run(tasks[i], reached, held, args, usage_file)
+            except asyncio.CancelledError:
+                # The command's process group is killed by now, so its file is final.
+                _cancelled(tasks[i], path, usage_file, held, record)
+                raise
             if result.reply is None:
-                unread += 1
+                unreplied += 1
+                spent(unreplied_usd(tasks[i], path, usage_file, held))
             else:
                 spent(reply_usd(result.reply))
             found[path] = cited(result, tasks[i].relevant)
@@ -263,16 +315,17 @@ async def paired_runs(
         return broken() <= BROKEN_MAX * want
 
     paired = 0
-    while paired < want and len(outcomes) < len(tasks) and within():
-        start = len(outcomes)
-        more = range(start, min(start + want - paired, len(tasks)))
-        # A task is taken as a slot frees (`load.bounded`): none starts past the share.
-        await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
-        paired = len(outcomes) - broken()
+    with tempfile.TemporaryDirectory(prefix="agents-usage-") as usage_dir:
+        while paired < want and len(outcomes) < len(tasks) and within():
+            start = len(outcomes)
+            more = range(start, min(start + want - paired, len(tasks)))
+            # A task is taken as a slot frees (`load.bounded`): none starts past the share.
+            await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
+            paired = len(outcomes) - broken()
     ran = [outcomes[i] for i in range(len(outcomes))]
     pairs = [(bool(o["shard"]), bool(o["today"])) for o in ran if None not in o.values()]
     row = agents_row(pairs, broken(), want)
-    row["unread_runs"] = unread
+    row["unreplied_runs"] = unreplied
     row["unanswered_runs"] = unanswered
     row["per_task"] = [
         {"set": t.set, "query": t.query_id, **o}
@@ -287,18 +340,26 @@ def refusal(status: int, code: str, message: str, **more: Any) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status)
 
 
-def tool_app(search: Search, token: str, org: str) -> Starlette:
-    """An agent's search tool in `org`: `POST /{run}/v1/knowledge.search` (`ROUTE`) with
-    `token` as its bearer, answered by `search` in knowledge.search's shape. The body is read
-    as today's HTTP transport reads a call's: the org a token of `org` fills in and the
-    namespace stripped (`gates.with_resolved_org`), then `KnowledgeSearchInput` from the
-    wire, so a `top_k` of "10" is 10 on both paths. Another org and a `top_k` past
-    `search_top_k_max` are refused. The app's `state.searches` counts the searches it
+def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Starlette:
+    """An agent's search tool in `org` at `ROUTE`, with `token` as its bearer, answered by
+    `search` in knowledge.search's shape. It reads the body as today's HTTP transport does
+    (`gates.with_resolved_org`, then `KnowledgeSearchInput` from the wire) and refuses what
+    today's refuses, in its order: another org or an addressed namespace outside `reads`,
+    the ones the agent's token reads on today's server, then a `top_k` past
+    `search_top_k_max`, then a `namespaces` name outside `reads`.
+
+    A call searches the namespaces the op reads for it: the addressed one under
+    `namespace_scope: "this"`, it and `reads` under `all_mine`, and with a `namespaces`
+    list, whatever the scope, it and those named. `state.searches` counts the searches
     answered."""
     op = OPERATIONS_BY_NAME["knowledge.search"]
     agent = AuthInfo(
         subject="agent", org=org, namespaces=(), roles=(Role.VIEWER,), is_service_account=True
     )
+
+    def not_read(namespace: str) -> JSONResponse:
+        message = f"the run's agent does not read namespace {namespace!r}"
+        return refusal(403, gates.ROLE_REFUSAL_CODE, message)
 
     async def knowledge_search(request: Request) -> JSONResponse:
         if request.headers.get("authorization") != f"Bearer {token}":
@@ -306,7 +367,7 @@ def tool_app(search: Search, token: str, org: str) -> Starlette:
         try:
             body = await request.json()
         except ValueError:
-            return refusal(422, "invalid_request", "knowledge.search takes a JSON object")
+            return refusal(400, "VALIDATION_FAILED", "Body is not valid JSON")
         if isinstance(body, dict):
             body = gates.with_resolved_org(op, body, agent, fill_missing=True)
         try:
@@ -317,15 +378,23 @@ def tool_app(search: Search, token: str, org: str) -> Starlette:
         if asked.org != org:
             message = f"the run's agent reads no namespace of org {asked.org!r}"
             return refusal(403, gates.ROLE_REFUSAL_CODE, message)
-        if not asked.query.strip():
-            return refusal(422, "invalid_request", "knowledge.search takes a query")
+        if asked.namespace not in reads:
+            return not_read(asked.namespace)
         if asked.top_k > (most := settings.search_top_k_max):
             message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
             return refusal(422, "VALIDATION_FAILED", message)
+        if unread := [ns for ns in asked.namespaces if ns not in reads]:
+            return not_read(unread[0])
+        if asked.namespaces:
+            reached = [asked.namespace, *asked.namespaces]
+        elif asked.namespace_scope == "all_mine":
+            reached = [asked.namespace, *reads]
+        else:
+            reached = [asked.namespace]
         try:
-            results = await search(asked.namespace, asked.query, asked.top_k)
-        except KeyError:
-            return refusal(404, "not_found", f"no namespace {asked.namespace!r}")
+            results = await search(list(dict.fromkeys(reached)), asked.query, asked.top_k)
+        except KeyError as e:
+            return refusal(404, "not_found", f"no namespace {e.args[0]!r}")
         app.state.searches += 1
         return JSONResponse({"results": results})
 
@@ -341,7 +410,10 @@ def relay_app(today: httpx.AsyncClient) -> Starlette:
     the runs in which today's server left a call unanswered (`Unanswered`): a call still
     open, no reply, a server error, a 429, or a 401, since the agents send the run's one
     token, which today's probe checked, and a later 401 is that token expiring or revoked.
-    Any other 4xx is the op refusing the call, as the shard path's tool does."""
+    Any other 4xx is the op refusing the call, as the shard path's tool does, and fails the
+    task. A 403 or a 404 among them, in a namespace the probe found the token reads, is a
+    grant revoked or a namespace removed by the operator after the probe, a change to the
+    run's own setup rather than today's server failing, so it is not taken as broken."""
     left = Unanswered()
 
     async def knowledge_search(request: Request) -> Response:
@@ -390,12 +462,54 @@ async def serving(app: Starlette) -> AsyncIterator[str]:
         sock.close()
 
 
+async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> None:
+    """The agent's token checked on today's server: the namespaces it claims (`/v1/whoami`)
+    and those its subject's grants add for a flat token (`namespace.list_accessible`).
+    SystemExit when they cannot be read, or when they take in the whole org or a namespace
+    outside `asked`, which an `all_mine` search would reach on today's path alone."""
+    try:
+        got = await client.post("/v1/namespace.list_accessible", json={"org": org})
+        got.raise_for_status()
+        listed = NamespaceListAccessibleOutput.model_validate(got.json())
+        got = await client.get("/v1/whoami")
+        got.raise_for_status()
+        me = got.json()
+        claimed = sorted(me["namespaces"])
+        reads_org = me["reads_org"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(
+            f"the namespaces the agent's token reads on today's server at {client.base_url}: {e}"
+        ) from e
+    sets = ", ".join(asked)
+    past = "which an all_mine search would reach on today's path alone"
+    if reads_org or "*" in claimed:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads the whole org on today's server, past the "
+            f"sets' namespaces: mint it for {sets} alone"
+        )
+    if outside := [ns for ns in claimed if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} claims {outside[0]}, outside the sets' namespaces, "
+            f"{past}: mint it for {sets} alone"
+        )
+    # Past the claim, a listed namespace outside the sets is one a grant adds.
+    accessible = [r.namespace for r in listed.rows]
+    if outside := [ns for ns in accessible if ns not in asked]:
+        raise SystemExit(
+            f"the agent's token in {TOKEN} reads {outside[0]} through a grant its subject "
+            f"holds, outside the sets' namespaces, {past}: mint it for a subject with no "
+            f"other grants, or scope it to {sets} alone with --namespace-role"
+        )
+
+
 async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None:
-    """Today's `knowledge.search` asked once in each namespace of `asked` for its query, as
-    an agent's tool asks it: SystemExit on an error or an empty page, so a path the agents
-    could not search is refused before anything is written."""
+    """Today's path checked before anything is written: the namespaces the agent's token
+    reads there (`token_reads`), then one `knowledge.search` in each set namespace of
+    `asked` for its query, as an agent's tool asks it. Once it passes, the token reads the
+    sets' namespaces and no other. SystemExit on an error or an empty page."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
+        await token_reads(c, org, list(asked))
         for namespace, query in asked.items():
             body = {
                 "org": org,

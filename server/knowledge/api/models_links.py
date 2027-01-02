@@ -186,7 +186,8 @@ class EntityResolution(_Sparse):
     # with suggestions waiting for a namespace admin) or unresolved.
     outcome: Literal["exact", "verified", "suggested", "tied", "unresolved"]
     # The rule that chose the target: context:<attribute>, recency:<seconds> or
-    # decision:<id>.
+    # decision:<id>. For leads, the tie rules that removed a record from them,
+    # comma-separated (context:<attribute>,recency:<seconds>); unset when none did.
     rule: str | None = None
 
 

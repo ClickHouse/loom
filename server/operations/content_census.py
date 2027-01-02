@@ -2124,6 +2124,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_publish:MemoryPublishRequestOutput.holders": "id",
     "server.memory.api.models_publish:PublicationRequestView.holders": "id",
     "server.memory.api.models_publish:PublicationRequestView.target": "id",
+    "server.memory.api.models_readers:MemoryReadersOutput.readers": "id",
     "server.memory.api.models_records:FindingLink.from_address": "address",
     "server.memory.api.models_records:FindingLink.relation": "own_name",
     "server.memory.api.models_records:FindingLink.to_address": "address",

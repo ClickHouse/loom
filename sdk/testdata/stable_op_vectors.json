@@ -6320,6 +6320,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6330,6 +6331,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6390,6 +6394,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6400,6 +6405,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6460,6 +6468,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6470,6 +6479,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6530,6 +6542,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6540,6 +6553,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6599,6 +6615,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6609,6 +6626,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -6669,6 +6689,7 @@
                 ],
                 "derived_from_complete": true,
                 "memory_key": "x",
+                "seq": 1,
                 "memory_type": "x",
                 "value": {
                   "k": "x"
@@ -6679,6 +6700,9 @@
                 "evidence_class": "firsthand",
                 "ttl_seconds": 1,
                 "tags": [
+                  "x"
+                ],
+                "readers": [
                   "x"
                 ],
                 "stage": "decided",
@@ -7176,6 +7200,18 @@
           }
         },
         {
+          "field": "readers",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "readers": [
+              "x"
+            ]
+          }
+        },
+        {
           "field": "relations",
           "body": {
             "memory_key": "x",
@@ -7199,6 +7235,16 @@
               "k": "x"
             },
             "sensitivity": "low"
+          }
+        },
+        {
+          "field": "seq",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "seq": 1
           }
         },
         {

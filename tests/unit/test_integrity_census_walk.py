@@ -73,7 +73,8 @@ class _Store:
         closed = {ns: n for ns, n in live.items() if ns != p.get("ns_hi")}
         unregistered = [n for ns, n in closed.items() if ns not in self.registry.get(org, ())]
         return (
-            *(sum(c.get(n, 0) for c in counts) for n in integrity_census.SLICE_COUNTS[:7]),
+            # every count but the two of the registry, which are the last
+            *(sum(c.get(n, 0) for c in counts) for n in integrity_census.SLICE_COUNTS[:-2]),
             sum(1 for n in unregistered if n > 0),
             sum(unregistered),
             [ns for ns, n in closed.items() if n == 0],
@@ -140,7 +141,13 @@ KEYS: dict[str, dict[Key, dict[str, int]]] = {
         _key("n3", "a", "-", "-", "k"): {"live": 0},
         _key("n3", "a", "-", "-", "k2"): {"live": 0},
     },
-    "o2": {_key("m", "a", "-", "-", f"k{i:02}"): {"high_with_embedding": i % 2} for i in range(9)},
+    "o2": {
+        _key("m", "a", "-", "-", f"k{i:02}"): {
+            "high_with_embedding": i % 2,
+            "high_with_chunk": int(i % 3 == 0),
+        }
+        for i in range(9)
+    },
 }
 REGISTRY = {"o1": {"n2", "n3"}, "o2": {"m"}}
 EDGES = {"o1": {"n0", "n2", "n3", "n4"}, "o3": {"g"}}
@@ -153,6 +160,7 @@ EXPECTED = {
     "tombstone_status_drift": 0,
     "active_past_valid_to": 0,
     "high_with_embedding": 4,
+    "high_with_chunk": 3,
     "live_ns_unregistered": 1,
     "live_rows_unregistered": 4,
     "orphan_graph_namespaces": 3,
@@ -351,8 +359,9 @@ def test_every_statement_fixes_the_org() -> None:
         integrity_census.slice_sql(where, bounded_below=True, bounded_above=True),
         integrity_census.graph_sql("namespace > {ns_lo:String}"),
     ):
-        tables = ("memory", "memory_embeddings", "entity_edges", "namespaces", "chunks")
-        for table in (*tables, "chunk_supersessions"):
+        tables = ("memory", "memory_embeddings", "memory_chunks", "entity_edges", "namespaces",
+                  "chunks", "chunk_supersessions")  # fmt: skip
+        for table in tables:
             for read in sql.split(f"FROM loom.{table}")[1:]:
                 head = read.split("\n", 2)[:2]
                 assert re.search(r"org = \{(slice_)?org:String\}", "".join(head)), (table, read)
@@ -361,6 +370,9 @@ def test_every_statement_fixes_the_org() -> None:
     slice_sql = integrity_census.slice_sql(where, bounded_below=False, bounded_above=False)
     assert slice_sql.count("FROM loom.memory FINAL") == 1
     assert slice_sql.count("FROM loom.memory_embeddings FINAL") == 1
+    # The chunks of the slice's `high` keys, found by a read of the slice without FINAL.
+    assert slice_sql.count("FROM loom.memory_chunks FINAL") == 1
+    assert slice_sql.count("FROM loom.memory\n") == 1
     assert "entity_vectors" not in slice_sql
     assert "GROUP BY org, namespace, agent, user_id, session_id, memory_key" in slice_sql
 
@@ -417,6 +429,35 @@ async def test_the_stored_reading_tells_no_reading_from_a_count_of_none(
     detail: str | None, reading: int | None
 ) -> None:
     got = await integrity_census.stored_reading("high_with_embedding", ch=_Served(detail))
+    assert got == reading and (got is None) is (reading is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("detail", "reading"),
+    [
+        (_stored(org="o"), None),
+        (_stored(org="o", totals={"high_with_chunk": 2}), 2),
+        (_stored(last=_NONE_COUNTED), 0),
+        (_stored(last=_NONE_COUNTED | {"high_with_embedding": 5}), 5),
+        (_stored(last=_NONE_COUNTED | {"high_with_embedding": 1, "high_with_chunk": 4}), 4),
+        (_stored(org="o", last=_NONE_COUNTED, totals={"high_with_chunk": 3}), 3),
+    ],
+    ids=[
+        "a first walk that has counted neither yet",
+        "a first walk that has counted one of them",
+        "a walk that counted neither",
+        "a walk that counted the first",
+        "a walk that counted both",
+        "a later walk that has counted the second",
+    ],
+)
+async def test_a_stored_reading_of_several_counts_is_the_greatest_of_them(
+    detail: str, reading: int | None
+) -> None:
+    got = await integrity_census.stored_reading(
+        "high_with_embedding", "high_with_chunk", ch=_Served(detail)
+    )
     assert got == reading and (got is None) is (reading is None)
 
 

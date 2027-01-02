@@ -352,7 +352,7 @@ class AdminRoutes:
         )
 
     async def vector_search_report(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/vector_search.report` (platform_admin). `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each restricted namespace the caller cannot read, as `fleet.cost` leaves them out."""
+        """`POST /v1/admin/vector_search.report` (platform_admin). `knowledge.vector_search_report` of every org, or of the one `org` names, for a platform admin: the orgs that refuse the subject the token acts for are left out, and each namespace the caller cannot read, a restricted one or one whose default label it does not hold, as `fleet.cost` leaves them out; a restricted set or a label state that cannot be read answers 503."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/vector_search.report", json=body or {}
         )
