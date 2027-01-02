@@ -2481,13 +2481,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
   gate whose section no file holds fails as not measured. A list section's rows are joined
   across the files. Two files that hold another section with different values are refused,
-  with exit 2 and the section named, so no verdict rests on the order of the files. A run's
-  own record, such as its `rung` and `loaded` sections, is read by no gate and left out
-  (`RUN_RECORD` in `bench/content_scale.py`). `--section NAME=FILE` reads a section whole
-  from a report another harness wrote, such as rung `H1`'s embedder section from
-  `bench/embedder_cost.py`'s report, in place of the files' own, which are not merged. A
-  hosted rung's spend, summed over the runs whose results it reads, is recorded beside its
-  line.
+  with exit 2 and the section named, so no verdict rests on the order of the files. A
+  results, section or model file that is missing or holds no JSON object is refused with
+  exit 2 too, naming the file. A run's own record, such as its `rung` and `loaded` sections,
+  is read by no gate and left out (`RUN_RECORD` in `bench/content_scale.py`).
+  `--section NAME=FILE` reads a section whole from a report another harness wrote, such as
+  rung `H1`'s embedder section from `bench/embedder_cost.py`'s report, in place of the
+  files' own, which are not merged. A hosted rung's spend, summed over the runs whose
+  results it reads, is recorded beside its line.
 - At rung `L` the gates that read a recall, the rows scanned for one, scan work or term
   statistics are load: `end_to_end`, `latency`, `cold`, `exhaustive`, `cost` and `lexical`.
   `judge` runs their lines and records those figures' checks, each detail starting with
@@ -2631,7 +2632,9 @@ leave the run's own running. It also refuses until rung `L` passes: `--rung-l` n
 rung `L`'s results files and `--rung-l-section NAME=FILE` each section read whole, which are
 judged with `--model` as `judge --rung L` judges its `--results` and `--section`. It refuses
 without `--model`, and names each gate that fails with its failing checks and their details.
-A fault rung `L` can find costs nothing there and hosted days here.
+A fault rung `L` can find costs nothing there and hosted days here. `run` exits 2 on every
+refusal, at any rung, and when one of its JSON input files is missing or holds no JSON
+object, the refusal names it.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
@@ -2666,7 +2669,10 @@ LOOM_CONTENT_CLOUD_API_KEY=<view-key-id>:<view-key-secret> LOOM_CH_USER=<user> \
     --out bench/out/content_scale/h1-fault_gate \
     --faults-section bench/out/content_scale/h1-faults.json
 # The answers on the kept services, with rung L's answers server's ClickHouse at LOOM_CH_*.
-LOOM_ANSWERS_AGENT_TOKEN=<reader-token> PYTHONPATH=$PWD .venv/bin/python \
+# The agent's token, minted on that server, reads the two sets' namespaces alone: its
+# subject holds no other grant.
+LOOM_ANSWERS_AGENT_TOKEN="$(loom mint-token --subject <agent> --org bench \
+    --namespaces beir-arguana,beir-scidocs --roles viewer)" PYTHONPATH=$PWD .venv/bin/python \
     -m bench.content_scale_answers --rung H1 --results bench/out/content_scale/h1.json \
     --set arguana=bench/out/beir/arguana.json --set scidocs=bench/out/beir/scidocs.json \
     --agent-command "<agent command>" --today-url http://localhost:7790 \
@@ -2793,22 +2799,39 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   - The agents' tasks: `--agent-tasks` test queries of the two sets, 300 by default, each
     run by `--agent-command` under the [agent command contract](#run-an-agent-as-a-command)
     once on each path, with `knowledge.search` as its one tool at a page of 10: on the shard
-    path a tool this process serves over the distractor namespace as the set's reader, which
-    reads the call's body as today's HTTP transport does and serves each set document's
-    title, and today's on `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose
-    calls this process relays with their headers. Today's is searched once in each set's
-    namespace before anything is written, and an error or an empty page refuses the run. The
-    two runs of a task get the same request but for the tool's address, whose path starts
-    with a prefix of the task's own. A task succeeds when a document the reply relies on is
-    among the query's relevant ones; a run past its budget fails, unless today's server
-    still held one of its relayed calls when the run ended, which makes it broken. A run is
-    broken when the agent command crashes or answers outside the contract, or when today's
-    server left one of its relayed calls with no reply by the time the run ended, or
-    answered it with a server error, a 429 or a 401, since an agent whose search failed
-    still replies and its task would count as a failure of today's path. A task whose run
-    broke on either path is left out and replaced by the next test query while the broken
-    tasks stay within a tenth of those asked; past that no task starts and the verdict stays
-    unresolved. No row is written when no agent searched the shard path's tool. The verdict
+    path a tool this process serves over the distractor namespace, which reads the call's
+    body as today's HTTP transport does and serves each set document's title, and today's on
+    `--today-url` with the token in `LOOM_ANSWERS_AGENT_TOKEN`, whose calls this process
+    relays with their headers. A call reaches the namespaces the op reads for it: the
+    addressed set with `namespace_scope: "this"`; with `all_mine`, the op's default, both
+    sets, which are all the token reads on today's server; with a `namespaces` list, the
+    addressed set and those it names. An addressed or named namespace the token does not
+    read there is refused with 403, as today's refuses it. The shard path reads the sets a
+    call reaches as the addressed set's reader, with the other sets' documents besides, so
+    every call reads the distractors at the share one reader was drawn to. Before anything
+    is written, the namespaces the token reads on today's server are read, from its claim
+    (`/v1/whoami`) and from what the server lets it read (`namespace.list_accessible`),
+    since a flat token also reads where its subject holds a grant. A token that reads the
+    whole org or a namespace outside the two sets' namespaces refuses the run, since an
+    `all_mine` search would reach it on today's path alone: mint it for the two sets for a
+    subject that holds no other grant, or scope it to them with `--namespace-role`, whose
+    claim a grant does not widen. Then today's is searched once in each set's namespace, and
+    an error or an empty page refuses the run. The two runs of a task get the same request
+    but for the tool's address, whose path starts with a prefix of the task's own. A task
+    succeeds when a document the reply relies on is among the query's relevant ones; a run
+    past its budget fails, unless today's server still held one of its relayed calls when
+    the run ended, which makes it broken. A run is broken when the agent command crashes or
+    answers outside the contract, or when today's server left one of its relayed calls with
+    no reply by the time the run ended, or answered it with a server error, a 429 or a 401,
+    since an agent whose search failed still replies and its task would count as a failure
+    of today's path. A 403 or a 404 from today's server is the op refusing the call, which
+    fails the task and breaks no run: a call outside the sets' namespaces, which the shard
+    path's tool refuses too, or, in a namespace the probe found the token reads, a grant
+    revoked or a namespace removed after the probe, a change to the run's own setup. A task
+    whose run broke on either path is left out and replaced by the next test query while the
+    broken tasks stay within a tenth of those asked; past that no task starts and the
+    verdict stays unresolved, which may mean today's server failed rather than the agent
+    command. No row is written when no agent searched the shard path's tool. The verdict
     passes when the paired bootstrap's lower bound of the shard path's success minus today's
     stays above -3 points over 300 tasks or more. Each run's model dollars are saved in the
     results' spend as it ends, beside the spend an earlier run saved in `--out`: priced from
