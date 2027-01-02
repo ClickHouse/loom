@@ -67,6 +67,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.past_time import CLOCK_MARGIN_S, record_bound_ns
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
@@ -1808,10 +1809,11 @@ async def _judge_page(
     to delete recorded for the purge, and one kept recorded with what keeping it changes,
     added to what an earlier run recorded for it (a judgement never drops a recorded item).
     A key of `bounded` (a decision a person wrote since the erasure completed, with that
-    completion's version) is kept whatever it quotes, scrubbing only the versions whose
-    memory versions all precede that bound. `record_purge` False (the shadow judgement,
-    whose verdict holds its purge and which a later judgement may turn into a keep)
-    records no item for a key to purge, so no later run of the step purges it by key.
+    completion's version) is kept whatever it quotes, scrubbing only its versions from
+    before that bound (`speaker_decisions.scrubbed_before`). `record_purge` False (the
+    shadow judgement, whose verdict holds its purge and which a later judgement may turn
+    into a keep) records no item for a key to purge, so no later run of the step purges
+    it by key.
     A purged one whose stored records hold the person's keys is also recorded with their
     clear: its purge takes the extractor's rows alone, and another writer's records and row
     at its key keep the keys until cleared. Answers the keys to purge and the changes to
@@ -1828,11 +1830,16 @@ async def _judge_page(
         held = await run.values(DECISION_QUOTE, ns, list(asked))
         return {pair for key, pair in asked.items() if key in held}
 
-    judged = await speaker_decisions.judge_keys(
-        run.org, found, quoted_of, person_keys=pkeys, needles=run.person.needles, apart=True
-    )
     bounded = bounded or {}
-    judged = {k: _scrub_before(j, bounded[k]) if k in bounded else j for k, j in judged.items()}
+    judged = await speaker_decisions.judge_keys(
+        run.org,
+        found,
+        quoted_of,
+        person_keys=pkeys,
+        needles=run.person.needles,
+        apart=True,
+        bounded=bounded,
+    )
     purge = {
         k
         for k, j in judged.items()
@@ -1853,12 +1860,6 @@ async def _judge_page(
         ]
     )
     return sorted(purge), [c.written(purged=c.key in purge) for c in added]
-
-
-def _scrub_before(j: Judged, bound: int) -> Judged:
-    """`j` with only the scrubbed versions whose memory versions all precede `bound`."""
-    scrub = {rid: ms for rid, ms in j.scrub.items() if all(m <= bound for m in ms)}
-    return replace(j, scrub=scrub)
 
 
 _KeptPage = tuple[str, list[Kept], list[Kept]]
@@ -4146,34 +4147,40 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
 async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_ns: int) -> None:
     """The decisions mined from `uris` of `ns` whose served row is stored in the derived
     shadow, or that a label's removal moved back under the namespace's name since the
-    erasure completed (`speaker_decisions.moved_back`), each judged by what the erasure
-    recorded of the person's words in its erased sources (`speaker_outside.judge_cited`,
-    as a decision of the preview record): the keyed runs of those words there, and the
-    whole quotes of its edges said there under a label the request removes, as
-    `_below_the_head` judges a turn below a head. Each in the reach is recorded as found
-    and judged as `speaker.decisions` judges a found one (`_judge_page`), one a person
-    wrote since the erasure completed (`completed_ns`, the writer's clock: a version in
-    the shadow's history, or for one moved back in the namespace's, or the authority's
-    head there above it, that neither the extractor nor a worker wrote) kept with only
-    its earlier quoting versions scrubbed. Such a one none of whose record versions
-    holds a memory version at or below the completion (no record version at all, or
-    only ones written since) is judged whole over its texts and, when they quote the
-    person, kept whole (`_keep_whole`). Each is then recorded as `SHADOW_JUDGED` with its
-    verdict and the head versions read before the judgement, which its purge checks and
-    which replace any verdict recorded before, a `moved` one too; no `decision` item is
-    recorded, so only the verdict purges a key. One outside it that quotes or names the
-    person is recorded for a later confirmation, and as `SHADOW_JUDGED` with no verdict.
-    One edge read, one row read (two for the decisions stored apart), one read of the
-    rows under the other name of those served under the namespace's name, two head
-    reads, one history read (two with a key moved back), then their sources' runs and
-    the judgement's reads: decision statements, whose answer the erasure purges."""
+    erasure was requested (`speaker_decisions.moved_back`: the saga may have read the
+    page before the move), each judged by what the erasure recorded of the person's
+    words in its erased sources (`speaker_outside.judge_cited`, as a decision of the
+    preview record): the keyed runs of those words there, and the whole quotes of its
+    edges said there under a label the request removes, as `_below_the_head` judges a
+    turn below a head. Each in the reach is recorded as found and judged as
+    `speaker.decisions` judges a found one (`_judge_page`), one a person wrote since the
+    erasure completed (`completed_ns`, the writer's clock) kept with only its versions
+    from before the completion scrubbed: a version in the shadow's history, or for one
+    moved back in the namespace's, or the authority's head there above it, that neither
+    the extractor nor a worker wrote, or a record version no memory version states
+    written since (`speaker_decisions.recorded_since`: a record written with no row).
+    Such a one none of whose record versions stood by the completion (no record version
+    at all, or only ones written since) is judged whole over its texts and, when they
+    quote the person, kept whole (`_keep_whole`). Each is then recorded as
+    `SHADOW_JUDGED` with its verdict and the head versions read before the judgement,
+    which its purge checks and which replace any verdict recorded before, a `moved` one
+    too; no `decision` item is recorded, so only the verdict purges a key. One outside
+    it that quotes or names the person is recorded for a later confirmation, and as
+    `SHADOW_JUDGED` with no verdict. One edge read, one row read (two for the decisions
+    stored apart), one read of the rows under the other name of those served under the
+    namespace's name, two head reads, one history read (two with a key moved back), one
+    version read without edges, then their sources' runs and the judgement's reads:
+    decision statements, whose answer the erasure purges."""
     with decision_reads():
         by_key: dict[MemoryKey, list[LineageEdge]] = defaultdict(list)
         for e in await speaker_decisions.served_edges(run.org, ns, uris):
             by_key[e.key].append(e)
         rows = await speaker_decisions.stored_rows(run.org, list(by_key)) if by_key else {}
         here = [k for k, r in rows.items() if r.namespace == k[0]]
-        back = await speaker_decisions.moved_back(run.org, here, completed_ns)
+        # A label's removal since the request may have moved one back after the saga read
+        # its page; one judged again is judged as before. The margin is the writers' clocks'.
+        asked = record_bound_ns(run.requested_at - timedelta(seconds=CLOCK_MARGIN_S))
+        back = await speaker_decisions.moved_back(run.org, here, asked)
         apart = sorted(k for k, r in rows.items() if r.namespace != k[0] or k in back)
         if not apart:
             return
@@ -4181,6 +4188,7 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
         written = await speaker_decisions.written_since(run.org, apart, completed_ns)
         if back:
             written |= await speaker_decisions.written_since(run.org, back, completed_ns, here=True)
+        written |= await speaker_decisions.recorded_since(run.org, apart, completed_ns)
         # The authority's head also holds a person's write ClickHouse's history lacks yet.
         written |= {
             k
@@ -4198,7 +4206,7 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     if not cited:
         return
     items, outside = await speaker_outside.judge_cited(
-        run, cited, lambda: Runs(run), whole_after={k: completed_ns for k in written}
+        run, cited, lambda: Runs(run), bounded={k: completed_ns for k in written}
     )
     # A decision a person wrote since the completion is theirs: kept whatever it quotes,
     # one judged whole scrubbed up to the completion here.
@@ -4237,13 +4245,13 @@ async def _keep_whole(
     completed_ns: int,
 ) -> None:
     """Each decision of `keys` (a person wrote it since the erasure completed, at
-    `completed_ns`, and no record version of it reaches back to the completion) kept with
-    what the erasure would have taken of it by then: the quotes of its edges holding the
+    `completed_ns`, and no record version of it stood by the completion) kept with what
+    the erasure would have taken of it by then: the quotes of its edges holding the
     person's words (`hashes`: the keyed hashes of those words in its erased sources)
-    emptied and its memory versions at or below the completion redacted
-    (`speaker_decisions.keep_whole`); then, whatever a key raised, the cached answers of
-    their namespaces dropped. A key with a stamp or a redaction left raises, and the next
-    judgement keeps it again."""
+    emptied, the person's keys out of its records and rows, and its memory versions at
+    or below the completion redacted (`speaker_decisions.keep_whole`); then, whatever a
+    key raised, the cached answers of their namespaces dropped. A key with a stamp, a
+    record rewrite or a redaction left raises, and the next judgement keeps it again."""
     if not keys:
         return
     pkeys = await run.person_keys()
@@ -4259,8 +4267,8 @@ async def _keep_whole(
             )
             if left:
                 raise SpeakerPurgeIncomplete(
-                    f"a quote or memory version of decision {k[4]} in {k[0]} is left;"
-                    " the erasure retries"
+                    f"a quote, record or memory version of decision {k[4]} in {k[0]} is"
+                    " left; the erasure retries"
                 )
     finally:
         # An earlier key's quotes are emptied already: no answer may serve them.

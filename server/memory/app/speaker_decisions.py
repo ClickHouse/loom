@@ -22,12 +22,13 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from typing import Final
 
 from server.core import pg
 from server.core.ch import decision_reads
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.naming import key_names
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
@@ -586,12 +587,32 @@ async def written_since(
     return out
 
 
+async def recorded_since(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
+    """The extractor's decisions of `keys` with a record version no memory version states
+    written above `since` (`recorded_after`): a record written at the key with no row, as
+    `memory.record.write` writes one on any writer's token, at the extractor's identity
+    too, which moves neither a head nor the history `written_since` reads. An erasure's
+    later judgement keeps such a decision as a person's. JUDGE_PAGE keys of a namespace a
+    version read, without edges: decision statements."""
+    out: set[MemoryKey] = set()
+    for namespace, page in sorted(by_namespace(set(keys)).items()):
+        mine = sorted(k for k in page if purgeable(k))
+        for start in range(0, len(mine), JUDGE_PAGE):
+            part = mine[start : start + JUDGE_PAGE]
+            with decision_reads():
+                read = await decision_versions_read.versions(
+                    org, namespace, sorted({k[4] for k in part}), with_edges=False, every_name=True
+                )
+            out |= {k for k in part if recorded_after(read.get(k, []), since)}
+    return out
+
+
 async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
     """The decisions of `keys`, served under the namespace's name, whose newest row under
     the other name is a move's tombstone above `since` (`left_by_a_move`): a label's
-    removal moved them back out of the derived shadow since then, so an erasure that
-    completed at `since` on a build whose finder read the namespace's name alone did not
-    find them while they were stored there. One row read, a decision statement."""
+    removal moved them back out of the derived shadow since then, so an erasure requested
+    at `since` on a build whose finder read the namespace's name alone may have missed
+    them while they were stored there. One row read, a decision statement."""
     idents = [(org, *k) for k in keys]
     there = await decision_purge.rows_under_other_name(idents)
     return {
@@ -640,28 +661,33 @@ async def keep_whole(
     person_keys: Collection[str],
     redacted_by: str,
 ) -> int:
-    """A decision with no record version that a person wrote since an erasure completed
-    (`bound`, the writer's clock), kept as the erasure keeps one it judges version by
-    version with that bound: under the review leases of every writer's row at its memory
-    key (`rewrite_lease`), the quotes of its edges that hold the person's words (`quoted`)
-    emptied under the erasure cause, with the speaker of an edge left with no quote or
-    naming one of `person_keys`, then its memory versions at or below `bound`, under both
-    names, redacted as `scrub_versions` redacts one. A version above it, the person's
-    among them, stays as written. Idempotent. Answers what it left (an edge rewritten
-    since its read, a version refused as the row's live head), which the caller runs it
-    again for."""
+    """A decision a person wrote since an erasure completed (`bound`, the writer's
+    clock), none of whose record versions stood by then (`reaches`), kept as the erasure
+    keeps one it judges version by version with that bound: under the review leases of
+    every writer's row at its memory key (`rewrite_lease`), the quotes of its edges that
+    hold the person's words (`quoted`) emptied under the erasure cause, with the speaker
+    of an edge left with no quote or naming one of `person_keys`; those keys out of every
+    record of the key holding them (`restamp_kept`); its memory versions at or below
+    `bound`, under both names, redacted as `scrub_versions` redacts one; then the
+    person's people tags out of its rows (`decision_purge.clear_people`). A version above
+    the bound, the person's among them, stays as written. Idempotent. Answers what it
+    left (an edge or a record rewritten since its read, a version refused as the row's
+    live head), which the caller runs it again for."""
     namespace, agent, user_id, session_id, memory_key = key
     async with rewrite_lease(org, key):
         left = await store.stamp_quotes(
             org, key, quoted, person_keys=person_keys, cause=ERASURE_CAUSE
         )
+        left += await restamp_kept(org, key, (), person_keys=person_keys)
         writer = (agent, user_id, session_id, memory_key)
         with decision_reads():
             held = await records.writer_versions(org, namespace, [writer], every_name=True)
         versions = {v.version for v in held.get(writer, []) if v.version <= bound}
-        return left + await decision_purge.redact_decision_versions(
+        left += await decision_purge.redact_decision_versions(
             org, key, versions, reason=ERASURE_SCRUB_REASON, redacted_by=redacted_by
         )
+        await decision_purge.clear_people(org, key, person_keys)
+        return left
 
 
 async def _unconfirmed(org: str, keys: Sequence[MemoryKey]) -> list[MemoryKey]:
@@ -822,7 +848,7 @@ async def judge_keys(
     person_keys: Collection[str],
     needles: Needles,
     apart: bool = False,
-    whole_after: Mapping[MemoryKey, int] | None = None,
+    bounded: Mapping[MemoryKey, int] | None = None,
 ) -> dict[MemoryKey, Judged]:
     """Each decision of `keys`, of any namespace, judged over every version and
     proposal it holds and over its stored records (`held`); `quoted_of` answers which of
@@ -830,18 +856,21 @@ async def judge_keys(
     name the memory versions under both names of a namespace whatever its caller reads
     (`decision_versions_read.versions` with `every_name`), so its scrub redacts one a
     labelled write stored in the derived shadow; a preview's names those its caller is
-    served. `whole_after`: a key none of whose versions holds a memory version at or
-    below its bound (one whose records were all written since then) is judged as one
-    with no record version, `versioned` False: its versions say nothing of what it held
-    at that bound. JUDGE_PAGE keys of a namespace at a time, each page one version read
-    and one people read, of which only the judgements are kept."""
+    served. `bounded`: each key a person wrote since its bound (an erasure's completion),
+    judged by what it held then. One none of whose versions stood by its bound
+    (`reaches`: only records written since) is judged as one with no record version,
+    `versioned` False, since its versions say nothing of what it held then; another keeps
+    only the scrubs of its versions from before the bound (`scrubbed_before`), so a
+    version the person wrote since stays as written. JUDGE_PAGE keys of a namespace at a
+    time, each page one version read and one people read, of which only the judgements
+    are kept."""
     out: dict[MemoryKey, Judged] = {}
     for namespace, of in sorted(by_namespace(set(keys)).items()):
         ordered = sorted(of)
         for start in range(0, len(ordered), JUDGE_PAGE):
             page = ordered[start : start + JUDGE_PAGE]
             out |= await _judged_page(
-                org, namespace, page, quoted_of, person_keys, needles, apart, whole_after or {}
+                org, namespace, page, quoted_of, person_keys, needles, apart, bounded or {}
             )
     return out
 
@@ -854,7 +883,7 @@ async def _judged_page(
     person_keys: Collection[str],
     needles: Needles,
     apart: bool,
-    whole_after: Mapping[MemoryKey, int],
+    bounded: Mapping[MemoryKey, int],
 ) -> dict[MemoryKey, Judged]:
     names = sorted({k[4] for k in page})
     with decision_reads():
@@ -863,25 +892,60 @@ async def _judged_page(
         )
         held = await purge_store.holding_of(org, namespace, sorted(person_keys), names)
     # Each writer's decision on its own versions: another writer's at the key are not its.
-    versions = {
-        k: vs if k not in whole_after or _reaches(vs, whole_after[k]) else []
-        for k in page
-        for vs in [read.get(k, [])]
-    }
+    versions = {k: read.get(k, []) for k in page}
+    for k, bound in bounded.items():
+        if k in versions and not reaches(versions[k], bound):
+            versions[k] = []
     by_key: dict[MemoryKey, set[str]] = defaultdict(set)
     for k, version_id in await quoted_of(versions):
         by_key[k].add(version_id)
-    return {
+    judged = {
         k: judged_versions(
             versions[k], by_key[k], held=k in held, person_keys=person_keys, needles=needles
         )
         for k in page
     }
+    for k, bound in bounded.items():
+        if k in judged:
+            judged[k] = scrubbed_before(judged[k], versions[k], bound)
+    return judged
 
 
-def _reaches(versions: Sequence[VersionRead], bound: int) -> bool:
-    """Whether one of `versions` holds a memory version at or below `bound`."""
-    return any(m <= bound for v in versions for m in v.memory_versions)
+def _written_ns(version: VersionRead) -> int:
+    """When `version`'s record was written, in epoch nanoseconds: the unit of a memory
+    version, which a write stamps by its clock as the record's write time."""
+    return (as_aware_utc(version.ingested_at) - UNIX_EPOCH) // timedelta(microseconds=1) * 1000
+
+
+def reaches(versions: Sequence[VersionRead], bound: int) -> bool:
+    """Whether one of `versions` stood by `bound`: one of its memory versions is at or
+    below it, or, for one no memory version states (a record written with no row, or one
+    whose memory versions a retention window took), its record was written by then."""
+    return any(
+        any(m <= bound for m in v.memory_versions) if v.memory_versions else _written_ns(v) <= bound
+        for v in versions
+    )
+
+
+def recorded_after(versions: Sequence[VersionRead], since: int) -> bool:
+    """Whether one of `versions`, a proposal aside, states no memory version and its
+    record was written above `since`: a record written at the key with no row since."""
+    return any(
+        not v.proposal and not v.memory_versions and _written_ns(v) > since for v in versions
+    )
+
+
+def scrubbed_before(judged: Judged, versions: Sequence[VersionRead], bound: int) -> Judged:
+    """`judged` with only the scrubs of its versions from before `bound`: one whose
+    scrubbed memory versions are all at or below it, or, for one no memory version
+    states, whose record was written by then. A version written since stays as written."""
+    unstated = {v.version_id: v for v in versions if not v.memory_versions}
+    scrub = {
+        rid: ms
+        for rid, ms in judged.scrub.items()
+        if (_written_ns(unstated[rid]) <= bound if rid in unstated else all(m <= bound for m in ms))
+    }
+    return replace(judged, scrub=scrub)
 
 
 @asynccontextmanager

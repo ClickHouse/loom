@@ -65,6 +65,8 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 E1 = "00000000-0000-0000-0000-0000000000e1"
 E2 = "00000000-0000-0000-0000-0000000000e2"
 E3 = "00000000-0000-0000-0000-0000000000e3"
+# The memory id of a decision whose history under the namespace's name a person wrote.
+HERE_ID = "00000000-0000-0000-0000-000000000009"
 # A request a day ago, inside the 90 days the ledger and the items keep it; its
 # decisions step started ten minutes later, and it completed an hour after the request.
 REQUESTED = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0, tzinfo=None)
@@ -757,9 +759,11 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     decisions step's start, k2 one of an erasure still running, k3 one of a completed
     erasure whose row records no start, k6 one whose start carries an ISO offset, k4 the
     cascade's erasure audit, k5 an audit under another cause, k7 a speaker erasure's wait
-    row, k8 another scope's. Fails when a read names a key the records do not, or bounds
-    one by anything but the later of its erasure's step start (the request where none is
-    recorded) and its item's record, or a wait row's newest write."""
+    row, k8 another scope's, k9 a person's version under the namespace's name. Fails when
+    a read names a key the records do not, or bounds one by anything but the later of its
+    erasure's step start (the request where none is recorded) and its item's record, or a
+    wait row's newest write, or the read of a person's versions reads the shadow where it
+    is asked for the namespace's name."""
     e4 = "00000000-0000-0000-0000-0000000000e4"
     local = LocalCH(
         ddl("memory_versions"),
@@ -779,6 +783,7 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
         _version("decision:k1", M1, actor=PERSON),
         _version("decision:k2", M2, actor="worker:decision-cascade"),
         _version("decision:k3", M3, actor=SYNC_WORKER_ACTOR),
+        _version("decision:k9", HERE_ID, namespace=NS, actor=PERSON),
     )
     monkeypatch.setattr(ch_mod, "get_client", lambda: local)
     keys = [f"decision:k{i}" for i in (1, 2, 3, 6)]
@@ -795,8 +800,9 @@ async def test_the_records_name_the_erasure_s_keys_and_no_other(
     assert audited == {M4: _ns(COMPLETED)}
     late = await decision_sources.erasure_purges_audited(ORG, NS, [M4], _ns(COMPLETED) + 10**9)
     assert late == {}
-    people = await decision_sources.written_by_people(ORG, NS, ["decision:k1", "decision:k2"])
-    assert people == {"decision:k1"}
+    asked = ["decision:k1", "decision:k2", "decision:k9"]
+    assert await decision_sources.written_by_people(ORG, NS, asked) == {"decision:k1"}
+    assert await decision_sources.written_by_people(ORG, NS, asked, here=True) == {"decision:k9"}
 
 
 async def test_a_speaker_erasure_past_the_ledger_s_live_days_is_read_by_neither_ledger_read(

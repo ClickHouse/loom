@@ -12,14 +12,17 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.memory.app import decision_purge, speaker_decisions
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
     ERASURE_CAUSE,
+    EXTRACTOR_AGENT,
     CheckFlag,
     Quote,
     flags_to_json,
@@ -191,19 +194,30 @@ async def test_a_key_whose_head_under_the_other_name_moved_is_not_purged_again(
     assert all(c == [_c, _d] for c in calls[1:])
 
 
-async def test_a_key_none_of_whose_versions_reaches_its_bound_is_judged_as_one_with_none(
+async def test_a_bounded_key_is_judged_by_what_it_held_at_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A person erasure's later judgement of decisions a person wrote since it completed
-    (`whole_after`, that completion) judges one version by version while a record version
-    of it holds a memory version at or below the completion. Fails when a key whose only
-    record version a person wrote since is judged by that version: it says nothing of
-    what the decision quoted then, so the key is judged as one with no record version,
-    over its texts. One whose earlier version reaches back stays judged by its versions,
-    and a key with no bound is judged as before."""
-    later = sw.version("r9", "Ship it later", current=True, memory_versions=(20,))
+    (`bounded`, that completion) judges one version by version while a version of it
+    stood by the completion: a memory version at or below it, or, for one no memory
+    version states, a record written by then. Fails when a key whose only versions were
+    written since is judged by them (A, and D, whose record no row states), or one whose
+    record from before the completion states no memory version is judged whole (C), or a
+    version written since is scrubbed (E's r8): a key with no bound is judged as before."""
+    since = datetime(2026, 10, 3, tzinfo=UTC)
+    bound = int(since.timestamp()) * 10**9
+    later = sw.version("r9", "Ship it later", current=True, memory_versions=(bound + 20,))
     early = sw.version("r0", "Ana: ship it", memory_versions=(5,))
-    read = {_A: [later], _B: [early, later]}
+    old = sw.version("r1", "Ana: ship it")
+    unstated = sw.version("r8", "Ana: ship it", written_at=since + timedelta(minutes=1))
+    _c, _d, _e = (replace_key(_A, k) for k in ("decision:c", "decision:d", "decision:e"))
+    read = {
+        _A: [later],
+        _B: [early, later],
+        _c: [old, later],
+        _d: [replace(unstated, current=True, status="active")],
+        _e: [early, unstated, later],
+    }
 
     async def versions(org: str, ns: str, names: Any, **kw: Any) -> Any:
         assert kw == {"with_proposals": True, "every_name": True}
@@ -213,31 +227,108 @@ async def test_a_key_none_of_whose_versions_reaches_its_bound_is_judged_as_one_w
         return set()
 
     async def quoted_of(got: Any) -> set[Any]:
-        assert got == {_A: [], _B: [early, later]}
-        return set()
+        assert got == {**read, _A: [], _d: []}
+        return {
+            (k, v.version_id) for k, vs in got.items() for v in vs if "Ana" in v.texts["outcome"]
+        }
 
     monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
     monkeypatch.setattr(speaker_decisions.purge_store, "holding_of", holding_of)
     judged = await speaker_decisions.judge_keys(
         "o",
-        [_A, _B],
+        [_A, _B, _c, _d, _e],
         quoted_of,
         person_keys=(),
         needles=frozenset(),
         apart=True,
-        whole_after={_A: 10, _B: 10},
+        bounded={k: bound for k in (_A, _B, _c, _d, _e)},
     )
-    assert judged[_A].versioned is False and judged[_B].versioned is True
+    assert [judged[k].versioned for k in (_A, _B, _c, _d, _e)] == [False, True, True, False, True]
+    assert dict(judged[_c].scrub) == {"r1": ()}
+    assert dict(judged[_e].scrub) == {"r0": (5,)}
+
+
+def replace_key(key: Any, memory_key: str) -> Any:
+    return (*key[:4], memory_key)
+
+
+def test_a_record_no_row_states_written_since_is_a_write_since() -> None:
+    """`recorded_after`: a decided version no memory version states, its record written
+    after the bound. A stated one, one written by then, and a proposal are not."""
+    since = datetime(2026, 10, 3, tzinfo=UTC)
+    bound = int(since.timestamp()) * 10**9
+    after = since + timedelta(seconds=1)
+    assert speaker_decisions.recorded_after([sw.version("r1", "x", written_at=after)], bound)
+    assert not speaker_decisions.recorded_after(
+        [sw.version("r1", "x", written_at=after, memory_versions=(bound + 1,))], bound
+    )
+    assert not speaker_decisions.recorded_after([sw.version("r1", "x", written_at=since)], bound)
+    proposal = replace(sw.version("p1", "x", written_at=after), proposal=True)
+    assert not speaker_decisions.recorded_after([proposal], bound)
+
+
+async def test_the_extractors_decisions_with_a_record_written_since_are_read_without_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`recorded_since` reads the extractor's decisions' versions under both names,
+    without edges, and answers those with a record no row states written since; another
+    writer's decision is not read."""
+    since = datetime(2026, 10, 3, tzinfo=UTC)
+    mined, kept = (("eng", EXTRACTOR_AGENT, "-", "-", k) for k in ("decision:a", "decision:b"))
+    theirs = ("eng", "planner", "-", "-", "decision:a")
+    late = sw.version("r1", "x", current=True, written_at=since + timedelta(seconds=1))
+    asked: list[Any] = []
+
+    async def versions(org: str, ns: str, names: Any, **kw: Any) -> Any:
+        asked.append((ns, names, kw))
+        return {mined: [late], kept: [sw.version("r1", "x", current=True)], theirs: [late]}
+
+    monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
+    bound = int(since.timestamp()) * 10**9
+    assert await speaker_decisions.recorded_since("o", [mined, kept, theirs], bound) == {mined}
+    assert asked == [
+        ("eng", ["decision:a", "decision:b"], {"with_edges": False, "every_name": True})
+    ]
+
+
+async def test_a_decision_moved_back_is_one_whose_row_there_is_a_moves_tombstone_since(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`moved_back`: the key's newest row under the other name is the tombstone a move
+    left (`left_by_a_move`) above the bound. One moved at the bound, a tombstone of
+    another cause, a live row there, and a key with no row there are not."""
+    _c, _d, _e = (replace_key(_A, k) for k in ("decision:c", "decision:d", "decision:e"))
+
+    def row(version: int, *, moved: bool = True, tombstoned: bool = True) -> Any:
+        return SimpleNamespace(
+            version=version,
+            tombstoned_at="2026-10-03 09:00:00" if tombstoned else None,
+            source_trace=SUPERSEDED_TRACE if moved else "",
+        )
+
+    there = {
+        ("o", *_A): row(11),
+        ("o", *_B): row(10),
+        ("o", *_c): row(11, moved=False),
+        ("o", *_d): row(11, tombstoned=False),
+    }
+
+    async def rows_under_other_name(idents: Any) -> Any:
+        return {i: there[i] for i in idents if i in there}
+
+    monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
+    assert await speaker_decisions.moved_back("o", [_A, _B, _c, _d, _e], 10) == {_A}
 
 
 async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A decision a person wrote since the erasure completed, no record version of which
-    reaches back to it, is kept whole: under the review leases of its memory key, held
-    until both writes are done, the quotes of its edges that hold her words go, with the
-    speaker her keys name, and its memory versions under both names up to the completion
-    are redacted; one after it stays."""
+    stood by then, is kept whole: under the review leases of its memory key, held until
+    every write is done, the quotes of its edges that hold her words go, with the speaker
+    her keys name, her keys go from its records, its memory versions under both names up
+    to the completion are redacted, one after it staying, and her people tags go from its
+    rows."""
     calls: list[Any] = []
 
     @asynccontextmanager
@@ -259,7 +350,17 @@ async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the
         calls.append(("redact", key, sorted(versions), kw))
         return 0
 
+    async def restamp_kept(org: str, key: Any, scrubbed: Any, **kw: Any) -> int:
+        calls.append(("restamp", key, tuple(scrubbed), kw))
+        return 0
+
+    async def clear_people(org: str, key: Any, person_keys: Any) -> int:
+        calls.append(("clear", key, person_keys))
+        return 1
+
     monkeypatch.setattr(speaker_decisions, "rewrite_lease", rewrite_lease)
+    monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
+    monkeypatch.setattr(decision_purge, "clear_people", clear_people)
     monkeypatch.setattr(decision_sources, "stamp_quotes", stamp_quotes)
     monkeypatch.setattr(speaker_decisions.records, "writer_versions", writer_versions)
     monkeypatch.setattr(decision_purge, "redact_decision_versions", redact)
@@ -275,12 +376,14 @@ async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the
     assert calls == [
         ("lease", _A),
         ("stamp", _A, ["Ana: ship it"], {"person_keys": {"p1"}, "cause": ERASURE_CAUSE}),
+        ("restamp", _A, (), {"person_keys": {"p1"}}),
         (
             "redact",
             _A,
             [3, 10],
             {"reason": ERASURE_SCRUB_REASON, "redacted_by": "speaker-erasure"},
         ),
+        ("clear", _A, {"p1"}),
         ("released", _A),
     ]
 

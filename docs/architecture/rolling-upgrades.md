@@ -39264,14 +39264,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       claim it reads the edges serving the documents the preview record listed and the
       mirror copies it matched, judges each decision whose served row is stored in the
       shadow, or that a label's removal moved back under the namespace's name since the
-      completion (its move's tombstone in the shadow stands above it,
-      `speaker_decisions.moved_back`), by the runs of the person's words the preview
-      recorded, keeps one a person wrote since the completion (by the history of the
-      shadow, or also of the namespace for one moved back, or by its heads as the memory
-      authority holds them) with only its earlier quoting versions scrubbed, or, when none
-      of its record versions holds a memory version at or below the completion, judged
-      over its record and edges and kept with the quotes of the person's words on its
-      edges emptied and its memory versions up to the completion redacted
+      request (its move's tombstone in the shadow stands above it, less the clock margin,
+      `speaker_decisions.moved_back`: N-1's decisions step may have read its page before
+      the move), by the runs of the person's words the preview recorded, keeps one a person
+      wrote since the completion (by the history of the shadow, or also of the namespace
+      for one moved back, or by its heads as the memory authority holds them, or by a
+      record no memory version states written since, `speaker_decisions.recorded_since`)
+      with only its quoting versions from before the completion scrubbed, a version no
+      memory version states dated by its record's write, or, when none of its record
+      versions stood by the completion, judged over its record and edges and kept with the
+      quotes of the person's words on its edges emptied, the person's keys out of its
+      records and people tags, and its memory versions up to the completion redacted
       (`speaker_decisions.keep_whole`), records each verdict with the head versions it
       read and no `decision` item, so no later run of the decisions step purges by key a
       key a later verdict keeps, purges over those versions or scrubs one in the reach as
@@ -39279,11 +39282,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before it deletes anything (`decision_purge.purge_keys`' `there_first`) and, under
       the Postgres authority, again under their locks in the transaction that deletes
       (`pg_memory.delete_pg_memory_keys`' `judged`), its record step taking only the
-      records it read (`pg_records.purge_writer_heads`' `only_read`), so a key written
-      since keeps its rows and the next walk judges it again, records each confirmed purge
-      so that no later judgement purges the key again, records one outside it in
-      `loom.speaker_outside_rows`, and, once every purge is confirmed, writes the
-      `erasure.shadow_judged` audit row with its counts, served where the saga's
+      records it read (`pg_records.purge_writer_heads`' `only_read`), so a key whose row is
+      written since keeps its rows and the next walk judges it again, while a record
+      written there with no row in that time is purged with the key, records each
+      confirmed purge so that no later judgement purges the key again, records one
+      outside it in `loom.speaker_outside_rows`, and, once every purge is confirmed,
+      writes the `erasure.shadow_judged` audit row with its counts, served where the saga's
       `erasure.started` row is, and the mark. The receipt is not rewritten. N-1 runs no
       judgement, writes no mark and reads no `shadow_judged` item: while both serve, an
       erasure N-1 completes is judged at a later listing of N's, and an N-1 pass judges

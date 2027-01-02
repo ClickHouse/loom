@@ -27,6 +27,7 @@ from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError
 from server.core.naming import is_reserved_name
+from server.core.past_time import bound_time
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
@@ -282,12 +283,14 @@ def version(
     *,
     current: bool = False,
     memory_versions: tuple[int, ...] = (),
+    written_at: datetime = WHEN,
 ) -> VersionRead:
-    """One record version of a decision, as the version reader answers it."""
+    """One record version of a decision, as the version reader answers it, its record
+    written at `written_at`."""
     return VersionRead(
         version_id=version_id,
         said_at=WHEN,
-        ingested_at=WHEN,
+        ingested_at=written_at,
         status="active" if current else "superseded",
         current=current,
         texts={"outcome": outcome},
@@ -425,16 +428,17 @@ class World:
     # key -> (version, actor) of a write of the decision's row under its other name that
     # lands between a judgement's walk and its purge; and (version, actor, text) of one
     # after the purge's deletes under the namespace's name (which take its records),
-    # before those under the other name, with a record version of `text` the person
-    # wrote at that version
+    # before those under the other name, beside a record of `text` written at the key with
+    # no row at that time, which no memory version states
     settle_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
     late_writes: dict[MemoryKey, tuple[int, str, str]] = field(default_factory=dict)
     # key -> the version of the move's tombstone under its other name a label's removal
     # left when it moved the decision back under its namespace's name
     moved_back: dict[MemoryKey, int] = field(default_factory=dict)
-    # key -> who wrote a decision's head under its other name; the extractor ('') for
-    # one not named
+    # key -> who wrote a decision's head under its other name; and under the namespace's
+    # name; the extractor ('') for one not named
     head_actors: dict[MemoryKey, str] = field(default_factory=dict)
+    head_actors_here: dict[MemoryKey, str] = field(default_factory=dict)
     # key -> the newest version a person wrote of a decision in ClickHouse's history of
     # the derived shadow; and of the namespace's name
     people_written: dict[MemoryKey, int] = field(default_factory=dict)
@@ -969,12 +973,10 @@ class World:
         ) -> dict[MemoryKey, Judged]:
             w.calls.append("judge_keys")
             read = {k: w.decision_versions.get(k, []) if reached(k, kw) else [] for k in keys}
-            # One none of whose versions reaches back to its bound is judged as one with none.
-            bound = kw.get("whole_after") or {}
+            # One none of whose versions stood by its bound is judged as one with none.
+            bound = kw.get("bounded") or {}
             whole = {
-                k
-                for k in keys
-                if k in bound and not any(m <= bound[k] for v in read[k] for m in v.memory_versions)
+                k for k in keys if k in bound and not speaker_decisions.reaches(read[k], bound[k])
             }
             read = {k: [] if k in whole else vs for k, vs in read.items()}
             quoted = set(await quoted_of(read))
@@ -987,6 +989,8 @@ class World:
                     out[k] = Judged("", versioned=False)
                 elif k in w.judged and reached(k, kw):
                     out[k] = w.judged[k]
+                    if k in bound:
+                        out[k] = speaker_decisions.scrubbed_before(out[k], read[k], bound[k])
                 elif read[k]:
                     out[k] = judged_versions(
                         read[k],
@@ -995,6 +999,8 @@ class World:
                         person_keys=kw["person_keys"],
                         needles=kw["needles"],
                     )
+                    if k in bound:
+                        out[k] = speaker_decisions.scrubbed_before(out[k], read[k], bound[k])
                 else:
                     judged = (
                         "quoting"
@@ -1153,7 +1159,7 @@ class World:
                 # and its served edges keep their quotes.
                 said = [t for v in w.decision_versions.get(k, []) for t in version_texts(v)]
                 w.decision_versions[k] = [
-                    version("late", text, current=True, memory_versions=(there,))
+                    version("late", text, current=True, written_at=bound_time(there))
                 ]
                 w.decision_texts[k] = [text, *said]
             # A key leaves the walk once it is confirmed or both its heads are gone.
@@ -1210,7 +1216,10 @@ class World:
             out = {}
             for k in keys:
                 at, there = w.decision_heads.get(k, (None, None))
-                out[k] = (head(at, ""), head(there, w.head_actors.get(k, "")))
+                out[k] = (
+                    head(at, w.head_actors_here.get(k, "")),
+                    head(there, w.head_actors.get(k, "")),
+                )
             return out
 
         async def written_since(
@@ -1222,6 +1231,16 @@ class World:
         async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
             w.calls.append("moved_back")
             return {k for k in keys if w.moved_back.get(k, 0) > since}
+
+        async def recorded_since(
+            org: str, keys: Collection[MemoryKey], since: int
+        ) -> set[MemoryKey]:
+            return {
+                k
+                for k in keys
+                if speaker_decisions.purgeable(k)
+                and speaker_decisions.recorded_after(w.decision_versions.get(k, []), since)
+            }
 
         def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
@@ -1485,6 +1504,7 @@ class World:
         monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
         monkeypatch.setattr(speaker_decisions, "written_since", written_since)
         monkeypatch.setattr(speaker_decisions, "moved_back", moved_back)
+        monkeypatch.setattr(speaker_decisions, "recorded_since", recorded_since)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

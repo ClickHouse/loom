@@ -12,10 +12,12 @@ erasure's preview record listed, the runs it recorded of the person's words in t
 the edges citing them.
 
 A defect these fail on: a recovery pass that leaves such a decision, or one a label's
-removal moved back under the namespace's name since, or writes no audit row of what it
-did; a judgement that purges one a person wrote or restored since the erasure completed,
-or scrubs a version they wrote, or leaves the quotes of one whose records it cannot judge
-by; one that leaves one only a tag, a label or the extractor wrote since, or keeps its
+removal moved back under the namespace's name since the request, or writes no audit row
+of what it did; a judgement that purges one a person wrote or restored since the erasure
+completed, under either name, a record written with no row included, or scrubs a version
+they wrote, or leaves the quotes of one whose records it cannot judge by, or takes a
+record from before the completion that no memory version states for one written since;
+one that leaves one only a tag, a label or the extractor wrote since, or keeps its
 earlier quoting versions unscrubbed; one that purges a key written again between two
 judgements, or records a purge a replay of the step would run after a keep; one that
 purges one that quotes another person, another writer's, or one the erasure judged under
@@ -77,6 +79,7 @@ MIRROR = "acl-0123456789abcdef0123abcd"
 COMPLETED_S = int(datetime(2026, 10, 3, 9, 0, tzinfo=UTC).timestamp())
 COMPLETED_NS = COMPLETED_S * 10**9
 BEFORE_NS = COMPLETED_NS - 3600 * 10**9
+REQUESTED_NS = int(sw.WHEN.replace(tzinfo=UTC).timestamp()) * 10**9
 # The version of the move's tombstone each decision leaves under the namespace's name.
 TOMBSTONE = 5
 
@@ -477,7 +480,7 @@ async def test_a_persons_write_after_the_purge_took_its_records_is_kept_whole(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A person's write of d1 in the shadow lands after the purge's deletes under the
-    namespace's name, which took its records, and leaves a record version of their own:
+    namespace's name, which took its records, beside a record written with no row:
     the purge keeps its rows there, leaves it unconfirmed and answers it as written
     since, recorded as moved. The next walk finds it written by a person since the
     completion with no record version reaching back to it, so it is judged over its
@@ -485,7 +488,8 @@ async def test_a_persons_write_after_the_purge_took_its_records_is_kept_whole(
     completion redacted, and it stays with the person's version."""
     w = _world(monkeypatch)
     f = _mined(w, "d1", 1, sw.SHIP)
-    w.late_writes[f.key] = (COMPLETED_NS + 7, "human:ben", "Ship it later")
+    late = COMPLETED_NS + 60 * 10**9
+    w.late_writes[f.key] = (late, "human:ben", "Ship it later")
     assert not await _judge(w)
     assert _purged(w) == [f.key] and not _marked(w)
     assert _verdict(w, f) == {"moved": True, "rev": 2}
@@ -493,7 +497,7 @@ async def test_a_persons_write_after_the_purge_took_its_records_is_kept_whole(
     assert await _judge(w)
     assert _purged(w) == [f.key] and _marked(w)
     assert w.kept_changes == [("whole", f.key, (COMPLETED_NS, [sw.SHIP]))]
-    assert _verdict(w, f) == {"purge": False, "at": None, "there": COMPLETED_NS + 7, "rev": 3}
+    assert _verdict(w, f) == {"purge": False, "at": None, "there": late, "rev": 3}
     assert _counts(w) == [(0, 1, 0)]
 
 
@@ -526,38 +530,27 @@ async def test_a_replay_of_the_decisions_step_after_a_keep_leaves_the_persons_de
     assert residue == {}
 
 
-async def test_a_decision_moved_back_under_the_namespaces_name_since_the_completion_is_judged(
+async def test_a_decision_moved_back_under_the_namespaces_name_since_the_request_is_judged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A label's removal moved d1 back under the namespace's name after the erasure
-    completed: a build whose finder read that name alone did not find it while it sat in
-    the shadow, and its move's tombstone there says so. Fails when the walk judges only
-    the decisions stored in the shadow: d1, quoting Ana, is purged over the heads read.
-    d2, moved back too, which Ben then restored to its quoting text under the namespace's
-    name, is his: kept, with only its quoting version from before the completion
-    scrubbed. d0, moved back
-    before the completion, was served then, and the saga judged it."""
+    completed, and d0 after it was requested but before it completed: a build whose
+    finder read that name alone may have read d0's page before the move, and found
+    neither while it sat in the shadow; the move's tombstone there says so. Fails when the
+    walk judges only the decisions stored in the shadow, or those moved back since the
+    completion: both, quoting Ana, are purged over the heads read. d3, moved back before
+    the request, was served under the namespace's name when the saga read its page."""
     w = _world(monkeypatch)
     back = _mined(w, "d1", 1, sw.SHIP, stored=sw.NS)
     w.moved_back[back.key] = COMPLETED_NS + 3
     w.decision_heads[back.key] = (COMPLETED_NS + 3, COMPLETED_NS + 3)
-    restored = _mined(w, "d2", 1, sw.SHIP, stored=sw.NS)
-    w.moved_back[restored.key] = COMPLETED_NS + 3
-    w.decision_heads[restored.key] = (COMPLETED_NS + 5, COMPLETED_NS + 3)
-    w.decision_versions[restored.key] = [
-        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
-        sw.version("r1", sw.SHIP, current=True, memory_versions=(COMPLETED_NS + 5,)),
-    ]
-    w.people_written_here[restored.key] = COMPLETED_NS + 5
-    before = _mined(w, "d0", 1, sw.SHIP, stored=sw.NS)
-    w.moved_back[before.key] = BEFORE_NS
+    during = _mined(w, "d0", 1, sw.SHIP, stored=sw.NS)
+    w.moved_back[during.key] = BEFORE_NS
+    w.decision_heads[during.key] = (BEFORE_NS, BEFORE_NS)
+    before = _mined(w, "d3", 1, sw.SHIP, stored=sw.NS)
+    w.moved_back[before.key] = REQUESTED_NS - 7200 * 10**9
     assert await _judge(w)
-    assert _purged(w) == [back.key] and _marked(w)
-    assert w.kept_changes == [
-        ("restamp", restored.key, (["r0"], [])),
-        ("scrub", restored.key, {"r0": [BEFORE_NS]}),
-    ]
-    assert _verdict(w, restored)["purge"] is False
+    assert _purged(w) == [during.key, back.key] and _marked(w)
     assert _verdict(w, back) == {
         "purge": True,
         "at": COMPLETED_NS + 3,
@@ -565,8 +558,88 @@ async def test_a_decision_moved_back_under_the_namespaces_name_since_the_complet
         "purged": True,
         "rev": 2,
     }
+    assert _verdict(w, during)["purged"] is True
     assert speaker_items.key_text(before.key) not in w.recorded(speaker_items.SHADOW_JUDGED)
-    assert _counts(w) == [(1, 1, 0)]
+    assert _counts(w) == [(2, 0, 0)]
+
+
+async def test_a_decision_moved_back_that_a_person_wrote_under_the_namespaces_name_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """d2 and d4, moved back under the namespace's name since the completion, are Ben's:
+    he restored each to its quoting text there, d2 as the namespace's history holds it and
+    d4 as the authority's head there holds it, which the history lacks yet. Fails when
+    the judgement reads a person's writes in the shadow alone: each is kept, with only
+    its quoting version from before the completion scrubbed."""
+    w = _world(monkeypatch)
+    history = _mined(w, "d2", 1, sw.SHIP, stored=sw.NS)
+    head = _mined(w, "d4", 1, sw.SHIP, stored=sw.NS)
+    for f, at in ((history, COMPLETED_NS + 5), (head, COMPLETED_NS + 6)):
+        w.moved_back[f.key] = COMPLETED_NS + 3
+        w.decision_heads[f.key] = (at, COMPLETED_NS + 3)
+        w.decision_versions[f.key] = [
+            sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+            sw.version("r1", sw.SHIP, current=True, memory_versions=(at,)),
+        ]
+    w.people_written_here[history.key] = COMPLETED_NS + 5
+    w.head_actors_here[head.key] = "human:ben"
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert w.kept_changes == [
+        ("restamp", history.key, (["r0"], [])),
+        ("scrub", history.key, {"r0": [BEFORE_NS]}),
+        ("restamp", head.key, (["r0"], [])),
+        ("scrub", head.key, {"r0": [BEFORE_NS]}),
+    ]
+    assert _verdict(w, history)["purge"] is False and _verdict(w, head)["purge"] is False
+    assert _counts(w) == [(0, 2, 0)]
+
+
+async def test_a_record_a_person_wrote_with_no_row_since_the_completion_keeps_the_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ben wrote d1's record again with its quoting text, at the extractor's identity and
+    with no row, after the completion: no head moved and no history holds his write, and
+    no memory version states his record. Fails when the judgement reads a person's writes
+    in the memory history and heads alone: d1, whose current version quotes Ana, would be
+    purged with Ben's record. It is kept, and of its versions only the one from before
+    the completion is scrubbed, not Ben's."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    since = datetime.fromtimestamp(COMPLETED_S + 60, UTC)
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP, memory_versions=(BEFORE_NS,)),
+        sw.version("r1", sw.SHIP, current=True, written_at=since),
+    ]
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert w.kept_changes == [
+        ("restamp", f.key, (["r0"], [])),
+        ("scrub", f.key, {"r0": [BEFORE_NS]}),
+    ]
+    assert _verdict(w, f)["purge"] is False
+    assert _counts(w) == [(0, 1, 0)]
+
+
+async def test_a_version_no_memory_version_states_is_judged_by_when_its_record_was_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ben edited d1 in the shadow since the completion; its earlier version, quoting Ana,
+    is a record a retention window left with no memory version. Fails when that version
+    counts as written since for having none: d1 would be judged whole over its texts,
+    which no longer quote her, and the record would keep her words. Its record was written
+    before the completion, so d1 is judged version by version and that version scrubbed."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 7)
+    w.decision_versions[f.key] = [
+        sw.version("r0", sw.SHIP),
+        sw.version("r1", "Ship it later", current=True, memory_versions=(COMPLETED_NS + 7,)),
+    ]
+    w.people_written[f.key] = COMPLETED_NS + 7
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert w.kept_changes == [("restamp", f.key, (["r0"], [])), ("scrub", f.key, {"r0": []})]
+    assert _counts(w) == [(0, 1, 0)]
 
 
 async def test_a_decision_with_no_record_version_a_person_wrote_is_kept_whole(

@@ -1860,14 +1860,16 @@ leave every read. A speaker erasure that completed on a build whose judge read t
 namespace's row alone left such keys in the shadow: their edges serve, their texts may
 quote the person, and the rewrite kept the documents. The recovery worker judges each such
 erasure's decisions in the shadow again once, while its records last, also a key a label's
-removal moved back under the namespace's name since, purging under the erasure's cause
-what the erasure would have purged over the head versions it judged. A row a person wrote
-or restored since the erasure completed stays: of its earlier versions only those that
-quote the person and were written before the completion are scrubbed, or, when none of its
-record versions dates from before the completion, the quotes of the person's words on its
-edges are emptied and every memory version of it up to the completion is redacted. A key
-written between the judgement's read and its purge keeps its rows, and the next judgement
-judges it again from its current row
+removal moved back under the namespace's name since the request, purging under the
+erasure's cause what the erasure would have purged over the head versions it judged. A row
+a person wrote or restored since the erasure completed stays, a record written with no row
+included: of its earlier versions only those that quote the person and were written before
+the completion are scrubbed, or, when none of its record versions dates from before the
+completion, the quotes of the person's words on its edges are emptied, the person's keys go
+from its records and people tags, and every memory version of it up to the completion is
+redacted. A key whose row is written between the judgement's read and its purge keeps its
+rows, and the next judgement judges it again from its current row; a record written there
+with no row in that time is purged with the key
 ([speaker erasure](speaker-erasure.md#decisions-version-by-version);
 [rolling upgrades](rolling-upgrades.md), rule 1454).
 

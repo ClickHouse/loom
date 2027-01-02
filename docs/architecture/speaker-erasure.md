@@ -993,10 +993,12 @@ in the listing. Then, under the saga's claim, for each document the preview reco
 in each scope namespace and each copy of the person's it matched in a mirror the request
 includes, it reads the edges that serve and keeps each decision whose served row is stored
 in the shadow, and each whose row under the namespace's name a label's removal moved back
-there since the erasure completed: its newest row under the shadow's name is a move's
-tombstone above the completion (`speaker_decisions.moved_back`), so an earlier build
-missed it in the shadow, while one moved back before the completion was served and judged
-by the saga. Each is judged as a decision of the preview record
+there since the erasure was requested: its newest row under the shadow's name is a move's
+tombstone above the request, less the clock margin (`speaker_decisions.moved_back`). An
+earlier build may have read its page while it sat in the shadow, as the decisions step
+runs after the request and steps run after it before the completion; one judged again is
+judged as before. One moved back before the request was served under the namespace's name
+when the saga read its page. Each is judged as a decision of the preview record
 (`speaker_outside.judge_cited`): a version quotes the person when one of its texts holds a
 run of their words the preview recorded in the erased sources, or a whole quote of its
 edges said there under a label the request removes, so a decision that quotes another
@@ -1006,22 +1008,28 @@ the completion, or for one moved back in the namespace's too, that neither the e
 nor a worker wrote (`speaker_decisions.written_since`), or the same of its head there, or
 for one moved back of either head, as read from the memory authority
 (`speaker_decisions.headed_by_a_person`), which under the Postgres authority holds a
-person's write whose delivery to ClickHouse has not landed. Such a decision is kept
-whatever it quotes, and of its earlier versions that quote the person only those whose
-memory versions all precede the completion are scrubbed. One none of whose record versions
-holds a memory version at or below the completion has no version to judge that way: an
-earlier build wrote it without records, or a purge took its records under the namespace's
-name before the person's write in the shadow landed, and a record version written since
-(`memory.record.write` writes one with no row) says nothing of what it held then. It is
-judged over its row's record and its edges, as one with no record version, and when they
-quote the person kept whole (`speaker_decisions.keep_whole`): the quotes of its edges that
-hold the person's words are emptied, with the speaker of an edge left with no quote or
-naming them, and its memory versions under both names up to the completion are redacted,
-quoting or not, as the purge the erasure would have run takes them. A tag, label, pin or
-confirm write keeps the writer of the row it rewrites, so on the extractor's row it moves
-the version with no person behind its words, and such a row is judged as any other. Each
-in the reach is recorded as found, judged as the step judges a found decision, and
-recorded as `shadow_judged` with its verdict and its head versions under both names as
+person's write whose delivery to ClickHouse has not landed. It is also a record version no
+memory version states, written above the completion (`speaker_decisions.recorded_since`):
+`memory.record.write` writes a decision's record with no row, on any writer's token and
+at any identity, the extractor's too, and moves neither a head nor the history. Such a
+decision is kept whatever it quotes, and of its earlier versions that quote the person
+only those from before the completion are scrubbed: whose scrubbed memory versions all
+precede it, or, for a version no memory version states (a record written with no row, or
+one whose memory versions a retention window took), whose record was written by then. One
+none of whose record versions stood by the completion by that rule has no version to judge
+that way: an earlier build wrote it without records, or a purge took its records under the
+namespace's name before the person's write in the shadow landed, and a record version
+written since says nothing of what it held then. It is judged over its row's record and
+its edges, as one with no record version, and when they quote the person kept whole
+(`speaker_decisions.keep_whole`): the quotes of its edges that hold the person's words are
+emptied, with the speaker of an edge left with no quote or naming them, the person's keys
+go from every record of the key and its rows' people tags, as a key kept version by
+version loses them, and its memory versions under both names up to the completion are
+redacted, quoting or not, as the purge the erasure would have run takes them. A tag,
+label, pin or confirm write keeps the writer of the row it rewrites, so on the extractor's
+row it moves the version with no person behind its words, and such a row is judged as any
+other. Each in the reach is recorded as found, judged as the step judges a found decision,
+and recorded as `shadow_judged` with its verdict and its head versions under both names as
 read before the judgement. No `decision` item is recorded for a key to purge, so the
 verdict alone purges it: a later run of the decisions step, such as a replay after a
 restore, purges each recorded `decision` item by key with no head version checked, and the
@@ -1039,7 +1047,11 @@ write, so the transaction that deletes a group's heads locks the heads it judged
 both names, with them in the commit's order and compares them again before it deletes
 anything (`pg_memory.delete_pg_memory_keys`' `judged`), and the group's record step takes
 only the records its reads found (`pg_records.purge_writer_heads`' `only_read`): a record
-a write committed since stays for the residue check, and the key with it. A write under
+a write committed since stays from that call, and the key unconfirmed with it, and a
+decision write that brought it moved the head the next call checks. A record written at
+the key with no row between the judgement's read and the purge moves no head, so the purge
+takes it with the key, in ClickHouse in the call that reads it and under Postgres in the
+next. A write under
 the other name that lands after that group's deletes and before the purge there keeps its
 rows there; the purge leaves the key unconfirmed, and a read of the heads there of the
 keys left, before the purge waits to call again, records it as moved. The next walk judges
