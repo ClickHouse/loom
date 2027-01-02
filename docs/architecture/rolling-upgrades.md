@@ -41129,6 +41129,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_inbox_trust_by_subject.py` check N's side; the mixed-version
       gate does not check this rule.
 
+1506. **A person's `memory.proposal_decide` decides only a pending proposal its label scope
+      admits, and a key whose pending rows the caller may not read answers as the same key
+      without those rows** (no migration, no setting, no stored form, no wire field;
+      `reads.pending_heads_by_keys`, `proposals._picked`). N locates the pending rows of a
+      decision's keys under the caller's label condition over the namespace's own name,
+      before the scan cap counts them and before the hash is matched, so such a key
+      answers as the same key without those rows (`not_found` when nothing the caller
+      reads holds it) and none of them is decided. N-1 reads every pending row at the
+      keys whatever the caller's labels: such a key's answer can name or depend on those
+      rows, they count toward the scan cap, and under either authority N-1 can decide one
+      of them. While both builds serve, the same decision can answer either way, and can
+      decide such a row, by the replica that serves it; where a label hides proposals
+      from some of a namespace's deciders, hold those decisions until every replica runs
+      N. Server passes (an internal `Decider`: the owner's proposal rules, the team
+      maintenance rule and capture expiry) and the team publication read every row on
+      both builds. Both builds read and write the same rows, so a rollback needs no
+      step.
+      `tests/unit/test_proposal_decide_hidden.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
