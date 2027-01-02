@@ -80,8 +80,8 @@ from server.erasure.domain.person_hash import (
 )
 from server.erasure.domain.scope_sentences import requester_view
 from server.erasure.domain.scopes import (
+    EXPOSURE_ID_MIGRATION,
     MAX_IDENTIFIERS,
-    PERSON_DECISION_MIGRATION,
     DecisionReach,
     IdentifiedHashes,
     SpeakerScope,
@@ -667,22 +667,23 @@ async def prepare(
     `preview_mismatch`), and no passage of the person the preview showed in a selected
     document may have changed (`_narrowed`). Each namespace's record is read once, and
     its selected documents loaded, before those checks answer in that order. Last, every
-    request waits for every replica to run PERSON_DECISION_MIGRATION: a build before it
-    judges a decision by its active record alone and parses no scope stored with
-    `person_keys`. It implies UNNAMED_LABEL_MIGRATION, before which a build selects no
-    turn or entry by `sm.UNNAMED`, and SCOPE_VERSIONS_MIGRATION, before which a build
-    judges a decision against the head alone, not the version below it the decision was
-    mined from, reads the scope's namespaces past the listed documents by their heads
-    alone, and parses no scope stored with `scope_versions`. That implies
-    MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION, whose builds read a mirror
-    by every version, the upstream ids and the mirror lines, and accept a passage its
-    source removed since the preview, SPEAKER_ERASURE_MIGRATION, before which a build
-    reads no speaker scope, and the read receipts' MIGRATION_V2, before which a build
-    resumes the saga without `speaker.receipts`. The record's added rows are
-    checked with the namespaces' records (`speaker_added.plan`): a kept one waits for the
-    rollout of their step, and one in a namespace the preview did not search needs this
-    caller's own reach there, before the stale check, which also refuses, unnamed, a kept
-    one this caller is not shown. A requester who is the person, by
+    request waits for every replica to run EXPOSURE_ID_MIGRATION: a build before it
+    writes exposure rows without `exposure_id`, so a speaker erasure's exposure-actor
+    scrub has to wait in `speaker.receipts`. It implies PERSON_DECISION_MIGRATION (before
+    which a build judges a decision by its active record alone and parses no scope stored
+    with `person_keys`), UNNAMED_LABEL_MIGRATION (before which a build selects no turn or
+    entry by `sm.UNNAMED`), SCOPE_VERSIONS_MIGRATION (before which a build judges a
+    decision against the head alone, reads the scope's namespaces past the listed documents
+    by their heads alone, and parses no scope stored with `scope_versions`),
+    MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION (whose builds read a mirror by
+    every version, the upstream ids and the mirror lines, and accept a passage its source
+    removed since the preview), SPEAKER_ERASURE_MIGRATION (before which a build reads no
+    speaker scope), and the read receipts' MIGRATION_V2 (before which a build resumes the
+    saga without `speaker.receipts`). The record's added rows are checked with the
+    namespaces' records (`speaker_added.plan`): a kept one waits for the rollout of their
+    step, and one in a namespace the preview did not search needs this caller's own reach
+    there, before the stale check, which also refuses, unnamed, a kept one this caller is
+    not shown. A requester who is the person, by
     an id the request names or one the record adds, is stored as `person:<hash>`;
     `input` keeps the added ids for its audit row. `report`: the (namespace, report id)
     of the removal request the erasure answers, kept in the stored scope with the person
@@ -747,7 +748,7 @@ async def prepare(
             added_rows=added.stale,
         )
     await refuse_full_namespaces(org, sorted(added.entries))
-    await machines.require_fleet(get_client(), PERSON_DECISION_MIGRATION)
+    await machines.require_fleet(get_client(), EXPOSURE_ID_MIGRATION)
     input._identified = found  # the audit row names them too (request_audit_subject)
     return input.model_copy(
         update={

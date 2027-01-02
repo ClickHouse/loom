@@ -1123,6 +1123,44 @@ async def _org_delete_dropping(ch: RecordingCH, c: dict[str, Any]) -> None:
     await org_content.dropping(ch, "acme_db")  # type: ignore[arg-type]
 
 
+def _speaker_reads_rows() -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+    """An upgraded live fleet and one pending exposure row so the first scrub pass
+    reaches the insert (stopped by `RecordingCH.execute` returning 0), and the second
+    finds zero unscrubbed rows and one confirmed exposure id so it reaches confirmation
+    and deletion."""
+    from server.erasure.domain.scopes import EXPOSURE_ID_MIGRATION
+    from server.erasure.store import steps_ledgers
+
+    missing_checks = 0
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        nonlocal missing_checks
+        if "FROM loom.instances" in sql:
+            return [{"instance_id": "i1", "schema_version": EXPOSURE_ID_MIGRATION}]
+        if sql.startswith("SELECT count() AS n FROM (") and "loom.memory_exposures" in sql:
+            missing_checks += 1
+            return [{"n": 1 if missing_checks == 1 else 0}]
+        if sql == steps_ledgers._SPEAKER_EXPOSURE_CONFIRMED_IDS:
+            return [{"exposure_id": _ID}]
+        return _ROWS(sql, params)
+
+    return rows
+
+
+async def _speaker_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A person erasure's read-record deletes and exposure-actor scrub
+    (`delete_speaker_reads`) and its census (`count_speaker_rows`)."""
+    from server.core.errors import BackendUnavailableError
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_ledgers
+
+    with erasure_mutations.saga_scope("erasure-corpus"):
+        with contextlib.suppress(BackendUnavailableError):
+            await steps_ledgers.delete_speaker_reads(ORG, ["n", "n2"], ["alice"], ch=ch)  # type: ignore[arg-type]
+        await steps_ledgers.delete_speaker_reads(ORG, ["n", "n2"], ["alice"], ch=ch)  # type: ignore[arg-type]
+    await steps_ledgers.count_speaker_rows(ORG, ["n", "n2"], ["alice"], ch=ch)  # type: ignore[arg-type]
+
+
 def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
@@ -1301,5 +1339,12 @@ def cases() -> list[Case]:
             "server.erasure.store.org_content",
             _org_delete_dropping,
             {"ch_cluster": ("", "default")},
+        ),
+        Case(
+            "erasure.speaker_reads",
+            "server.erasure.store.steps_ledgers",
+            _speaker_reads,
+            {},
+            rows=_speaker_reads_rows(),
         ),
     ]

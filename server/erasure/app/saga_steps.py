@@ -535,6 +535,14 @@ async def _step_delete_pg_corrections_by_user(org: str, user_id: str) -> int:
     return await pg_steps.delete_pg_corrections_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_delete_memory_exposures_by_user(org: str, user_id: str) -> int:
+    """The user's exposure rows (filed under `user_id` or read as an `actor` naming any
+    of the user's spellings) and their hourly breadth rollup rows."""
+    return await ledger_steps.delete_memory_exposures_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     """The receipts that name the user, in `loom.read_receipts` and
     `loom.read_receipts_private`: as the end user (`user_id`), the token's subject
@@ -2986,7 +2994,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
-    ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
+    ("memory_exposures.delete", _step_delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("citation_credits.delete", _step_delete_citation_credits_by_user),
     ("run_reads.delete", _step_delete_run_reads_by_user),

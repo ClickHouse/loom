@@ -728,11 +728,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_by_review_ids", "DELETE FROM", "{TABLE}"): 1,
         ("delete_by_memory_ids", "DELETE FROM", "{TABLE}"): 1,
     },
-    # A user erasure's entity pair scrub: each newest row written again with the user
-    # replaced as its principal. The blank of task and run lines kept for the user is an
+    # A person erasure's exposure actor scrub (each surviving row of another Loom user
+    # rewritten with `ERASED` on `_EXPOSURE_TABLE`, loom.memory_exposures), a user
+    # erasure's entity pair scrub (each newest row written again with the user replaced as
+    # its principal), and the blank of task and run lines kept for the user (an
     # `ALTER TABLE ... UPDATE` on the task and run tables `_KEPT_LINE_TEXTS` lists;
-    # `blanks` is its column assignments, not a table.
+    # `blanks` is its column assignments, not a table).
     "server/erasure/store/steps_ledgers.py": {
+        ("", "INSERT INTO", "{_EXPOSURE_TABLE}"): 1,
         ("", "INSERT INTO", "{_PAIRS}"): 1,
         ("scrub_kept_lines", "UPDATE", "{blanks}"): 1,
     },

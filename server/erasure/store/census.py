@@ -68,6 +68,8 @@ from server.erasure.store.predicates import (
     ENTITY_PERSON,
     ENTITY_PERSON_BRANCHES,
     EVENT_NS_UP_TO,
+    EXPOSURE_BREADTH_READER_UP_TO,
+    EXPOSURE_USER_UP_TO,
     FEEDBACK_NS_EQ,
     FEEDBACK_PERSON_UP_TO,
     HANDLE_CALLER_UP_TO,
@@ -734,9 +736,18 @@ _CENSUS: tuple[Substrate, ...] = (
     # is no Loom user id, as it takes their receipts.
     Substrate(
         "loom.memory_exposures",
-        UID,
+        EXPOSURE_USER_UP_TO,
         "memory_exposures.delete",
         "memory_exposures.delete",
+        speaker_step="speaker.receipts",
+    ),
+    # The hourly breadth rollup over `loom.memory_exposures`: names its reader in `actor`.
+    Substrate(
+        "loom.memory_exposure_breadth_hourly",
+        EXPOSURE_BREADTH_READER_UP_TO,
+        "memory_exposures.delete",
+        "memory_exposures.delete",
+        sequential=True,
         speaker_step="speaker.receipts",
     ),
     # Which revision of an item a read's answer carried: the namespace's items, and in
@@ -2254,7 +2265,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
-    "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
     "loom.decision_mining_spend": (
         "SummingMergeTree of decision mining's model spend: sums and call counts per (org, "
@@ -2485,6 +2495,7 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
+    "loom.memory_exposure_breadth_hourly": "speaker.receipts",
     "loom.memory_exposures": "speaker.receipts",
     "loom.memory_change_requests": (
         "none: who asked for a change, a Loom principal and its session, run or request, "

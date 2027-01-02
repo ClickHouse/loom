@@ -677,6 +677,31 @@ CREDIT_CITER = f"({spelled('user_id')} OR {names_user('actor')})"
 # What a census counts of them: the credits stamped up to the second the erasure was
 # recorded in, as for `RECEIPT_READER_UP_TO`.
 CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
+
+
+def _with_user_principals(names: str) -> str:
+    """The names of the array `names` (SQL), and each as the principal `user:<s>` names it:
+    folded with lowerUTF8 (`folded_names`) where they are compared with a column folded so,
+    as bound where the column holds names the server lowered in Python."""
+    return f"arrayConcat({names}, arrayMap(s -> concat('{USER}', s), {names}))"
+
+
+_USER_ACTORS = _with_user_principals(folded_names("spellings"))
+# An exposure breadth rollup row naming the user: as their end-user token (`user:<s>`)
+# or as the address a trusted caller acted for (`<s>`), under any of their spellings.
+# Exclude the scrub marker (`ERASED`) so a user_id erasure for `<erased>` does not
+# select other users' surviving rows whose `actor` a prior person erasure scrubbed.
+EXPOSURE_BREADTH_READER = f"(actor != '{ERASED}' AND has({_USER_ACTORS}, lowerUTF8(actor)))"
+# What a census counts of them: rollup rows whose watermark is at or before the second
+# the erasure was recorded in (`ts_hwm` holds milliseconds, cut to its second).
+EXPOSURE_BREADTH_READER_UP_TO = (
+    f"({EXPOSURE_BREADTH_READER} AND toDateTime(ts_hwm) <= {{recorded_at:DateTime}})"
+)
+# An exposure ledger row naming the user: filed under `user_id` or read by an `actor`
+# naming any of the user's spellings (so the breadth refresh cannot re-ingest it).
+EXPOSURE_USER = f"({UID} OR {EXPOSURE_BREADTH_READER})"
+# What a census counts of them: rows stamped up to the second the erasure was recorded in.
+EXPOSURE_USER_UP_TO = f"({EXPOSURE_USER} AND ts <= {{recorded_at:DateTime}})"
 # A search trace row whose reader (`actor`, a `kind:subject` principal) names the user
 # under any of their spellings.
 SEARCH_TRACE_READER = names_user("actor")
@@ -706,13 +731,6 @@ EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.
 EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
-
-
-def _with_user_principals(names: str) -> str:
-    """The names of the array `names` (SQL), and each as the principal `user:<s>` names it:
-    folded with lowerUTF8 (`folded_names`) where they are compared with a column folded so,
-    as bound where the column holds names the server lowered in Python."""
-    return f"arrayConcat({names}, arrayMap(s -> concat('{USER}', s), {names}))"
 
 
 # Each spelling that names the user and nobody else (`naming`, lower-cased) as an `args`
@@ -883,6 +901,15 @@ SPEAKER_EXPOSURE_SQL = " AND ".join(
         f"NOT {_other_principal('user_id')}",
     ]
 )
+# Surviving exposure rows of another Loom user whose `actor` names the erased person:
+# the other user's exposure record stays, with `actor` replaced by `ERASED` so the
+# breadth refresh cannot repopulate the erased person's actor in the rollup.
+SPEAKER_EXPOSURE_ACTOR_SCRUB_SQL = (
+    f"has({SPEAKER_NAMES}, lowerUTF8(actor)) AND {_other_principal('user_id')}"
+)
+# An exposure breadth rollup row naming the person in `actor` (bare or `user:<s>`).
+# `sp` holds no Loom principal, so any match names only the person.
+SPEAKER_EXPOSURE_BREADTH_SQL = f"has({SPEAKER_NAMES}, lowerUTF8(actor))"
 # A search's trace row: its reader (`actor`, `kind:subject`), the token's subject and the
 # person a trusted caller acted for, its one identity column.
 SPEAKER_TRACE_SQL = spelled(principal_subject("actor"), "sp")

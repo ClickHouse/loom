@@ -304,6 +304,7 @@ async def test_the_census_counts_receipts_and_ledger_rows_and_reopens_their_step
         "loom.answer_feedback": 1,
         "loom.search_misses": 2,
         "loom.memory_exposures": 5,
+        "loom.memory_exposure_breadth_hourly": 2,
     }
     run = _run(world, slack_ids=[SLACK_ID])
     residue = await speaker_saga.speaker_residue(run)
@@ -318,6 +319,7 @@ async def test_the_census_counts_receipts_and_ledger_rows_and_reopens_their_step
         "loom.answer_feedback": 1,
         "loom.search_misses": 2,
         "loom.memory_exposures": 5,
+        "loom.memory_exposure_breadth_hourly": 2,
     }
     assert census.steps_to_reopen(residue, "speaker") == {"speaker.receipts"}
     await speaker_saga.step_receipts(run)

@@ -188,7 +188,6 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
     ("fn", "tables"),
     [
         (ledger_steps.delete_search_trace_log_by_namespace, ["loom.search_trace_log"]),
-        (ledger_steps.delete_memory_exposures_by_namespace, ["loom.memory_exposures"]),
         (ledger_steps.delete_events_by_namespace, ["loom.events"]),
         (ledger_steps.delete_memory_drops_by_namespace, ["loom.memory_drops"]),
         (
@@ -406,13 +405,86 @@ def test_the_users_code_telemetry_step_reads_the_users_spellings(monkeypatch) ->
 
 def test_user_scope_delete_steps_skip_the_tables_without_a_user_axis() -> None:
     for fn in (
-        ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         ch = _StubCH()
         asyncio.run(fn("o", "alice", ch=ch))
         assert len(ch.commands) == 1 and "user_id = {uid:String}" in ch.commands[0][0]
+
+
+def test_memory_exposures_by_namespace_waits_for_breadth_refresh_and_deletes_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.store import steps_memory
+
+    waits: list[str] = []
+
+    async def wait(_ch: Any, view: str) -> None:
+        waits.append(view)
+
+    monkeypatch.setattr(steps_memory, "_wait_refresh", wait)
+    ch = _StubCH(count=3)
+    n = asyncio.run(ledger_steps.delete_memory_exposures_by_namespace("o", ["a", "b"], ch=ch))
+    assert n == 6
+    assert waits == ["loom.memory_exposure_breadth_hourly_refresh"]
+    assert _tables(ch) == ["loom.memory_exposures", "loom.memory_exposure_breadth_hourly"]
+    for sql, params in ch.commands:
+        assert "DELETE" in sql and "UPDATE" not in sql
+        assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
+        assert params["ns"] == ["a", "b"]
+
+
+def test_memory_exposures_by_user_deletes_exposures_and_breadth_rollup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.store import steps_memory
+
+    waits: list[str] = []
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def wait(_ch: Any, view: str) -> None:
+        waits.append(view)
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["alice@example.com", "alice"]
+
+    monkeypatch.setattr(steps_memory, "_wait_refresh", wait)
+    ch = _StubCH(count=2)
+    n = asyncio.run(
+        ledger_steps.delete_memory_exposures_by_user(
+            "o", "alice", ["alice@example.com", "alice"], ch=ch
+        )
+    )
+    assert n == 4
+    assert waits == ["loom.memory_exposure_breadth_hourly_refresh"]
+    assert _tables(ch) == ["loom.memory_exposures", "loom.memory_exposure_breadth_hourly"]
+    assert predicates.EXPOSURE_USER in ch.commands[0][0]
+    assert predicates.EXPOSURE_BREADTH_READER in ch.commands[1][0]
+    assert ch.commands[0][1]["uid"] == "alice"
+    assert ch.commands[0][1]["spellings"] == ["alice", "alice@example.com"]
+    assert ch.commands[1][1]["spellings"] == ["alice", "alice@example.com"]
+
+    async def fake_delete(org: str, user_id: str, sp: list[str]) -> int:
+        calls.append((org, user_id, sp))
+        return 1
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(ledger_steps, "delete_memory_exposures_by_user", fake_delete)
+    assert dict(saga_steps.USER_STEPS)["memory_exposures.delete"] is (
+        saga_steps._step_delete_memory_exposures_by_user
+    )
+    assert asyncio.run(saga_steps._step_delete_memory_exposures_by_user("o", "alice")) == 1
+    assert calls == [("o", "alice", ["alice@example.com", "alice"])]
+
+    [exp_row] = [s for s in erasure_census._CENSUS if s.table == "loom.memory_exposures"]
+    [br_row] = [
+        s for s in erasure_census._CENSUS if s.table == "loom.memory_exposure_breadth_hourly"
+    ]
+    assert exp_row.user_pred == predicates.EXPOSURE_USER_UP_TO
+    assert br_row.user_pred == predicates.EXPOSURE_BREADTH_READER_UP_TO
+    assert br_row.sequential is True
+    assert br_row.speaker_step == "speaker.receipts"
 
 
 def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> None:
@@ -945,6 +1017,138 @@ def test_every_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
     if prefix:
         asyncio.run(by_namespace["pg_run_read_items.delete"]("o", ["team", "mirror"]))
         assert moved == [("o", ERASED_KIND)] * 4
+
+
+def test_speaker_reads_scrubs_surviving_exposure_actors_before_breadth_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Surviving exposure rows of another user whose actor named the erased person are
+    rewritten with `<erased>` and their old-actor copy deleted before the breadth rollup
+    wait/delete. A short write raises and leaves old-actor rows intact; a retry whose
+    `<erased>` copy is already present skips the insert and still deletes old rows."""
+    from server.core.errors import BackendUnavailableError, OverloadedError
+    from server.erasure.domain.scopes import EXPOSURE_ID_MIGRATION
+    from server.erasure.store import steps_memory
+    from tests.unit import _fleet
+
+    events: list[str] = []
+    fleet = _fleet.heartbeats(monkeypatch, EXPOSURE_ID_MIGRATION - 1)
+
+    class _ScrubCH:
+        def __init__(self, *, missing: int = 1, written: int = 1) -> None:
+            self.missing = missing
+            self.written = written
+            self.dedup: list[bool] = []
+            self.commands: list[str] = []
+            self.count_params: list[Any] = []
+            self.insert_params: list[Any] = []
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, int]:
+            if sql.startswith("SELECT count() AS n FROM loom.memory_exposures WHERE"):
+                events.append("exposure_count")
+                self.count_params.append(params)
+                return {"n": 1}
+            if sql.startswith("SELECT count() AS n FROM (") and "loom.memory_exposures" in sql:
+                events.append("exposure_missing_count")
+                self.count_params.append(params)
+                return {"n": self.missing}
+            return {"n": 0}
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if sql == ledger_steps._SPEAKER_EXPOSURE_CONFIRMED_IDS:
+                events.append("exposure_confirmed")
+                return [{"exposure_id": "00000000-0000-0000-0000-000000000001"}]
+            return []
+
+        async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+            self.commands.append(sql)
+            if sql.startswith("INSERT INTO loom.memory_exposures SELECT"):
+                events.append("exposure_scrub_insert")
+                self.dedup.append(bool(kw.get("dedup", True)))
+                self.insert_params.append(params)
+                return self.written
+            if "DELETE" in sql and "loom.memory_exposures" in sql:
+                events.append("exposure_old_delete")
+            elif "DELETE" in sql and "loom.memory_exposure_breadth_hourly" in sql:
+                events.append("breadth_delete")
+            return 0
+
+    async def wait(_ch: Any, view: str) -> None:
+        events.append(f"wait:{view}")
+
+    monkeypatch.setattr(steps_memory, "_wait_refresh", wait)
+    monkeypatch.setattr(ledger_steps, "delete_scoped", _fake_delete_scoped(events))
+
+    token = ledger_steps._exposure_scrub_token("o", {"ns": ["a"], "sp": ["fay@example.com"]})
+    expected_params = {
+        "org": "o",
+        "ns": ["a"],
+        "sp": ["fay@example.com"],
+        "scrub_token": token,
+    }
+    from server.erasure.app.saga import _gives_back_attempt
+    from server.erasure.app.saga_steps import ErasureStepError
+
+    behind = _ScrubCH(missing=1, written=1)
+    with pytest.raises(OverloadedError) as refused:
+        asyncio.run(ledger_steps.delete_speaker_reads("o", ["a"], ["fay@example.com"], ch=behind))
+    assert refused.value.extra.get("reason") == "rollout_incomplete"
+    assert _gives_back_attempt(ErasureStepError("speaker.receipts", refused.value))
+    assert events == ["exposure_count"]
+
+    events.clear()
+    fleet[0] = EXPOSURE_ID_MIGRATION
+    ok = _ScrubCH(missing=1, written=1)
+    asyncio.run(ledger_steps.delete_speaker_reads("o", ["a"], ["fay@example.com"], ch=ok))
+    assert ok.dedup == [False]
+    assert ok.count_params == [expected_params, expected_params]
+    assert ok.insert_params == [expected_params]
+    assert events.index("exposure_scrub_insert") < events.index("exposure_confirmed")
+    assert events.index("exposure_confirmed") < events.index("exposure_old_delete")
+    assert events.index("exposure_old_delete") < events.index(
+        "wait:loom.memory_exposure_breadth_hourly_refresh"
+    )
+    assert events.index("wait:loom.memory_exposure_breadth_hourly_refresh") < events.index(
+        "breadth_delete"
+    )
+
+    events.clear()
+    short = _ScrubCH(missing=1, written=0)
+    with pytest.raises(BackendUnavailableError, match="wrote 0 of 1"):
+        asyncio.run(ledger_steps.delete_speaker_reads("o", ["a"], ["fay@example.com"], ch=short))
+    assert "exposure_old_delete" not in events
+    assert "wait:loom.memory_exposure_breadth_hourly_refresh" not in events
+
+    ledger_steps._lease_client(short).keys.pop("exposure_actor_scrub/o/a", None)
+    events.clear()
+    resumed = _ScrubCH(missing=0, written=0)
+    asyncio.run(ledger_steps.delete_speaker_reads("o", ["a"], ["fay@example.com"], ch=resumed))
+    assert "exposure_scrub_insert" not in events
+    assert events.index("exposure_old_delete") < events.index(
+        "wait:loom.memory_exposure_breadth_hourly_refresh"
+    )
+
+
+def _fake_delete_scoped(events: list[str]) -> Any:
+    async def _delete(
+        table: str,
+        *,
+        org: str,
+        scope_where: str,
+        params: dict[str, Any],
+        ch: Any = None,
+    ) -> int:
+        if (
+            table == "loom.memory_exposures"
+            and scope_where == ledger_steps._SPEAKER_EXPOSURE_ACTOR_DELETE_WHERE
+        ):
+            assert params.get("confirmed") == ["00000000-0000-0000-0000-000000000001"]
+            events.append("exposure_old_delete")
+        elif table == "loom.memory_exposure_breadth_hourly":
+            events.append("breadth_delete")
+        return 0
+
+    return _delete
 
 
 def test_search_trace_log_user_delete_uses_ddl_deadline(

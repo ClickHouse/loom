@@ -40,6 +40,7 @@ from server.core.errors import (
     HoldsUnreadableError,
     MoveHoldsWriters,
     NamespaceRestoring,
+    OverloadedError,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
@@ -165,7 +166,8 @@ def _gives_back_attempt(e: BaseException) -> bool:
     A content page whose writers a move holds (`MoveHoldsWriters`) does not count: the
     move's leases go back at its flip or as it fails, or expire with its process, and a
     split holds them for its range's `term_df` recount, up to an hour, longer than the
-    attempts last."""
+    attempts last. Nor does a step that waits on a fleet migration (`rollout_incomplete`):
+    a rolling deploy finishes, so a saved request waiting on it is never abandoned."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
@@ -180,6 +182,11 @@ def _gives_back_attempt(e: BaseException) -> bool:
     if isinstance(cause, CleanupProgressed):
         return True
     if isinstance(cause, lease_writes.FenceUnavailableError) and cause.kind == "left_to_expire":
+        return True
+    if any(
+        isinstance(x, OverloadedError) and x.extra.get("reason") == "rollout_incomplete"
+        for x in (e, cause)
+    ):
         return True
     busy = (pg.PgPoolBusyError, pg.PgSessionBusyError)
     return isinstance(e, busy) or isinstance(cause, busy)

@@ -17,7 +17,7 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import (
-    PERSON_DECISION_MIGRATION,
+    EXPOSURE_ID_MIGRATION,
     IdentifiedHashes,
     parse_speaker_scope,
 )
@@ -168,9 +168,9 @@ async def test_the_server_accepts_the_fixture_request(
         return {"support": "acl-0123456789abcdef0123abcd"}
 
     async def fleet(ch: Any, migration: int) -> None:
-        # Every request waits for the gate that implies the scope's, the mirror's and the
-        # person sources'.
-        assert migration == PERSON_DECISION_MIGRATION
+        # Every request waits for the gate that implies the decisions', the scope's, the
+        # mirror's and the person sources'.
+        assert migration == EXPOSURE_ID_MIGRATION
 
     record = _record(fixture)
 

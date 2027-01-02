@@ -6,6 +6,8 @@ learnings queue and its supporters."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
@@ -15,18 +17,19 @@ from functools import partial
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, lease_writes, leases, pg, rmt_carry
+from server.core import instances, jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
 from server.core.ch_params import chunks, spelled
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.lease_writes import fenced
 from server.core.principals import UNMAPPED, USER
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, EXPOSURE_ID_MIGRATION
+from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store import removal_markers
+from server.erasure.store import removal_markers, steps_memory
 from server.erasure.store.mutations import (
     count_deadline,
     count_then_mutate,
@@ -46,6 +49,8 @@ from server.erasure.store.predicates import (
     DECISION_REVOKER,
     ERASED_ANSWER,
     ERASED_SAVED_EMBEDDINGS,
+    EXPOSURE_BREADTH_READER,
+    EXPOSURE_USER,
     FEEDBACK_NS_EQ,
     FEEDBACK_NS_IN,
     FEEDBACK_PERSON,
@@ -76,6 +81,8 @@ from server.erasure.store.predicates import (
     RUN_READ_READER,
     SEARCH_TRACE_READER,
     SPEAKER_CREDIT_SQL,
+    SPEAKER_EXPOSURE_ACTOR_SCRUB_SQL,
+    SPEAKER_EXPOSURE_BREADTH_SQL,
     SPEAKER_EXPOSURE_SQL,
     SPEAKER_FEEDBACK_SQL,
     SPEAKER_MISS_SQL,
@@ -501,20 +508,44 @@ async def delete_search_trace_log_by_user(
         )
 
 
+_EXPOSURE_BREADTH_TABLE = "loom.memory_exposure_breadth_hourly"
+_EXPOSURE_BREADTH_VIEW = "loom.memory_exposure_breadth_hourly_refresh"
+
+
+async def _delete_exposure_breadth(
+    org: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Delete the exposure breadth rollup rows `where` takes once any refresh pass that
+    read `loom.memory_exposures` before its delete has finished."""
+    client = ch or _default_client()
+    await steps_memory._wait_refresh(client, _EXPOSURE_BREADTH_VIEW)
+    with sequential_reads(), decision_reads():
+        return await delete_scoped(
+            _EXPOSURE_BREADTH_TABLE, org=org, scope_where=where, params=params, ch=client
+        )
+
+
 async def delete_memory_exposures_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await delete_scoped(
-        "loom.memory_exposures", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-    )
+    with decision_reads():
+        n = await delete_scoped(
+            "loom.memory_exposures", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+        return n + await _delete_exposure_breadth(org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_memory_exposures_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await delete_scoped(
-        "loom.memory_exposures", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
+    params: dict[str, Any] = {"uid": user_id, "spellings": sorted(set(spellings))}
+    with decision_reads(), statement_timeout(class_timeout_s("ddl")):
+        n = await delete_scoped(
+            "loom.memory_exposures", org=org, scope_where=EXPOSURE_USER, params=params, ch=ch
+        )
+        return n + await _delete_exposure_breadth(
+            org, EXPOSURE_BREADTH_READER, {"spellings": params["spellings"]}, ch
+        )
 
 
 # Read receipts: which revision of which item a read's answer carried, and who read it.
@@ -906,6 +937,8 @@ _SPEAKER_VALUES = " UNION ALL ".join(
         f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
         "SELECT arrayJoin([actor, user_id]) AS v FROM loom.memory_exposures"
         f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
+        "SELECT actor AS v FROM loom.memory_exposure_breadth_hourly"
+        f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
         f"SELECT {principal_subject('actor')} AS v FROM loom.search_trace_log"
         f" WHERE org = {{org:String}} AND {NS_IN} AND {_PERSON_VALUE}",
     ]
@@ -1008,8 +1041,153 @@ SPEAKER_READS: dict[str, str] = {
     ANSWER_FEEDBACK_TABLE: f"{FEEDBACK_NS_IN} AND {SPEAKER_FEEDBACK_SQL}",
     _MISSES_TABLE: f"{NS_IN} AND {SPEAKER_MISS_SQL}",
     "loom.memory_exposures": f"{NS_IN} AND {SPEAKER_EXPOSURE_SQL}",
+    _EXPOSURE_BREADTH_TABLE: f"{NS_IN} AND {SPEAKER_EXPOSURE_BREADTH_SQL}",
     _TRACE_TABLE: f"{NS_IN} AND {SPEAKER_TRACE_SQL}",
 }
+
+
+_EXPOSURE_TABLE = "loom.memory_exposures"
+_EXPOSURE_SURVIVING_COLS = (
+    "exposure_id, ts, namespace, agent, user_id, session_id, run_id, "
+    "operation, request_id, read_scope, query_digest, top_k, returned_keys, "
+    "returned_count, below_floor_count"
+)
+_SPEAKER_EXPOSURE_ACTOR_WHERE = f"{NS_IN} AND {SPEAKER_EXPOSURE_ACTOR_SCRUB_SQL}"
+_SPEAKER_EXPOSURE_SCRUBBED_ROWS = (
+    f"SELECT {_EXPOSURE_SURVIVING_COLS}, "
+    f"row_number() OVER (PARTITION BY {_EXPOSURE_SURVIVING_COLS}) AS _rn "
+    f"FROM {_EXPOSURE_TABLE} "
+    f"WHERE org = {{org:String}} AND {NS_IN} AND actor = '{ERASED}'"
+)
+_SPEAKER_EXPOSURE_UNSCRUBBED = (
+    f"SELECT * EXCEPT (_rn) FROM ("
+    f"SELECT *, row_number() OVER (PARTITION BY {_EXPOSURE_SURVIVING_COLS}) AS _rn "
+    f"FROM {_EXPOSURE_TABLE} "
+    f"WHERE org = {{org:String}} AND {_SPEAKER_EXPOSURE_ACTOR_WHERE}"
+    f") WHERE ({_EXPOSURE_SURVIVING_COLS}, _rn) NOT IN ({_SPEAKER_EXPOSURE_SCRUBBED_ROWS})"
+)
+# Filter in the inner query before `REPLACE`: a `REPLACE` named `actor` aliases the column
+# before a same-level `WHERE` reads it.
+_SPEAKER_EXPOSURE_ACTOR_SCRUB = (
+    f"INSERT INTO {_EXPOSURE_TABLE} "
+    f"SELECT * REPLACE ('{ERASED}' AS actor, {{scrub_token:String}} AS token_id) "
+    f"FROM ({_SPEAKER_EXPOSURE_UNSCRUBBED})"
+)
+_SPEAKER_EXPOSURE_CONFIRMED_IDS = (
+    "SELECT exposure_id FROM ("
+    "SELECT exposure_id, "
+    f"countIf({_SPEAKER_EXPOSURE_ACTOR_WHERE}) AS orig_n, "
+    f"countIf(actor = '{ERASED}') AS erased_n "
+    f"FROM {_EXPOSURE_TABLE} "
+    f"WHERE org = {{org:String}} AND {NS_IN} "
+    f"AND (({_SPEAKER_EXPOSURE_ACTOR_WHERE}) OR actor = '{ERASED}') "
+    f"GROUP BY {_EXPOSURE_SURVIVING_COLS} "
+    "HAVING orig_n > 0"
+    ") GROUP BY exposure_id HAVING min(erased_n >= orig_n) = 1"
+)
+_SPEAKER_EXPOSURE_ACTOR_DELETE_WHERE = (
+    f"{_SPEAKER_EXPOSURE_ACTOR_WHERE} AND exposure_id IN {{confirmed:Array(UUID)}}"
+)
+_EXPOSURE_SCRUB_CLAIM_TTL_S = 60.0  # not a setting: matches speaker_saga.CLAIM_TTL_S
+_EXPOSURE_SCRUB_CLAIM_WAIT_S = 10.0  # not a setting: wait for another erasure's scrub pass
+
+
+class ExposureScrubClaimBusy(StepClaimBusy):
+    """Another erasure holds the exposure actor scrub claim for a namespace."""
+
+    def __init__(self, namespace: str, *, holder: str | None, saga: str) -> None:
+        super().__init__(
+            f"namespace {namespace}: another erasure is scrubbing its exposure actors; "
+            "recovery retries",
+            holder=holder,
+            saga=saga,
+        )
+
+
+def _lease_client(ch: Any) -> Any:
+    return ch
+
+
+def _exposure_scrub_token(org: str, params: dict[str, Any]) -> str:
+    """Opaque tag written to `token_id` on rewritten `<erased>` exposure rows. Inside a
+    saga this is the erasure's UUID; outside one it hashes the rewrite scope."""
+    saga_id, _ = erasure_mutations.current_saga()
+    if saga_id:
+        return f"erased:{saga_id}"
+    digest = hashlib.sha256(
+        json.dumps([org, params["ns"], params["sp"]], separators=(",", ":")).encode()
+    ).hexdigest()[:16]
+    return f"erased:{digest}"
+
+
+async def _scrub_exposure_actors_locked(
+    org: str, params: dict[str, Any], full_params: dict[str, Any], client: _CHClient
+) -> int:
+    missing_row = await client.query_one(
+        f"SELECT count() AS n FROM ({_SPEAKER_EXPOSURE_UNSCRUBBED})",
+        full_params,
+    )
+    expected = int(missing_row["n"]) if missing_row else 0
+    if expected:
+        # No deduplication token: a retry after a cut attempt selects only the rows not
+        # yet scrubbed, and a token would drop its first blocks.
+        written = await client.execute(_SPEAKER_EXPOSURE_ACTOR_SCRUB, full_params, dedup=False)
+        if written != expected:
+            raise BackendUnavailableError(
+                f"the exposure actor scrub wrote {written} of {expected} rows; retry erasure"
+            )
+    rows = await client.query_all(_SPEAKER_EXPOSURE_CONFIRMED_IDS, full_params)
+    confirmed = sorted({str(r["exposure_id"]) for r in rows})
+    deleted = 0
+    for part in chunks(confirmed):
+        deleted += await delete_scoped(
+            _EXPOSURE_TABLE,
+            org=org,
+            scope_where=_SPEAKER_EXPOSURE_ACTOR_DELETE_WHERE,
+            params={**params, "confirmed": part},
+            ch=client,
+        )
+    return deleted
+
+
+async def _scrub_speaker_exposure_actors(
+    org: str, params: dict[str, Any], ch: _CHClient | None
+) -> int:
+    """Replace the erased person's `actor` with `ERASED` on surviving exposure rows of
+    other Loom users before deleting the breadth rollup. Rewrites run under a per-namespace
+    cluster lease so concurrent person erasures coordinate on the same originals, and
+    existing `<erased>` replacements are matched across requests by `exposure_id`, all
+    surviving fields, and occurrence count before any old-actor row is deleted."""
+    client = ch or _default_client()
+    scrub_token = _exposure_scrub_token(org, params)
+    full_params = {"org": org, "scrub_token": scrub_token, **params}
+    with decision_reads():
+        present = await client.query_one(
+            f"SELECT count() AS n FROM {_EXPOSURE_TABLE} "
+            f"WHERE org = {{org:String}} AND {_SPEAKER_EXPOSURE_ACTOR_WHERE}",
+            full_params,
+        )
+        if not (int(present["n"]) if present else 0):
+            return 0
+        if await instances.fleet_state(client, EXPOSURE_ID_MIGRATION) is not True:
+            raise OverloadedError(
+                "not every Loom server runs this version yet; try again in a minute",
+                retry_after_s=30,
+                reason="rollout_incomplete",
+            )
+        saga_id, _ = erasure_mutations.current_saga()
+        claims = {f"exposure_actor_scrub/{org}/{ns}": ns for ns in params["ns"]}
+        try:
+            async with leases.cluster_leases(
+                list(claims),
+                ttl_s=_EXPOSURE_SCRUB_CLAIM_TTL_S,
+                wait_s=_EXPOSURE_SCRUB_CLAIM_WAIT_S,
+                holder=step_holder(saga_id, leases.default_holder()),
+                ch=_lease_client(client),
+            ):
+                return await _scrub_exposure_actors_locked(org, params, full_params, client)
+        except leases.LeaseBusy as e:
+            raise ExposureScrubClaimBusy(claims[e.name], holder=e.holder, saga=saga_id) from e
 
 
 async def delete_speaker_reads(
@@ -1022,17 +1200,23 @@ async def delete_speaker_reads(
     """The rows of each `SPEAKER_READS` table under `spellings` (lower-cased) in
     `namespaces`, one delete a table, lightweight where its other erasures are
     (`LIGHTWEIGHT_PURGE_TABLES`); first the gap builds of the namespaces the person's
-    misses are in (`_delete_gaps_of_misses`). A run's readers and an answer's people are
-    read through no sort key, so the deletes take the DDL class's deadline. No spelling or
-    no namespace: no statement."""
+    misses are in (`_delete_gaps_of_misses`). Surviving exposure rows of another Loom user
+    whose `actor` names the person are rewritten with `ERASED` before the breadth rollup
+    wait and delete, so the next refresh cannot repopulate the erased actor. A run's
+    readers and an answer's people are read through no sort key, so the deletes take the
+    DDL class's deadline. No spelling or no namespace: no statement."""
     if not spellings or not namespaces:
         return 0
     # Sorted: a mutation's tag hashes the values bound, so a rerun finds its own.
     params: dict[str, Any] = {"ns": sorted(set(namespaces)), "sp": sorted(set(spellings))}
-    with sequential_reads(), statement_timeout(class_timeout_s("ddl")):
+    with sequential_reads(), decision_reads(), statement_timeout(class_timeout_s("ddl")):
         n = await _delete_gaps_of_misses(org, SPEAKER_READS[_MISSES_TABLE], params, ch)
         for table, where in SPEAKER_READS.items():
+            if table == _EXPOSURE_BREADTH_TABLE:
+                await steps_memory._wait_refresh(ch or _default_client(), _EXPOSURE_BREADTH_VIEW)
             n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
+            if table == _EXPOSURE_TABLE:
+                n += await _scrub_speaker_exposure_actors(org, params, ch)
     return n
 
 
@@ -1064,7 +1248,16 @@ _SPEAKER_CENSUS = {
             (RUN_READS_TABLE, SPEAKER_READS[RUN_READS_TABLE], "toDateTime(first_read_at)"),
             (ANSWER_FEEDBACK_TABLE, SPEAKER_READS[ANSWER_FEEDBACK_TABLE], "toDateTime(ts)"),
             (_MISSES_TABLE, SPEAKER_READS[_MISSES_TABLE], "ts"),
-            ("loom.memory_exposures", SPEAKER_READS["loom.memory_exposures"], "ts"),
+            (
+                _EXPOSURE_TABLE,
+                f"({SPEAKER_READS[_EXPOSURE_TABLE]} OR ({_SPEAKER_EXPOSURE_ACTOR_WHERE}))",
+                "ts",
+            ),
+            (
+                _EXPOSURE_BREADTH_TABLE,
+                SPEAKER_READS[_EXPOSURE_BREADTH_TABLE],
+                "toDateTime(ts_hwm)",
+            ),
             (_TRACE_TABLE, SPEAKER_READS[_TRACE_TABLE], "ts"),
         )
     },

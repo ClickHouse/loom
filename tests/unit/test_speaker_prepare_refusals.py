@@ -36,6 +36,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import (
+    EXPOSURE_ID_MIGRATION,
     MIRROR_VERSIONS_MIGRATION,
     PERSON_DECISION_MIGRATION,
     PERSON_SOURCES_MIGRATION,
@@ -140,7 +141,7 @@ async def test_the_refusals_answer_in_order_and_each_erases_nothing(world: World
         elif fix == "passage":
             world.add(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
         elif fix == "fleet":
-            world.fleet_runs = PERSON_DECISION_MIGRATION
+            world.fleet_runs = EXPOSURE_ID_MIGRATION
     assert answers == [
         "suppressions_full",
         "preview_mismatch",
@@ -158,12 +159,11 @@ def _removed(world: World) -> None:
 
 @pytest.mark.parametrize("case", ["email", "upstream_id", "include", "leave", "removed_passage"])
 async def test_the_fleet_gate_closed_answers_503_for_every_request(world: World, case: str) -> None:
-    """A fleet at the release before judges a decision by its active record alone and
-    parses no scope stored with `person_keys`, so a request by email alone with every
-    passage in place waits as one naming an upstream id, a mirror line or a removed
-    passage does."""
+    """A fleet at the release before writes exposure rows without `exposure_id`, so a
+    request by email alone with every passage in place waits as one naming an upstream
+    id, a mirror line or a removed passage does."""
     _previewed(world)
-    world.fleet_runs = PERSON_DECISION_MIGRATION - 1
+    world.fleet_runs = EXPOSURE_ID_MIGRATION - 1
     if case == "removed_passage":
         _removed(world)
     body = _body(
@@ -185,7 +185,7 @@ async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
     world: World, choice: str | None
 ) -> None:
     """A fleet that reads a mirror by every version but judges a decision against the head
-    alone refuses every request; once every replica judges a decision version by version,
+    alone refuses every request; once every replica runs EXPOSURE_ID_MIGRATION,
     every scope holds `scope_versions`, and one that includes a mirror `mirror_versions`
     too, keys a replica behind refuses."""
     _previewed(world)
@@ -195,7 +195,7 @@ async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
         await speaker_saga.prepare(body, decisions_reach="scope")
     assert e.value.extra.get("reason") == "rollout_incomplete"
     assert world.calls == [] and world.entries == {}
-    world.fleet_runs = PERSON_DECISION_MIGRATION
+    world.fleet_runs = EXPOSURE_ID_MIGRATION
     stored = json.loads((await speaker_saga.prepare(body, decisions_reach="scope")).scope_value)
     assert stored["scope_versions"] is True
     assert stored.get("mirrors") == ({MIRROR: choice} if choice else None)
@@ -246,15 +246,14 @@ async def test_a_selected_unnamed_entry_waits_with_every_request(world: World) -
             await speaker_saga.prepare(body, decisions_reach="scope")
         assert e.value.extra.get("reason") == "rollout_incomplete"
     assert world.calls == [] and world.entries == {}
-    world.fleet_runs = PERSON_DECISION_MIGRATION
+    world.fleet_runs = EXPOSURE_ID_MIGRATION
     assert await _answer(_body(world)) == "accepted"
 
 
 def test_the_gates_name_their_migrations_in_order() -> None:
     """A renumbered gate file fails here, not silently in the confirmation's gate, and the
-    confirmation's gate implies the gate of `(unnamed)`, the scope versions', the mirror's,
-    the person sources', the one an entry's upstream ids wait for, the speaker scope's and
-    the read receipts' person columns."""
+    confirmation's gate implies the decisions', `(unnamed)`, scope versions', mirror's,
+    person sources', upstream-id keep-out, speaker scope's and read receipts' gates."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
@@ -272,6 +271,9 @@ def test_the_gates_name_their_migrations_in_order() -> None:
     decisions = MIGRATIONS_DIR / f"{PERSON_DECISION_MIGRATION}_person_decision_versions_gate.sql"
     assert decisions.is_file()
     assert PERSON_DECISION_MIGRATION > UNNAMED_LABEL_MIGRATION
+    exposures = MIGRATIONS_DIR / f"{EXPOSURE_ID_MIGRATION}_memory_exposures_id.sql"
+    assert exposures.is_file()
+    assert EXPOSURE_ID_MIGRATION > PERSON_DECISION_MIGRATION
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:

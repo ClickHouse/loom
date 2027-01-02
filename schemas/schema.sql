@@ -6459,7 +6459,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_exposures
     `top_k` UInt16 DEFAULT 0,
     `returned_keys` Array(String),
     `returned_count` UInt16 DEFAULT 0,
-    `below_floor_count` UInt16 DEFAULT 0
+    `below_floor_count` UInt16 DEFAULT 0,
+    `exposure_id` UUID DEFAULT reinterpretAsUUID(sipHash128(org, namespace, actor, token_id, agent, user_id, session_id, run_id, operation, request_id, read_scope, query_digest, toUnixTimestamp(ts), top_k, returned_count, below_floor_count))
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

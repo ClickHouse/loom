@@ -516,7 +516,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.session_brief_marks"),
         ),
     ),
-    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
+    (
+        "memory_exposures.delete",
+        (
+            (L, "loom.memory_exposures"),
+            ("OTHER", "SYSTEM"),  # wait for the exposure breadth rollup's running refresh
+            (D, "loom.memory_exposure_breadth_hourly"),
+        ),
+    ),
     # each delete after the audit chain's erased markers for its receipts
     (
         "read_receipts.delete",
@@ -990,7 +997,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.session_brief_marks"),
         ),
     ),
-    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
+    (
+        "memory_exposures.delete",
+        (
+            (L, "loom.memory_exposures"),
+            ("OTHER", "SYSTEM"),  # wait for the exposure breadth rollup's running refresh
+            (D, "loom.memory_exposure_breadth_hourly"),
+        ),
+    ),
     # each delete after the audit chain's erased markers for its receipts
     (
         "read_receipts.delete",

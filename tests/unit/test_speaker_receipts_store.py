@@ -105,6 +105,7 @@ READS = (
     "answer_feedback",
     "search_misses",
     "memory_exposures",
+    "memory_exposure_breadth_hourly",
     "search_trace_log",
     "knowledge_gaps",
 )

@@ -910,6 +910,73 @@ async def _user_search_traces(client: _SettingsRecorder) -> None:
     assert any("FROM loom.search_trace_log" in sql for sql, _ in client.sent)
 
 
+async def _user_memory_exposures(client: _SettingsRecorder) -> None:
+    """A zero count skips the deletion of the user's and namespace's exposures and breadth
+    rollup."""
+    assert (
+        await steps_ledgers.delete_memory_exposures_by_user("acme", "alice", ["alice"], ch=client)
+        == 0
+    )  # type: ignore[arg-type]
+    assert (
+        await steps_ledgers.delete_memory_exposures_by_namespace("acme", ["docs"], ch=client) == 0
+    )  # type: ignore[arg-type]
+    assert any("FROM loom.memory_exposures" in sql for sql, _ in client.sent)
+    assert any("FROM loom.memory_exposure_breadth_hourly" in sql for sql, _ in client.sent)
+
+
+async def _speaker_reads_and_exposure_scrub(client: _SettingsRecorder) -> None:
+    """Speaker read deletions (including the breadth rollup count) and the exposure actor
+    scrub's presence count, unscrubbed count, confirmation query, and original-row count."""
+    record_one = client.query_one
+    record_all = client.query_all
+    record_exec = client.execute
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
+        row = await record_one(sql, params, settings, **kw)
+        if "SELECT * EXCEPT (_rn)" in sql or (
+            "FROM loom.memory_exposures" in sql and "exposure_id IN" not in sql
+        ):
+            return {"n": 1}
+        return row
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record_all(sql, params, settings, **kw)
+        if "GROUP BY exposure_id" in sql:
+            return [{"exposure_id": "00000000-0000-4000-8000-000000000001"}]
+        return rows
+
+    async def execute(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> int:
+        res = await record_exec(sql, params, settings, **kw)
+        return 1 if sql.startswith("INSERT INTO loom.memory_exposures") else res
+
+    @asynccontextmanager
+    async def no_leases(*_: Any, **__: Any) -> AsyncIterator[None]:
+        yield
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_one", query_one)
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(client, "execute", execute)
+        patch.setattr(steps_ledgers.instances, "fleet_state", AsyncMock(return_value=True))
+        patch.setattr(steps_ledgers.leases, "cluster_leases", no_leases)
+        await steps_ledgers.delete_speaker_reads(
+            "acme",
+            ["docs"],
+            ["fay@example.com"],
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert any("SELECT count() AS n FROM loom.memory_exposures" in sql for sql, _ in client.sent)
+    assert any("INSERT INTO loom.memory_exposures" in sql for sql, _ in client.sent)
+    assert any("SELECT exposure_id FROM" in sql for sql, _ in client.sent)
+    assert any("FROM loom.memory_exposure_breadth_hourly" in sql for sql, _ in client.sent)
+
+
 async def _conversation_marks(client: _SettingsRecorder) -> None:
     """A user erasure's mark of the conversation indexes it drops: the namespaces of the
     user's copies, and the state of a namespace where the user saved a message."""
@@ -5266,6 +5333,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         CLASS_INDEXES["conversations"], "acme"
     ),
     "erased user's search traces": _user_search_traces,
+    "erased user's memory exposures": _user_memory_exposures,
+    "speaker reads and exposure actor scrub": _speaker_reads_and_exposure_scrub,
     "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),

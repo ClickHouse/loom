@@ -19,6 +19,7 @@ row before the answer instead (`policy_witness.hold_exposure`). Gated by
 from __future__ import annotations
 
 import hashlib
+import uuid
 from typing import Any
 
 from server.core.ch_writes import encodable_row
@@ -77,6 +78,7 @@ def build_row(
     """Pure builder for one ledger row; unit-tested without ClickHouse."""
     return encodable_row(
         {
+            "exposure_id": uuid.uuid4(),
             "ts": naive_utc_now(),
             "org": org,
             "namespace": namespace,

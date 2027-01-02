@@ -1609,6 +1609,7 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         def __init__(self):
             super().__init__()
             self.leases = FakeLockTable()
+            self.waits: list[str] = []
 
         async def query_one(self, sql, params=None):
             self.calls.append((sql, params or {}))
@@ -1620,6 +1621,8 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         async def execute(self, sql, params=None):
             if "loom._migration_lock" in sql:
                 await self.leases.execute(sql, params)
+            elif sql.startswith("SYSTEM WAIT VIEW "):
+                self.waits.append(sql)
             else:
                 await super().execute(sql, params)
 
@@ -1653,12 +1656,12 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
     for fn in (
         ledger_steps.delete_conversations_by_user,
         ledger_steps.delete_context_blobs_by_user,
-        ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,
         ledger_steps.delete_learnings_queue_by_user,
         ledger_steps.delete_consolidation_runs_by_user,
     ):
         await fn("o", "alice", ch=ch)  # type: ignore[arg-type]
+    await ledger_steps.delete_memory_exposures_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     # The trace and outcome rows filed under the user id or made with the user's token.
     await ledger_steps.delete_code_search_trace_by_user("o", "alice", ["alice"], ch=ch)  # type: ignore[arg-type]
     # The runs filed under the user id, and the lines kept for the user on other runs.
@@ -1668,6 +1671,7 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
         "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
     )  # type: ignore[arg-type]
     assert ch.leases.keys == {}
+    assert ch.waits == ["SYSTEM WAIT VIEW loom.memory_exposure_breadth_hourly_refresh"] * 2
     assert len(mutations) >= 30 and len(ch.calls) >= 30 + 50 + 32
     for i, (sql, params) in enumerate(ch.calls):
         try:
