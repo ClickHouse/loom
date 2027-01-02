@@ -632,3 +632,118 @@ async def test_a_closure_from_another_case_cannot_run_in_the_window(effect: str)
     case = '        case "a":\n' + _BRANCH.replace("return", effect + "; return")
     rows[9] = _unit("collect", writer.body.replace(_BRANCH, _SCAN % case), writer.start_line)
     await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "clearSheet := b.sheet.Reset; clearSheet()",
+        "var clearSheet = b.sheet.Reset; clearSheet()",
+        "clearSheet := (b.sheet.Reset); clearSheet()",
+        "call(b.sheet.Reset)",
+        "if b.sheet.Reset() == false { return }",
+        "if b.sheet.Reset() && enabled(mode) { return }",
+        "p := &b.sheet.Text; *p = mode",
+        "p := &(b.sheet.Starts); *p = nil",
+        "clear(b.sheet.Starts)",
+        "p := (*string)(unsafe.Pointer(&b.sheet.Text)); *p = mode",
+        "*(*string)(unsafe.Pointer(&b.sheet.Text)) = mode",
+    ],
+)
+async def test_an_omitted_helper_cannot_bind_the_result(effect: str) -> None:
+    rows = _rows()
+    producer = rows[4]
+    body = producer.body.replace("collect(b, mode)", "collect(b, mode); emit(b, mode)")
+    rows[4] = _unit("Load", body, producer.start_line)
+    rows.append(_unit("emit", "func emit(b *builder, mode string) { " + effect + " }", 1000))
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        'if mode == "b" { break }',
+        "if i > len(mode) { break }",
+        'if i > len(b.input) || mode == "b" { break }',
+        'if i > len(b.input) { break } else if mode == "b" { break }',
+    ],
+)
+async def test_an_earlier_break_can_skip_the_dispatch(guard: str) -> None:
+    rows = _rows()
+    writer = rows[9]
+    case = '        case "a":\n' + _BRANCH
+    dispatch = _SCAN.replace("switch key", guard + "\n        switch key") % case
+    rows[9] = _unit("collect", writer.body.replace(_BRANCH, dispatch), writer.start_line)
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "s.Reset()",
+        "!s.Reset()",
+        "s.Text != empty && s.Reset()",
+        "reset(s.Starts)",
+        "reset(s.Starts[:])",
+        "reset(s)",
+        "check(s.Reset)",
+        "func() bool { s.Starts = nil; return false }()",
+    ],
+)
+async def test_a_reader_guard_can_change_the_delegated_result(guard: str) -> None:
+    rows = _rows()
+    reader = rows[6]
+    body = reader.body.replace(
+        "return s.items()", "if " + guard + " { return nil }; return s.items()"
+    )
+    rows[6] = _unit(reader.unit_id, body, reader.start_line)
+    await _keeps_lead(rows, budget=700)
+
+
+def _guarded_reader(predicate: str) -> list[CodeUnit]:
+    rows = _rows()
+    reader = rows[6]
+    body = reader.body.replace("return s.items()", "if !s.Ready() { return nil }; return s.items()")
+    rows[6] = _unit(reader.unit_id, body, reader.start_line)
+    rows.append(_unit("Sheet::Ready", "func (s Sheet) Ready() bool { " + predicate + " }", 1000))
+    return rows
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "s.Starts[0] = 0; return false",
+        "return reset(s.Starts)",
+        "return len(rewrite(s.Starts)) > 0",
+        "return s.Reset()",
+        "return func() bool { clear(s.Starts); return false }()",
+    ],
+)
+async def test_a_retained_predicate_must_only_inspect_the_receiver(predicate: str) -> None:
+    await _keeps_lead(_guarded_reader(predicate), budget=700)
+
+
+async def test_simple_inspections_and_an_end_of_input_break_keep_the_writer() -> None:
+    rows, st = _guarded_reader("return len(s.Text) > 0 && s.Text[0] == 'x'"), _state()
+    writer = rows[9]
+    dispatch = _SCAN.replace("switch key", "if i > len(b.input) { break }\n        switch key")
+    case = '        case "a":\n' + _BRANCH
+    rows[9] = _unit("collect", writer.body.replace(_BRANCH, dispatch % case), writer.start_line)
+    producer = rows[4]
+    body = producer.body.replace("collect(b, mode)", "collect(b, mode); measure(b)")
+    rows[4] = _unit("Load", body, producer.start_line)
+    rows.append(
+        _unit(
+            "measure",
+            """func measure(b *builder) {
+        if len(b.sheet.Text) > 0 {
+            info := *(*header)(unsafe.Pointer(&(b.sheet.Text)))
+            b.sheet.Offset = int(info.size)
+        }
+    }""",
+            1010,
+        )
+    )
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]

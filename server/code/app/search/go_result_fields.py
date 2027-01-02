@@ -121,7 +121,17 @@ def _preserved(fn: _Function | None, indexed: str, *, adjusts: bool) -> bool:
     return True
 
 
-def _delegates(reader: CodeUnit, deadline: Budget | None) -> bool:
+def _plain_test(test: Any) -> bool:
+    """Exclude callbacks, address escapes and calls that can mutate a guard's inputs."""
+    return not any(
+        n.type == "func_literal"
+        or _text(n, "operator") == "&"
+        or (n.type == "call_expression" and _text(n, "function") not in {"len", "cap"})
+        for n in (test, *named_descendants(test))
+    )
+
+
+def _delegates(reader: CodeUnit, units: dict[str, CodeUnit], deadline: Budget | None) -> bool:
     """Only early returns can precede the verified delegation."""
     if not (fn := _parse(reader, 0, deadline)) or not (steps := _body(fn.node)):
         return False
@@ -132,14 +142,38 @@ def _delegates(reader: CodeUnit, deadline: Budget | None) -> bool:
     ):
         return False
     prefix = steps[:-1] if result.type == "call_expression" else steps[:-2]
-    return all(
+    if not all(
         step.type == "if_statement"
         and not _field(step, "initializer")
         and not _field(step, "alternative")
         and len(body := _body(step, "consequence")) == 1
         and body[0].type == "return_statement"
         for step in prefix
-    )
+    ):
+        return False
+    # A false guard can still alter the receiver before delegation. Resolve at most
+    # one zero-argument predicate and require a single read-only return.
+    calls = [
+        n
+        for step in prefix
+        for n in named_descendants(step)
+        if n.type == "call_expression" and _text(n, "function") not in {"len", "cap"}
+    ]
+    if not calls:
+        return True
+    owner = reader.symbol.rpartition("::")[0]
+    if (
+        len(calls) != 1
+        or not (name := fn.method(calls[0], {fn.receiver}))
+        or not (unit := units.get(f"{owner}::{name}"))
+        or not (check := _parse(unit, 0, deadline))
+        or _parts(check.node, "parameters")
+        or _text(check.node, "result") != "bool"
+        or len(body := _body(check.node)) != 1
+        or not (test := _returned(body[0]))
+    ):
+        return False
+    return _plain_test(test)
 
 
 def _accumulates(block: Any, loop: Any, outputs: dict[str, str]) -> bool:
@@ -208,7 +242,7 @@ def _collects(branch: Any, result: str, fields: set[str]) -> bool:
     return False
 
 
-def _diverts(step: Any, params: set[str]) -> bool:
+def _diverts(step: Any, params: set[str], scan: tuple[str, str] | None) -> bool:
     """An omitted statement must not exit early or redirect an input."""
     for use in (step, *named_descendants(step, stop_at="func_literal")):
         if (
@@ -216,6 +250,16 @@ def _diverts(step: Any, params: set[str]) -> bool:
             or _text(use, "function") == "panic"
         ):
             return True
+        if use.type == "break_statement":
+            # Past the end of this scan there is no input left to dispatch.
+            if (
+                not scan
+                or _text(step, "condition") != f"{scan[1]} > len({scan[0]})"
+                or _field(step, "initializer")
+                or _body(step, "consequence") != [use]
+                or _text(use) != "break"
+            ):
+                return True
         if use.type == "identifier" and _text(use) in params:
             site = use.parent
             if (
@@ -291,12 +335,37 @@ def _guard(branch: Any, obj: str, params: set[str]) -> Any:
                     and not (_field(step, "initializer") or _field(step, "alternative"))
                 ):
                     continue
-                if _diverts(step, params):
+                if _diverts(step, params, scan):
                     return None
         elif parent.type not in {"block", "function_declaration"}:
             return None
         branch = parent
     return window
+
+
+def _field_use(selector: Any) -> bool:
+    """A field may be assigned or inspected directly. Never follow an alias."""
+    site = selector.parent
+    if site.type == "expression_list":
+        return bool(site == _field(site.parent, "left"))
+    if site.type == "binary_expression":
+        return True
+    if site.type == "argument_list":
+        return _text(site.parent, "function") in {"len", "cap"}
+    # A conversion followed by an immediate dereference copies the value.
+    if site.type == "parenthesized_expression":
+        site = site.parent
+    if _text(site, "operator") != "&":
+        return False
+    cast = site.parent.parent
+    pointer = cast.parent.parent
+    copy = pointer.parent
+    return (
+        _text(cast, "function") == "unsafe.Pointer"
+        and bool(re.fullmatch(r"\(\*\w+\)", _text(pointer, "function")))
+        and _text(copy, "operator") == "*"
+        and _binding(copy.parent.parent)[1] == copy
+    )
 
 
 def _branch(
@@ -357,10 +426,7 @@ def _branch(
             return None
         if _text(parent, "field") == member and not visible:
             selector = parent.parent
-            # An omitted reference can alias a field or a bound method.
-            if window and selector.parent != _field(selector.parent.parent, "left"):
-                return None
-            if selector == _field(selector.parent, "function"):
+            if not _field_use(selector):
                 return None
             outside.add(_text(selector, "field"))
     if "" in outside or fields <= outside:
@@ -494,12 +560,7 @@ def _prefix(steps: list[Any], item: str, values: tuple[str, ...]) -> bool:
             or step.type != "if_statement"
             or _field(step, "initializer")
             or _field(step, "alternative")
-            or any(
-                n.type == "func_literal"
-                or _text(n, "operator") == "&"
-                or (n.type == "call_expression" and _text(n, "function") != "len")
-                for n in (test, *named_descendants(test))
-            )
+            or not _plain_test(test)
         ):
             return False
         if not _excluded(test, item, values):
@@ -517,10 +578,11 @@ def _writer(
     deadline: Budget | None,
 ) -> tuple[int, ...]:
     method, reader, helper = (ranked[i] for i in path)
+    units = _members(producer, ranked, duplicates)
     if (
         not (forward := _parse(method, 0, deadline))
         or not _preserved(forward, observed[1], adjusts=True)
-        or not _delegates(reader, deadline)
+        or not _delegates(reader, units, deadline)
         or not _preserved(_parse(helper, 0, deadline), observed[1], adjusts=False)
     ):
         return ()
@@ -546,7 +608,6 @@ def _writer(
     if not _prefix(steps[: steps.index(binding)], *_inputs(query, producer, source, forward)):
         return ()
     package = producer.symbol.partition("::")[0]
-    units = _members(producer, ranked, duplicates)
     owner = method.symbol.rpartition("::")[0]
     if field_type(units, f"{package}::{typ}", member, embedded=False) != owner:
         return ()
