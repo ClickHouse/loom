@@ -40165,10 +40165,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       authority leaves pending a batch whose record, read after its parts, names another
       commit, base, part count or tier's producer, or whose stored parts are not those it
       read, before it applies them, before it moves the watermark and once it has: it then
-      puts the watermark back. N-1 applies and records the parts it read. An N move keeps
-      the version its rows are read from (`since`) in the watermark's detail, and the
-      tier's next N batch or native pass marks stale the files it wrote where an upload
-      replaced a part of its batch since; N-1 neither writes `since` nor
+      puts the watermark back, as an N run under the Postgres authority does. N-1 applies
+      and records the parts it read. An N move keeps the version its rows are read from
+      (`since`) in the watermark's detail, and the tier's next N batch or native pass, as
+      it starts to apply, marks stale the files it wrote where an upload had replaced a
+      part of its batch by then; N-1 neither writes `since` nor
       marks, so such a file of a batch either applied reads current past an N-1 move. An N
       apply reads only the parts the record counts, where N-1 reads every part stored
       under the ID, and holds a batch whose parts are no delta of the record's commit for

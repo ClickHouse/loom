@@ -113,8 +113,9 @@ class CodeScipApplyResult:
     # a batch left pending: a native pass of its tier held its rows, or their lease could
     # not be taken or was lost (`batch_held`), a read of the mirror it needs failed
     # (`OrderUnread`), its record moved on past its parts or a part is no longer stored
-    # (`_read_batch`), an upload sent a part while its run held it (`_hold`), it could not
-    # take its fence, or its work in the fence ran past the fence's deadline (`_publish`)
+    # (`_read_batch`), an upload sent a part while its run held it (`_hold`) or replaced one
+    # its apply read (`_apply_held`), it could not take its fence, its work in the fence ran
+    # past the fence's deadline, or its move was taken back (`_publish`)
     batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
@@ -1038,9 +1039,10 @@ async def _publish(
     ends the phase before they were read the same. The tier's `applying_key` still names
     the attempt, so the files it wrote read stale, and the next pass marks them. A part that
     replaces one after that read makes the applied batch pending again, and the tier's next
-    batch or native pass marks the files this attempt wrote before its own move
+    batch or native pass marks the files this attempt wrote as it starts to apply
     (`mark_reopened_rows`), as it does where the run was cut, or the row could not be put
-    back.
+    back. One that replaces a part while that next one applies marks nothing: its move takes
+    the record.
     False, the batch left pending, when it cannot take the fence, when its work in the fence
     runs past the fence's deadline, before or after the watermark moved, or when its move
     was taken back: each pass applies the parts stored then until one records them

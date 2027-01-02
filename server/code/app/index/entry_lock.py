@@ -599,8 +599,9 @@ async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) 
     the bucket for a job placed there (`pg_scip_jobs.parts_kept`), or expired, pending
     with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
     kept: no pass applies it again. A record whose producer applies for another tier is an
-    upload sent under the ID since, which replaced the parts of the attempt the key names:
-    expired too, whatever its status. Once the tier's watermark records the move of the
+    upload sent under the ID since, which ingest refuses and a pod of the release before
+    takes, and which replaced the parts of the attempt the key names: expired too, whatever
+    its status. Once the tier's watermark records the move of the
     attempt the key names (`moved_by`), that batch owes nothing, nor does one recorded
     failed since, as an upload that stopped after it replaced some of its parts is. A native
     pass's apply (`name_pass_apply`) owes nothing once the watermark's row records its
@@ -728,14 +729,15 @@ async def mark_reopened_rows(
     but: Collection[tuple[str, str]] = (),
 ) -> None:
     """Mark stale the files of the attempt whose move the tier's watermark records
-    (`moved_detail`), as an unmoved one's (`mark_unmoved_rows`), where an upload replaced a
-    part of its batch since (`stored_digest`): the new parts may leave out a file the
-    attempt wrote, and the next write of the watermark by the batch or the native pass that
-    calls this, holding the tier's rows, takes the only record of the attempt. Such a batch
-    is pending again, or failed where the upload stopped halfway, and applies once its other
-    parts land; one that is neither, or holds the parts that moved, as one a run or an
-    operator left to apply again does, owes nothing. Nothing either where the attempt is one
-    of `but`, a batch ID and a digest each: the caller's own, or one it marked."""
+    (`moved_detail`), as an unmoved one's (`mark_unmoved_rows`), where an upload replaced a part
+    of its batch since (`stored_digest`): the new parts may leave out a file the attempt wrote,
+    and the next write of the watermark by the batch or the native pass that calls this, holding
+    the tier's rows, takes the only record of the attempt. A part replaced between this read and
+    that write marks nothing. Such a batch is pending again, or failed where the upload stopped
+    halfway, and applies once its other parts land; one that is neither, or holds the parts that
+    moved, as one a run or an operator left to apply again does, owes nothing. Nothing either
+    where the attempt is one of `but`, a batch ID and a digest each: the caller's own, or one it
+    marked."""
     from server.code.domain.index.compiler_tiers import (
         PASS_APPLY,
         moved_detail_of,

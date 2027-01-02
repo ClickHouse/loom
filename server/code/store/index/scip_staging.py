@@ -222,7 +222,7 @@ class ScipStagingMixin(CodeRepoBase):
     async def scip_parts(self, org: str, ns: str, batch_id: str, total: int) -> list[ScipPart]:
         """The newest payload of each of the batch's `total` parts stored (re-uploads
         supersede by created_at): a part past them is one of an earlier upload under the ID,
-        of more parts."""
+        of more parts, as only an ingest pod of the release before takes."""
         rows = await self._ch.query_all(
             """
             SELECT seq, argMax(payload, created_at) AS payload,
