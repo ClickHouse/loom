@@ -2,13 +2,13 @@
 the real tables.
 
 `events.tail`, `budget.violations`, `consumers` (its rows, its outcome feedback and its
-tagging) and `fleet.cost` grouped by namespace or agent leave out the rows of each
-restricted namespace the restricted gate refuses the caller at viewer, in their
-statements: before a group, a sum or a limit. The rows are matched as `(org, namespace)`,
-so a standard namespace of the same name in another org stays. `fleet.cost` grouped by
-org counts every row; `audit.summary` counts none of such a namespace's rows, whether it
-names the namespace or not. A caller the gate admits reads the rows. A restricted set
-that cannot be read in one org answers 503. With auth off nothing is left out.
+tagging) and `fleet.cost` in every grouping leave out the rows of each restricted
+namespace the restricted gate refuses the caller at viewer, in their statements: before a
+group, a sum or a limit. The rows are matched as `(org, namespace)`, so a standard
+namespace of the same name in another org stays. `audit.summary` counts none of such a
+namespace's rows, whether it names the namespace or not. A caller the gate admits reads
+the rows. A restricted set that cannot be read in one org answers 503. With auth off
+nothing is left out.
 
 A diagnostic reads the restricted rows of the orgs it spans in one statement, and binds an
 org list longer than one parameter carries in as many parameters as it needs."""
@@ -239,13 +239,15 @@ def test_fleet_cost_by_namespace_or_agent_leaves_out_the_refused_namespaces(
     assert keyed == {name: (1.25, 1) for name in names}
 
 
-def test_fleet_cost_by_org_is_whole_and_asks_for_no_restricted_set(state) -> None:
+def test_fleet_cost_by_org_leaves_out_the_refused_namespaces(state) -> None:
+    """Fails when an org's row counts the calls of a restricted namespace the caller may not
+    read: its cost would be the difference between that row and the org's namespace rows."""
     rows = _rows("fleet.cost", {**_HOUR, "group_by": "org"})
     assert {r["key"]: (r["total_cost_usd"], r["total_calls"]) for r in rows} == {
-        "acme": (2.5, 2),
-        "globex": (3.75, 3),
+        "acme": (1.25, 1),
+        "globex": (2.5, 2),
     }
-    assert state["asked"] == []
+    assert set(state["asked"]) == {"acme", "globex"}
 
 
 def test_consumers_leave_out_the_refused_namespaces_rows_outcomes_and_tagging(state) -> None:
@@ -329,6 +331,7 @@ def test_a_grant_that_cannot_be_read_hides_its_namespace(state) -> None:
         ("budget.violations", _HOUR),
         ("consumers", {"windows_seconds": [3600]}),
         ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
+        ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("audit.summary", {**_HOUR, "namespace": "vault"}),
         ("audit.summary", _HOUR),
     ],
@@ -377,10 +380,9 @@ def test_every_statement_that_binds_orgs_binds_the_hidden_pairs(state) -> None:
         assert _post(route, body).status_code == 200
         scoped = [p for p in state["sent"] if "orgs" in p]
         assert scoped, route
-        whole = route == "fleet.cost" and body["group_by"] == "org"
         for params in scoped:
             assert params["orgs"] == ["acme", "globex"]
-            assert sorted(map(tuple, params["ns_hidden"])) == ([] if whole else sorted(_HIDDEN))
+            assert sorted(map(tuple, params["ns_hidden"])) == sorted(_HIDDEN)
 
 
 async def test_more_hidden_pairs_than_one_parameter_carries_are_bound_in_parameters_that_fit(

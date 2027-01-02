@@ -2884,6 +2884,10 @@ class BackendUnavailableError(LoomServerError):
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    A search at a past time whose label scope can leave a version out answers it with
+    `reason: "search_outlived_horizon"`, `retryable` and a 1 s wait when a retention window
+    is in force and it reads its candidates after the second its as-of set judged the
+    window at: nothing was served, so resend the search.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
     `memory.search` and `search.query` with `entity_type`, answer it with
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the

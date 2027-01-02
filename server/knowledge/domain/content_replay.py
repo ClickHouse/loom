@@ -50,6 +50,7 @@ without a code row.
 
 from __future__ import annotations
 
+import heapq
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -224,7 +225,7 @@ class Reader:
                     yield _batch(held, landed is True)
             if row.kind == CLOSING:
                 self._lowest.setdefault(epoch, row.head_version)
-                withdrawn = cb.rows_of(row.payload).get("heads", [])
+                withdrawn = cb.heads_of(row.payload)
                 if withdrawn:
                     heads = {"heads": withdrawn}
                     yield Batch(row.head_version, heads, True, row.written_at, len(row.payload))
@@ -305,11 +306,19 @@ def _text(value: Any) -> str:
     raise TypeError(f"a key column holds a {type(value).__name__}")
 
 
-def present_key(table: Table, row: Mapping[str, Any]) -> tuple[str, ...]:
-    """`row`'s key on `table` as a presence read returns it; on `heads` with its head
-    version."""
-    key = tuple(_text(row[c]) for c in table.key)
-    return (*key, _text(int(row["head_version"]))) if table.rule == HEAD else key
+def present_key(table: Table, row: Mapping[str, Any]) -> str:
+    """`row`'s key on `table` as a presence read returns it (`joined`); on `heads` with its
+    head version."""
+    key = [_text(row[c]) for c in table.key]
+    if table.rule == HEAD:
+        key.append(_text(int(row["head_version"])))
+    return joined(key)
+
+
+def joined(texts: Iterable[str]) -> str:
+    """A key's column texts as one string. Not a tuple of them: a set of a batch's keys is
+    freed in one call, which holds the GIL for each object it frees."""
+    return ",".join(texts)
 
 
 def present_columns(table: Table) -> list[str]:
@@ -323,7 +332,7 @@ def candidates(table: Table, found: Sequence[Batch]) -> list[Mapping[str, Any]]:
     rows = [r for b in found for r in b.rows.get(table.name, ())]
     if table.rule != NEWEST:
         return rows
-    newest: dict[tuple[str, ...], Mapping[str, Any]] = {}
+    newest: dict[str, Mapping[str, Any]] = {}
     for r in rows:
         key = present_key(table, r)
         newest.pop(key, None)
@@ -331,8 +340,21 @@ def candidates(table: Table, found: Sequence[Batch]) -> list[Mapping[str, Any]]:
     return list(newest.values())
 
 
+# Not a setting: the leads one `sorted` call takes (`leads`), which holds the GIL from its
+# start to its end. It bounds only that hold, a few milliseconds.
+_SORT_SLICE: Final = 4096
+
+
+def leads(table: Table, rows: Iterable[Mapping[str, Any]]) -> list[Any]:
+    """The values a presence read of `table` filters `rows` by (`Table.lead_of`), sorted,
+    each once: sorted a slice a call, then merged."""
+    found = list({table.lead_of(r) for r in rows})
+    cuts = range(0, len(found), _SORT_SLICE)
+    return list(heapq.merge(*(sorted(found[i : i + _SORT_SLICE]) for i in cuts)))
+
+
 def missing(
-    table: Table, rows: Sequence[Mapping[str, Any]], present: set[tuple[str, ...]]
+    table: Table, rows: Sequence[Mapping[str, Any]], present: set[str]
 ) -> list[dict[str, Any]]:
     """Of `rows`, those to insert into `table`, whose restored copy holds the keys
     `present` (none on a NEWEST table, whose newest logged rows all go in): each once."""
@@ -422,6 +444,8 @@ __all__ = [
     "candidates",
     "coded_again",
     "erasure_heads",
+    "joined",
+    "leads",
     "missing",
     "present_columns",
     "present_key",

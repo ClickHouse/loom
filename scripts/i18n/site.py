@@ -13,6 +13,8 @@ DOCUMENTATION = {
     "pt-BR": "Documentação",
     "es": "Documentación",
     "ru": "Документация",
+    "hi": "दस्तावेज़",
+    "ar": "الوثائق",
 }
 
 

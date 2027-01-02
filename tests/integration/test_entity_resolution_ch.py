@@ -312,9 +312,9 @@ async def test_a_batched_pool_read_serves_each_name_what_a_read_of_it_alone_does
         )
 
     window = {"org": org, "ns": ns, "v": 1, "upto": time.time_ns(), "limit": 10}
-    plan = explain(store._CHANGED_SINCE, **window, kind="", key="")
+    plan = explain(store._CHANGED_SINCE, **window, kind="", h=0)
     assert "idx_version" in plan, plan
-    plan = explain(link_store.MENTION_FORMS_SINCE, **window, address="")
+    plan = explain(link_store.MENTION_FORMS_SINCE, **window, h=0)
     assert "idx_version" in plan, plan
 
 

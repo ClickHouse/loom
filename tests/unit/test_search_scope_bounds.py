@@ -625,7 +625,8 @@ async def test_a_search_with_a_time_field_scans_its_vectors_on_the_requests_slot
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
+    as_of = SimpleNamespace(due_by_s=None)
+    monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: as_of)
     monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
     monkeypatch.setattr(store, "candidates", candidates)
@@ -711,7 +712,8 @@ async def test_a_refused_time_field_vector_leg_stops_its_words_leg(
         return ""
 
     store = past_time.store
-    monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: "as_of")
+    as_of = SimpleNamespace(due_by_s=None)
+    monkeypatch.setattr(store, "as_of_set", lambda *args, **kwargs: as_of)
     monkeypatch.setattr(store, "vector_leg", lambda *args, **kwargs: ("SELECT 1", {}))
     monkeypatch.setattr(store, "words_leg", lambda *args, **kwargs: ("SELECT 2", {}))
     monkeypatch.setattr(store, "codes_settings", no_settings)
