@@ -46,14 +46,18 @@ MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS  # not a setting: loops that add no rout
 
 @dataclass(frozen=True)
 class TwinSymbol(Symbol):
-    """One of several definitions of a file that had one id until the parser numbered all
-    but the first (`read#2` in TypeScript, ` #2` on a Swift signature). A name in the source
-    can end the same way: only this type says that the parser wrote the number. It stays on
-    a copy made by `replace`, so a later step that changes an id does not lose it."""
+    """A definition whose id does not say which definition it is, because the parser made
+    part of it from the source's order or lines: one of several that had one id until the
+    parser numbered all but the first (`read#2` in TypeScript, ` #2` on a Swift signature),
+    or one named from its line (a Go `init`, a TypeScript or JavaScript suite, test or mock
+    without a readable title, and what is written inside one). A name in the source can look
+    the same: only this type says that the parser wrote it. It stays on a copy made by
+    `replace`, so a later step that changes an id does not lose it."""
 
 
 def twin(symbol: Symbol, **changes: str) -> TwinSymbol:
-    """`symbol` as one of a set of twins, with its number, if it has one, in `changes`."""
+    """`symbol` with an id that does not tell it apart, and its number, if it has one, in
+    `changes`."""
     return TwinSymbol(**{**vars(symbol), **changes})
 
 

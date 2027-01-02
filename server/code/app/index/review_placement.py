@@ -10,8 +10,10 @@ signature.
 
 A file that holds one id more than once (the two branches of an `#ifdef` or an
 `if`/`else`, `get()` beside `get() const`) cannot say which of them a line is on: a
-comment there stays one on the file, and a range takes no comment through that id. Only a
-parsed file shows this, so a range is read in the file and never in the index.
+comment there stays one on the file, and a range takes no comment through that id. The same
+holds for an id the parser made from a number or a line (`TwinSymbol`: a Go `init`, a test
+block without a readable title), which another definition takes over once the source moves.
+Only a parsed file shows either, so a range is read in the file and never in the index.
 
 The context pack reads the index, which keeps one symbol row for a name and id whatever
 the file, so it sees such twins as one definition. It names a definition only where a row
@@ -142,8 +144,8 @@ async def _definitions_at(cfg: Any, git_dir: str, sha: str, path: str) -> list[d
     """The definitions of `path` at `sha`, parsed as the ingest parses it; none for a
     file or a commit the mirror cannot give, nor for a notebook, whose parsed lines are not
     the file's. `ambiguous` marks a definition whose id the file holds more than once, and
-    one of a set of twins that the parser numbered to tell apart (`TwinSymbol`): the
-    numbers follow the source order, so they do not say which twin is which."""
+    one whose id the parser made from the source's order or lines (`TwinSymbol`), which does
+    not say which definition it is."""
     if is_notebook_path(path):
         return []
     try:

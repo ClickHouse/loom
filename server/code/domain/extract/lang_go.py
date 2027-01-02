@@ -28,6 +28,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.lane_tree import twin
 from server.code.domain.extract.lang_code_islands import CodeSqlUnits, IslandGrammar, code_sql_units
 from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.tree_walk import named_descendants
@@ -618,6 +619,8 @@ def _read_function(f: _GoFile, n: Any) -> None:
     if name == "init":
         sig = f"(init@L{n.start_point[0] + 1})"
     f.add(name, "function", sig, n, return_type=_result_type(n, source))
+    if name == "init":
+        f.pf.symbols[-1] = twin(f.pf.symbols[-1])
 
 
 def parse_go(path: str, source: bytes) -> ParsedFile:

@@ -417,15 +417,19 @@ class _Walker:
         first = _first_string_arg(call, self.source)
         doc = _comment_above(stmt, self.source)
         sig = _signature(fn, self.source)
+        slug = _slug(first)
+        written, by_line = len(self.pf.symbols), False
         if root in _SUITE_CALLEES:
-            name = _slug(first) or f"suite_L{stmt.start_point[0] + 1}"
+            by_line = not slug
+            name = slug or f"suite_L{stmt.start_point[0] + 1}"
             sig = f'{callee}("{first}")' if first else callee
             self._add(scope, name, KIND_SUITE, sig, stmt, doc)
             body = fn.child_by_field_name("body")
             for c in body.named_children if body is not None else []:
                 self._statement(c, (*scope, name))
         elif root in _TEST_CALLEES or callee.rsplit(".", 1)[-1] in _TEST_CALLEES:
-            name = "test_" + (_slug(first) or f"L{stmt.start_point[0] + 1}")
+            by_line = not slug
+            name = "test_" + (slug or f"L{stmt.start_point[0] + 1}")
             self._add(scope, name, "function", f'{callee}("{first}")' if first else sig, stmt, doc)
             # Node:test / tap nest `await t.test('…', fn)` inside a test; each is a unit
             # of its own under the parent, so a call in it attributes there and "callers
@@ -434,8 +438,16 @@ class _Walker:
         elif root in _HOOK_CALLEES:
             self._add(scope, root, "function", sig, stmt, doc)
         elif callee in _MOCK_CALLEES:
-            name = "mock_" + (_slug(first) or f"L{stmt.start_point[0] + 1}")
+            by_line = not slug
+            name = "mock_" + (slug or f"L{stmt.start_point[0] + 1}")
             self._add(scope, name, "function", f'{callee}("{first}")', stmt, doc)
+        if by_line:
+            self._mark_from_line(written)
+
+    def _mark_from_line(self, written: int) -> None:
+        """Mark what was added from index `written` on, a block named from its line and
+        what is written in it: their ids follow the line, not the definition."""
+        self.pf.symbols[written:] = [twin(s) for s in self.pf.symbols[written:]]
 
     def _nested_tests(self, fn: Any, scope: tuple[str, ...]) -> None:
         """Test blocks nested in a test's body (`await t.test(…)`, `it(…)`
@@ -456,7 +468,9 @@ class _Walker:
             if inner is None:
                 continue
             first = _first_string_arg(expr, self.source)
-            name = "test_" + (_slug(first) or f"L{stmt.start_point[0] + 1}")
+            slug = _slug(first)
+            written = len(self.pf.symbols)
+            name = "test_" + (slug or f"L{stmt.start_point[0] + 1}")
             self._add(
                 scope,
                 name,
@@ -466,6 +480,8 @@ class _Walker:
                 _comment_above(stmt, self.source),
             )
             self._nested_tests(inner, (*scope, name))
+            if not slug:
+                self._mark_from_line(written)
 
     # -------------------------------------------------------- declarations
     def _declaration(self, node: Any, scope: tuple[str, ...], doc: str, stmt: Any) -> None:

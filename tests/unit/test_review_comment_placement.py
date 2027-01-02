@@ -1749,3 +1749,121 @@ async def test_the_pack_builder_hands_the_review_section_the_consistency_asked_f
         **({"after_ingest": True} if after_ingest else {}),
     )
     assert got == [after_ingest]
+
+
+# a definition named from its line: dropping the one above it hands the next one that name
+_GO_INITS = "package p\nfunc init() { registerA() }\nfunc init() { registerB() }\n"
+_TS_CALLS = "test(firstName, () => a())\ntest(secondName, () => b())\n"
+_TS_SUITE = "describe({name}, () => {{\n  function setup() {{\n    {body}()\n  }}\n}})\n"
+_TS_NESTED = "test('outer', async t => {{\n{calls}}})\n"
+_TS_INNER = "  await t.test({name}, () => {body}())\n"
+_TS_MOCKS = "vi.mock(firstPath, () => a())\nvi.mock(secondPath, () => b())\n"
+# a title with no letter or digit the name keeps, so the name is the line's
+_TS_UNREAD = "test('测试', () => a())\ntest('試験', () => b())\n"
+
+
+def _without_line(source: str, line: int) -> str:
+    lines = source.splitlines(keepends=True)
+    return "".join(lines[: line - 1] + lines[line:])
+
+
+@pytest.mark.parametrize(
+    ("path", "made_on", "line", "head", "head_line"),
+    [
+        ("w/a.go", _GO_INITS, 2, _without_line(_GO_INITS, 2), 2),
+        ("w/a.test.ts", _TS_CALLS, 1, _without_line(_TS_CALLS, 1), 1),
+        (
+            "w/a.test.ts",
+            _TS_SUITE.format(name="a", body="one") + _TS_SUITE.format(name="b", body="two"),
+            3,
+            _TS_SUITE.format(name="b", body="two"),
+            3,
+        ),
+        (
+            "w/a.test.ts",
+            _TS_NESTED.format(
+                calls=_TS_INNER.format(name="a", body="one")
+                + _TS_INNER.format(name="b", body="two")
+            ),
+            2,
+            _TS_NESTED.format(calls=_TS_INNER.format(name="b", body="two")),
+            2,
+        ),
+        ("w/a.test.js", _TS_MOCKS, 1, _without_line(_TS_MOCKS, 1), 1),
+        ("w/a.test.ts", _TS_UNREAD, 1, _without_line(_TS_UNREAD, 1), 1),
+    ],
+    ids=["go-init", "ts-test", "ts-in-a-suite", "ts-nested-test", "js-mock", "ts-unread-title"],
+)
+async def test_a_definition_named_from_its_line_takes_no_comment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    made_on: str,
+    line: int,
+    head: str,
+    head_line: int,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, made_on, path, line, "ana")
+    repo = _reviews_table(
+        *await _written((path, head)), *map(_inserted, review_rows("o", "n", 7, [c]))
+    )
+    at = _at_head(mirror, head, path)
+    shown = await _shown(repo, at, path, (head_line, head_line))
+    pack = await packs._reviews_for(repo, "o", "n", [path], exclude_pr=0)
+    # the survivor inherits no review: stored on the file, not in its range, unnamed in a pack
+    assert (c.symbol, c.symbol_id, shown, [(r["author"], r["symbol"]) for r in pack]) == (
+        "",
+        "",
+        ([], 1),
+        [("ana", "")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "made_on", "line"),
+    [("w/a.go", _GO_INITS, 2), ("w/a.test.ts", _TS_CALLS, 1)],
+    ids=["go-init", "ts-test"],
+)
+async def test_a_range_takes_no_comment_through_an_id_made_from_a_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, made_on: str, line: int
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, made_on, path, line, "ana")
+    rows = await review_placement._definitions_at(
+        mirror.cfg, mirror.git_dir, c.original_commit_id, path
+    )
+    row = next(r for r in rows if r["start_line"] == line)
+    # a row that names the definition anyway: the range still does not match through the id
+    c.symbol, c.symbol_id = row["qualified_name"], row["symbol_id"]
+    repo = _reviews_table(*map(_inserted, review_rows("o", "n", 7, [c])))
+    at = _at_head(mirror, _without_line(made_on, line), path)
+    assert await _shown(repo, at, path, (line, line)) == ([], 1)
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "line", "name"),
+    [
+        ("w/a.ts", "function test_L1() {\n  return 1\n}\n", 2, "test_L1"),
+        ("w/a.test.ts", "test('adds', () => {\n  one()\n})\n", 2, "test_adds"),
+        ("w/a.go", "package p\ntype R struct{}\nfunc (r R) init() {\n}\n", 3, "init"),
+        (
+            "w/a.test.ts",
+            "test(name, () => {\n  one()\n})\nfunction after() {\n  two()\n}\n",
+            5,
+            "after",
+        ),
+    ],
+    ids=["written-as-test_L1", "titled-test", "go-init-method", "after-a-line-named-test"],
+)
+async def test_a_definition_the_source_names_keeps_its_comment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    source: str,
+    line: int,
+    name: str,
+) -> None:
+    mirror = _Mirror(tmp_path, monkeypatch)
+    c = await _placed(mirror, 7, source, path, line, "ana")
+    assert c.symbol.rsplit("::", 1)[-1] == name
