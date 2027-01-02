@@ -1,0 +1,988 @@
+{
+ "both_legs": {
+  "params": {
+   "coarse": 32,
+   "ivf": [
+    [
+     11,
+     "m"
+    ]
+   ],
+   "ivf_ns": [
+    11
+   ],
+   "ivf_p": [
+    4
+   ],
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "shift": 24,
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "untrained": 0,
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1, gens AS (SELECT ns_id, model, arrayFirst(g -> arrayAll(o -> (toInt16(g) - o + 256) % 256 < 128, gs), gs) AS generation FROM (SELECT ns_id, model, groupUniqArray(generation) AS gs FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND complete = 1 GROUP BY ns_id, model)), coarse AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 1 AND complete = 0 GROUP BY ns_id, model, list)) WHERE rank <= {coarse:UInt32}), probed AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 0 AND complete = 0 AND (ns_id, model, parent) IN (SELECT ns_id, model, list FROM coarse) GROUP BY ns_id, model, list)) WHERE rank <= transform(ns_id, {ivf_ns:Array(UInt64)}, {ivf_p:Array(UInt64)}, toUInt64(0))) SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND ((ns_id, model, list) IN (SELECT ns_id, model, list FROM probed) OR (ns_id, model, bitShiftRight(list, {shift:UInt8})) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) NOT IN {ivf:Array(Tuple(UInt64, String))}) OR ((ns_id, model) NOT IN (SELECT ns_id, model FROM gens) AND list = {untrained:UInt32})) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum(transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0)) * term_count * (1.2 + 1) / greatest(term_count + 1.2 * (1 - 0.75 + 0.75 * chunk_length / {x_avgdl:Float64}), 1.0)) AS score FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index LIMIT {x_keep:UInt32}) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "follow_up": {
+  "params": {
+   "a_chunk": 2,
+   "a_doc": {
+    "bytes": "000102030405060708090a0b0c0d0e0f"
+   },
+   "a_ns": 11,
+   "a_score": 17,
+   "a_version": 99,
+   "coarse": 32,
+   "ivf": [
+    [
+     11,
+     "m"
+    ]
+   ],
+   "ivf_ns": [
+    11
+   ],
+   "ivf_p": [
+    4
+   ],
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "shift": 24,
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "untrained": 0
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1, gens AS (SELECT ns_id, model, arrayFirst(g -> arrayAll(o -> (toInt16(g) - o + 256) % 256 < 128, gs), gs) AS generation FROM (SELECT ns_id, model, groupUniqArray(generation) AS gs FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND complete = 1 GROUP BY ns_id, model)), coarse AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 1 AND complete = 0 GROUP BY ns_id, model, list)) WHERE rank <= {coarse:UInt32}), probed AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 0 AND complete = 0 AND (ns_id, model, parent) IN (SELECT ns_id, model, list FROM coarse) GROUP BY ns_id, model, list)) WHERE rank <= transform(ns_id, {ivf_ns:Array(UInt64)}, {ivf_p:Array(UInt64)}, toUInt64(0))) SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND ((ns_id, model, list) IN (SELECT ns_id, model, list FROM probed) OR (ns_id, model, bitShiftRight(list, {shift:UInt8})) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) NOT IN {ivf:Array(Tuple(UInt64, String))}) OR ((ns_id, model) NOT IN (SELECT ns_id, model FROM gens) AND list = {untrained:UInt32})) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND (score < {a_score:Int64} OR (score = {a_score:Int64} AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, {a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32}))) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "glossary": {
+  "params": {
+   "coarse": 32,
+   "ivf": [
+    [
+     11,
+     "m"
+    ]
+   ],
+   "ivf_ns": [
+    11
+   ],
+   "ivf_p": [
+    4
+   ],
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "shift": 24,
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "untrained": 0,
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_names": [],
+   "x_plain": [
+    101,
+    202
+   ],
+   "x_room": 20,
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_sought": [],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ],
+   "x_words": [
+    101
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1, gens AS (SELECT ns_id, model, arrayFirst(g -> arrayAll(o -> (toInt16(g) - o + 256) % 256 < 128, gs), gs) AS generation FROM (SELECT ns_id, model, groupUniqArray(generation) AS gs FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND complete = 1 GROUP BY ns_id, model)), coarse AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 1 AND complete = 0 GROUP BY ns_id, model, list)) WHERE rank <= {coarse:UInt32}), probed AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 0 AND complete = 0 AND (ns_id, model, parent) IN (SELECT ns_id, model, list FROM coarse) GROUP BY ns_id, model, list)) WHERE rank <= transform(ns_id, {ivf_ns:Array(UInt64)}, {ivf_p:Array(UInt64)}, toUInt64(0))) SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND ((ns_id, model, list) IN (SELECT ns_id, model, list FROM probed) OR (ns_id, model, bitShiftRight(list, {shift:UInt8})) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) NOT IN {ivf:Array(Tuple(UInt64, String))}) OR ((ns_id, model) NOT IN (SELECT ns_id, model FROM gens) AND list = {untrained:UInt32})) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(named AS UInt8) AS named FROM (SELECT r.2 AS ns_id, r.3 AS doc_key8, r.4 AS content_version, r.5 AS chunk, r.6 AS group_index, r.7 AS hidden, r.8 AS hidden_passage, r.9 AS named, -r.1 AS score FROM (SELECT arrayJoin(arrayConcat(groupArraySortedIf({x_keep:UInt32})((-score, ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, named), NOT named), groupArraySortedIf({x_room:UInt32})((-score, ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, named), named))) AS r FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, named, arraySum((t, idf) -> idf * (tfs[indexOf(ts, t)] + if(has({x_words:Array(UInt64)}, t), occ, 0)) * (1.2 + 1) / greatest((tfs[indexOf(ts, t)] + if(has({x_words:Array(UInt64)}, t), occ, 0)) + 1.2 * (1 - 0.75 + 0.75 * dl / {x_avgdl:Float64}), 1.0), {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}) AS score FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, dl, ts, tfs, arraySum(n -> arrayMin(w -> tfs[indexOf(ts, w)], n), {x_names:Array(Array(UInt64))}) AS occ, NOT hasAny(ts, {x_plain:Array(UInt64)}) AS named, arrayExists(n -> hasAll(ts, n), {x_sought:Array(Array(UInt64))}) AS holds_sought FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, any(chunk_length) AS dl, groupArray(term) AS ts, groupArray(term_count) AS tfs FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index)) WHERE NOT named OR holds_sought) WHERE score > 0) ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "lexical_only": {
+  "params": {
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1 SELECT * FROM (SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum(transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0)) * term_count * (1.2 + 1) / greatest(term_count + 1.2 * (1 - 0.75 + 0.75 * chunk_length / {x_avgdl:Float64}), 1.0)) AS score FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index LIMIT {x_keep:UInt32}) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "org_lists": {
+  "params": {
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "org_lists": [
+    3,
+    9
+   ],
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1 SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes_org WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND (list IN {org_lists:Array(UInt32)}) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum(transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0)) * term_count * (1.2 + 1) / greatest(term_count + 1.2 * (1 - 0.75 + 0.75 * chunk_length / {x_avgdl:Float64}), 1.0)) AS score FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index LIMIT {x_keep:UInt32}) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "owned": {
+  "params": {
+   "coarse": 32,
+   "ivf": [
+    [
+     11,
+     "m"
+    ]
+   ],
+   "ivf_ns": [
+    11
+   ],
+   "ivf_p": [
+    4
+   ],
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "own_hi": [
+    9223372036854775808
+   ],
+   "own_lo": [
+    4611686018427387904
+   ],
+   "own_ns": [
+    11
+   ],
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [
+    "00000000-0000-0000-0000-000000000008"
+   ],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "shift": 24,
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "untrained": 0,
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1, gens AS (SELECT ns_id, model, arrayFirst(g -> arrayAll(o -> (toInt16(g) - o + 256) % 256 < 128, gs), gs) AS generation FROM (SELECT ns_id, model, groupUniqArray(generation) AS gs FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND complete = 1 GROUP BY ns_id, model)), coarse AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 1 AND complete = 0 GROUP BY ns_id, model, list)) WHERE rank <= {coarse:UInt32}), probed AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 0 AND complete = 0 AND (ns_id, model, parent) IN (SELECT ns_id, model, list FROM coarse) GROUP BY ns_id, model, list)) WHERE rank <= transform(ns_id, {ivf_ns:Array(UInt64)}, {ivf_p:Array(UInt64)}, toUInt64(0))) SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND ((ns_id, model, list) IN (SELECT ns_id, model, list FROM probed) OR (ns_id, model, bitShiftRight(list, {shift:UInt8})) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) NOT IN {ivf:Array(Tuple(UInt64, String))}) OR ((ns_id, model) NOT IN (SELECT ns_id, model FROM gens) AND list = {untrained:UInt32})) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND (NOT has({own_ns:Array(UInt64)}, ns_id) OR reinterpretAsUInt64(reverse(substring(doc_key, 1, 8))) BETWEEN transform(ns_id, {own_ns:Array(UInt64)}, {own_lo:Array(UInt64)}, toUInt64(0)) AND transform(ns_id, {own_ns:Array(UInt64)}, {own_hi:Array(UInt64)}, toUInt64(0))) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum(transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0)) * term_count * (1.2 + 1) / greatest(term_count + 1.2 * (1 - 0.75 + 0.75 * chunk_length / {x_avgdl:Float64}), 1.0)) AS score FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND (NOT has({own_ns:Array(UInt64)}, ns_id) OR doc_key8 BETWEEN transform(ns_id, {own_ns:Array(UInt64)}, {own_lo:Array(UInt64)}, toUInt64(0)) AND transform(ns_id, {own_ns:Array(UInt64)}, {own_hi:Array(UInt64)}, toUInt64(0))) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (NOT has({own_ns:Array(UInt64)}, ns_id) OR doc_key8 BETWEEN transform(ns_id, {own_ns:Array(UInt64)}, {own_lo:Array(UInt64)}, toUInt64(0)) AND transform(ns_id, {own_ns:Array(UInt64)}, {own_hi:Array(UInt64)}, toUInt64(0))) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index LIMIT {x_keep:UInt32}) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ },
+ "pairs": {
+  "params": {
+   "coarse": 32,
+   "ivf": [
+    [
+     11,
+     "m"
+    ]
+   ],
+   "ivf_ns": [
+    11
+   ],
+   "ivf_p": [
+    4
+   ],
+   "keep": 64,
+   "m0": "m",
+   "n0_0": [
+    25104
+   ],
+   "n1_0": [
+    552
+   ],
+   "n2_0": [
+    512
+   ],
+   "ns": [
+    11,
+    12
+   ],
+   "org_id": 7,
+   "p0_0": [
+    4358
+   ],
+   "p1_0": [
+    38208
+   ],
+   "p2_0": [
+    1030
+   ],
+   "q0": [
+    0.0341927669942379,
+    1.3597475290298462,
+    1.224721074104309,
+    -0.5103070735931396,
+    -0.2979695200920105,
+    -0.5273842215538025,
+    0.5697263479232788,
+    -0.056064438074827194,
+    0.7468855977058411,
+    -1.8473248481750488,
+    1.5665488243103027,
+    -0.0964321568608284,
+    0.6803784370422363,
+    -0.13656634092330933,
+    -0.3790985643863678,
+    0.46311014890670776
+   ],
+   "r_all": {
+    "bytes": "ffffffffffffffffffffffffffffffff"
+   },
+   "r_nil": "00000000-0000-0000-0000-000000000000",
+   "r_ordinary": [
+    11
+   ],
+   "r_shown": [],
+   "r_wide": {
+    "bytes": "00000000000000000000000000000000"
+   },
+   "rn0": 11,
+   "rn1": 12,
+   "rp": [
+    {
+     "bytes": "41414141414141414141414141414141"
+    }
+   ],
+   "rw1": [
+    "00000000-0000-0000-0000-000000000005"
+   ],
+   "shift": 24,
+   "slices": [
+    [
+     11,
+     "m"
+    ],
+    [
+     12,
+     "m"
+    ]
+   ],
+   "untrained": 0,
+   "x_avgdl": 12.5,
+   "x_idfs": [
+    1.5,
+    0.75,
+    2.25
+   ],
+   "x_keep": 800,
+   "x_limit": 40,
+   "x_limited": [
+    [
+     11,
+     303
+    ]
+   ],
+   "x_n": 4000,
+   "x_pair_chunks": [
+    1200
+   ],
+   "x_pair_limits": [
+    50
+   ],
+   "x_pair_ns": [
+    11
+   ],
+   "x_pair_terms": [
+    909
+   ],
+   "x_rarer_idfs": [
+    2.25
+   ],
+   "x_rarer_terms": [
+    909
+   ],
+   "x_run_key": [
+    [
+     4611686018427387904
+    ],
+    [
+     1152921504606846976
+    ]
+   ],
+   "x_run_level": [
+    [
+     2
+    ],
+    [
+     3
+    ]
+   ],
+   "x_run_ns": [
+    [
+     12
+    ],
+    [
+     11
+    ]
+   ],
+   "x_run_term": [
+    202,
+    202
+   ],
+   "x_terms": [
+    101,
+    202,
+    303
+   ],
+   "x_whole_ns": [
+    [
+     11,
+     12
+    ]
+   ],
+   "x_whole_terms": [
+    [
+     101
+    ]
+   ]
+  },
+  "settings": {},
+  "sql": "/* content:search_candidates */ WITH (SELECT groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND ((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)}))) AS _r0, (SELECT bitmapAndnot(groupBitmapMergeStateIf(groups, principal != {r_all:FixedString(16)}), groupBitmapMergeStateIf(groups, principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)})) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {rn1:UInt64} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR (principal = {r_all:FixedString(16)} AND source IN {rw1:Array(UUID)}))) AS _r1, gens AS (SELECT ns_id, model, arrayFirst(g -> arrayAll(o -> (toInt16(g) - o + 256) % 256 < 128, gs), gs) AS generation FROM (SELECT ns_id, model, groupUniqArray(generation) AS gs FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND complete = 1 GROUP BY ns_id, model)), coarse AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 1 AND complete = 0 GROUP BY ns_id, model, list)) WHERE rank <= {coarse:UInt32}), probed AS (SELECT ns_id, model, list FROM (SELECT ns_id, model, list, row_number() OVER (PARTITION BY ns_id, model ORDER BY dotProduct(centre, {q0:Array(Float32)}) * scale DESC, list) AS rank FROM (SELECT ns_id, model, list, argMax(centre, ins_time) AS centre, argMax(scale, ins_time) AS scale FROM vector_centres WHERE org_id = {org_id:UInt64} AND (ns_id, model, generation) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) IN {ivf:Array(Tuple(UInt64, String))}) AND level = 0 AND complete = 0 AND (ns_id, model, parent) IN (SELECT ns_id, model, list FROM coarse) GROUP BY ns_id, model, list)) WHERE rank <= transform(ns_id, {ivf_ns:Array(UInt64)}, {ivf_p:Array(UInt64)}, toUInt64(0))) SELECT * FROM (SELECT CAST(0 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST(model AS String) AS model, CAST(doc_key_hex AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(score AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, arraySum(arrayMap((c, p0, n0, p1, n1, p2, n2) -> 1 * (bitCount(bitAnd(c, p0)) - bitCount(bitAnd(c, n0))) + 2 * (bitCount(bitAnd(c, p1)) - bitCount(bitAnd(c, n1))) + 4 * (bitCount(bitAnd(c, p2)) - bitCount(bitAnd(c, n2))), code, {p0_0:Array(UInt64)}, {n0_0:Array(UInt64)}, {p1_0:Array(UInt64)}, {n1_0:Array(UInt64)}, {p2_0:Array(UInt64)}, {n2_0:Array(UInt64)})) AS score FROM vector_codes WHERE org_id = {org_id:UInt64} AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} AND ((ns_id, model, list) IN (SELECT ns_id, model, list FROM probed) OR (ns_id, model, bitShiftRight(list, {shift:UInt8})) IN (SELECT ns_id, model, generation FROM gens WHERE (ns_id, model) NOT IN {ivf:Array(Tuple(UInt64, String))}) OR ((ns_id, model) NOT IN (SELECT ns_id, model FROM gens) AND list = {untrained:UInt32})) AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32} SETTINGS filesystem_cache_boundary_alignment = 0, filesystem_cache_prefer_bigger_buffer_size = 1, max_read_buffer_size_remote_fs = 0, remote_read_min_bytes_for_seek = 4194304, merge_tree_min_bytes_per_task_for_remote_reading = 2097152, merge_tree_min_read_task_size = 8, filesystem_prefetch_min_bytes_for_single_read_task = 2097152, filesystem_prefetch_step_marks = 0, allow_asynchronous_read_from_io_pool_for_merge_tree = 0, max_streams_for_merge_tree_reading = 0) UNION ALL SELECT CAST(1 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(doc_key8 AS UInt64) AS doc_key8, CAST(content_version AS UInt64) AS content_version, CAST(chunk AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(score AS Float64) AS bm25, CAST(group_index AS UInt32) AS group_index, CAST(hidden AS UInt8) AS hidden, CAST(hidden_passage AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, doc_key8, content_version, chunk, group_index, any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum(idf * term_count * (1.2 + 1) / greatest(term_count + 1.2 * (1 - 0.75 + 0.75 * chunk_length / {x_avgdl:Float64}), 1.0)) AS score FROM ((SELECT *, transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0)) AS idf, 0 AS pair FROM ((WITH {x_whole_terms:Array(Array(UInt64))} AS _wt, {x_whole_ns:Array(Array(UInt64))} AS _wn, {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, {x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND multiIf(ns_id = {rn0:UInt64}, bitmapContains(_r0, group_index), ns_id = {rn1:UInt64}, bitmapContains(_r1, group_index), 0) AND ((term IN _wt[1] AND ns_id IN _wn[1]) OR (term = _ut[1] AND ns_id IN _un[1] AND (level < _ul[1][-1] OR level = _ul[1][-1] AND doc_key8 < _uk[1][-1])) OR (term = _ut[2] AND ns_id IN _un[2] AND (level < _ul[2][-1] OR level = _ul[2][-1] AND doc_key8 < _uk[2][-1])))) UNION ALL (SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length FROM postings WHERE org_id = {org_id:UInt64} AND bitmapContains(_r0, group_index) AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term))) UNION ALL (WITH {x_pair_terms:Array(UInt64)} AS _pt, {x_pair_limits:Array(UInt32)} AS _pl, {x_pair_chunks:Array(UInt64)} AS _pc SELECT ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, term, term_count, chunk_length, if(cut OR found >= pair_chunks, least(transform(term, {x_rarer_terms:Array(UInt64)}, {x_rarer_idfs:Array(Float64)}, toFloat64(0)), log(1 + ({x_n:UInt64} - least(found, {x_n:UInt64}) + 0.5) / (least(found, {x_n:UInt64}) + 0.5))), log(1 + (pair_chunks - least(found, pair_chunks) + 0.5) / (least(found, pair_chunks) + 0.5))) AS idf, 1 AS pair FROM (SELECT *, countIf(counted) OVER (PARTITION BY term) AS found, max(reached) OVER (PARTITION BY term) AS cut, _pc[indexOf(_pt, term)] AS pair_chunks FROM (SELECT *, count() OVER (PARTITION BY ns_id, term) >= lim AS reached, hidden = 0 AND (ns_id, group_index) IN (SELECT ns_id, arrayJoin(bitmapToArray(groupBitmapMergeState(groups))) FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {x_pair_ns:Array(UInt64)} AND principal = {r_wide:FixedString(16)} GROUP BY ns_id) AS counted FROM ((SELECT *, _pl[1] AS lim, bitmapContains(_r0, group_index) AS readable FROM pair_postings WHERE org_id = {org_id:UInt64} AND ns_id = {rn0:UInt64} AND term = _pt[1] ORDER BY level, doc_key8 LIMIT _pl[1])))) WHERE readable SETTINGS max_block_size = 256, read_in_order_use_buffering = 0)) GROUP BY ns_id, doc_key8, content_version, chunk, group_index ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index LIMIT {x_keep:UInt32}) UNION ALL SELECT CAST(2 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(generation AS UInt64) AS generation, CAST(toString(state) AS String) AS state, CAST(cell AS UInt16) AS cell, CAST(org AS String) AS org, CAST(namespace AS String) AS namespace, CAST(0 AS UInt64) AS readable, CAST(0 AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM placement FINAL WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} UNION ALL SELECT CAST(3 AS UInt8) AS kind, CAST(ns_id AS UInt64) AS ns_id, CAST('' AS String) AS model, CAST('' AS String) AS doc_key_hex, CAST(0 AS UInt64) AS doc_key8, CAST(0 AS UInt64) AS content_version, CAST(0 AS UInt32) AS chunk, CAST(0 AS Int64) AS code, CAST(0 AS Float64) AS bm25, CAST(0 AS UInt32) AS group_index, CAST(0 AS UInt8) AS hidden, CAST(0 AS UInt64) AS hidden_passage, CAST(0 AS UInt64) AS generation, CAST('' AS String) AS state, CAST(0 AS UInt16) AS cell, CAST('' AS String) AS org, CAST('' AS String) AS namespace, CAST(readable AS UInt64) AS readable, CAST(rows AS UInt64) AS rows, CAST(0 AS UInt8) AS named FROM (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND (((principal IN {rp:Array(FixedString(16))} AND (source = {r_nil:UUID} OR source IN {r_shown:Array(UUID)})) OR (principal = {r_wide:FixedString(16)} AND ns_id IN {r_ordinary:Array(UInt64)})) OR principal = {r_all:FixedString(16)}) GROUP BY ns_id))"
+ }
+}

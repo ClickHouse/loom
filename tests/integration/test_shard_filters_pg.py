@@ -402,8 +402,8 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
 ) -> None:
     """Fails when a search filter, alone or combined, keeps a document on the shard that
     main's filter terms do not, or leaves out one they keep, whether the shard scores the
-    passing documents exactly or widens its plans, or when an erased or deleted document
-    is found."""
+    passing documents exactly, at the default share a word may hold, or widens its plans,
+    or when an erased or deleted document is found."""
     org = unique_org("twin-search")
     await _populate(org)
     cases = _searches()
@@ -422,15 +422,24 @@ async def test_a_lexical_only_search_keeps_the_documents_mains_filters_keep(
     assert await cw.write(org, NS, 0, [erased]) == [None]
     assert await content_erasure.erase_user(org, "ann", ["ann"]) == 1
     await refresh_term_stats(shards.pooled)
-    # "plan" is in every chunk: the leg reads it however common it is.
-    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
-    for (args, f), answer in zip(cases, main, strict=True):
+    # "plan" is in every chunk, past the default share a word may hold: the exact path
+    # scores the passing documents on it all the same.
+    for (args, f), answer in zip(cases[1:], main[1:], strict=True):
         assert (args, await _shard_found(org, f)) == (args, answer)
+    # The unfiltered search and the widened plans read it only under a cap it fits.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    assert await _shard_found(org, cases[0][1]) == main[0]
     # Past one passing document the shard widens each leg's plan by the share that passes.
     monkeypatch.setattr(search_store, "FILTER_EXACT_KEYS", 1)
     for (args, f), answer in zip(cases, main, strict=True):
         assert (args, await _shard_found(org, f)) == (args, answer)
     widened = await _shard_search(org, SearchFilter(prefixes=("docs/",)))
     assert [c.reason for c in widened.coverage] == [content_search.FILTER_WIDENED]
+    # A scan its row bound refuses widens the same way and is named as refused.
+    monkeypatch.setattr(search_store, "FILTER_SCAN_ROWS", 1)
+    for (args, f), answer in zip(cases, main, strict=True):
+        assert (args, await _shard_found(org, f)) == (args, answer)
+    unscanned = await _shard_search(org, SearchFilter(prefixes=("docs/",)))
+    assert [c.reason for c in unscanned.coverage] == [content_search.FILTER_UNSCANNED]
     everything = await shard_list.list_page(org, NS, principals(), include_superseded=True)
     assert "docs/erased" not in {d.source_uri for d in everything.documents}

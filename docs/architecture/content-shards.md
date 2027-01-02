@@ -1736,15 +1736,18 @@ derives from a version's row and metadata (content migration `021_head_dates.sql
 last change inside [1970, 2100), else its write time (`dated_at`), its creation at its
 source (`created_at`, NULL when the source records none), its source's kind and the format
 its text was written as. A source's time is read in the forms main's
-`parseDateTime64BestEffortOrNull` reads most: ISO 8601, an email date and Unix seconds or
-milliseconds. A day-first or compact date or a month's name, which main's parse also reads,
-leaves the head's `dated_at` at its write time and its `created_at` NULL. A deleted
-document's head also keeps when its deleting head landed (`deleted_at`), which a later head
-change of the same version carries on. The cutover and the writer fill them in with the
-head's other plain columns. None is content or an identifier, and keeping them plain lets a
-list and a search filter and order in their statements, as main does in ClickHouse. Skip
-indexes on `tags` and `session_id` (bloom filters) and on `deleted_at` (min and max) let
-those statements pass over granules that hold no match.
+`parseDateTime64BestEffortOrNull` reads most: an ISO 8601 date and time, with `/` between
+the date's parts, unpadded parts or a zone named UTC or GMT too; an email date; and Unix
+seconds or milliseconds. A day-first or compact date, a month's name or a zone by another
+name, which main's parse also reads, leaves the head's `dated_at` at its write time and its
+`created_at` NULL. A deleted document's head also keeps when its deleting head landed
+(`deleted_at`), which a later head change of the version carries on while it stays deleted
+and a restore clears. The cutover and the writer fill them in with the head's other plain
+columns. None is content or an identifier, and keeping them plain lets a list and a search
+filter and order in their statements, as main does in ClickHouse. Skip indexes on `tags` and
+`session_id` (bloom filters of a 0.001 false-positive rate) and on `deleted_at` (min and
+max) let those statements pass over granules that hold no match: over 10^6 heads the bloom
+filters passed 0.11% of the granules in error.
 
 A list takes `knowledge.list`'s filters as main's list applies them: its tags in any case,
 any one or every one (`tags_every`); none of `tags_none` as written; `since` and `until` on
@@ -1765,10 +1768,20 @@ each document they name by key. A document is listed from the window that holds 
 head's place, between the window's last row and the cursor: one whose newest head sorts
 below the window waits for the window that holds that head, and none is listed twice. The
 page ends where the first full window of a shard ended, as a key-order page does. The
-window's read is a scan of the time column over the namespace's head rows past the cursor.
-No projection orders them: a table with a projection takes its deletes as mutations, where
-`heads` takes lightweight deletes as patch parts ([partitions and
-parts](#partitions-and-parts)).
+window's newest heads are read by key once, into a scalar, and a key-order window is read
+in the heads' key order, so its grouping stops once the window is read: over 10^6 heads a
+key-order page of 50 read 9,000 head rows with the default window of 5,000.
+
+The window's read of a time order is a scan of the time column over every head row of the
+namespace past the cursor, as main's list in these orders reads every document row of the
+namespace. No projection orders them: a table with a projection takes its deletes as
+mutations, where `heads` takes lightweight deletes as patch parts ([partitions and
+parts](#partitions-and-parts)). Measured on a test server of 4 cores over 10^6 heads
+(1.1 * 10^6 head rows), a page of 50 read 1.5 * 10^6 rows in 0.9 s with a window of 1,000
+and 2.5 * 10^6 rows in 2.0 s with the default 5,000, of which the scan was 1.1 to 1.3 *
+10^6 rows and 0.35 to 0.65 s. The scan grows with the namespace: at 10^8 heads on a shard
+it is about 35 to 65 s a page on that server. A namespace of that size is listed in these
+orders from its shards only once a table the writer keeps in time order serves the window.
 
 `deleted_only` lists the deleted documents whose deleting head landed inside the restore
 window, newest deletion first (`deleted_at`, read through its skip index), no mirrored copy
@@ -1779,24 +1792,51 @@ A search takes `knowledge.search`'s tags (as written, any one or every one, and
 `exclude_tags`), `uri_prefix`, `session_ids`, `source_classes`, `formats`, `since_seconds`,
 `since` and `until` with `date` (`content_search.SearchFilter`); a filter with no term is
 none. Before its candidate statement, each shard reads which documents pass
-(`content_search.narrowed`), beside the query's embeds and the slice plans: a scan of its
-head rows through the key and the skip indexes for the documents whose newest landed head is
-live and passes the filters and the caller's head check, refused when the indexes leave more
-than `FILTER_SCAN_ROWS` rows to read.
+(`content_search.narrowed`), beside the query's embeds and the slice plans. The filter's
+scan (`kept_sql`) reads the shard's head rows through the key and the skip indexes for the
+first `FILTER_EXACT_KEYS` + 1 documents with a live head row that passes the filters. It is
+a statement of its own, refused before it reads when the indexes leave more than
+`FILTER_SCAN_ROWS` rows to read, and it takes no term of the caller's access. Each passing
+document costs the scan a granule of 256 head rows, since the key orders documents by a
+hash, and the bloom filters' false positives add 0.11% of the scope's granules, so a tag or
+session filter finds its documents this way in a scope of up to about 1.8 * 10^8 head rows
+on a shard. A filter on an address prefix, a class, a format or a time has no index, so on
+a shard of more than `FILTER_SCAN_ROWS` head rows of the scope its scan is refused.
 
-- When at most `FILTER_EXACT_KEYS` documents pass, the candidate statement scores them
-  exactly, by key. The vector leg reads each passing document's chunks from `vectors` and
-  scores them as rescoring does (`vector_codes.exact_parts`), and its rows join the rescored
-  ones before fusion. The lexical leg reads their `chunk_terms` rows for every query term,
-  and a pair read keeps their rows inside its scan, a pair's IDF counted from the rarer
-  word. No passing document is left out by a plan made for an unfiltered search.
-- Otherwise the shard reads the share of the first `FILTER_SAMPLE` documents in key order, a
-  uniform sample, whose newest head passes. Each leg reads its plan widened by the inverse
-  of that share, up to `knowledge_content_lexical_widen_max` times: the vector leg's probes
-  and kept rows, and the lexical leg's budgets, whose readable share is scaled by it. Each
-  leg then keeps the rows of documents whose newest head passes. A widened read still
-  samples the passing documents' passages, so it can find fewer than main's exact scan, and
-  the answer's coverage names those namespaces as `filter_widened`.
+- When the scan finds at most `FILTER_EXACT_KEYS` documents, a second statement
+  (`exact_sql`) reads their newest heads by key and keeps those that are live and pass the
+  page's head check, filters included, and the candidate statement scores those exactly,
+  by key. The vector leg reads each document's chunks from `vectors` and scores them as
+  rescoring does (`vector_codes.exact_parts`), and its rows join the rescored ones before
+  fusion. The lexical leg reads their `chunk_terms` rows for every query term, one the
+  df-share cap leaves out of the plan too, and a pair read keeps their rows inside its
+  scan, a pair's IDF counted from the rarer word. No passing document is left out by a plan
+  made for an unfiltered search. `FILTER_EXACT_KEYS` is 256, sized by the narrowing's cost
+  beside the embeds: over 10^6 heads on a test server of 4 cores, the scan and the head
+  check took 36 ms for 30 documents, 158 ms for 300 and 427 ms for 1,000.
+- Otherwise the shard reads, for each namespace, the share of its first `FILTER_SAMPLE`
+  documents in key order, a uniform sample, whose newest head passes: each namespace's
+  window is a read of its own in key order, about 2,000 head rows. Each leg reads its plan
+  widened by the inverse of that share, up to `knowledge_content_lexical_widen_max` times:
+  the vector leg's probes, each slice by its namespace's share, and its kept rows by the
+  shard's smallest share, and the lexical leg's budgets, each namespace's readable share
+  scaled by its own. Each leg then keeps the rows of documents whose newest head passes.
+  A widened read samples the passing documents' passages: for a filter that passes a
+  share `f` of the documents independently of the query, each leg keeps about `min(1, 8f)`
+  times the candidates an unfiltered read keeps, so it finds the passages main's exact scan
+  ranks first while they lie within that depth. A broad filter, `f` of 1/8 or more, keeps a
+  full depth; a selective one the scan could not resolve keeps few passages or none: a
+  prefix that keeps 30 of 10^6 documents is read at a sample share of 1/1024, 8 times the
+  depth, and keeps about 2.4 * 10^-4 times an unfiltered read's candidates. The answer's
+  coverage names those namespaces `filter_unscanned` when the scan was refused and
+  `filter_widened` when it found more than `FILTER_EXACT_KEYS`.
+
+Whether a shard scores exactly or widens is decided by the documents that pass the filter,
+readable or not, as the term statistics the lexical leg plans by count documents a reader
+may not read. So a namespace named `filter_widened` says that more than `FILTER_EXACT_KEYS`
+of its documents on a shard pass the filters, not that the caller reads them; the caller's
+access is applied to the exact documents before they are scored, so none of their
+candidates is one the page would refuse.
 
 A shard whose narrowing read fails or runs past the cut-off is sent no statement, and the
 answer's coverage says so as it does for a failed or late plan. The page's head check

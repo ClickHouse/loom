@@ -257,8 +257,8 @@ HEAD_DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "derived_from_run": "",
         "access_checked_at": "",
         **HEAD_DATES,
-        # When a deleting head landed, which the writer and the cutover set and a later head
-        # change of the version keeps.
+        # When a deleting head landed, which the writer and the cutover set, a later head
+        # change of the version keeps while it stays deleted, and a restore clears.
         "deleted_at": datetime(1970, 1, 1),
     }
 )

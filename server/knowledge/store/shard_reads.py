@@ -283,6 +283,24 @@ def newest_heads(keys: str, tail: str = "", *, extra: Sequence[str] = ()) -> str
     )
 
 
+# The order of a window of documents: the heads' key, so that grouping in key order stops
+# once the window is read.
+_WINDOW: Final = " ORDER BY org_id, ns_id, doc_key LIMIT {window:UInt32}"
+
+
+def held_heads(keys: str, tail: str = "") -> str:
+    """`newest_heads` read once: the `WITH` items `_held`, a scalar that holds them, which a
+    statement runs once, and `h` over it, where each reference of a `WITH` subquery would
+    read the heads again."""
+    columns = ("org_id", "ns_id", "doc_key", "content_version", *HEAD_COLUMNS)
+    read = newest_heads(keys, tail).removeprefix("h AS ")
+    named = ", ".join(f"tupleElement(t, {i}) AS {c}" for i, c in enumerate(columns, start=1))
+    return (
+        f"(SELECT groupArray(tuple({', '.join(columns)})) FROM {read}) AS _held, "
+        f"h AS (SELECT {named} FROM (SELECT arrayJoin(_held) AS t))"
+    )
+
+
 # -- knowledge.get ------------------------------------------------------------------------
 
 
@@ -491,10 +509,7 @@ def list_sql(
     }
     terms = _list_terms(params, scope, check, keep, org_id)
     mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
-    window_heads = newest_heads(
-        _past(params, "doc_key", after, inclusive=False) + mine,
-        " ORDER BY ns_id, doc_key LIMIT {window:UInt32}",
-    )
+    window_heads = held_heads(_past(params, "doc_key", after, inclusive=False) + mine, _WINDOW)
     ordered = "ORDER BY ns_id, doc_key"
     seen = (
         f"SELECT *, sum(passed) OVER ({ordered} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
@@ -573,7 +588,7 @@ def list_ordered_sql(
     fields = ", ".join(f"t.{i} AS {c}" for i, c in enumerate(columns, start=1))
     items = [
         rows,
-        newest_heads(named + mine),
+        held_heads(named + mine),
         edge,
         page,
         f"w AS (SELECT {fields}, 1 AS listed FROM (SELECT arrayJoin(_page) AS t))",
@@ -684,9 +699,9 @@ def grep_sizes_sql(
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
     past = _past(params, "doc_key", start, inclusive=inclusive)
     if docs:
-        heads = newest_heads(f"{_ranges(params, docs)}{past}")
+        heads = held_heads(f"{_ranges(params, docs)}{past}")
     else:
-        heads = newest_heads(past, " ORDER BY ns_id, doc_key LIMIT {window:UInt32}")
+        heads = held_heads(past, _WINDOW)
     terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
     version = "(content_version, org_id, ns_id, doc_key)"
     items = [
@@ -728,7 +743,7 @@ def grep_sql(
         "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
     )
     data = (
-        f"WITH {newest_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
+        f"WITH {held_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
         "SELECT 1 AS found, k.ns_id AS ns_id, hex(k.doc_key) AS doc_key_hex, "
         f"k.content_version AS content_version, {_columns('k')}, {_SEGMENT} FROM ok AS k "
         f"INNER JOIN ({segments}) AS s ON s.ns_id = k.ns_id AND s.doc_key = k.doc_key "
@@ -756,6 +771,7 @@ __all__ = [
     "grep_sizes_sql",
     "grep_sql",
     "grep_terms_sql",
+    "held_heads",
     "keyed",
     "list_ordered_sql",
     "list_sql",

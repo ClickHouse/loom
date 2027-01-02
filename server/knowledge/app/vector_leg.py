@@ -47,15 +47,22 @@ class Plan:
     org_lists: tuple[int, ...] | None = None
 
 
-def plan(stats: Mapping[int, SliceStats], *, slice_count: int, filter_share: float = 1.0) -> Plan:
+def plan(
+    stats: Mapping[int, SliceStats],
+    *,
+    slice_count: int,
+    filter_shares: Mapping[int, float] | None = None,
+) -> Plan:
     """How the leg reads each slice of `stats` when the scope holds `slice_count` slices in
-    all, under the request's filter of estimated share `filter_share`."""
+    all, under the request's filter, of the estimated share `filter_shares` names for each
+    slice's namespace (1 for one it does not name)."""
+    shares = filter_shares or {}
     table = parse_probe_table(settings.content_probe_table)
     slices = [
         vector_lists.plan(
             s,
             slice_count=slice_count,
-            filter_share=filter_share,
+            filter_share=shares.get(s.ns_id, 1.0),
             table=table,
             exhaustive_rows=settings.content_exhaustive_rows,
         )

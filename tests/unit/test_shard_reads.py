@@ -65,6 +65,7 @@ from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.observability import metrics
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.embedder_tokens import window_spec
 from tests.unit.test_content_search import (
     G_ANA,
@@ -74,7 +75,7 @@ from tests.unit.test_content_search import (
     _segment,
     needs_ch,
 )
-from tests.unit.test_vector_leg import ANA, BOB, NS, ORG, _bitmaps, _doc
+from tests.unit.test_vector_leg import _QUERY_LOG, ANA, BOB, NS, ORG, _bitmaps, _doc
 
 
 @pytest.fixture(name="shard")
@@ -422,6 +423,34 @@ async def test_a_list_keeps_the_documents_a_shard_owns_of_a_spread_namespace(
     assert await listed(None) == ([1, 2, 3], 3)
     assert await listed({NS: (2, 3)}) == ([2, 3], 2)
     assert await listed({NS + 1: (2, 3)}) == ([1, 2, 3], 3)
+
+
+@needs_ch
+async def test_a_lists_window_stops_reading_heads_once_it_is_full_and_reads_them_once(
+    shard: SearchShard, tmp_path: Path
+) -> None:
+    """The window's grouping and order are the heads' key, so it stops once the window is
+    read rather than at the namespace's last head, and the statement reads the window once
+    however often it refers to it."""
+    _members(shard)
+    heads = 64 * 256  # 64 granules
+    shard.insert("heads", [_head(n) for n in range(1, heads + 1)])
+    sql, params = store.list_sql(
+        ORG, [NS], _scope(ANA), HeadCheck(), ListFilter(), after=None, limit=10, window=10
+    )
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    [row] = clickhouse_local.run(
+        ["USE loom", f"{sql} FORMAT Null", "SYSTEM FLUSH LOGS"],
+        "SELECT read_rows, ProfileEvents['ScalarSubqueriesCacheMiss'] AS scalars "
+        "FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select'",
+        params,
+        path=shard.path,
+        settings={**store.keyed(in_order=True), "max_block_size": 256, "log_queries": 1},
+        config=config,
+    )
+    assert int(row["read_rows"]) < heads // 4, row
+    assert int(row["scalars"]) == 1
 
 
 @needs_ch

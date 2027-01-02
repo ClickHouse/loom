@@ -18,6 +18,7 @@ which then covers its whole window, so the copy never shows more than main showe
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -305,12 +306,12 @@ _CREATED_END: Final = datetime(2300, 1, 1)
 def _source_time(value: Any) -> datetime | None:
     """A time a source wrote in a version's metadata, text (`JSONExtractString` reads a text
     value alone), as naive UTC to the second, read as main's
-    `parseDateTime64BestEffortOrNull` reads it in its common forms: ISO 8601, with `/`
-    between the date's parts too; an email date (RFC 2822); and Unix seconds of 9 or 10
-    digits, or milliseconds of 13. None for any other text, of which main's parse reads a
-    few forms more, such as a day-first or compact date or a month's name: there a head's
-    `dated_at` is its write time and its `created_at` none, where main's row takes the
-    source's time."""
+    `parseDateTime64BestEffortOrNull` reads it in its common forms: an ISO 8601 date and
+    time (`_iso_time`); an email date (RFC 2822); and Unix seconds of 9 or 10 digits, or
+    milliseconds of 13. None for any other text, of which main's parse reads a few forms
+    more: a day-first or compact date, a month's name, or a zone named other than UTC or
+    GMT. There a head's `dated_at` is its write time and its `created_at` none, where
+    main's row takes the source's time."""
     if not isinstance(value, str) or not value.strip():
         return None
     text = value.strip()
@@ -323,12 +324,35 @@ def _source_time(value: Any) -> datetime | None:
         elif text[:3].isalpha():
             at = _email_time(text)
         else:
-            at = datetime.fromisoformat(text.replace("/", "-"))
+            at = _iso_time(text)
     except (ValueError, OverflowError):
         return None
     if at.tzinfo is not None:
         at = at.astimezone(UTC).replace(tzinfo=None)
     return at.replace(microsecond=0)
+
+
+# A date, its parts apart by `-` or `/` and its month and day unpadded too, and the time
+# after it, its hour unpadded too.
+_ISO_DATE: Final = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2})(:.+))?")
+# The zone names main's parse reads as UTC, written after the time.
+_UTC_NAMES: Final = (" UTC", " GMT")
+
+
+def _iso_time(text: str) -> datetime:
+    """An ISO 8601 date and time as main's parse reads them: also with `/` between the
+    date's parts, its month, day and hour unpadded, and UTC or GMT named after the time."""
+    found = _ISO_DATE.fullmatch(text)
+    if found is None:
+        raise ValueError(f"no date: {text!r}")
+    year, month, day, hour, rest = found.groups()
+    iso = f"{year}-{int(month):02d}-{int(day):02d}"
+    if hour is not None:
+        for name in _UTC_NAMES:
+            if rest.endswith(name):
+                rest = rest.removesuffix(name) + "+00:00"
+        iso += f"T{int(hour):02d}{rest}"
+    return datetime.fromisoformat(iso)
 
 
 # An email date (RFC 2822), its seconds optional; the knowledge plane imports no `email`.

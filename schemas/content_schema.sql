@@ -797,8 +797,8 @@ CREATE TABLE heads
     `format` LowCardinality(String) DEFAULT '',
     `deleted_at` DateTime DEFAULT toDateTime(0, 'UTC'),
     INDEX ins_time_minmax ins_time TYPE minmax GRANULARITY 1,
-    INDEX tags_bloom tags TYPE bloom_filter(0.01) GRANULARITY 1,
-    INDEX session_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX tags_bloom tags TYPE bloom_filter(0.001) GRANULARITY 1,
+    INDEX session_bloom session_id TYPE bloom_filter(0.001) GRANULARITY 1,
     INDEX deleted_minmax deleted_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(head_version)

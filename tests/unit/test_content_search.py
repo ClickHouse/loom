@@ -39,6 +39,7 @@ import base64
 import collections
 import contextlib
 import functools
+import json
 import os
 import threading
 import time
@@ -105,7 +106,7 @@ from server.observability.budget_shape import budget_shape_var
 from server.observability.event_args import request_work_columns
 from server.settings import Settings, settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
-from tests.unit import clickhouse_local
+from tests.unit import _unfiltered_statements, clickhouse_local
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_vector_leg import (
     _QUERY_LOG,
@@ -1672,11 +1673,17 @@ async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_p
 
     even = TagFilter(("Even",), "exact_any")
     assert await kept(store.SearchFilter(tags=even)) == both(2, 4)
-    assert shard.sent[-2][1] == {
-        **ch.SHARD_KEYED_READ,
+    # The filter's scan is a statement of its own, bounded alone, with no access term; the
+    # head check of what it found reads by key.
+    (scan, scanned), (check, checked) = shard.sent[-3], shard.sent[-2]
+    assert scanned == {
+        **ch.SHARD_SCAN_READ,
         "max_rows_to_read": store.FILTER_SCAN_ROWS,
         "read_overflow_mode": "throw",
     }
+    assert scan.startswith(store.KEPT) and "access_members" not in scan
+    assert check.startswith(store.EXACT) and "access_members" in check
+    assert checked == ch.SHARD_KEYED_READ
     assert await kept(store.SearchFilter(tags=TagFilter(("even",), "exact_any"))) == both()
     assert await kept(store.SearchFilter(tags=TagFilter((), "exact_any", ("Even",)))) == both(
         1, 3, 5
@@ -1701,11 +1708,31 @@ async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_p
         np.dot(int8_of(vectors[0]).values, queries["m"].vector) * int8_of(vectors[0]).scale
     )
     assert scored.score == pytest.approx(want, rel=1e-4)
+    # A lexical leg whose plan reads no word, every one past the df-share cap, still reads
+    # every query word of the exact documents.
+    n = await narrowed(store.SearchFilter(tags=even))
+    sql, params, _ = store.candidate_sql(
+        ORG,
+        [NS],
+        [],
+        {},
+        _scope(ANA),
+        [],
+        {ALPHA: 1.0},
+        10.0,
+        keep=10,
+        lexical=10,
+        coarse=64,
+        narrowed=n,
+    )
+    sent = store.candidate_settings(threads=4, min_rows=1000, query_id="q")
+    found = await store.candidates(client, 1, ORG, sql, params, sent)
+    assert sorted(h.doc_key8 for h in found.lexical) == [2, 4]
     # Past the exact bound, the share of a sample that passes widens each leg's read, and
     # each keeps the rows of documents that pass.
     monkeypatch.setattr(store, "FILTER_EXACT_KEYS", 1)
     wide = await narrowed(store.SearchFilter(tags=even))
-    assert (wide.exact, wide.share, wide.widen) == (None, 0.4, 3)
+    assert (wide.exact, wide.shares, wide.widen, wide.unscanned) == (None, {NS: 0.4}, 3, False)
     found = await statement(wide)
     assert sorted(postings.doc_key8(c.doc_key) for c in found.vector) == [2, 4]
     assert sorted(h.doc_key8 for h in found.lexical) == [2, 4] and not found.scored
@@ -1741,10 +1768,96 @@ async def test_a_filtered_statement_ranks_only_the_documents_whose_newest_head_p
     assert await paired(wide) == [2, 4]
 
 
+@needs_ch
+async def test_a_filters_scan_reads_through_the_skip_indexes_and_its_check_reads_heads_once(
+    shard: SearchShard, tmp_path: Path
+) -> None:
+    """A session or tag filter is compared as its column is stored, so its bloom filter
+    serves the scan; a session compared through `toString` reads every granule. The head
+    check of the documents found reads the heads once, into a scalar, whatever its terms
+    name them."""
+    member = {"org_id": ORG, "ns_id": NS, "source_id": NIL_SOURCE, "org": "acme"}
+    shard.insert(
+        "access_members", [{**member, "namespace": "docs", "access_group": G_ANA, "principal": ANA}]
+    )
+    shard.insert("heads", [_head(n, session_id=f"s{n}", tags=[f"t{n}"]) for n in range(1, 4)])
+    for f, index in (
+        (store.SearchFilter(sessions=("s2",)), "session_bloom"),
+        (store.SearchFilter(tags=TagFilter(("t2",), "exact_any")), "tags_bloom"),
+    ):
+        sql, params = store.kept_sql(ORG, [NS], f)
+        plan = clickhouse_local.run(
+            ["USE loom"], f"EXPLAIN indexes = 1 {sql}", params, path=shard.path
+        )
+        assert index in " ".join(str(r["explain"]) for r in plan)
+    keys = [(NS, _doc(1)), (NS, _doc(2))]
+    check = HeadCheck(filters=store.SearchFilter(sessions=("s1", "s2")))
+    sql, params = store.exact_sql(ORG, keys, _scope(ANA), check)
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    [row] = clickhouse_local.run(
+        ["USE loom", f"{sql} FORMAT Null", "SYSTEM FLUSH LOGS"],
+        "SELECT ProfileEvents['SelectedParts'] AS parts, "
+        "ProfileEvents['ScalarSubqueriesCacheMiss'] AS scalars FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND query_kind = 'Select'",
+        params,
+        path=shard.path,
+        settings={"log_queries": 1},
+        config=config,
+    )
+    # The heads and the access members, one part each, each read once.
+    assert (int(row["parts"]), int(row["scalars"])) == (2, 1)
+
+
+@needs_ch
+async def test_a_shard_measures_each_namespaces_share_and_names_a_refused_scan(
+    shard: SearchShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the exact bound, each namespace's own sample measures the share that passes:
+    one namespace's share is not another's. A scan its row bound refuses reads the same
+    samples and is named as refused."""
+    other = NS + 1
+    tagged = TagFilter(("kb",), "exact_any")
+    shard.insert("heads", [_head(n, tags=["kb"]) for n in range(1, 5)])
+    shard.insert(
+        "heads",
+        [{**_head(n, tags=["kb"] if n == 5 else []), "ns_id": other} for n in range(5, 9)],
+    )
+    client: Any = shard
+    check = HeadCheck(filters=store.SearchFilter(tags=tagged))
+
+    async def narrowed() -> store.Narrowed:
+        return await store.narrowed(client, ORG, [NS, other], _scope(ANA), check, query_id="q")
+
+    monkeypatch.setattr(store, "FILTER_EXACT_KEYS", 1)
+    wide = await narrowed()
+    assert (wide.exact, wide.shares, wide.widen, wide.unscanned) == (
+        None,
+        {NS: 1.0, other: 0.25},
+        4,
+        False,
+    )
+    assert shard.sent[-1][1] == {
+        **ch.SHARD_KEYED_READ,
+        "optimize_aggregation_in_order": 1,
+        "max_block_size": store.FILTER_SAMPLE,
+        "read_in_order_use_buffering": 0,
+        "query_id": "q",
+    }
+    monkeypatch.setattr(store, "FILTER_SCAN_ROWS", 1)
+    refused = await narrowed()
+    assert (refused.exact, refused.shares, refused.unscanned) == (None, wide.shares, True)
+
+
 def test_a_filter_with_no_term_is_none() -> None:
     assert not store.SearchFilter()
     assert not store.SearchFilter(prefixes=("",))
     assert store.SearchFilter(formats=("md",))
+
+
+def test_an_unfiltered_search_builds_the_statements_it_built_before_filters() -> None:
+    snapshot = json.loads(_unfiltered_statements.SNAPSHOT.read_text())
+    assert _unfiltered_statements.rendered() == snapshot
 
 
 @needs_ch
@@ -2567,8 +2680,9 @@ async def test_a_filtered_search_narrows_each_shard_first_and_checks_the_filters
         fakes.asked.append(("narrow", _shard_of(client)))
         if ns_ids == [NS]:
             return store.Narrowed(check.filters, exact=((NS, _doc(1), 7),))
-        return store.Narrowed(check.filters, share=0.25)
+        return store.Narrowed(check.filters, shares={NS + 1: 0.25}, unscanned=unscanned)
 
+    unscanned = False
     fused: list[Ranked] = []
     fuse = domain.fuse
 
@@ -2592,6 +2706,12 @@ async def test_a_filtered_search_narrows_each_shard_first_and_checks_the_filters
     assert (widened.state, widened.namespaces) == ("partial", ["notes"])
     # A filtered leg is no sample of its recall.
     assert fakes.offered == 0
+    # A shard whose scan was refused names its namespaces apart.
+    unscanned = True
+    answer = await fakes.search(filters=f)
+    [refused] = [c for c in answer.coverage if c.reason.startswith("filter_")]
+    assert (refused.reason, refused.namespaces) == (app.FILTER_UNSCANNED, ["notes"])
+    unscanned = False
 
     async def failing(client: Any, *args: Any, **kw: Any) -> store.Narrowed:
         if _shard_of(client) == 2:

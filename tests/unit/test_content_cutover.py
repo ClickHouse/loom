@@ -158,18 +158,22 @@ def test_a_heads_dates_kind_and_format_are_derived_as_mains_documents_columns_ar
     for created in ("1899-12-31T23:59:59Z", "2300-01-01T00:00:00Z", "yesterday", 12):
         dates = cc.head_dates({**row, "metadata": {**meta, "source_created_at": created}})
         assert dates["created_at"] is None
-    # An email date, a date with slashes, Unix seconds and milliseconds read as main's do.
+    # An email date, a date with slashes or unpadded parts, a zone named UTC or GMT, Unix
+    # seconds and milliseconds read as main's do.
     for text in (
         "Fri, 01 Mar 2024 10:00:00 GMT",
         "Fri, 01 Mar 2024 12:00 +0200",
         "1709287200",
         "1709287200123",
         "2024/03/01 10:00",
+        "2024/3/1 10:00:00",
+        "2024-03-01 10:00:00 UTC",
+        "2024-03-01T12:00:00 +0200",
     ):
         dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": text}})
         assert (text, dates["dated_at"]) == (text, datetime(2024, 3, 1, 10))
     # Forms main's parse reads and this one does not: the head keeps its write time.
-    for text in ("01/03/2024", "March 1, 2024"):
+    for text in ("01/03/2024", "March 1, 2024", "20240301"):
         dates = cc.head_dates({**row, "metadata": {**meta, "source_modified_at": text}})
         assert dates["dated_at"] == datetime(2026, 3, 4, 5, 6, 7)
     early = {**meta, "source_created_at": "1969-07-20T20:17:40Z"}

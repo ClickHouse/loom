@@ -195,6 +195,9 @@ REASON_WORDS: Final = {
     # Documents passing a search's filters too many to score each, so a widened read
     # ranked them.
     "filter_widened": "a broad filter ranked over a wider sample",
+    # A search's filters no index could find the documents of within a shard's read
+    # bound, so a widened read ranked them.
+    "filter_unscanned": "a filter too costly to resolve ranked over a wider sample",
     # Documents whose text has no vector yet, or is outside its org's embedding cap.
     "unembedded": "some text searched by its words alone",
     "policy": "an access rule denies it",

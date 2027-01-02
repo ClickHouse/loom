@@ -240,8 +240,8 @@ def test_heads() -> None:
     # deleted documents the recent deletions through `deleted_at`'s.
     assert heads.indexes == {
         "ins_time_minmax": "ins_time TYPE minmax GRANULARITY 1",
-        "tags_bloom": "tags TYPE bloom_filter(0.01) GRANULARITY 1",
-        "session_bloom": "session_id TYPE bloom_filter(0.01) GRANULARITY 1",
+        "tags_bloom": "tags TYPE bloom_filter(0.001) GRANULARITY 1",
+        "session_bloom": "session_id TYPE bloom_filter(0.001) GRANULARITY 1",
         "deleted_minmax": "deleted_at TYPE minmax GRANULARITY 1",
     }
 

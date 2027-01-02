@@ -95,8 +95,11 @@ _STORE_NAMES: Final = frozenset(m.rpartition(".")[::2] for m in _STORE_MODULES)
 # Text a call of a store write needs; a source with none is not parsed for one.
 _STORE_CALLS: Final = tuple(sorted({f"{t.partition(':')[2]}(" for t in STORE_WRITES}))
 
-# The cutover reads what it copies, under `shard_replaced_tables.migrating()`.
-CUTOVER: Final = frozenset({"server/knowledge/store/content_cutover.py"})
+# The cutover reads what it copies, under `shard_replaced_tables.migrating()`: its store,
+# and its steps, which read Postgres's first heads (`pg_documents.first_heads`).
+CUTOVER: Final = frozenset(
+    {"server/knowledge/app/content_cutover.py", "server/knowledge/store/content_cutover.py"}
+)
 
 # Why a writer's write of a table has no shard twin.
 DROPPED: Final = "a Postgres document table step 9 drops; content shards hold its rows"

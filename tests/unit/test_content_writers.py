@@ -1758,7 +1758,8 @@ async def test_a_deleting_head_records_when_it_landed_and_later_head_changes_kee
     fakes: _Fakes,
 ) -> None:
     """A list of deleted documents orders them by when they were deleted, which a later
-    change of the deleted version, such as a metadata edit, does not move."""
+    change of the deleted version, such as a metadata edit, does not move. A restore clears
+    it, as the cutover copies a live head."""
     b = _bucket()
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
@@ -1779,6 +1780,12 @@ async def test_a_deleting_head_records_when_it_landed_and_later_head_changes_kee
     assert await cw.run(b, [edit]) == [None]
     [head] = _inserted(fakes)["heads"]
     assert (head["state"], head["deleted_at"]) == ("deleted", gone)
+    fakes.calls.clear()
+    fakes.heads = [_head(100, cb.head_version(1, 3), "deleted", deleted_at=gone)]
+    restore = Entry(URI, Op.RESTORE, over=Read(100, cb.head_version(1, 3)), content_version=100)
+    assert await cw.run(b, [restore]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["state"], head["deleted_at"]) == ("live", cb.HEAD_DEFAULTS["deleted_at"])
 
 
 async def test_a_batch_past_its_orgs_quota_refuses_before_any_insert(

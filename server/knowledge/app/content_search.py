@@ -151,6 +151,9 @@ PAGE_SHORT: Final = "page_short"
 # The coverage reason of the namespaces whose shard found too many documents passing the
 # search's filters to score them all, so each leg read a widened plan of the namespace.
 FILTER_WIDENED: Final = "filter_widened"
+# The coverage reason of the namespaces whose shard could not find the documents passing
+# the search's filters within the heads its scan reads, so each leg read a widened plan.
+FILTER_UNSCANNED: Final = "filter_unscanned"
 # The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
 # org's embedding cap, searched by their words alone (not at all by a vector-only search).
 UNEMBEDDED: Final = "unembedded"
@@ -1097,21 +1100,20 @@ def _narrowing(
     return {shard: narrow(s) for shard, s in shards.items()}
 
 
-def _filter_shares(
-    shards: Mapping[int, _Shard], narrowed: Mapping[int, Narrowed]
-) -> dict[int, float]:
+def _filter_shares(narrowed: Mapping[int, Narrowed]) -> dict[int, float]:
     """The share of each namespace's documents that pass the search's filters, as its
-    shard's sample measured it; 1 where the shard scores its passing documents exactly."""
-    return {e.ns_id: n.share for shard, n in narrowed.items() for e in shards[shard].entries}
+    shard's sample measured it; none where the shard scores its passing documents exactly."""
+    return {ns: share for n in narrowed.values() for ns, share in n.shares.items()}
 
 
-def _widened(scope: _Scope) -> list[str]:
-    """The namespaces whose shard found too many documents passing the search's filters to
-    score them all, and read each leg's widened plan (`FILTER_WIDENED`)."""
+def _widened(scope: _Scope, *, unscanned: bool) -> list[str]:
+    """The namespaces whose shard read each leg's widened plan: those whose filter's scan
+    was refused (`unscanned`, `FILTER_UNSCANNED`), or else those whose scan found too many
+    documents to score them all (`FILTER_WIDENED`)."""
     return [
         e.namespace
         for shard, n in scope.narrowed.items()
-        if n.exact is None
+        if n.exact is None and n.unscanned is unscanned
         for e in scope.shards[shard].entries
     ]
 
@@ -1208,14 +1210,14 @@ async def _candidates(
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
         found.unembedded |= {ns for ns, st in read.items() if st.unembedded > 0}
-    make_plan = _planner(stats, terms, query, leg, plans, access, _filter_shares(shards, narrowed))
+    make_plan = _planner(stats, terms, query, leg, plans, access, _filter_shares(narrowed))
     # Off the event loop: a whole org's plan takes tens of milliseconds, a read a (namespace,
     # term).
     plan = await asyncio.to_thread(make_plan, None)
     slice_count = sum(len(s.stats) for s in shards.values())
     for shard, s in shards.items():
-        share = narrowed[shard].share if shard in narrowed else 1.0
-        s.planned = vector_leg.plan(s.stats, slice_count=slice_count, filter_share=share)
+        shares = narrowed[shard].shares if shard in narrowed else {}
+        s.planned = vector_leg.plan(s.stats, slice_count=slice_count, filter_shares=shares)
     if whole_org and not lexical_only:
         await _org_arm(org_id, shards, vectors, ready)
     keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
@@ -1644,6 +1646,7 @@ def _coverage(
     page: _Page,
     glossary_cut: bool = False,
     cut: Collection[str] = (),
+    unscanned: Collection[str] = (),
     widened: Collection[str] = (),
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
@@ -1654,7 +1657,8 @@ def _coverage(
     vector leg was lost (named); an early page left a shard unanswered; the page is short
     after its last refill round; the lexical leg's read of a term stopped at a namespace's
     boundary (`cut`, named), which also marks the entry's `lexical` as capped; a shard read
-    a filter's widened plan of a namespace (`widened`, named)."""
+    a filter's widened plan of a namespace, its scan refused (`unscanned`, named) or
+    finding too many documents (`widened`, named)."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
@@ -1679,6 +1683,9 @@ def _coverage(
     elif cut:
         reason = "lexical_capped"
         named = sorted(cut)
+    elif unscanned:
+        reason = FILTER_UNSCANNED
+        named = sorted(unscanned)
     elif widened:
         reason = FILTER_WIDENED
         named = sorted(widened)
@@ -1976,7 +1983,8 @@ async def search(
             page=page,
             glossary_cut=match is not None and match.cut,
             cut=[e.namespace for e in scope.entries if e.ns_id in scope.plan.cut],
-            widened=_widened(scope),
+            unscanned=_widened(scope, unscanned=True),
+            widened=_widened(scope, unscanned=False),
         )
         block = match.result() if match is not None else None
         return ContentAnswer(hits, coverage, len(scope.shards), len(found.answers), block)
