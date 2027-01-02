@@ -139,6 +139,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],
+  "admin:users": ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
   // Proposals, the item whose reports the Reports tab lists), the report open on Reports,
   // the correction open on Corrections, the report the Corrections tab's list is filtered
