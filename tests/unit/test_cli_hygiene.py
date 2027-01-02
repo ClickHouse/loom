@@ -487,14 +487,14 @@ def test_an_embedding_command_whose_cl100k_does_not_load_prints_one_line_and_exi
     """`loom reembed` and the rest print the refusal, which names the fix, not a
     traceback."""
     from server.cli.dispatch import _dispatch
-    from server.embedding._provider import CL100K_URL, count_tokens
+    from server.embedding._provider import CL100K_URL, count_tokens, encoder_refusal
 
     def _func(_: argparse.Namespace) -> int:
         return count_tokens("a text to embed")
 
     assert _dispatch(argparse.Namespace(cmd="reembed", func=_func)) == 2
     (line,) = capsys.readouterr().err.strip().splitlines()
-    assert line.startswith("✗ the cl100k encoding did not load (OSError): put the file ")
+    assert line == f"✗ {encoder_refusal()}"
     assert "TIKTOKEN_CACHE_DIR" in line and fresh_load == [CL100K_URL]
 
 

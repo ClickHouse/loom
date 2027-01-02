@@ -112,7 +112,8 @@ async def _embed_refusal(args: argparse.Namespace, embedder: Any, org: str, ns: 
 
     if refused := _fake_embedder_refusal(args, embedder):
         return refused
-    # Each chunk's count would fail, which the credential check takes for an answer.
+    # The credential check answers '' for a count that fails, so every chunk would be
+    # stored as a stub.
     if (unloaded := cl100k_refusal(provider_for(embedder.model_name))) is not None:
         return str(unloaded)
     if refused := await _refused_credential(embedder, org, ns):

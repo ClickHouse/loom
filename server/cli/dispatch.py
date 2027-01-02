@@ -93,10 +93,10 @@ def one_line_exit(error: BaseException) -> tuple[int, str] | None:
 
     Exit 2 for a store the command cannot use yet. `AuthorityMismatch`: the shell is
     configured for another deployment. `StepOpen`: the upgrade's one-time step has not yet
-    copied a table. `SealingUnavailable`, `NoSealingRoot`: the command seals or opens a
-    value under the sealing root, as every connected command opens the saved model
-    configuration, and none is configured in this shell or the key manager has not unwrapped
-    it in this process, so run it again once it answers.
+    copied a table. `SealingUnavailable`, `NoSealingRoot`: no sealing root is configured in
+    this shell, or the key manager has not unwrapped it in this process. Every connected
+    command opens the saved model configuration under it. Set the root, or run the command
+    again once the key manager answers.
 
     Exit 2 for an embedder the server refuses to start on. `EmbedderKeyMissing`,
     `EmbedderExtraMissing`: it lacks its key or package, and the message names the fix and
