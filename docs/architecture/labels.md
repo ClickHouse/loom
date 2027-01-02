@@ -7021,20 +7021,21 @@ scope leaves out counts for none of its receipts, and neither does a key no row 
 now, since nothing tells whether the rows removed were hidden. The scope is taken with no
 requested version, over the namespaces the caller reads.
 
-A namespace is left unjudged, each receipt counted as it is, a receipt of a key no row
-holds included, where the scope keeps every row by the label state it was built from
+A namespace is left unjudged, each receipt counted as it is, a receipt of a key no row holds
+included, where the scope keeps every row by the label state it was built from
 (`label_scope.keeps_every_row`) and, in an org that may hold a labelled row, reads each of
 the shadow's live label sets, read now past the scope's cached copy, while the shadow holds
 no memory row of any other set (`key_holders.reads_every_memory_set_in`). A set stored after
 the scope was cached, or one a user's erasure took while rows still carry it, makes the
-namespace judged. Those checks run as private work, once a request for every shadow at once
-(`request_work.memo`): one read of the live sets
-(`namespace_labels.live_set_ids_of`), then one statement for rows of other sets
-(`reads.memory_shadows_holding_other_sets`), and under the Postgres memory authority one
-more for such rows still in flight (`pg_memory.shadows_with_other_sets_unpublished`),
-asked first. A Postgres read among them that fails judges every namespace it was to check,
-so the wait below withholds them and says why. A caller whose scope keeps every row of
-every namespace reads the receipts in one statement, the count and the list alike.
+namespace judged. Those checks run as private work, each shadow once a request
+(`request_work.memo`), in one batch for each read that finds shadows not yet checked: one
+read of the live sets (`namespace_labels.live_set_ids_of`), then one statement for rows of
+other sets (`reads.memory_shadows_holding_other_sets`), and under the Postgres memory
+authority one more for such rows still in flight, each judged against its own shadow's sets
+(`pg_memory.shadows_with_other_sets_unpublished`), asked first. A Postgres read among them
+that fails judges every namespace it was to check, so the wait below withholds them and says
+why. A caller whose scope keeps every row of every namespace reads the receipts in one
+statement, the count and the list alike.
 
 - `session.receipt` adds the judgment to its one read of the session's receipts, before the
   cut of 5,000, so the reads, `totals`, `first_ts`, `last_ts` and `own` follow the
@@ -7049,7 +7050,7 @@ every namespace reads the receipts in one statement, the count and the list alik
   `receipt_reads.served_past_cap` as private work). A namespace it does not read, one where
   it sees only another person's receipts, or one where the judgment keeps none, marks no
   cut, and a cut past the 513 found is not judged; a caller that administers every one and
-  whose scope hides no row there needs no statement.
+  whose scope hides no row there needs no count statement.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories

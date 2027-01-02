@@ -2082,7 +2082,7 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
     await receipt_reads.judged_served_counts(
-        ORG, ["s1"], [NS], scope=hiding, own_subjects=["ana@x"], since=_DT, ch=ch
+        ORG, ["s1"], Judged(hiding, [NS]), own_subjects=["ana@x"], since=_DT, ch=ch
     )
 
 

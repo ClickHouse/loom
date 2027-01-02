@@ -406,11 +406,12 @@ async def reads_every_memory_set_in(
     `label_scope.keeps_every_row` holds (`session_memory.judged_in`): `label` reads each of
     the shadow's live label sets, read now past its cached copy, and the shadow holds no
     memory row of any other set, in ClickHouse or, under the Postgres authority, still in
-    flight (`_reads_every_set`'s rule over `SHADOW_ROW_TABLES["key"]`). Each fact is read
-    once a request (`request_work.memo`), for every shadow not yet read at once: one read
-    of the live sets, then, of the shadows whose sets `label` reads, one statement in
-    Postgres under its authority and one in ClickHouse. So which statements run follows the
-    shadows, their live sets and the scope, never the rows. Raises what a read raises."""
+    flight (`_reads_every_set`'s rule over `SHADOW_ROW_TABLES["key"]`). Each shadow is read
+    once a request (`request_work.memo`), in one batch for each call that finds shadows not
+    yet read: one read of the live sets, then, of the shadows whose sets `label` reads, one
+    statement in Postgres under its authority and one in ClickHouse. So which statements run
+    follows the shadows, their live sets and the scope, never the rows. Raises what a read
+    raises."""
     shadows = {ns: naming.shadow_of(ns) for ns in namespaces}
     live = await _live_sets(org, shadows.values())
     read = {

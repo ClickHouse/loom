@@ -666,13 +666,13 @@ def test_postgres_is_asked_for_a_row_of_another_set_whatever_it_holds(
     ClickHouse for a stored one, or what is sent, follows what either holds rather than the
     hits, the scope and the live sets: one statement each, the same in both worlds, the
     Postgres one first, with the shadow, its live sets, and for a key's hit the memory
-    rows' markers alone."""
+    rows' markers alone, its live sets as the array literal bound beside it."""
     order, sent = _asked(monkeypatch, owed=False)
     order_owed, sent_owed = _asked(monkeypatch, owed=True)
     assert order == order_owed == ["postgres", "clickhouse"]
     assert sent == sent_owed and len(sent) == 1
     assert sent[0][1][0] == ORG and [_SH] in sent[0][1]
-    assert [7] in sent[0][1] and ["memory"] in sent[0][1]
+    assert ["{7}"] in sent[0][1] and ["memory"] in sent[0][1]
 
 
 @pytest.mark.parametrize(

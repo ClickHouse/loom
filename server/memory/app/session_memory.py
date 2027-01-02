@@ -61,9 +61,9 @@ async def served_past_cap(rows: SessionRows, found: Sequence[str]) -> bool:
     So a namespace it does not read, or where it sees only receipts of memories hidden from
     it, marks no cut, and a cut past the namespaces found is not judged. Where every one is
     a namespace the caller administers and its scope hides no row there, the answer needs
-    no statement. The read runs as private work: whether it runs follows the receipts of
-    memories hidden from the caller too. Under the Postgres authority it waits for the
-    judged namespaces first, and a wait that fails answers no and notes
+    no count statement. The read runs as private work: whether it runs follows the
+    receipts of memories hidden from the caller too. Under the Postgres authority it waits
+    for the judged namespaces first, and a wait that fails answers no and notes
     `servings_unpublished`. A scope that cannot be loaded raises."""
     names = set(found)
     if len(names) <= receipt_reads.NAMESPACES_MAX or not names <= set(rows.namespaces):
@@ -73,16 +73,17 @@ async def served_past_cap(rows: SessionRows, found: Sequence[str]) -> bool:
     admin = tuple(ns for ns in rows.admin if ns in names)
     if not judged and len(admin) == len(names):
         return True
-    cut = replace(rows, namespaces=tuple(sorted(names)), admin=admin)
-    names_judged = naming.every_key_name(judged)
+    found_rows = replace(rows, namespaces=tuple(sorted(names)), admin=admin)
     with private_work(logs_after=True), op_named():
         try:
             async with (
-                pg_validation.published_reads(rows.org, names_judged, scope=scope)
+                pg_validation.published_reads(rows.org, naming.every_key_name(judged), scope=scope)
                 if judged
                 else nullcontext()
             ):
-                return await receipt_reads.served_past_cap(cut, Judged(scope, judged))
+                return await receipt_reads.served_past_cap(
+                    found_rows, Judged(scope, judged) if judged else None
+                )
         except pg_validation.UNPUBLISHED_ERRORS as e:
             why = e.code
     degradations.partial("session", "servings_unpublished", why)
@@ -96,10 +97,11 @@ async def judged_in(org: str, scope: LabelScope, namespaces: Iterable[str]) -> l
     label state it was built from (`label_scope.keeps_every_row`) and, in an org that may
     hold a labelled row, reads each of the shadow's live label sets, read now past the
     scope's cached copy, while the shadow holds no memory row of any other set, such as one
-    a user's erasure took (`key_holders.reads_every_memory_set_in`, each fact read once a
-    request, as private work). A Postgres read among those that fails judges them all, so
-    the wait before the judged read withholds them and says why. Decided by the label
-    state and the sets the shadow's rows carry, never by the keys a session was served."""
+    a user's erasure took (`key_holders.reads_every_memory_set_in`, as private work: each
+    shadow once a request, in one batch for each read that finds shadows not yet checked). A
+    Postgres read among those that fails judges them all, so the wait before the judged read
+    withholds them and says why. Decided by the label state and the sets the shadow's rows
+    carry, never by the keys a session was served."""
     names = set(namespaces)
     judged = {ns for ns in names if not label_scope.keeps_every_row(scope, ns)}
     whole = names - judged
@@ -224,7 +226,7 @@ async def judged_counts(
                 org, naming.every_key_name(judged), scope=scope
             ):
                 return kept + await receipt_reads.judged_served_counts(
-                    org, session_ids, judged, scope=scope, own_subjects=own_subjects, since=since
+                    org, session_ids, Judged(scope, judged), own_subjects=own_subjects, since=since
                 )
         except pg_validation.UNPUBLISHED_ERRORS as e:
             why = e.code

@@ -1258,10 +1258,10 @@ async def shadows_with_other_sets_unpublished(
     memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1 parked
     deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or owing
     no memory row, which that index does not tell apart. Each row read is one probe of
-    the journal's. A shadow holding more than `UNPUBLISHED_MAX` such rows of a kind is
-    among those answered, since the rows past the bound are not judged. It reads set ids
-    alone, and its condition passes over rows the caller does not read, so that caller
-    runs it as private work."""
+    the journal's and is tested against its own shadow's sets alone. A shadow holding more
+    than `UNPUBLISHED_MAX` such rows of a kind is among those answered, since the rows past
+    the bound are not judged. It reads set ids alone, and its condition passes over rows
+    the caller does not read, so that caller runs it as private work."""
     held = {
         shadow: sorted(set(sets))
         for shadow, sets in sets_by_shadow.items()
@@ -1275,17 +1275,15 @@ async def shadows_with_other_sets_unpublished(
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
     shadows = bind(sorted(held))
-    # Each shadow's own sets, as (shadow, set) pairs.
-    pair_shadows = bind([shadow for shadow in sorted(held) for _ in held[shadow]])
-    pair_sets = bind([known for shadow in sorted(held) for known in held[shadow]])
+    # Each shadow's own sets beside it, as an array literal cast once a shadow, so a row
+    # is judged against its shadow's sets alone.
+    sets = bind(["{" + ",".join(map(str, held[shadow])) + "}" for shadow in sorted(held)])
     # A marker names its table without the schema; entity summaries leave none.
     named = {t.removeprefix("loom.") for t in tables}
     marked = bind(sorted(named & set(unconfirmed.TABLES)))
     outside = (
-        "j.seq IS NULL OR NOT EXISTS (SELECT 1 FROM "
-        f"unnest({pair_shadows}::text[], {pair_sets}::numeric[]) AS k(namespace, id) "
-        "WHERE k.namespace = s.namespace "
-        "AND k.id = (j.payload->'row'->>'label_set_id')::numeric)"
+        "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
+        "= ANY(s.sets), false)"
     )
 
     def judged(table: str, alias: str, where: str, counts: str, order: str = "") -> str:
@@ -1317,7 +1315,8 @@ async def shadows_with_other_sets_unpublished(
         judged(unconfirmed.TABLE, "u", "", f"u.tbl = ANY({marked}::text[])", "id"),
     )
     rows = await pg.fetch(
-        f"SELECT s.namespace FROM unnest({shadows}::text[]) AS s(namespace) "
+        "SELECT s.namespace FROM (SELECT t.namespace, t.sets::numeric[] AS sets "
+        f"FROM unnest({shadows}::text[], {sets}::text[]) AS t(namespace, sets)) s "
         f"WHERE {' OR '.join(kinds)}",
         *args,
     )

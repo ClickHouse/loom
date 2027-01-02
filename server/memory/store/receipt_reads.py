@@ -1053,7 +1053,7 @@ class Judged(NamedTuple):
 def _served_only(judged: Judged | None, params: dict[str, Any], key: str) -> str:
     """The `WHERE` that keeps, of the session's receipts the caller may see (`ns`, and the
     key in the column `key`), those `judged` serves; none judged, no condition."""
-    if judged is None or not judged.namespaces:
+    if judged is None:
         return ""
     keys = labelled(
         "item_key", "loom.read_receipts", "kind = 'memory' AND namespace IN {judged:Array(String)}"
@@ -1160,17 +1160,16 @@ async def served_counts(
 async def judged_served_counts(
     org: str,
     session_ids: Sequence[str],
-    namespaces: Sequence[str],
+    judged: Judged,
     *,
-    scope: LabelScope,
     own_subjects: Sequence[str],
     since: datetime,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int, int]]:
-    """`served_counts` of `namespaces` alone, where `scope`, the caller's label scope over
-    them, may hide a row: a receipt counts only where the caller is served every row of its
-    key (`_EVERY_ROW_SERVED`). No namespace, no statement."""
-    if not namespaces:
+    """`served_counts` of the namespaces `judged` names alone: a receipt counts only where
+    the caller is served every row of its key (`_EVERY_ROW_SERVED`). No namespace, no
+    statement."""
+    if not judged.namespaces:
         return []
     params: dict[str, Any] = {
         "org": org,
@@ -1180,6 +1179,9 @@ async def judged_served_counts(
     }
     receipts = f"{_PAGE_RECEIPTS} AND namespace IN {{judged:Array(String)}}"
     served = _every_row_served(
-        scope, namespaces, params, f"SELECT item_key FROM loom.read_receipts WHERE {receipts}"
+        judged.scope,
+        judged.namespaces,
+        params,
+        f"SELECT item_key FROM loom.read_receipts WHERE {receipts}",
     )
     return await _served_counts(f"{receipts} AND (namespace, item_key) IN ({served})", params, ch)
