@@ -21,12 +21,18 @@ from server.code.app.search.python_bindings import (
     writes_attribute,
 )
 from server.code.app.search.python_context_manager import _arguments, _owner_rebound
+from server.code.app.search.python_handler_loops import (
+    _alias_resolver,
+    _iterates_handlers,
+    _recursive_factory,
+)
 from server.code.app.search.python_handler_registration import (
     _CallImports,
     _delegate_imports,
     _exports_match,
     _HandlerImport,
     _imported,
+    _items,
     _registration,
     _result_proof,
     _statements,
@@ -221,31 +227,6 @@ def _record_child_types(
         if owner := _child_type(resolve(call.func), bindings):
             fields.setdefault(field, set()).add(owner)
     return True
-
-
-def _alias_resolver(
-    nodes: list[ast.AST], counts: Counter[str]
-) -> Callable[[ast.expr], ast.expr | None]:
-    aliases = {
-        name.id: node.value
-        for node in nodes
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None
-        for name in (node.targets if isinstance(node, ast.Assign) else [node.target])
-        if isinstance(name, ast.Name)
-    }
-
-    def resolve(value: ast.expr) -> ast.expr | None:
-        while isinstance(value, ast.Name) and value.id in aliases:
-            source = aliases[value.id]
-            if counts[value.id] != 1 or (source.lineno, source.col_offset) >= (
-                value.lineno,
-                value.col_offset,
-            ):
-                return None
-            value = source
-        return value
-
-    return resolve
 
 
 def _dispatch_receiver(
@@ -490,114 +471,18 @@ def _concrete(fn: ast.FunctionDef) -> bool:
     )
 
 
-def _handler_slots(value: ast.expr, receiver: str, field: str) -> set[int]:
-    if isinstance(value, ast.IfExp) and isinstance(value.body, ast.List) and not value.body.elts:
-        value = value.orelse
-    if not isinstance(value, ast.ListComp) or not isinstance(value.elt, ast.Tuple):
-        return set()
-    slots = set()
-    for i, part in enumerate(value.elt.elts):
-        match part:
-            case ast.Subscript(
-                value=ast.Attribute(value=ast.Name(id=owner), attr=name), slice=ast.Name()
-            ) if owner == receiver and name == field:
-                slots.add(i)
-    return slots
-
-
-def _collected(
-    nodes: list[ast.AST], source: ast.Name, receiver: str, field: str, bindings: int
-) -> set[int]:
-    """Every assignment must read the same table or the cache filled from that table."""
-    reads = {source}
-    caches: set[str] = set()
-    loaded: set[str] = set()
-    slots: set[int] | None = None
-    for node in nodes:
-        match node:
-            case ast.Compare(
-                left=ast.Name() as name, ops=[ast.Is()], comparators=[ast.Constant(value=None)]
-            ):
-                reads.add(name)
-            case ast.Assign(targets=targets, value=value) if any(
-                isinstance(t, ast.Name) and t.id == source.id for t in targets
-            ):
-                bindings -= 1
-                if (
-                    isinstance(value, ast.Attribute)
-                    and isinstance(value.value, ast.Name)
-                    and value.value.id == receiver
-                ):
-                    loaded.add(value.attr)
-                    continue
-                indices = _handler_slots(value, receiver, field)
-                if not indices:
-                    return set()
-                slots = indices if slots is None else slots & indices
-                for target in targets:
-                    if (
-                        isinstance(target, ast.Attribute)
-                        and isinstance(target.value, ast.Name)
-                        and target.value.id == receiver
-                    ):
-                        caches.add(target.attr)
-    if (
-        bindings
-        or not loaded <= caches
-        or any(
-            isinstance(n, ast.Name)
-            and n.id == source.id
-            and isinstance(n.ctx, ast.Load)
-            and n not in reads
-            for n in nodes
-        )
-    ):
-        return set()
-    return slots or set()
-
-
-def _iterates_handlers(fn: ast.FunctionDef, nodes: list[ast.AST], field: str) -> bool:
-    """A factory can collect indexed handlers and pass the job to each one in a loop."""
-    receiver = (fn.args.posonlyargs + fn.args.args)[0].arg
-    counts = binding_counts(nodes)
-    for loop in nodes:
-        if not (
-            isinstance(loop, ast.For)
-            and isinstance(loop.iter, ast.Name)
-            and isinstance(loop.target, ast.Tuple)
-            and (slots := _collected(nodes, loop.iter, receiver, field, counts[loop.iter.id]))
-        ):
-            continue
-        handlers = {
-            item.id
-            for i, item in enumerate(loop.target.elts)
-            if i in slots and isinstance(item, ast.Name) and counts[item.id] == 1
-        }
-        for child in ast.walk(loop):
-            match child:
-                case ast.Call(func=ast.Name(id=callee), args=[ast.Name(id=arg), *_]) if (
-                    callee in handlers and arg == receiver
-                ):
-                    return True
-    return False
-
-
-def _callback_sources(
+def _entry_sources(
     units: list[CodeUnit],
     hidden: list[CodeUnit],
     entry: CodeUnit,
     module: str,
     factory: _Factory,
-    targets: dict[str, _Dispatch],
     factory_module: str,
     imports: _CallImports,
-    methods: set[str],
-) -> tuple[list[ast.AST] | None, bool]:
-    """Public helpers and receiver methods can change a callback without ranking for a slot."""
+) -> tuple[_DispatchSources, ast.FunctionDef | None] | None:
     if not (sources := _neighbors(units, entry, module, factory, imports)):
-        return None, False
+        return None
     first = plain_function(entry, hidden)
-    complete = first is not None and sources.complete
     entry_module = entry.symbol.partition("::")[0]
     # The ranked entry can be a protocol whose implementation lives inside the factory.
     definitions = sources.definitions
@@ -608,13 +493,65 @@ def _callback_sources(
     if first:
         definitions.setdefault(("", first.name), []).append(first)
         if not _record_child_types(sources.children, list(ast.walk(first)), entry_module, imports):
-            return None, False
+            return None
     elif not _source_intact(entry, hidden, factory.field):
+        return None
+    if not _record_child_types(sources.children, factory.nodes, factory_module, imports):
+        return None
+    return sources, first
+
+
+def _method_writes(visible: list[ast.AST], methods: set[str]) -> bool:
+    # The class passed to this hook is a future subclass, not the class
+    # returned by the factory. Other receivers still need checking.
+    subclass = {
+        node
+        for hook in visible
+        if isinstance(hook, ast.FunctionDef)
+        and hook.name == "__init_subclass__"
+        and hook.args.args
+        and not binding_counts(_binding_nodes(ast.Module(body=hook.body, type_ignores=[])))[
+            hook.args.args[0].arg
+        ]
+        for statement in hook.body
+        if isinstance(statement, ast.Assign)
+        for node in statement.targets
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == hook.args.args[0].arg
+    }
+    return writes_attribute(
+        (n for n in visible if n not in subclass), methods, dynamic=False
+    ) or any(
+        writes_attribute(ast.walk(fn), methods, dynamic=False)
+        for fn in visible
+        if isinstance(fn, ast.FunctionDef) and fn.name == "__init__"
+    )
+
+
+def _callback_sources(
+    units: list[CodeUnit],
+    hidden: list[CodeUnit],
+    entry: CodeUnit,
+    module: str,
+    factory: _Factory,
+    targets: dict[str, _Dispatch],
+    outer_keys: set[str],
+    factory_module: str,
+    imports: _CallImports,
+    methods: set[str],
+    called: set[str],
+) -> tuple[list[ast.AST] | None, bool]:
+    """Public helpers and receiver methods can change a callback without ranking for a slot."""
+    if not (
+        context := _entry_sources(units, hidden, entry, module, factory, factory_module, imports)
+    ):
         return None, False
+    sources, first = context
+    complete = first is not None and sources.complete
+    entry_module = entry.symbol.partition("::")[0]
     # Check each receiver once, including handlers known only from the registration.
     handlers = {target.name for target in targets.values()}
-    if not _record_child_types(sources.children, factory.nodes, factory_module, imports):
-        return None, False
     registered = {_Dispatch(module, name, None) for name in handlers}
     root = _Dispatch("", bare_name(entry.symbol))
     pending = {root}
@@ -627,6 +564,7 @@ def _callback_sources(
         if not pending:
             if concrete and not handlers <= reached:
                 return None, False
+            called.update(call.name for call in seen)
             pending, registered = registered, set()
         current = pending.pop()
         if current in seen:
@@ -652,18 +590,31 @@ def _callback_sources(
                     return None, False
                 concrete = True
             if current.owns_job and _iterates_handlers(method, body, factory.field):
-                reached.update(handlers)
+                direct = [target for key, target in targets.items() if key in outer_keys]
+                if (
+                    method in factory.nodes
+                    and len(direct) == 1
+                    and len(targets) == 2
+                    and (
+                        recursive := _recursive_factory(
+                            factory,
+                            root.name,
+                            sources.definitions.get((module, direct[0].name), []),
+                            methods,
+                        )
+                    )
+                    is not None
+                ):
+                    reached.update(handlers)
+                    complete = complete and recursive
+                else:
+                    pending.update(direct)
             complete = complete and same_job
             if method is first:
                 sources.nodes.extend(body)
     # Initializers omit writes that store an unchanged argument. Even those can shadow a method.
     methods.update(call.name for call in seen if not call.scope)
-    visible = sources.nodes + factory.nodes
-    if writes_attribute(visible, methods, dynamic=False) or any(
-        writes_attribute(ast.walk(fn), methods, dynamic=False)
-        for fn in visible
-        if isinstance(fn, ast.FunctionDef) and fn.name == "__init__"
-    ):
+    if _method_writes(sources.nodes + factory.nodes, methods):
         return None, False
     return sources.nodes, complete
 
@@ -792,8 +743,7 @@ def _select(
     unit, table, factory, definition = registration
     requested = _targets(setup.args[0], table)
     targets = dict.fromkeys(requested.values())
-    aliases = {alias for alias, _ in targets}
-    names = {name for _, name in targets}
+    aliases, names = {alias for alias, _ in targets}, {name for _, name in targets}
     if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory.nodes, names):
         return None
     if _rebound(query, module_scope(unit.path), setup.func.id):
@@ -838,7 +788,7 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    methods: set[str] = set()
+    methods, called = set[str](), set[str]()
     sources, complete = _callback_sources(
         units,
         hidden,
@@ -846,9 +796,11 @@ def _select(
         module,
         factory,
         {key: _Dispatch(module, name) for key, (_, name) in requested.items()},
+        set(_items(setup.args[0])) if isinstance(setup.args[0], ast.Dict) else set(),
         module_scope(unit.path),
         imports,
         methods,
+        called,
     )
     if sources is None or _mutated(sources, factory.field):
         return None
@@ -867,6 +819,13 @@ def _select(
             # A pinned namesake can leave room for the handlers alone.
             if callback is not None and len({*range(fixed), *selected, callback}) <= _FIRST_PAGE:
                 selected.append(callback)
+    # A different branch can call a visible helper instead of a registered handler.
+    # Keep the original page when grouping would hide that implementation.
+    if any(
+        i not in selected and bare_name(unnumbered(rows[i].symbol)) in called
+        for i in range(fixed, min(len(rows), _FIRST_PAGE))
+    ):
+        return None
     return tuple(dict.fromkeys(selected)), proof if isinstance(
         proof, public_import.RankedSources
     ) else None

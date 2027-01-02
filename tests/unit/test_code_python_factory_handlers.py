@@ -2363,18 +2363,140 @@ async def test_an_entry_can_collect_the_registered_handlers_before_invoking_them
         assert order[:5] == rows[:5]
 
 
+@pytest.mark.parametrize("loop", [True, False])
 @pytest.mark.parametrize("result", ["parts['round'] * 5", "fixed_round(self, parts['round'])"])
-async def test_a_handler_can_finish_without_dispatching_a_nested_key(result: str) -> None:
+async def test_a_handler_can_finish_without_dispatching_a_nested_key(
+    result: str, loop: bool
+) -> None:
     state, rows = _job_case("pass")
     rows[0].body = (
         "    def apply_rules(self, data): "
         "return self.handlers['bundle'](self, self.data['bundle'])\n"
     )
-    rows[3], rows[9] = rows[9], rows[3]
+    if loop:
+        rows[0] = _loop_entry()
+    else:
+        rows[3], rows[9] = rows[9], rows[3]
     rows.append(rows[4])
     rows[4] = _unit("api", "Job::process", f"    def process(self, parts): return {result}", 15)
     order = await _order(state, rows, _CALLBACK)
     assert order[:5] == rows[:5]
+    assert not state.body_group
+
+
+def _loop_entry() -> CodeUnit:
+    entry = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n"
+        "        pairs = [(self.handlers[k], v) for k, v in self.data.items()]\n"
+        "        for transform, value in pairs:\n"
+        "            yield transform(self, value)",
+        10,
+    )
+    entry.via = "both"
+    return entry
+
+
+def _factory_loop(worker: str) -> CodeUnit:
+    return _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        def __init__(self, data, meter): self.data = data; self.meter = meter\n"
+        "        def apply_rules(self, data):\n"
+        "            pairs = [(self.RULES[k], v) for k, v in self.data.items()]\n"
+        "            for transform, value in pairs:\n"
+        "                yield transform(self, value)\n"
+        f"{worker}\n"
+        "    return Runner",
+        5,
+    )
+
+
+@pytest.mark.parametrize("source", ["self.RULES", "other.RULES", "self.other"])
+async def test_a_factory_handler_can_dispatch_a_nested_mapping(source: str) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    rows[3] = _factory_loop(
+        "        def process(self, parts):\n"
+        f"            table = {source}\n"
+        "            for key, child in parts.items():\n"
+        "                transform = table[key]\n"
+        "                yield transform(self, child)"
+    )
+    rows[9].body = "def bundle(job, bundle): return job.process(bundle)\n"
+    order = await _order(state, rows, _CALLBACK)
+    if source == "self.RULES":
+        assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+        assert "Meter::add_fee" not in state.body_group
+    else:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("rebind", [True, False])
+@pytest.mark.parametrize("receiver", ["self", "other"])
+@pytest.mark.parametrize("constructor", ["self.__class__", "Other"])
+async def test_a_copy_must_dispatch_through_the_factory_entry(
+    receiver: str, constructor: str, rebind: bool
+) -> None:
+    state, rows = _case(callback=True)
+    rows[6].start_line = rows[6].end_line = 25
+    setup = "cls = Runner" if rebind else "pass"
+    rows[3] = _factory_loop(
+        "        def __init_subclass__(cls):\n"
+        "            def replacement(self, data): cls = type(self); return cls(data)\n"
+        f"            {setup}\n"
+        "            cls.copy = replacement\n"
+        f"        def copy(self, data): return {constructor}(data, self.meter)\n"
+        f"        def execute(self): return list({receiver}.apply_rules([]))"
+    )
+    rows[9] = _unit(
+        "ops",
+        "bundle",
+        "def bundle(job, bundle):\n    nested = job.copy(data=bundle)\n    return nested.execute()",
+        6,
+    )
+    rows[9].via = "both"
+    order = await _order(state, rows, _CALLBACK)
+    if receiver == "self" and constructor == "self.__class__" and not rebind:
+        assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+    else:
+        assert order[:5] == rows[:5]
+
+
+@pytest.mark.parametrize("receiver", ["self", "self.child"])
+async def test_an_outer_loop_can_pass_a_different_job_to_a_nested_handler(receiver: str) -> None:
+    state, rows = _job_case("self.child = Child()")
+    rows[0] = _loop_entry()
+    rows.append(
+        _unit(
+            "api",
+            "Job::process",
+            f"    def process(self, parts): return self.handlers['round']({receiver}, parts['round'])",
+            15,
+        )
+    )
+    order = await _order(state, rows, _CALLBACK)
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is (receiver == "self")
+
+
+async def test_a_competing_return_can_bypass_a_guarded_handler() -> None:
+    state, rows = _job_case("pass")
+    rows[0] = _unit(
+        "api",
+        "Job::apply_rules",
+        "    def apply_rules(self, data):\n"
+        "        if data: return self.handlers['round'](self, self.data['round'])\n"
+        "        return fixed_round(self, self.data['round'])",
+        10,
+    )
+    rows[0].via = "both"
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert (await _order(state, rows, query))[:5] == rows[:5]
     assert not state.body_group
 
 
