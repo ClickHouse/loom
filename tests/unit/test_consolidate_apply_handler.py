@@ -527,8 +527,10 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
         {"pinned": True},
         {"content_sha256": "b" * 64},
         {"files": ["team.py"]},
+        {"seq": 0},
+        {"readers": ["reader"]},
     ],
-    ids=["conflict", "pending", "pin", "rewrite", "scope"],
+    ids=["conflict", "pending", "pin", "rewrite", "scope", "seq", "readers"],
 )
 @pytest.mark.asyncio
 async def test_a_change_at_the_same_version_during_embedding_skips_the_cluster(

@@ -282,6 +282,8 @@ def _consolidation_canonical_row(
         "pinned": 0,
         "pinned_by": "",
         "run_id": "-",
+        "seq": None,
+        "readers": [],
         "entities": _union_preserving_order(cluster, "entities"),
         "memory_id": memory_id,
         "redacted_at": None,
@@ -447,6 +449,9 @@ WHERE m.org = {org:String}
   -- the members' keys too: `memory_key` is in both sort keys, `memory_id` in neither
   AND (empty({keys:Array(String)}) OR m.memory_key IN {keys:Array(String)})
   AND (empty({keys:Array(String)}) OR e.memory_key IN {keys:Array(String)})
+  -- A summary has no position in a source run and no reader list of its own.
+  AND m.seq IS NULL
+  AND m.readers.size0 = 0
   -- Pinned and locked rows stay out of a cluster; one pinned or locked
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
@@ -968,6 +973,8 @@ def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
         or bool(row.requires_review)
         or row.redacted_at is not None
         or bool(row.pinned)
+        or row.seq is not None
+        or bool(row.readers)
         or refuses_cross_key_retirement(row)
         or fact_scope.is_scoped(row.tags)
         or holds_reserved(row.tags or ())

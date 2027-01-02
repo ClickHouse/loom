@@ -139,7 +139,10 @@ def test_the_summary_carries_its_sources_entities() -> None:
         _row("dog_name", 100, _ONES, ["bowie"]),
         _row("dog_food", 200, _PART, ["bowie", "kibble"]),
     )
-    assert _summary(cluster)["entities"] == ["bowie", "kibble"]
+    summary = _summary(cluster)
+    assert summary["entities"] == ["bowie", "kibble"]
+    assert summary["seq"] is None
+    assert summary["readers"] == []
 
 
 @pytest.mark.parametrize("mark", sorted(SENTINEL_ENTITIES))
@@ -202,6 +205,8 @@ _HELD = {
     "status": "'conflicted'",
     "requires_review": "1",  # put under review
     "pinned": "1",
+    "seq": "0",
+    "readers": "['reader']",
     "lock_mode": "'no_delete'",
     "sensitivity": "'high'",
     "tombstoned_at": "now()",  # deleted
@@ -388,6 +393,8 @@ def test_a_member_retyped_or_set_aside_since_the_read_is_held() -> None:
     that became a hypothesis, or a decision set aside, after its read."""
     member = {"content_sha256": "sha"}
     assert not consolidate._held_since(_head(), member)
+    assert consolidate._held_since(_head(seq=0), member)
+    assert consolidate._held_since(_head(readers=["reader"]), member)
     assert consolidate._held_since(_head(status="conflicted"), member)
     assert consolidate._held_since(_head(memory_type="hypothesis"), member)
     assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), member)
