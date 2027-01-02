@@ -2020,10 +2020,9 @@ def _rerank_pool(endpoint: str) -> int:
 
 def index_head_max() -> int:
     """The largest reranker head whose search keeps its vector leg on the index path: the
-    candidates the leg asks the index for (`candidate_count` of `fused_rows` of the rows a
-    search with no other field asks for, `page_rows`, at `vector_hnsw_rescore_multiplier`
-    per row) stay within `vector_index_candidate_ceiling`. Both settings are live, so it
-    is counted once for each pair of their values."""
+    candidates a search with no other field asks the index for (`index_candidates`) stay
+    within `vector_index_candidate_ceiling`. Both settings are live, so it is counted once
+    for each pair of their values."""
     return _index_head_max(
         settings.vector_hnsw_rescore_multiplier, settings.vector_index_candidate_ceiling
     )
@@ -2031,14 +2030,22 @@ def index_head_max() -> int:
 
 @functools.cache
 def _index_head_max(per_row: float, ceiling: int) -> int:
-    from server.knowledge.app.search_legs import fused_rows
-
     asked = KnowledgeSearchInput(org="-", namespace="-", query="")
     head = 0
     # The candidates grow with the head, so the first head past the ceiling ends the count.
-    while vi.candidate_count(fused_rows(page_rows(asked, head + 1)), per_row) <= ceiling:
+    while index_candidates(asked, head + 1, per_row) <= ceiling:
         head += 1
     return head
+
+
+def index_candidates(input: KnowledgeSearchInput, pool: int, per_row: float) -> int:
+    """The candidates each vector leg of `input`'s search asks a namespace's index for,
+    with a reranker head of `pool` (0 when none applies): `candidate_count` of `fused_rows`
+    of the rows the search asks its legs for (`page_rows`), at `per_row` candidates a row.
+    Past `vector_index_candidate_ceiling` the namespace is ranked by its scan."""
+    from server.knowledge.app.search_legs import fused_rows
+
+    return vi.candidate_count(fused_rows(page_rows(input, pool)), per_row)
 
 
 async def _rerank(

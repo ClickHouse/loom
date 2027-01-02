@@ -12,6 +12,7 @@ from server.memory.api.ops_crud import memory_pin, memory_set
 from server.memory.domain.memory_readers import (
     MAX_READERS,
     blocks,
+    caller_is_shared,
     caller_principals,
     can_change,
     grant_list,
@@ -80,6 +81,14 @@ def test_can_change_an_open_row_only_as_its_user() -> None:
     assert can_change(["alice"], frozenset({"bob"}), "alice") is False
 
 
+def test_the_writer_can_change_a_list_that_omits_them() -> None:
+    assert can_change(["dr_rao"], frozenset({"alice"}), "alice") is True
+    assert can_change(["dr_rao"], frozenset(), "-", shared_caller=True) is True
+    assert can_change(["dr_rao"], frozenset(), "-", shared_caller=False) is False
+    assert can_change(["dr_rao"], frozenset(), "alice", shared_caller=True) is False
+    assert can_change(["dr_rao"], frozenset({"bob"}), "alice") is False
+
+
 def test_reach_sql_keeps_an_open_row_and_a_shared_one() -> None:
     params: dict[str, object] = {}
     sql = reach_sql("user_id = {uid:String}", params, ["dr_rao"])
@@ -132,7 +141,77 @@ def test_auth_off_trusts_the_declared_user(monkeypatch: pytest.MonkeyPatch) -> N
     set_current_auth(_auth())
     assert caller_principals("dr_rao") == frozenset({"dr_rao"})
     assert caller_principals("-") == frozenset()
+    assert caller_is_shared("-") is True
+    assert caller_is_shared("alice") is False
     set_current_auth(None)
+
+
+def test_a_required_token_pinned_to_a_person_is_not_the_shared_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    set_current_auth(_auth(read_user_id="alice"))
+    assert caller_is_shared("-") is False
+    set_current_auth(None)
+
+
+def test_an_unpinned_service_token_is_the_shared_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    set_current_auth(
+        AuthInfo(
+            subject="sa:bot",
+            org="o",
+            namespaces=("n",),
+            roles=("writer",),
+            is_service_account=True,
+            read_user_id="",
+        )
+    )
+    assert caller_is_shared("alice") is True
+    set_current_auth(
+        AuthInfo(
+            subject="sa:bot",
+            org="o",
+            namespaces=("n",),
+            roles=("writer",),
+            is_service_account=True,
+            read_user_id="-",
+        )
+    )
+    assert caller_is_shared("alice") is True
+    set_current_auth(None)
+
+
+def test_a_named_user_search_also_returns_open_shared_rows() -> None:
+    from server.memory.domain.search_sql import _build_where
+    from server.memory.domain.search_types import SearchQuery
+
+    def query(**kw: object) -> SearchQuery:
+        base: dict[str, object] = {
+            "org": "o",
+            "namespace": "n",
+            "scope": "private",
+            "agent": "*",
+            "embedding_model": "m",
+            "query_vec": [0.0],
+            "top_k": 5,
+        }
+        base.update(kw)
+        return SearchQuery(**base)
+
+    named, _params = _build_where(query(user_id="dr_rao"))
+    sql = " ".join(named)
+    assert "e.user_id = '-'" in sql
+    assert "empty(e.readers)" in sql
+    assert "hasAny(e.readers" in sql
+    shared, _params = _build_where(query(user_id="-"))
+    assert "e.user_id = '-'" not in " ".join(shared)
+    open_read, _params = _build_where(query())
+    open_sql = " ".join(open_read)
+    assert open_sql.count("empty(e.readers)") == 1
+    assert "e.user_id = {user_id:String}" not in open_sql
 
 
 def _set_body(**extra: object) -> dict[str, object]:
