@@ -147,6 +147,22 @@ async def test_the_call_in_setup_must_not_hide_the_requested_operation(other: st
 
 
 @pytest.mark.parametrize(
+    "other",
+    [
+        "filters.apply('rows[:2]', data)",
+        "filters.apply(other, data)",
+        "filters.Apply(other, data)",
+        "filters._apply(other, data)",
+        "filters.apply",
+    ],
+)
+def test_an_inline_setup_does_not_hide_a_separate_request(other: str) -> None:
+    rows = _rows()
+    query = f"I used `bottom(rows)` with filters.apply. What does `{other}` return?"
+    assert place_python_registry(_state(), rows, query, []) is rows
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [
         ("name[4:]", "name[5:]"),

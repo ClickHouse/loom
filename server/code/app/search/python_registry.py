@@ -22,17 +22,21 @@ def _call(query: str, package: str) -> str:
     entry = rf"(?<![\w.]){re.escape(package)}\.[a-z]\w*"
     # Count candidates before parsing. A nested call or an indexed
     # result can be the real question even if the setup looks simpler.
-    if (
-        not re.search(entry + r"\b", query)
-        or len(re.findall(r"(?<![\w.])\w+\s*\(", query)) != 1
-        or len(re.findall(r"\.[a-z]\w*\s*\(", query)) > 1
-    ):
+    if not re.search(entry + r"\b", query) or len(re.findall(r"(?<![\w.])\w+\s*\(", query)) != 1:
         return ""
-    names = _INLINE.findall(query)
-    names.extend(
-        m[2] for m in re.finditer(entry + r"""\(\s*(['"])([a-z]\w*)\([^()'"]*\)\1\s*[,)]""", query)
-    )
-    return names[0] if len(names) == 1 else ""
+    calls = re.findall(r"\.\s*\w+\s*\(", query)
+    if not calls:
+        # A standalone expression in the setup may be unrelated to the
+        # question. Require the user to ask about the expression itself.
+        requests = [s for s in re.split(r"(?<=[.?!])\s+", query) if s.endswith("?")]
+        match = _INLINE.search(" ".join(requests))
+        return match[1] if match else ""
+    if len(calls) != 1:
+        return ""
+    # The only dotted call must enclose the literal, regardless of the
+    # spelling of another method or how deeply its arguments are nested.
+    literal = re.search(entry + r"""\(\s*(['"])([a-z]\w*)\([^()'"]*\)\1\s*[,)]""", query)
+    return literal[2] if literal else ""
 
 
 def _package(unit: CodeUnit) -> str:
