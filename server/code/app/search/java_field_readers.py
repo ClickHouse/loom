@@ -65,7 +65,7 @@ def _setting(ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]) -> 
         or len(set(objects)) != 1
         # A setup call can coexist with a request on an unresolved qualifier.
         or not _CALLS.search(_request(text))
-        or re.search(r"\. *[\w$]+ *\(", _CALLS.sub(" ", text))
+        or re.search(r"\. *(?:<|[\w$]+ *\()", _CALLS.sub(" ", text))
         or not plain_receiver(text, objects[0])
         or not matches_receiver(text, objects[0], owner)
         or not asks_for_behavior_source(query)

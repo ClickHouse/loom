@@ -252,6 +252,9 @@ async def test_unrelated_or_ambiguous_calls_keep_the_candidate_pool(
         "I use a Parser named decoder. ",
         "I use a Parser called `decoder`. ",
         "I use a Parser<?> named decoder. ",
+        "I use a RecordDecoder<String> primary and a Parser<?> named decoder. ",
+        "I use a RecordDecoder<?> primary and a Parser<Foo<Bar>> decoder. ",
+        "I use a RecordDecoder<Foo<Bar>> primary and a MAP<?> decoder; ",
         "var decoder = new Alternative(); ",
         "decoder is an OtherDecoder. ",
         "I configured a DifferentDecoder. ",
@@ -286,6 +289,19 @@ async def test_two_setup_calls_cannot_supply_the_requested_receiver(
     order = await _order(repo, st, rows, query, 5)
     assert not st.body_group
     assert [u.unit_id for u in order] == [u.unit_id for u in rows]
+    repo.file_rows_for_paths.assert_not_awaited()
+
+
+@pytest.mark.parametrize("caller", ["backup.<String>", "backup. <Map<A, B>>", "this.backup.<T>"])
+async def test_a_type_argument_must_not_hide_another_receiver(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    repo, st, rows = _case(monkeypatch)
+    query = _QUERY.replace("decoder.read", caller + "read").replace(
+        "return?", "return after decoder.reset()?"
+    )
+    order = await _order(repo, st, rows, query, 5)
+    assert not st.body_group and all(u.unit_id != "apply" for u in order)
     repo.file_rows_for_paths.assert_not_awaited()
 
 

@@ -327,14 +327,20 @@ def _variable_type(text: str, variable: str, *, implied: str = "") -> str:
     text = text.replace("`", "")
     if re.search(rf"\bvar +{variable} *=(?! *new )", text):
         return ""
+    # Strip one nesting level at a time so that two generic declarations
+    # cannot become one type followed by the second variable's name.
+    for _ in range(8):
+        text, count = re.subn(r"\b([A-Z]\w*) *<[^;=()<>]*>", r"\1", text)
+        if not count:
+            break
+    if re.search(r"\b[A-Z]\w* *<", text):
+        return ""
     # A phrase like "XML tree" may describe a format rather than a type.
-    descriptions = re.findall(
-        rf"\b([A-Z]\w*)(?: *<[^;=()]*>)? +(?:(named|called) +)?{variable}\b", text
-    )
+    descriptions = re.findall(rf"\b([A-Z]\w*) +(?:(named|called) +)?{variable}\b", text)
     matches.update(kind for kind, named in descriptions if named or not kind.isupper())
     declared = re.findall(
         rf"\b([A-Z]\w*|boolean|byte|char|double|float|int|long|short)"
-        rf"(?: *<[^;=()]*>)?((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
+        rf"((?: *\[\])*) +{variable}\b *(?=[=):;,.]|$)",
         text,
     )
     matches.update(kind + dimensions for kind, dimensions in declared)
