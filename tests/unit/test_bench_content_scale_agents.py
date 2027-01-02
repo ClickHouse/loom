@@ -3,6 +3,7 @@ search tool is served on a local port."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import shlex
@@ -19,12 +20,14 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from bench import agent_command
 from bench import content_scale_agents as agents
 from bench import content_scale_gates as gates
+from server.cli.access import _add_mint_token_parser
+from server.core.read_envelope import LegCoverage, VectorLeg
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
 from server.settings import settings
@@ -551,21 +554,46 @@ def _today_server(
     *,
     claimed: list[str] | None = None,
     reads_org: bool = False,
+    subject: str = "bench-agent",
+    fanned: list[str] | None = None,
 ) -> Starlette:
-    """Today's server for the token "agent-token" in org "bench", reached under run 0's
-    prefix: its knowledge.search a tool over `search`, and its `/v1/whoami` and
+    """Today's server for the token "agent-token" of `subject` in org "bench", reached under
+    run 0's prefix: its knowledge.search a tool over `search`, and its `/v1/whoami` and
     `namespace.list_accessible` answering that the token claims `claimed` (`reads` by
     default), reads `reads`, and the org when `reads_org`. Each answer it gives about the
-    token is counted in `state.introspected`."""
+    token is counted in `state.introspected`, and each search's body is kept in
+    `state.bodies`. A search with the full coverage view answers, in its knowledge leg, the
+    namespaces its vector search ranked: `fanned` (`reads` by default), which an all_mine
+    search's fan-out keeps, and no vector list when it is empty."""
     claimed = reads if claimed is None else claimed
+    fanned = reads if fanned is None else fanned
     app = agents.tool_app(search, "agent-token", "bench", reads)
+    [tool] = app.routes
     app.state.introspected = 0
+    app.state.bodies = []
+
+    async def knowledge_search(request: Request) -> Response:
+        reply = await tool.endpoint(request)
+        body = await request.json()
+        app.state.bodies.append(body)
+        if reply.status_code != 200 or body.get("coverage") != "full":
+            return reply
+        vector = [VectorLeg(namespace=ns, method="brute_force") for ns in fanned]
+        leg = LegCoverage(leg="knowledge", state="searched", vector=vector or None)
+        coverage = {"legs": [leg.model_dump(mode="json")]}
+        return JSONResponse({**json.loads(reply.body), "coverage": coverage})
 
     async def whoami(request: Request) -> JSONResponse:
         app.state.introspected += 1
         if request.headers.get("authorization") != "Bearer agent-token":
             return JSONResponse({"authenticated": False, "reason": "bad token"})
-        me = {"authenticated": True, "org": "bench", "namespaces": claimed, "reads_org": reads_org}
+        me = {
+            "authenticated": True,
+            "subject": subject,
+            "org": "bench",
+            "namespaces": claimed,
+            "reads_org": reads_org,
+        }
         return JSONResponse(me)
 
     async def accessible(request: Request) -> JSONResponse:
@@ -576,7 +604,8 @@ def _today_server(
         rows = [{"namespace": ns, "role": "viewer"} for ns in reads]
         return JSONResponse({"rows": rows, "wildcard_role": None})
 
-    app.router.routes += [
+    app.router.routes[:] = [
+        Route(agents.ROUTE, knowledge_search, methods=["POST"]),
         Route("/0/v1/whoami", whoami),
         Route("/0/v1/namespace.list_accessible", accessible, methods=["POST"]),
     ]
@@ -603,9 +632,13 @@ async def test_todays_search_is_probed_in_each_namespace_and_refused_without_a_p
         another = agents.Served(f"{url}/0", "another")
         with pytest.raises(SystemExit, match="401"):
             await agents.today_probe(another, "bench", sets)
-    # Each namespace searched alone, whatever else the token reads.
-    once = [([ns], query, agents.PAGE) for ns, query in sets.items()]
-    assert asked == [*once, *once]
+    # Each namespace searched alone as an agent's tool asks it, then with all_mine, which
+    # reads the other set too: the second set's all_mine search is not sent once its own
+    # search finds nothing.
+    a_this, s_this = [([ns], query, agents.PAGE) for ns, query in sets.items()]
+    a_all = (["beir-arguana", "beir-scidocs"], "a query", agents.PAGE)
+    s_all = (["beir-scidocs", "beir-arguana"], "b query", agents.PAGE)
+    assert asked == [a_this, a_all, s_this, a_this, a_all, s_this, s_all]
 
     async with agents.serving(_today_server(search, ["beir-fiqa"])) as url:
         today = agents.Served(f"{url}/0", "agent-token")
@@ -650,6 +683,123 @@ async def test_a_token_that_reads_past_the_sets_is_refused_before_any_search(
     # An all_mine search or a named list would reach it on today's path alone.
     assert asked == []
     assert app.state.introspected == 2
+
+
+async def test_an_end_users_token_is_refused_before_any_search() -> None:
+    asked: list[list[str]] = []
+
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        asked.append(list(namespaces))
+        return [{"source_uri": "beir:d1"}]
+
+    sets = {"beir-arguana": "a query", "beir-scidocs": "b query"}
+    # A token an end-user issuer signs: today's server reads a call that leaves out
+    # namespace_scope as "this" for it, the shard path's tool as all_mine.
+    app = _today_server(search, list(sets), subject="user:alice")
+    async with agents.serving(app) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
+        with pytest.raises(SystemExit, match=r"is an end user's \(user:alice\)") as refused:
+            await agents.today_probe(today, "bench", sets)
+    why = str(refused.value)
+    assert "mint a viewer token for the sets' namespaces for a subject that holds" in why
+    # The remedy is a command `loom mint-token` parses once `<agent>` names the subject.
+    command = why.rpartition("(loom ")[2].removesuffix(")").replace("<agent>", "bench-agent")
+    parser = argparse.ArgumentParser()
+    _add_mint_token_parser(parser.add_subparsers())
+    minted = parser.parse_args(shlex.split(command))
+    assert (minted.subject, minted.org, minted.roles) == ("bench-agent", "bench", ["viewer"])
+    assert minted.namespaces == ["beir-arguana,beir-scidocs"]
+    assert asked == []
+    assert app.state.introspected == 2
+
+    async with agents.serving(_today_server(search, list(sets))) as url:
+        await agents.today_probe(agents.Served(f"{url}/0", "agent-token"), "bench", sets)
+    assert len(asked) == 4
+
+
+async def test_todays_probe_refuses_a_set_its_all_mine_search_does_not_read() -> None:
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        return [{"source_uri": "beir:d1"}]
+
+    sets = {"beir-arguana": "a query", "beir-scidocs": "b query"}
+    app = _today_server(search, list(sets))
+    async with agents.serving(app) as url:
+        await agents.today_probe(agents.Served(f"{url}/0", "agent-token"), "bench", sets)
+    # Each set asked once as an agent's tool asks it, and once with all_mine at the full
+    # coverage view, which names every namespace the search ranked.
+    seen = [(b["namespace"], b["namespace_scope"], b.get("coverage")) for b in app.state.bodies]
+    assert seen == [
+        ("beir-arguana", "this", None),
+        ("beir-arguana", "all_mine", "full"),
+        ("beir-scidocs", "this", None),
+        ("beir-scidocs", "all_mine", "full"),
+    ]
+    assert {b["query"] for b in app.state.bodies[:2]} == {"a query"}
+    assert {b["top_k"] for b in app.state.bodies} == {agents.PAGE}
+
+    # The fan-out leaves beir-scidocs out, as it does a namespace whose kind is outside
+    # knowledge_search_fanout_kinds: an all_mine call would read one set there, two on the
+    # shard path.
+    app = _today_server(search, list(sets), fanned=["beir-arguana"])
+    async with agents.serving(app) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
+        with pytest.raises(SystemExit, match="does not read beir-scidocs") as refused:
+            await agents.today_probe(today, "bench", sets)
+    # Each way the fan-out leaves a namespace out is named, with its remedy.
+    why = str(refused.value)
+    assert "its kind is outside knowledge_search_fanout_kinds, when it is deleted," in why
+    assert "or when knowledge_search_max_namespaces cuts it" in why
+    assert why.endswith("restore the namespace, or raise the cap")
+    assert len(app.state.bodies) == 2
+
+    # A reply that does not say which namespaces it read fails closed.
+    app = _today_server(search, list(sets), fanned=[])
+    async with agents.serving(app) as url:
+        today = agents.Served(f"{url}/0", "agent-token")
+        with pytest.raises(SystemExit, match="cannot tell which namespaces"):
+            await agents.today_probe(today, "bench", sets)
+    # So does a coverage in another shape, which names no namespace it read.
+    for coverage in (
+        {"legs": [{"leg": "knowledge", "vector": [{"method": "brute_force"}]}]},
+        {"legs": [{"leg": "knowledge", "vector": ["beir-arguana"]}]},
+        {"legs": ["knowledge"]},
+        {"legs": {"leg": "knowledge"}},
+        ["knowledge"],
+    ):
+        assert agents.vector_namespaces({"coverage": coverage}) is None
+
+
+async def test_the_tool_answers_me_as_todays_transport_and_op_do() -> None:
+    async def search(namespaces: Sequence[str], query: str, top_k: int) -> list[dict[str, Any]]:
+        return []
+
+    app = agents.tool_app(search, "right", "bench", ["beir-arguana"])
+    async with agents.serving(app) as url, httpx.AsyncClient(base_url=f"{url}/1") as client:
+
+        async def post(**fields: Any) -> httpx.Response:
+            body = {"org": "bench", "namespace": "beir-arguana", "query": "text", **fields}
+            return await client.post("/v1/knowledge.search", json=body, headers=_bearer("right"))
+
+        # Today's transport maps an addressed @me after the body validates and before its
+        # gate checks the org: the run's agent is no end user.
+        addressed = [await post(namespace="@me"), await post(namespace="@me", org="another")]
+        # The op's strict read takes the names in order, @me before its read check.
+        named = await post(namespaces=["@me"])
+        unread_first = await post(namespaces=["beir-fiqa", "@me"])
+        me_first = await post(namespaces=["@me", "beir-fiqa"])
+        listed = await post(namespaces=["beir-arguana"])
+    message = "'@me' names an end user's personal collection"
+    for r in addressed:
+        assert r.status_code == 400
+        assert r.json() == {"detail": {"code": "VALIDATION_FAILED", "message": message}}
+    for r in (named, me_first):
+        assert r.status_code == 422
+        assert r.json() == {"detail": {"code": "VALIDATION_FAILED", "message": message}}
+    assert unread_first.status_code == 403
+    assert unread_first.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert "beir-fiqa" in unread_first.json()["detail"]["message"]
+    assert listed.status_code == 200
+    assert app.state.searches == 1
 
 
 def test_a_reply_is_priced_from_its_usage_and_refused_where_no_price_holds() -> None:

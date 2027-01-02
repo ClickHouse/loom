@@ -2,11 +2,11 @@
 task run by an agent command under the agent command contract (`bench/agent_command.py`)
 once with its one search tool on each path, and the verdict of the pairs (`paired_runs`).
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
-`knowledge.search` is asked once before anything is written, with the namespaces the
-agent's token reads there (`today_probe`), and this process relays the agents' calls to it,
-noting the runs in which it left a call unanswered (`relay_app`, `Unanswered`). Each run's
-model dollars are priced from its reply's usage, or from the usage file a run that ended
-with no reply kept (`reply_usd`, `unreplied_usd`).
+`knowledge.search` is asked before anything is written, with the namespaces the agent's
+token reads there (`today_probe`), and this process relays the agents' calls to it, noting
+the runs in which it left a call unanswered (`relay_app`, `Unanswered`). Each run's model
+dollars are priced from its reply's usage, or from the usage file a run that ended with no
+reply kept (`reply_usd`, `unreplied_usd`).
 """
 
 from __future__ import annotations
@@ -37,10 +37,14 @@ from bench import beir_knowledge as beir
 from bench import content_scale_load as load
 from bench.bootstrap import paired_bootstrap
 from bench.content_scale_gates import ANSWER_MARGIN, ANSWER_QUERIES
+from server.auth.gateway import personal_namespace
 from server.auth.jwt import AuthInfo
+from server.core.errors import ValidationError as RequestInvalid
 from server.core.numbers import FROM_THE_WIRE
+from server.core.principals import USER, principal_id
 from server.identity.api.models import NamespaceListAccessibleOutput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.app import readable
 from server.observability import cost_accumulator
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -344,9 +348,11 @@ def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Star
     """An agent's search tool in `org` at `ROUTE`, with `token` as its bearer, answered by
     `search` in knowledge.search's shape. It reads the body as today's HTTP transport does
     (`gates.with_resolved_org`, then `KnowledgeSearchInput` from the wire) and refuses what
-    today's refuses, in its order: another org or an addressed namespace outside `reads`,
-    the ones the agent's token reads on today's server, then a `top_k` past
-    `search_top_k_max`, then a `namespaces` name outside `reads`.
+    today's refuses, in its order: an addressed `@me` with 400, as the transport maps it
+    before its gate and the run's agent is no end user; another org or an addressed
+    namespace outside `reads`, the ones the agent's token reads on today's server; a `top_k`
+    past `search_top_k_max`; then the `namespaces` names in order, as the op's strict read
+    takes them, `@me` with 422 and a name outside `reads` with 403.
 
     A call searches the namespaces the op reads for it: the addressed one under
     `namespace_scope: "this"`, it and `reads` under `all_mine`, and with a `namespaces`
@@ -375,6 +381,10 @@ def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Star
         except ValidationError as e:
             errors = e.errors(include_url=False, include_input=False, include_context=False)
             return refusal(422, "VALIDATION_FAILED", "Input validation failed", errors=errors)
+        try:
+            personal_namespace(agent, org, asked.namespace)
+        except ValueError as e:
+            return refusal(400, "VALIDATION_FAILED", str(e))
         if asked.org != org:
             message = f"the run's agent reads no namespace of org {asked.org!r}"
             return refusal(403, gates.ROLE_REFUSAL_CODE, message)
@@ -383,8 +393,13 @@ def tool_app(search: Search, token: str, org: str, reads: Sequence[str]) -> Star
         if asked.top_k > (most := settings.search_top_k_max):
             message = f"top_k: {asked.top_k} sent, at most {most} (setting search_top_k_max)."
             return refusal(422, "VALIDATION_FAILED", message)
-        if unread := [ns for ns in asked.namespaces if ns not in reads]:
-            return not_read(unread[0])
+        for name in asked.namespaces:
+            try:
+                named = readable.resolve_alias(agent, org, name)
+            except RequestInvalid as e:
+                return refusal(e.status_code, e.code, e.message)
+            if named not in reads:
+                return not_read(named)
         if asked.namespaces:
             reached = [asked.namespace, *asked.namespaces]
         elif asked.namespace_scope == "all_mine":
@@ -463,10 +478,13 @@ async def serving(app: Starlette) -> AsyncIterator[str]:
 
 
 async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str]) -> None:
-    """The agent's token checked on today's server: the namespaces it claims (`/v1/whoami`)
-    and those its subject's grants add for a flat token (`namespace.list_accessible`).
-    SystemExit when they cannot be read, or when they take in the whole org or a namespace
-    outside `asked`, which an `all_mine` search would reach on today's path alone."""
+    """The agent's token checked on today's server: its subject and the namespaces it claims
+    (`/v1/whoami`), and those its subject's grants add for a flat token
+    (`namespace.list_accessible`). SystemExit when they cannot be read, when the subject is
+    an end user's (`user:<id>`), whose call with no `namespace_scope` today's server reads
+    as `this` where the shard path's tool reads it as `all_mine`, or when they take in the
+    whole org or a namespace outside `asked`, which an `all_mine` search would reach on
+    today's path alone."""
     try:
         got = await client.post("/v1/namespace.list_accessible", json={"org": org})
         got.raise_for_status()
@@ -474,6 +492,7 @@ async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str])
         got = await client.get("/v1/whoami")
         got.raise_for_status()
         me = got.json()
+        subject = str(me["subject"])
         claimed = sorted(me["namespaces"])
         reads_org = me["reads_org"]
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
@@ -481,6 +500,15 @@ async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str])
             f"the namespaces the agent's token reads on today's server at {client.base_url}: {e}"
         ) from e
     sets = ", ".join(asked)
+    if principal_id(subject, USER):
+        raise SystemExit(
+            f"the agent's token in {TOKEN} is an end user's ({subject}): today's "
+            'knowledge.search reads a call that leaves out namespace_scope as "this" for an '
+            "end user, and the shard path's tool as all_mine, so the pairs would compare "
+            "unlike reads: mint a viewer token for the sets' namespaces for a subject that "
+            f"holds no other grant (loom mint-token --subject <agent> --org {org} "
+            f"--namespaces {','.join(asked)} --roles viewer)"
+        )
     past = "which an all_mine search would reach on today's path alone"
     if reads_org or "*" in claimed:
         raise SystemExit(
@@ -503,13 +531,33 @@ async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str])
 
 
 async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None:
-    """Today's path checked before anything is written: the namespaces the agent's token
-    reads there (`token_reads`), then one `knowledge.search` in each set namespace of
-    `asked` for its query, as an agent's tool asks it. Once it passes, the token reads the
-    sets' namespaces and no other. SystemExit on an error or an empty page."""
+    """Today's path checked before anything is written: the agent's token (`token_reads`),
+    then in each set namespace of `asked` one `knowledge.search` for its query as an agent's
+    tool asks it, and one `all_mine` search with the full coverage view, whose knowledge leg
+    names each namespace its vector search ranked. Once it passes, the token reads the sets'
+    namespaces and no other, and an `all_mine` call reads every set there, as it does on the
+    shard path: the server's fan-out leaves out a namespace of a kind
+    `knowledge_search_fanout_kinds` does not name, a deleted one, or one past
+    `knowledge_search_max_namespaces`, and no viewer token can read those settings.
+    SystemExit on an error, an empty page, a set the `all_mine` search did not read, or a
+    reply that does not say which it read."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
         await token_reads(c, org, list(asked))
+
+        async def search(body: dict[str, Any]) -> dict[str, Any]:
+            try:
+                got = await c.post("/v1/knowledge.search", json=body)
+                got.raise_for_status()
+                reply = got.json()
+                if not isinstance(reply, dict):
+                    raise TypeError("the reply is not a JSON object")
+            except (httpx.HTTPError, ValueError, TypeError) as e:
+                raise SystemExit(
+                    f"today's knowledge.search at {today.base_url} in {body['namespace']}: {e}"
+                ) from e
+            return reply
+
         for namespace, query in asked.items():
             body = {
                 "org": org,
@@ -518,16 +566,39 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None
                 "query": query,
                 "top_k": PAGE,
             }
-            try:
-                got = await c.post("/v1/knowledge.search", json=body)
-                got.raise_for_status()
-                hits = got.json()["results"]
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
-                raise SystemExit(
-                    f"today's knowledge.search at {today.base_url} in {namespace}: {e}"
-                ) from e
-            if not hits:
+            if not (await search(body)).get("results"):
                 raise SystemExit(
                     f"today's knowledge.search at {today.base_url} found nothing in {namespace} "
                     f"for the agent's token in {TOKEN}"
                 )
+            fanned = await search({**body, "namespace_scope": "all_mine", "coverage": "full"})
+            read = vector_namespaces(fanned)
+            if read is None:
+                raise SystemExit(
+                    f"cannot tell which namespaces today's all_mine search in {namespace} at "
+                    f"{today.base_url} read: its full coverage names no knowledge leg's vector "
+                    "namespaces"
+                )
+            if missing := [ns for ns in asked if ns not in read]:
+                raise SystemExit(
+                    f"an all_mine search in {namespace} on today's server at {today.base_url} "
+                    f"does not read {', '.join(missing)}, so an all_mine call would read fewer "
+                    "sets there than on the shard path. Today's fan-out leaves a namespace "
+                    "out when its kind is outside knowledge_search_fanout_kinds, when it is "
+                    "deleted, or when knowledge_search_max_namespaces cuts it: register the "
+                    "set under a kind the setting names or add its kind to the setting, "
+                    "restore the namespace, or raise the cap"
+                )
+
+
+def vector_namespaces(reply: Mapping[str, Any]) -> set[str] | None:
+    """The namespaces a knowledge.search reply's knowledge leg ranked by vector, one
+    `coverage.legs[].vector` entry each, which the full coverage view lists whole; None when
+    the reply lists none, or not in that shape."""
+    try:
+        for leg in (reply.get("coverage") or {}).get("legs") or []:
+            if leg.get("leg") == "knowledge" and leg.get("vector"):
+                return {v["namespace"] for v in leg["vector"]}
+    except (AttributeError, KeyError, TypeError):  # a coverage in another shape
+        return None
+    return None
