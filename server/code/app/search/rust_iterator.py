@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from server.code.app.search.result_windows import BuilderWindow, ResultWindow, RustLines
+from server.code.app.search.result_windows import BuilderWindow, CompactLines, ResultWindow
 from server.code.app.search.rust_evidence import (
     _INERT,
     _declares,
@@ -268,7 +268,7 @@ def _outcomes(before_setup: str, first: int) -> set[int]:
 
 def _compact(unit: CodeUnit, lines: frozenset[int]) -> frozenset[int]:
     if all("\n" not in m[0] for m in _INERT.finditer(_source(unit))):
-        return RustLines(lines)
+        return CompactLines(lines)
     return lines
 
 

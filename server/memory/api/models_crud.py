@@ -41,6 +41,7 @@ from server.memory.api.models_common import (
     OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
+    ReadersField,
     ReviewedVersion,
     _Identity,
     version_number,
@@ -733,6 +734,17 @@ class MemorySetInput(
     # Flexible classification, filterable at recall via MemorySearchInput.tags;
     # per-tag retention/dedup/conflict policy via NamespaceRegisterInput.tag_registry.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Who may read this memory. Left out, a later version keeps the stored list.
+    readers: ReadersField = Field(
+        default=None,
+        max_length=64,
+        fail_fast=True,
+        description=(
+            "Principal ids allowed to read this memory: left out keeps the stored list, "
+            "empty keeps today's reach, and any other list replaces that reach so only "
+            "these ids can read it."
+        ),
+    )
     # Whether anyone decided it: `undecided` stores an idea nobody has settled, which a
     # search serves with that label and automatic recall leaves out. A pin decides, so
     # `undecided` with `pinned` is refused.
