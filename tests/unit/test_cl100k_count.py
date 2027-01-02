@@ -1,8 +1,8 @@
 """The hosted embedders' token count: cl100k exactly, from the file in TIKTOKEN_CACHE_DIR,
 with no other count standing in. Where the encoding cannot load, a process serving one of
 them refuses to start, `loom doctor` fails, naming the variable, `loom code backfill --embed`
-refuses before it indexes, a unit session stops at its start, naming the fetch, and
-`make cl100k` fails after its fetch, naming a writable directory."""
+refuses before it indexes, a unit session stops at its start, naming the fetch, and `make
+cl100k` fails after its fetch, naming the fix."""
 
 from __future__ import annotations
 
@@ -171,10 +171,10 @@ def test_a_file_that_does_not_match_the_pin_stops_the_session_naming_the_fetch(
     """A truncated download or another file at the path is not the file tiktoken loads."""
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
     (tmp_path / _provider.CL100K_FILE).write_bytes(b"not the encoding")
-    with pytest.raises(pytest.UsageError, match="no file matching the cl100k pin") as stopped:
+    with pytest.raises(pytest.UsageError) as stopped:
         unit_conftest.pytest_sessionstart(request.session)
-    assert str(tmp_path / _provider.CL100K_FILE) in str(stopped.value)
-    assert "`make cl100k`" in str(stopped.value)
+    fix = "unit tests reach no network, so run `make cl100k` to fetch it"
+    assert str(stopped.value) == NO_FILE.format(tmp_path / _provider.CL100K_FILE, fix)
 
 
 @pytest.mark.parametrize("variable", ["TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"])
@@ -190,68 +190,44 @@ def test_a_cache_directory_set_empty_stops_the_session_naming_the_variable(
     assert str(stopped.value) == EMPTY.format(variable)
 
 
-@pytest.mark.parametrize(
-    ("environment", "reason"),
-    [
-        ({"TIKTOKEN_CACHE_DIR": ""}, EMPTY.format("TIKTOKEN_CACHE_DIR")),
-        ({"DATA_GYM_CACHE_DIR": ""}, EMPTY.format("DATA_GYM_CACHE_DIR")),
-        ({"TIKTOKEN_CACHE_DIR": "{tmp}"}, NO_FILE.format("{tmp}/{file}", "the caller's fix")),
-    ],
-    ids=["tiktoken-empty", "data-gym-empty", "no-file"],
-)
-def test_a_missing_file_names_the_callers_fix_and_an_empty_variable_its_own(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, environment: dict[str, str], reason: str
-) -> None:
-    """A fetch helps only where tiktoken keeps the file, which it does not where a cache
-    variable it reads is set empty."""
-    monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
-    monkeypatch.delenv("DATA_GYM_CACHE_DIR", raising=False)
-    for name, value in environment.items():
-        monkeypatch.setenv(name, value.format(tmp=tmp_path))
-    want = reason.format(tmp=tmp_path, file=_provider.CL100K_FILE)
-    assert _provider.cl100k_missing("the caller's fix") == want
-
-
-@pytest.mark.parametrize(
-    ("cache", "reason"),
-    [
-        ("present", None),
-        (
-            "missing",
-            NO_FILE.format("{cache}/{file}", "name a writable directory in TIKTOKEN_CACHE_DIR"),
-        ),
-        ("empty", EMPTY.format("TIKTOKEN_CACHE_DIR")),
-    ],
-    ids=["present", "missing", "empty"],
-)
+@pytest.mark.parametrize("cache", ["present", "missing", "empty"])
 def test_make_cl100k_exits_0_with_the_file_and_names_the_fix_without_it(
-    tmp_path: Path, cache: str, reason: str | None
+    tmp_path: Path, cache: str
 ) -> None:
     """The target with a stand-in interpreter that runs this one for the check and exits 0
-    for the fetch, as unit tests reach no network, and as tiktoken's fetch does where it
-    cannot write the file. Each parameter is a make run of its own: the target is what is
-    checked."""
+    for the fetch, as unit tests reach no network. The missing case stands for a default
+    cache directory tiktoken cannot write: with neither cache variable set, its fetch then
+    keeps no file and still exits 0. Each parameter is a make run of its own: the target is
+    what is checked."""
     make = shutil.which("make") or pytest.skip("needs make")
     python = tmp_path / "python"
     python.write_text(
         f'#!/bin/sh\ncase "$2" in *get_encoding*) exit 0 ;; esac\nexec "{sys.executable}" "$@"\n'
     )
     python.chmod(0o755)
-    where = tmp_path / "cache"
-    where.mkdir()
+    # tiktoken's default directory, under TMPDIR.
+    where = tmp_path / "data-gym-cache"
     if cache == "present":
         assert CACHED is not None
+        where.mkdir()
         shutil.copyfile(CACHED, where / _provider.CL100K_FILE)
-    env = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}}
-    env["TIKTOKEN_CACHE_DIR"] = "" if cache == "empty" else str(where)
+    unset = {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"}
+    env = {k: v for k, v in os.environ.items() if k not in unset}
+    env["TMPDIR"] = str(tmp_path)
+    if cache == "empty":
+        env["TIKTOKEN_CACHE_DIR"] = ""
     result = run_inner([make, "cl100k", f"PYTHON={python}"], cwd=ROOT, env=env)
     output = result.stdout + result.stderr
-    if reason is None:
+    if cache == "present":
         assert (result.returncode, result.stderr) == (0, ""), output
         return
     # Make exits 2 when a recipe line fails, naming the line's own code.
     assert result.returncode == 2 and "Error 1" in result.stderr, output
-    want = reason.format(cache=where, file=_provider.CL100K_FILE)
+    if cache == "missing":
+        fix = "name a writable directory in TIKTOKEN_CACHE_DIR"
+        want = NO_FILE.format(where / _provider.CL100K_FILE, fix)
+    else:
+        want = EMPTY.format("TIKTOKEN_CACHE_DIR")
     assert result.stderr.splitlines()[0] == want, output
 
 

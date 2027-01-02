@@ -105,11 +105,9 @@ def cl100k_cached() -> bool:
 
 
 def cl100k_missing(fix: str) -> str | None:
-    """Why tiktoken would fetch the cl100k file at its next load, with its fix, or None
-    where the file is cached: the unit session's check and `make cl100k` print it. A missing
-    file's fix is the caller's `fix`, as theirs differ: the unit session's is `make cl100k`,
-    and the target's, after its own fetch, a writable directory. An empty cache variable's
-    is the same for both, as no fetch keeps the file."""
+    """Why tiktoken would fetch the cl100k file at its next load, or None where the file is
+    cached. `fix` ends the reason for a missing or mismatched file. An empty cache
+    variable's reason carries its own fix, since no fetch can keep a file there."""
     if cl100k_cached():
         return None
     if (path := cl100k_path()) is None:
