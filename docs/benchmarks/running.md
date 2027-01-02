@@ -2844,17 +2844,17 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   from 1 to 8: a write gives the loop up at each await, so the writes in flight each wait
   for about one block. Each loader wakes its loop every 50 ms and stops the run, naming the
   lag, once a wake comes half the timeout late: lower `--batch` or `--in-flight`.
-- These runs cut real text into windows by cl100k token count, as the content endpoint does
-  (8.84 windows a document), not by the fake embedder's own four characters a token. With
-  the fake embedder and the default 5-second timeout, a loader spends 65.8 ms of CPU a
-  document at `--batch 200` (`cpu_s_a_document`). Four loaders of 2,000 documents each, on
-  local stores, kept 1 to 2 writes in flight, with lag p99 0.16 to 0.23 s and at most
-  0.73 s; while all four ran, each landed 10.8 documents a second, about 0.71 of a core, and
-  peak RSS was 1.39 to 1.50 GB a loader. With `--in-flight 4` a loader stopped on a 2.7 s
-  lag. On the generator's documents (8.62 windows each) a loader spends 47.5 ms a document;
-  four kept 2 to 3 writes in flight, with lag p99 0.14 to 0.15 s, and each landed 12.5
-  documents a second, with peak RSS 1.37 to 1.44 GB. Rung `H1`'s 10^8 documents take about
-  1,830 core-hours of real text and 1,320 of the generator's.
+- Four loaders of 2,000 documents each ran on local stores with the fake embedder and the
+  default 5-second timeout, on real text cut into windows by cl100k token count as the
+  content endpoint does (8.84 windows a document), not by the fake embedder's own four
+  characters a token. A loader spent 65.8 ms of CPU a document at `--batch 200`
+  (`cpu_s_a_document`). The four kept 1 to 2 writes in flight, with lag p99 0.16 to 0.23 s
+  and at most 0.73 s; while all four ran, each landed 10.8 documents a second, about 0.71 of
+  a core, and peak RSS was 1.39 to 1.50 GB a loader. With `--in-flight 4` a loader stopped
+  on a 2.7 s lag. On the generator's documents (8.62 windows each) a loader spent 47.5 ms a
+  document; four kept 2 to 3 writes in flight, with lag p99 0.14 to 0.15 s, and each landed
+  12.5 documents a second, with peak RSS 1.37 to 1.44 GB. Rung `H1`'s 10^8 documents take
+  about 1,830 core-hours of real text and 1,320 of the generator's.
 - Run 54 loaders on a host of at least 64 vCPUs and 128 GB, as the commands above do: with
   the two cores the `--loaders` default keeps for the run's own process and the rest of the
   host, 54 loaders need 56, and 64 is the usual host size above that. A loader takes whole
