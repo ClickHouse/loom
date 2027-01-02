@@ -319,8 +319,15 @@ async def test_a_slice_input_can_still_write_a_scalar_destination(write: str) ->
         "name.SetString(raw)",
         'name := row.FieldByName("Name"); name.SetString(raw)',
         'name := row.FieldByName("Name"); name.Elem().Set(item)',
+        "row.Count++",
+        "row.Count--",
+        "r.store(row, items)",
+        "r.fill(target, items)",
+        "alias := target; fill(alias)",
+        "items = reflect.Append(other, item)",
         "items = other",
-        "different type",
+        "for _, row.Name = range values {}",
+        "if ready { count := 1; items = reflect.Append(items, reflect.ValueOf(count)) }; count++",
     ],
 )
 async def test_only_the_tested_slice_can_replace_the_destination(change: str) -> None:
@@ -335,9 +342,7 @@ async def test_only_the_tested_slice_can_replace_the_destination(change: str) ->
         + "        target.Set(items)\n    } else {\n"
         + "        target.SetString(raw)\n    }\n}\n"
     )
-    if change == "different type":
-        data = data.replace("MakeSlice(t,", "MakeSlice(other,")
-    elif change:
+    if change:
         data = data.replace("target.Set(items)", change + "\n        target.Set(items)")
     page[0] = _unit("Reader::read", data, 10)
     # Force a gap even though the caller and option check are small.
@@ -352,6 +357,120 @@ async def test_only_the_tested_slice_can_replace_the_destination(change: str) ->
         assert "target.SetString(raw)" in got[0].body
         assert "reflect.Append" not in got[0].body
         assert got[2:] == page[2:]
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ("MakeSlice(t,", "MakeSlice(other,"),
+        ("target.Set(items)", "other.Set(items)"),
+        ("t := target.Type()", "t := src.Type()"),
+        ("t = t.Elem()", "t = src.Type()"),
+        ("target = target.Elem()", "target = other"),
+        ("target = target.Elem()", ""),
+        ("items := reflect", "t := src.Type()\n        items := reflect"),
+        ("", ""),
+    ],
+)
+async def test_a_slice_type_stays_with_its_dereferenced_value(
+    original: str, replacement: str
+) -> None:
+    page = _page()
+    data = (
+        _SETUP
+        + "    t := target.Type()\n"
+        + "    if t.Kind() == reflect.Ptr {\n"
+        + "        t = t.Elem()\n        target = target.Elem()\n    }\n"
+        + "    if t.Kind() == reflect.Slice {\n"
+        + "        items := reflect.MakeSlice(t, 0, 1)\n"
+        + "        items = reflect.Append(items, next())\n" * 50
+        + "        target.Set(items)\n    }\n}\n"
+    )
+    assert original in data
+    page[0] = _unit("Reader::read", data.replace(original, replacement), 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    if original:
+        assert got == budget_units(page, budget)[0]
+    else:
+        assert got[0].granularity == "preview"
+        assert "target = target.Elem()" in got[0].body
+        assert "target.Set(items)" in got[0].body
+
+
+async def test_counting_input_values_can_prevent_a_scalar_default() -> None:
+    page = _page()
+    query = (
+        'I have a field Count int tagged `csv:"count,default:1"`. '
+        "I call csv.NewReader().Read(&row, values). What value does Count contain?"
+    )
+    body = """func (r *Reader) read(row *Record, values any) {
+    src := reflect.ValueOf(values)
+    t := src.Type()
+    if t.Kind() == reflect.Slice {
+        items := reflect.MakeSlice(t, 0, src.Len())
+        for i := 0; i < src.Len(); i++ {
+            raw := src.Index(i)
+            if !raw.IsZero() {
+                row.Count++
+                items = reflect.Append(items, raw)
+            }
+        }
+        reflect.ValueOf(&row.Values).Elem().Set(items)
+    }
+}
+"""
+    public = """func (r *Reader) Read(row *Record, values any) {
+    r.read(row, values)
+    r.applyDefaults(row)
+}
+"""
+    handler = """func (r *Reader) applyDefaults(row *Record) {
+    if r.opts.defaultValue && row.Count == 0 {
+        row.Count = 1
+    }
+}
+"""
+    page[0] = _unit("Reader::read", body, 10)
+    page[2] = _unit("Reader::Read", public, 170)
+    page[3] = _unit("Reader::applyDefaults", handler, 190)
+    got = await _reply(page, _budget(page), query)
+    assert "row.Count++" in got[0].body
+
+
+@pytest.mark.parametrize("owner", ["f", "other"])
+async def test_the_option_and_slice_type_must_describe_the_same_field(owner: str) -> None:
+    page = _page()
+    handler = (
+        "func (r *Reader) trimSpaces(row reflect.Value) {\n"
+        "    for _, f := range r.fields {\n"
+        "        dst := row.FieldByName(f.name)\n"
+        "        if f.trim {\n"
+        f"            if {owner}.typ.Kind() == reflect.Struct {{\n"
+        "                r.trimStruct(dst)\n"
+        f"            }} else if {owner}.typ.Kind() == reflect.Slice {{\n"
+        f"                items := reflect.MakeSlice({owner}.typ, 0, 1)\n"
+        + "                items = reflect.Append(items, next())\n"
+        * 85
+        + "                dst.Set(items)\n"
+        "            } else {\n"
+        "                dst.SetString(strip(dst.String()))\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+    page[3] = _unit("Reader::trimSpaces", handler, 190)
+    page[4] = _unit("Ignored", "func Ignored() {}\n", 400)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    if owner == "f":
+        assert got[3].granularity == "preview"
+        assert "dst.Set(items)" in got[3].body
+        assert "dst.SetString(strip(dst.String()))" in got[3].body
+        assert "reflect.Append" not in got[3].body
+    else:
+        assert got == budget_units(page, budget)[0]
 
 
 @pytest.mark.parametrize("case", ["fits", "short", "partial", "replaced"])

@@ -18,6 +18,7 @@ from server.code.app.search.go_callbacks import (
     callback_lookup,
 )
 from server.code.app.search.go_evidence import _QUOTED, go_source
+from server.code.app.search.go_registrations import _writes
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
@@ -126,7 +127,71 @@ def _initializes_element(call: Any) -> bool:
     )
 
 
-def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
+def _slice_destination(method: _Function, branch: Any, field: str, owners: set[str]) -> str:
+    """Tie the slice type to the value it describes, before the loop can change it."""
+    owner = field.rpartition(".")[0]
+    if (owner and owner not in owners) or _field(branch, "initializer"):
+        return ""
+    destination = ""
+    dereferenced: dict[str, Any] = {}
+    for step, left in _writes(method.node):
+        if step.start_byte >= branch.start_byte:
+            break
+        if destination:
+            name = _text(left)
+            if name not in {field, destination, owner}:
+                continue
+            # A pointer check can unwrap the type and value together.
+            if owner or name in dereferenced or _text(_one(step, "right")) != f"{name}.Elem()":
+                return ""
+            dereferenced[name] = step.parent
+            continue
+        name, expr = _binding(step)
+        if not name or step.parent.end_byte < branch.end_byte:
+            continue
+        function = _field(expr, "function")
+        if owner:
+            if (
+                _text(function, "field") == "FieldByName"
+                and _text(_one(expr, "arguments"), "operand") == owner
+            ):
+                destination = name
+        elif name == field and _text(function, "field") == "Type" and not _parts(expr, "arguments"):
+            destination = _text(function, "operand")
+    if dereferenced and dereferenced.get(field) != dereferenced.get(destination):
+        return ""
+    return destination if destination.isidentifier() else ""
+
+
+def _slice_assignments(block: Any, field: str, value: str) -> bool:
+    """A declaration in a nested block cannot authorize a later write outside it."""
+    local_end: dict[str, int] = {}
+    for step, left in _writes(block):
+        name = _text(left)
+        if name == field.partition(".")[0]:
+            return False
+        if step.type == "range_clause":
+            if any(child.type == "=" for child in step.children):
+                return False
+        elif step.type == "assignment_statement":
+            if local_end.get(name, 0) < step.end_byte:
+                return False
+            if name == value:
+                expr = _one(step, "right")
+                args = _parts(expr, "arguments")
+                if (
+                    _text(expr, "function") != "reflect.Append"
+                    or not args
+                    or _text(args[0]) != value
+                ):
+                    return False
+        else:
+            scope = step.parent.parent if step.type == "var_spec" else step.parent
+            local_end[name] = scope.end_byte
+    return True
+
+
+def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) -> set[int]:
     """Keep the tested slice's allocation and final write, or decline the gap."""
     last = steps[-1]
     call = _one(last)
@@ -134,7 +199,7 @@ def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
         last.type != "expression_statement"
         or not call
         or call.type != "call_expression"
-        or not _text(call, "function").endswith(".Set")
+        or _text(call, "function") != f"{destination}.Set"
     ):
         return set()
     value = _text(_one(call, "arguments"))
@@ -143,31 +208,39 @@ def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
         for step in steps[:-1]
         if (binding := _binding(step))[0] == value and _allocated_slice(binding[1], field)
     ]
-    if not value or len(allocation) != 1:
+    if not value or len(allocation) != 1 or not _slice_assignments(block, field, value):
         return set()
-    local = set()
+    receiver = _field(_field(call, "function"), "operand")
     for node in named_descendants(block):
-        name, _ = _binding(node)
-        if name:
-            local.add(name)
-        if node.type == "var_spec":
-            local.add(_text(node, "name"))
-        if node.type == "assignment_statement":
-            target, expr = _binding(node, kind=node.type)
-            if not target or target not in local:
-                return set()
-            if target == value and _text(expr, "function") != "reflect.Append":
-                return set()
+        if node.type == "identifier" and _text(node) == destination and node != receiver:
+            return set()
+        if node.type in {
+            "inc_statement",
+            "dec_statement",
+            "func_literal",
+            "go_statement",
+            "defer_statement",
+        }:
+            return set()
         if node.type == "call_expression" and node != call:
             function = _field(node, "function")
-            if _text(function, "field").startswith("Set") and not _initializes_element(node):
+            if _initializes_element(node):
+                continue
+            if _text(function, "field").startswith("Set"):
                 return set()
+            if node.parent.type == "expression_statement":
+                # A conversion error can be collected as a literal.
+                arg = _one(node, "arguments")
+                if not arg or arg.type != "composite_literal":
+                    return set()
     return {
         i for step in (*allocation, last) for i in range(step.start_point[0], step.end_point[0] + 1)
     }
 
 
-def _slice_gap(unit: CodeUnit, method: _Function, branch: Any, kind: str) -> list[int]:
+def _slice_gap(
+    unit: CodeUnit, method: _Function, branch: Any, kind: str, owners: set[str] | None = None
+) -> list[int]:
     """Keep a loop over input values when it might set a scalar destination."""
     block = _field(branch, "consequence")
     field = kind.removesuffix(".Kind()")
@@ -189,7 +262,8 @@ def _slice_gap(unit: CodeUnit, method: _Function, branch: Any, kind: str) -> lis
             ):
                 return []
     else:
-        if not (kept := _slice_writes(block, steps, field)):
+        destination = _slice_destination(method, branch, field, owners or set())
+        if not destination or not (kept := _slice_writes(block, steps, field, destination)):
             return []
         return [unit.start_line + i for i in range(start, end) if i not in kept]
     return [unit.start_line + i for i in range(start, end)]
@@ -213,10 +287,12 @@ def _handler_omissions(method: _Function, handler: CodeUnit, option: str) -> lis
         if branch.type != "if_statement":
             continue
         test = _field(branch, "condition")
-        if not any(
-            n.type == "selector_expression" and option in code_tokens(_text(n, "field"))
+        owners = {
+            _text(n, "operand")
             for n in chain((test,), named_descendants(test, stop_at="func_literal"))
-        ):
+            if n.type == "selector_expression" and option in code_tokens(_text(n, "field"))
+        }
+        if not owners:
             continue
         observed = True
         # The struct case can set a scalar field of the enclosing object.
@@ -226,7 +302,7 @@ def _handler_omissions(method: _Function, handler: CodeUnit, option: str) -> lis
                 continue
             kind = _slice_test(_field(other, "condition"))
             if kind and _text(step, "condition") == f"{kind} == reflect.Struct":
-                return _slice_gap(handler, method, other, kind)
+                return _slice_gap(handler, method, other, kind, owners)
     return [] if observed else None
 
 
