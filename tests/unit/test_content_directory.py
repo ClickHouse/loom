@@ -1381,6 +1381,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_documents.py", "_stored"): "writer",
     ("server/knowledge/app/content_documents.py", "restore"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
+    ("server/erasure/app/content_masking.py", "_waited"): "writer",
     ("server/erasure/app/content_masking.py", "_daily_step"): "writer",
     ("server/erasure/app/content_masking.py", "_waited"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
