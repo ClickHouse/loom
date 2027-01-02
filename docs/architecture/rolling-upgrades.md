@@ -39911,9 +39911,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `speaker_decisions.moved_back`: N-1's decisions step may have read its page before
       the move), by the runs of the person's words the preview recorded, keeps one a person
       wrote since the completion (by the history of the shadow, or also of the namespace
-      for one moved back, or by its heads as the memory authority holds them, or by a
-      record written since that neither a memory version, nor an edge of mining's
-      placement, nor either head states, `speaker_decisions.recorded_since`)
+      for one moved back, or by its heads as the memory authority holds them; a record
+      written with no row is the extractor's version, as the decisions step judges it)
       with only its quoting versions from before the completion scrubbed, a version no
       memory version states dated by its record's write, or, when none of its record
       versions stood by the completion, judged over its record and edges and kept with the
@@ -39926,13 +39925,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       before it deletes anything (`decision_purge.purge_keys`' `there_first`) and, under
       the Postgres authority, again under their locks in the transaction that deletes
       (`pg_memory.delete_pg_memory_keys`' `judged`), its record step taking only the
-      records it read (`pg_records.purge_writer_heads`' `only_read`), so a key whose row is
-      written since keeps its rows and the next walk judges it again, as does one holding
-      a record written with no row that a read of its records right before the purge, or
-      before a wait, finds, while one written after that read is purged with the key,
-      records each
-      confirmed purge so that no later judgement purges the key again, records one
-      outside it in `loom.speaker_outside_rows`, and, once every purge is confirmed,
+      records it read (`pg_records.purge_writer_heads`' `only_read`), so a key whose row
+      is written since keeps its rows and the next walk judges it again, while a purge
+      begun runs on to confirmation, a record written at the key with no row going with
+      it, and a key found again once a purge took its records under the namespace's name
+      is judged by those that stood by the completion, records each confirmed purge so
+      that no later judgement purges the key again, records one outside it in
+      `loom.speaker_outside_rows`, and, once every purge is confirmed,
       writes the `erasure.shadow_judged` audit row with its counts, served where the saga's
       `erasure.started` row is, and the mark. The receipt is not rewritten. N-1 runs no
       judgement, writes no mark and reads no `shadow_judged` item: while both serve, an

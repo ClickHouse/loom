@@ -432,9 +432,13 @@ class World:
     # no row at that time, which no memory version states
     settle_writes: dict[MemoryKey, tuple[int, str]] = field(default_factory=dict)
     late_writes: dict[MemoryKey, tuple[int, str, str]] = field(default_factory=dict)
-    # key -> its record versions once a record written at the key with no row landed, after
-    # a judgement's read of them (`recorded_since`) answered and before the purge
-    settle_records: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
+    # key -> its record versions once a record written at the key with no row landed right
+    # after a purge's deletes took its records under the namespace's name; and the keys
+    # whose rows under the other name such a call leaves, unconfirmed while the history
+    # under the namespace's name is still being deleted: the call takes only their head
+    # under that name, and the walk still finds them by their served row there
+    after_deletes: dict[MemoryKey, list[VersionRead]] = field(default_factory=dict)
+    there_left: set[MemoryKey] = field(default_factory=set)
     # key -> the version of the move's tombstone under its other name a label's removal
     # left when it moved the decision back under its namespace's name
     moved_back: dict[MemoryKey, int] = field(default_factory=dict)
@@ -1139,7 +1143,6 @@ class World:
             erasure_id: str,
             held_at: Mapping[str, int] | None = None,
             held_there: Mapping[str, int] | None = None,
-            since: int | None = None,
         ) -> tuple[list[MemoryKey], list[MemoryKey]]:
             w.calls.append("purge_decisions")
             for k, (there, actor) in sorted(w.settle_writes.items()):
@@ -1154,8 +1157,15 @@ class World:
             # under the namespace's name are gone, and the key keeps its row there,
             # unconfirmed (`decision_purge._purge_other_name`).
             late = {k for k in keys if k in w.late_writes}
+            there_left = {k for k in keys if k in w.there_left}
+            w.there_left -= there_left
             for k in keys:
-                w.decision_heads.pop(k, None)
+                heads = w.decision_heads.pop(k, None)
+                if k in there_left and heads is not None:
+                    w.decision_heads[k] = (None, heads[1])
+                if k in there_left or k in w.after_deletes:
+                    # Its records went with the namespace's name, but for one written since.
+                    w.decision_versions[k] = w.after_deletes.pop(k, [])
             for k in sorted(late):
                 there, actor, text = w.late_writes.pop(k)
                 write(k, there, actor)
@@ -1167,7 +1177,7 @@ class World:
                 ]
                 w.decision_texts[k] = [text, *said]
             # A key leaves the walk once it is confirmed or both its heads are gone.
-            gone = set(keys) - late
+            gone = set(keys) - late - there_left
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in gone]
             for at, mined in w.mined.items():
@@ -1175,19 +1185,11 @@ class World:
             w.stored_keys -= gone - w.unconfirmed
             for k in gone - w.unconfirmed:
                 w.people_rows.pop(k, None)
-            left = sorted(set(keys) & (w.unconfirmed | late))
+            left = sorted(set(keys) & (w.unconfirmed | late | there_left))
             if held_there is None:
                 return left, []
-            # The read of the heads there before the wait, and of the records left.
-            written = [
-                k
-                for k in left
-                if moved(k, (None, held_there))
-                or (
-                    since is not None
-                    and speaker_decisions.recorded_after(w.decision_versions.get(k, []), since)
-                )
-            ]
+            # The read of the heads there before the wait.
+            written = [k for k in left if moved(k, (None, held_there))]
             return [k for k in left if k not in written], written
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
@@ -1243,25 +1245,6 @@ class World:
         async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
             w.calls.append("moved_back")
             return {k for k in keys if w.moved_back.get(k, 0) > since}
-
-        async def recorded_since(
-            org: str,
-            keys: Collection[MemoryKey],
-            since: int,
-            heads: Mapping[MemoryKey, Any] | None = None,
-        ) -> set[MemoryKey]:
-            found = {
-                k
-                for k in keys
-                if speaker_decisions.purgeable(k)
-                and speaker_decisions.recorded_after(
-                    w.decision_versions.get(k, []), since, (heads or {}).get(k, (None, None))
-                )
-            }
-            # A record written once this read answered.
-            for k in sorted(set(keys) & set(w.settle_records)):
-                w.decision_versions[k] = w.settle_records.pop(k)
-            return found
 
         def texts(keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
             return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
@@ -1525,7 +1508,6 @@ class World:
         monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
         monkeypatch.setattr(speaker_decisions, "written_since", written_since)
         monkeypatch.setattr(speaker_decisions, "moved_back", moved_back)
-        monkeypatch.setattr(speaker_decisions, "recorded_since", recorded_since)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)
         monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)

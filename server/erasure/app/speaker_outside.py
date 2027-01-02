@@ -323,10 +323,10 @@ async def judge_cited(
     judges a decision of the preview record (`_judged`): answers the items of those in the
     reach, for the caller to record, and the keys of those outside it that quote or name
     the person, each recorded for a later confirmation as `judge_decisions` records one it
-    leaves. `bounded`: the keys a person wrote since their bound, judged by what they held
-    then (`judge_keys`): one none of whose record versions stood by its bound is judged as
-    one with no record version. Decision statements: the caller purges, keeps and records
-    what they answer."""
+    leaves. `bounded`: keys judged by what they held at their bound (`judge_keys`), such as
+    one a person wrote since: one none of whose record versions stood by its bound is
+    judged as one with no record version. Decision statements: the caller purges, keeps and
+    records what they answer."""
     with decision_reads():
         items, outside = await _judged(
             run, {k: hashes for k, (_of, hashes) in cited.items()}, bounded

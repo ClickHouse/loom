@@ -4,10 +4,9 @@ tables' mutations and calls again with the keys left, within `PURGE_SETTLE_S`, a
 answers the keys still unconfirmed for the caller to keep.
 
 A defect these fail on: a first call that leaves a key answered as done, a confirmed key
-purged again, a wait past the bound, a busy mutation table spun on without a pause, or a
-key written since its judgement purged, a record written at it with no row included, or
-taken for one whose purge waits; a version mining placed, or one a head states, taken for
-a record written with no row."""
+purged again, a wait past the bound, a busy mutation table spun on without a pause, a key
+written since its judgement purged, or taken for one whose purge waits, or a purge begun
+stopped by a record written at the key with no row."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ from typing import Any
 import pytest
 
 from server.memory.app import decision_purge, speaker_decisions
-from server.memory.domain.decision_versions import EdgeRead
 from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lineage import (
     ERASURE_CAUSE,
@@ -261,131 +259,42 @@ def replace_key(key: Any, memory_key: str) -> Any:
     return (*key[:4], memory_key)
 
 
-def test_a_record_no_row_states_written_since_is_a_write_since() -> None:
-    """`recorded_after`: a decided version no row states, its record written after the
-    bound. A stated one, one written by then, and a proposal are not. Fails when it takes
-    a version mining placed for one written with no row: a version said before the
-    current one is a record with no row, which the edge of the document that said it
-    names (`PLACED_STANCE`); or one whose text the key's head holds, as a head under the
-    Postgres authority does before ClickHouse holds its memory version. An edge that
-    restates the version, or an edge pinned to it, does not make it mining's."""
-    since = datetime(2026, 10, 3, tzinfo=UTC)
-    bound = int(since.timestamp()) * 10**9
-    after = since + timedelta(seconds=1)
-    late = replace(sw.version("r1", "x", written_at=after), statement_hashes=frozenset({"h1"}))
-    assert speaker_decisions.recorded_after([late], bound)
-    assert not speaker_decisions.recorded_after(
-        [replace(late, memory_versions=(bound + 1,))], bound
-    )
-    assert not speaker_decisions.recorded_after([sw.version("r1", "x", written_at=since)], bound)
-    assert not speaker_decisions.recorded_after([replace(late, proposal=True)], bound)
-    placed = replace(late, edges=(_edge_naming("r1", "changes"),))
-    assert not speaker_decisions.recorded_after([placed], bound)
-    for stance in ("restates", "states"):
-        assert speaker_decisions.recorded_after(
-            [replace(late, edges=(_edge_naming("r1", stance),))], bound
-        )
-    assert speaker_decisions.recorded_after(
-        [replace(late, edges=(_edge_naming("r0", "changes"),))], bound
-    )
-    head = speaker_decisions.Head(bound + 2, "human:ada", "h1")
-    assert not speaker_decisions.recorded_after([late], bound, (head, None))
-    assert not speaker_decisions.recorded_after([late], bound, (None, head))
-    other = speaker_decisions.Head(bound + 2, "human:ada", "h2")
-    assert speaker_decisions.recorded_after([late], bound, (other, None))
-
-
-def _edge_naming(record_id: str, stance: str) -> Any:
-    """An edge of a version read, of `stance`, naming the version `record_id`."""
-    return EdgeRead(
-        doc_namespace="eng",
-        source_uri="doc://a",
-        origin="meeting",
-        state="live",
-        scope="",
-        stance=stance,
-        said_at=None,
-        speaker="",
-        speaker_keys=(),
-        quotes=(),
-        record_ids=(record_id,),
-    )
-
-
-async def test_the_extractors_decisions_with_a_record_written_since_are_read_with_edges(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """`recorded_since` reads the extractor's decisions' versions under both names with
-    their edges, and answers those with a record written since that no row, no edge of
-    mining's placement and no head it is handed states; another writer's decision is not
-    read."""
-    since = datetime(2026, 10, 3, tzinfo=UTC)
-    names = ("decision:a", "decision:b", "decision:c")
-    mined, kept, headed = (("eng", EXTRACTOR_AGENT, "-", "-", k) for k in names)
-    theirs = ("eng", "planner", "-", "-", "decision:a")
-    late = sw.version("r1", "x", current=True, written_at=since + timedelta(seconds=1))
-    late = replace(late, statement_hashes=frozenset({"h1"}))
-    asked: list[Any] = []
-
-    async def versions(org: str, ns: str, names: Any, **kw: Any) -> Any:
-        asked.append((ns, names, kw))
-        return {
-            mined: [late],
-            kept: [sw.version("r1", "x", current=True)],
-            headed: [late],
-            theirs: [late],
-        }
-
-    monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
-    bound = int(since.timestamp()) * 10**9
-    heads = {headed: (speaker_decisions.Head(bound + 1, "worker:x", "h1"), None)}
-    assert await speaker_decisions.recorded_since(
-        "o", [mined, kept, headed, theirs], bound, heads
-    ) == {mined}
-    assert asked == [("eng", list(names), {"every_name": True})]
-
-
-async def test_a_key_left_with_a_record_written_since_is_not_purged_again(
+async def test_a_purge_begun_runs_to_confirmation_reading_no_record(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`purge_held` passes the completion on to `purge_over`, which reads, before it
-    waits, the versions of the keys a call left unconfirmed: a key holding a record
-    written at it with no row since (`recorded_since`) is answered as written since and
-    left out of the calls after it, as a write that moves no head is; one with none
-    waits."""
-    since = datetime(2026, 10, 3, tzinfo=UTC)
-    bound = int(since.timestamp()) * 10**9
-    names = ("decision:a", "decision:b", "decision:c")
-    _a, _b, _c = (("eng", EXTRACTOR_AGENT, "-", "-", k) for k in names)
+    """`purge_held` purges a key a call left unconfirmed again until it is confirmed,
+    reading no record of it before the wait: a record written at the key with no row since
+    the call's deletes moves no head, and goes with the key. Only a key whose head under
+    the other name moved is left out of the calls after it."""
+    _a, _b, _c = (
+        ("eng", EXTRACTOR_AGENT, "-", "-", k) for k in ("decision:a", "decision:b", "decision:c")
+    )
     calls: list[list[Any]] = []
 
     async def purge_decisions(org: str, keys: list[Any], **kw: Any) -> int:
         calls.append(list(keys))
-        return int(_a in keys)
+        return len(keys) if len(calls) > 1 else int(_a in keys)
 
     async def edges_of_decisions(org: str, keys: list[Any]) -> dict[Any, list[Any]]:
-        return {k: [SimpleNamespace(state="live")] for k in keys if k != _a}
+        live = set(keys) - ({_a} if len(calls) == 1 else set(keys))
+        return {k: [SimpleNamespace(state="live")] for k in keys if k in live}
 
-    late = sw.version("r1", "x", current=True, written_at=since + timedelta(seconds=1))
-
-    async def versions(org: str, ns: str, names: Any, **kw: Any) -> Any:
-        return {_b: [late], _c: [sw.version("r1", "x", current=True)]}
-
-    monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
-    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
+    async def versions(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("no record is read before the wait")
 
     async def rows_under_other_name(identities: list[Any]) -> dict[Any, Any]:
         return {}
 
+    monkeypatch.setattr(decision_purge, "purge_decisions", purge_decisions)
+    monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
     monkeypatch.setattr(speaker_decisions.decision_versions_read, "versions", versions)
     monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
     held = {k: (5, None) for k in (_a, _b, _c)}
-    left, moved = await speaker_decisions.purge_held(
-        "o", [_c, _b, _a], held, erasure_id="e1", since=bound
+    assert await speaker_decisions.purge_held("o", [_c, _b, _a], held, erasure_id="e1") == (
+        [],
+        [],
     )
-    assert (left, moved) == ([_c], [_b])
-    assert calls[0] == [_a, _b, _c] and len(calls) > 1
-    assert all(c == [_c] for c in calls[1:])
+    assert calls == [[_a, _b, _c], [_b, _c]]
 
 
 async def test_a_decision_moved_back_is_one_whose_row_there_is_a_moves_tombstone_since(

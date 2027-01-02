@@ -1496,6 +1496,35 @@ async def test_a_key_whose_rows_under_the_other_name_are_left_keeps_its_edges(
     assert len(world.edge_writes) == 1
 
 
+@pytest.mark.parametrize("storage", ["clickhouse", "postgres"])
+async def test_a_record_written_after_an_erasure_purges_deletes_goes_with_the_key(
+    world: _World, monkeypatch: pytest.MonkeyPatch, storage: str
+) -> None:
+    """A speaker erasure's purge over the heads its judgement read, of a decision stored
+    in the derived shadow: the first call's deletes under `team` ran and its history there
+    has not gone, so the key is unconfirmed with its rows under the shadow's name; then a
+    record is written at the key with no row. Fails when the next call leaves that record,
+    or the rows under the shadow's name, or the key's edges: under either authority it
+    deletes the key's records again under `team` (by writer and key in ClickHouse, the
+    record heads it reads under Postgres), takes the rows under the shadow's name, and
+    writes the edges deleted."""
+    monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
+    shadow = shadow_of("team")
+    a = _stored_apart(world)
+    args: dict[str, Any] = {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
+    held = {"held_at": {"decision:a": 7}, "held_there": {"decision:a": 7}}
+    assert await app.purge_decisions(ORG, [a], **args, **held) == 0
+    assert world.edge_writes == [] and world.shadow_left == {"decision:a"}
+    assert ("heads", shadow) not in world.deleted_under
+    world.record_heads = {"decision:a": {"r9"}}
+    world.versions_left, world.instant, world.deleted_under = set(), True, []
+    assert await app.purge_decisions(ORG, [a], **args, **held) == 1
+    assert ("rows", "team") in world.deleted_under and ("heads", shadow) in world.deleted_under
+    assert world.shadow_left == set() and len(world.edge_writes) == 1
+    if storage == "postgres":
+        assert {"r9"} in world.record_scrubs and world.record_heads == {}
+
+
 async def test_a_purge_under_the_other_name_alone_leaves_the_namespace_s_name_as_it_is(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

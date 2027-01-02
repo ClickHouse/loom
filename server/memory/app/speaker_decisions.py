@@ -472,17 +472,15 @@ async def purge_over(
     erasure_id: str,
     held_at: Mapping[str, int] | None = None,
     held_there: Mapping[str, int] | None = None,
-    since: int | None = None,
 ) -> tuple[list[MemoryKey], list[MemoryKey]]:
     """`purge` over the head versions its caller judged, under the namespace's name and
     its other name, of keys of one namespace (`purge_decisions`): HeadsMoved names a key
     written under either name before the namespace's group deletes anything. A key whose
     head under the other name moves after that group's deletes keeps its rows there and
     is left unconfirmed (`_purge_other_name`); one read of the heads there of the keys
-    left, before each wait, leaves such a key out of the calls after it, and so does,
-    with `since`, a record written at a key left with no row above it
-    (`recorded_since`), which moves no head. Answers the keys still unconfirmed and
-    those left out."""
+    left, before each wait, leaves such a key out of the calls after it; any other key
+    left is purged again until confirmed, a record written at it with no row, which moves
+    no head, going with it. Answers the keys still unconfirmed and those left out."""
     left = sorted(set(keys))
     moved: list[MemoryKey] = []
     deadline = time.monotonic() + PURGE_SETTLE_S
@@ -507,10 +505,6 @@ async def purge_over(
             there = await _written_there(org, left, held_there)
             moved += there
             left = [k for k in left if k not in there]
-        if since is not None and left:
-            recorded = await recorded_since(org, left, since)
-            moved += sorted(recorded)
-            left = [k for k in left if k not in recorded]
         if not left or not await _settled(deadline):
             break
     return left, moved
@@ -532,12 +526,11 @@ async def _written_there(
 
 @dataclass(frozen=True, slots=True)
 class Head:
-    """A key's newest row under one name as a judgement read it: its version, who wrote
-    it, and the hash of what it states ('' where unread)."""
+    """A key's newest row under one name as a judgement read it: its version and who
+    wrote it."""
 
     version: int
     actor: str
-    content_sha256: str = ""
 
 
 # A key's heads under the namespace's name and under its other name, None where it had
@@ -550,15 +543,15 @@ HeldAt = tuple[int | None, int | None]
 async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Heads]:
     """key -> its newest row under the namespace's name and under its other name, read
     from the memory authority, tombstones and a move's tombstone included: what a purge
-    over the heads a judgement read checks (`held_at`), who wrote each, and what it
-    states. Two row reads, decision statements."""
+    over the heads a judgement read checks (`held_at`), and who wrote each. Two row reads,
+    decision statements."""
     idents = [(org, *k) for k in keys]
     with decision_reads():
         here = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
     there = await decision_purge.rows_under_other_name(idents)
 
     def head(row: MemoryRow | None) -> Head | None:
-        return None if row is None else Head(int(row.version), row.actor, row_content_sha256(row))
+        return None if row is None else Head(int(row.version), row.actor)
 
     return {k: (head(here.get(i)), head(there.get(i))) for k, i in zip(keys, idents, strict=True)}
 
@@ -599,36 +592,6 @@ async def written_since(
     return out
 
 
-async def recorded_since(
-    org: str,
-    keys: Collection[MemoryKey],
-    since: int,
-    heads: Mapping[MemoryKey, Heads] | None = None,
-) -> set[MemoryKey]:
-    """The extractor's decisions of `keys` with a record version written above `since`
-    that neither a memory version, nor the key's head in `heads` (`head_rows`; none for a
-    key it leaves out), nor mining stated (`recorded_after`): a record written at the key
-    with no row, as `memory.record.write` writes one on any writer's token, at the
-    extractor's identity too, which moves neither a head nor the history `written_since`
-    reads. An erasure's later judgement keeps such a decision as a person's. JUDGE_PAGE
-    keys of a namespace a version read with its edges: decision statements."""
-    out: set[MemoryKey] = set()
-    for namespace, page in sorted(by_namespace(set(keys)).items()):
-        mine = sorted(k for k in page if purgeable(k))
-        for start in range(0, len(mine), JUDGE_PAGE):
-            part = mine[start : start + JUDGE_PAGE]
-            with decision_reads():
-                read = await decision_versions_read.versions(
-                    org, namespace, sorted({k[4] for k in part}), every_name=True
-                )
-            out |= {
-                k
-                for k in part
-                if recorded_after(read.get(k, []), since, (heads or {}).get(k, (None, None)))
-            }
-    return out
-
-
 async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
     """The decisions of `keys`, served under the namespace's name, whose newest row under
     the other name is a move's tombstone above `since` (`left_by_a_move`): a label's
@@ -645,18 +608,13 @@ async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[M
 
 
 async def purge_held(
-    org: str,
-    keys: Sequence[MemoryKey],
-    held: Mapping[MemoryKey, HeldAt],
-    *,
-    erasure_id: str,
-    since: int | None = None,
+    org: str, keys: Sequence[MemoryKey], held: Mapping[MemoryKey, HeldAt], *, erasure_id: str
 ) -> tuple[list[MemoryKey], list[MemoryKey]]:
     """`purge_over` the heads a judgement read (`held`, the `held_at` of its `head_rows`),
-    a namespace at a time, `since` passed on: a key whose head under either name stands
-    at another version, or stands where the judgement read none, was written since and is
-    left out, and the rest purged again without it. Answers the keys still unconfirmed
-    and those left out."""
+    a namespace at a time: a key whose head under either name stands at another version,
+    or stands where the judgement read none, was written since and is left out, and the
+    rest purged again without it. Answers the keys still unconfirmed and those left
+    out."""
     left: list[MemoryKey] = []
     moved: list[MemoryKey] = []
     for _ns, page in sorted(by_namespace(set(keys)).items()):
@@ -666,7 +624,7 @@ async def purge_held(
             there = {k[4]: v for k in todo if (v := held[k][1]) is not None}
             try:
                 waits, written = await purge_over(
-                    org, todo, erasure_id=erasure_id, held_at=at, held_there=there, since=since
+                    org, todo, erasure_id=erasure_id, held_at=at, held_there=there
                 )
             except decision_purge.HeadsMoved as e:
                 heads_moved = [k for k in todo if k[4] in e.keys]
@@ -883,8 +841,8 @@ async def judge_keys(
     name the memory versions under both names of a namespace whatever its caller reads
     (`decision_versions_read.versions` with `every_name`), so its scrub redacts one a
     labelled write stored in the derived shadow; a preview's names those its caller is
-    served. `bounded`: each key a person wrote since its bound (an erasure's completion),
-    judged by what it held then. One none of whose versions stood by its bound
+    served. `bounded`: each key judged by what it held at its bound (an erasure's
+    completion), such as one a person wrote since. One none of whose versions stood by it
     (`reaches`: only records written since) is judged as one with no record version,
     `versioned` False, since its versions say nothing of what it held then; another keeps
     only the scrubs of its versions from before the bound (`scrubbed_before`), so a
@@ -938,11 +896,6 @@ async def _judged_page(
     return judged
 
 
-# The stance of the edge mining writes with a version it places onto a decision, one said
-# before the current version included (`decision_lineage_write._add_edge`).
-PLACED_STANCE: Final = "changes"
-
-
 def _written_ns(version: VersionRead) -> int:
     """When `version`'s record was written, in epoch nanoseconds: the unit of a memory
     version, which a write stamps by its clock as the record's write time."""
@@ -961,27 +914,6 @@ def reaches(versions: Sequence[VersionRead], bound: int) -> bool:
             if v.memory_versions
             else _written_ns(v) <= bound
         )
-        for v in versions
-    )
-
-
-def recorded_after(
-    versions: Sequence[VersionRead], since: int, heads: Heads = (None, None)
-) -> bool:
-    """Whether one of `versions`, a proposal aside, was written above `since` with no row
-    stating it: a record written at the key with no row since. Not one a memory version
-    states, nor one an edge of mining's placement names (`PLACED_STANCE`: a version said
-    before the current one is a record with no row, and its document's edge names it),
-    nor one whose text one of the key's `heads` holds, whose memory version ClickHouse
-    may not hold yet (under the Postgres authority a record reaches ClickHouse before the
-    delivery of its row does)."""
-    stated = {h.content_sha256 for h in heads if h is not None and h.content_sha256}
-    return any(
-        not v.proposal
-        and not v.memory_versions
-        and _written_ns(v) > since
-        and not any(e.stance == PLACED_STANCE and v.version_id in e.record_ids for e in v.edges)
-        and not v.statement_hashes & stated
         for v in versions
     )
 

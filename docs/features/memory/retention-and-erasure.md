@@ -222,17 +222,17 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   more, by the words of the person its preview recorded, and purges or scrubs them as the
   erasure would have, also a decision a label's removal moved back out of the shadow since
   the erasure was requested. A decision a person wrote or restored since the erasure
-  completed stays, also while that write is still on its way from Postgres to ClickHouse
-  and when the person wrote its record alone with `memory.record.write`: of its earlier
-  versions only those that quote the person and were written before the completion are
-  scrubbed, or, when none of its decision records dates from before the completion, its
-  quotes of the person's words are emptied, the person's keys go from its records and
-  people tags, and every version of it up to the completion is redacted. One that quotes
-  someone else stays. A decision whose row is written while the worker judges it keeps its
-  rows, and the next judgement judges it again as it then stands, as does one whose record
-  the person wrote alone before the worker reads its records a last time, right before the
-  purge; a record written alone after that last read is purged with it. The worker files
-  an `erasure.shadow_judged` audit row with the erasure's id and how many decisions it
+  completed stays, also while that write is still on its way from Postgres to ClickHouse:
+  of its earlier versions only those that quote the person and were written before the
+  completion are scrubbed, or, when none of its decision records dates from before the
+  completion, its quotes of the person's words are emptied, the person's keys go from its
+  records and people tags, and every version of it up to the completion is redacted. One
+  that quotes someone else stays. A decision whose row is written while the worker judges
+  it keeps its rows, and the next judgement judges it again as it then stands. A decision
+  record written alone with `memory.record.write`, which changes no row, is judged as the
+  extractor's, as a running erasure judges it, and a purge the worker began takes such a
+  record with the decision whenever it was written. The worker files an
+  `erasure.shadow_judged` audit row with the erasure's id and how many decisions it
   purged, kept and recorded outside the erasure's reach. The judgement reads only the
   documents and mirror copies the erasure's preview recorded, so it reaches nothing of an
   erasure whose records have expired (about 90 days after its request) or whose org
