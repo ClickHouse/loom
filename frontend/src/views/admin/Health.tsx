@@ -90,7 +90,7 @@ interface WorkerRow {
   total_runs?: number;
   last_error?: string;
   // The class of the last failure. The server sends it to every caller, and the text only
-  // to one every org admits.
+  // to one every org admits that may read every namespace of those orgs.
   last_error_kind?: string;
   // The store's contribution. Under blue/green this process (the web tier) runs no
   // worker; the backend merges the freshest loom.worker_status row per worker in, and
