@@ -42,8 +42,9 @@ For a namespace it:
    `loom.erasure_hold_waits` of a scope whose step a shard's release leg runs
    (`content_holds.SHARD_SCOPES`: a user's, a namespace's, a list's or a label reach's) as a
    `hold_waits` row per (hold, erasure, document) naming that scope and, but for a user's,
-   the versions its release ends. A waiting row of any other scope, or one that names no
-   hold, refuses the namespace before step 1 places it;
+   the versions its release ends. Before step 1 places the namespace, the cell's release
+   runs the waiting rows no active hold covers (`_release_waits`), and a row it leaves of
+   any other scope, or one that names no hold, refuses the namespace (`refusal`);
 7. verifies what the shard holds against what main holds, the waits by scope, and records
    the namespace done.
 
@@ -79,7 +80,7 @@ from server.core import (
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking, label_reach
+from server.erasure.app import content_masking, hold_waits, label_reach
 from server.knowledge.app import (
     content_holds,
     content_recount,
@@ -148,6 +149,9 @@ _WHO = ("agent", "user_id", "session_id")
 _NAMED = 5
 # The erasure scopes whose carried wait ends every version the copy wrote of its document.
 _WHOLE_SCOPES: Final = frozenset({"namespace", "namespace_list"})
+# Why the copy refuses a waiting erasure row of main's (`refusal`), said of its erasure.
+UNRUN: Final = "no content shard runs the step of its scope at the release"
+UNHELD: Final = "its waiting rows name no legal hold, so no shard would carry them"
 
 
 class CutoverMismatch(RuntimeError):
@@ -192,10 +196,9 @@ async def cutover_org(org: str) -> list[str]:
     did not and names the leading ones (`leading_names`). Any other failure ends the run at
     once."""
     ch.set_query_tag("content_cutover")
-    synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
     copied = []
     refused = []
-    for namespace in sorted({*await store.namespaces(org), *synced}):
+    for namespace in await namespaces_of(org):
         try:
             if await cutover_namespace(org, namespace):
                 copied.append(namespace)
@@ -213,6 +216,13 @@ async def cutover_org(org: str) -> list[str]:
     return copied
 
 
+async def namespaces_of(org: str) -> list[str]:
+    """The namespaces of `org` the copy takes, in name order: those registered, those a
+    document head names and those the source sync consumer holds members of."""
+    synced = await pg_cursors.namespaces(SYNC_STATE_CONSUMER, org)
+    return sorted({*await store.namespaces(org), *synced})
+
+
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
     CutoverMismatch when the copy cannot carry it as main holds it. Its reads of main's
@@ -225,7 +235,7 @@ async def _cutover_namespace(org: str, namespace: str) -> bool:
     if await store.done(org, namespace):
         return False
     # Before the placement: a namespace its waits refuse is neither placed nor copied.
-    waiting = await carried_waits(org, namespace)
+    waiting = await carried_waits(org, namespace, release=True)
     await adopt_headless(org, namespace)
     entry, fresh = await _place(org, namespace)
     [shard] = entry.shard_ids()
@@ -960,29 +970,54 @@ async def _original_keys(
     return sealing, [(n, content_seal.hold_sealing_key(keys[n])) for n in sorted(holds.numbers)]
 
 
-async def carried_waits(org: str, namespace: str) -> list[dict[str, Any]]:
-    """Main's `waiting` rows of the namespace's erasures. CutoverMismatch for a row no
-    shard's release leg would finish, which step 9 would write done with its erasure never
-    run on the shard's copy: one that names no hold, which a restore's record writes for a
-    document no active hold covers and the cell's release runs on its next pass; and one of
-    a scope no shard runs a step of (`content_holds.SHARD_SCOPES`), such as a speaker
-    erasure's, or a label reach's at an address with held drafts
-    (`label_reach.DRAFT_WAIT_SCOPE`): the drafts stay in main, but the row also names the
-    held versions, which move to the shard."""
+def refusal(row: Mapping[str, Any]) -> str:
+    """Why the copy refuses main's waiting row `row`, or '' for a row it carries. It refuses
+    a row no shard's release leg would finish, so that its erasure would never run on the
+    shard's copy: one of a scope no shard runs a step of (`content_holds.SHARD_SCOPES`,
+    `UNRUN`), such as a speaker erasure's, or a label reach's at an address with held drafts
+    (`label_reach.DRAFT_WAIT_SCOPE`), whose drafts stay in main but whose row also names the
+    held versions, which move to the shard; and one that names no hold (`UNHELD`), which
+    would carry no shard row. `loom content cutover check` names what the copy would refuse
+    by this rule too."""
+    if row["scope_type"] not in content_holds.SHARD_SCOPES:
+        return UNRUN
+    if not row["hold_ids"]:
+        return UNHELD
+    return ""
+
+
+async def _release_waits(org: str, namespace: str) -> None:
+    """Run main's waiting rows of the namespace that no active hold covers, with the call
+    the governance worker's release leg makes for them (`hold_waits.run_released`), until a
+    call finishes none. A row whose hold was released since its erasure, or one that names
+    no hold, such as a restore's record writes for a document no active hold covers, then
+    ends as the running build's release would end it. A row the release leaves stays
+    waiting."""
+    while (await hold_waits.run_released(org, namespace)).finished:
+        pass
+
+
+async def carried_waits(org: str, namespace: str, *, release: bool = False) -> list[dict[str, Any]]:
+    """Main's `waiting` rows of the namespace's erasures; with `release`, read again once
+    the cell's release ran those no active hold covers (`_release_waits`). CutoverMismatch
+    for a row the copy refuses (`refusal`), counted by scope."""
     waiting = await store.waiting(org, namespace)
-    unrun = Counter(
-        str(r["scope_type"]) for r in waiting if r["scope_type"] not in content_holds.SHARD_SCOPES
-    )
-    if unrun:
+    if waiting and release:
+        await _release_waits(org, namespace)
+        waiting = await store.waiting(org, namespace)
+    refused: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    for r in waiting:
+        if why := refusal(r):
+            refused[why][str(r["scope_type"])] += 1
+    if unrun := refused[UNRUN]:
         raise CutoverMismatch(
             f"{quoted_scope(org, namespace)}: erasures waiting on a legal hold whose step no "
             f"content shard runs at the release, by scope: {dict(sorted(unrun.items()))}"
         )
-    unheld = Counter(str(r["scope_type"]) for r in waiting if not r["hold_ids"])
-    if unheld:
+    if unheld := refused[UNHELD]:
         raise CutoverMismatch(
-            f"{quoted_scope(org, namespace)}: erasures waiting on no legal hold, which the "
-            f"cell's release runs on its next pass, by scope: {dict(sorted(unheld.items()))}"
+            f"{quoted_scope(org, namespace)}: erasures waiting on no legal hold that the "
+            f"cell's release did not finish, by scope: {dict(sorted(unheld.items()))}"
         )
     return waiting
 
@@ -1079,11 +1114,15 @@ async def verify(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> 
 
 __all__ = [
     "CARRIED_TABLES",
+    "UNHELD",
+    "UNRUN",
     "CutoverMismatch",
     "Expected",
     "carried_waits",
     "copy_namespace",
     "cutover_namespace",
     "cutover_org",
+    "namespaces_of",
+    "refusal",
     "verify",
 ]

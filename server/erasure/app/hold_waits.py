@@ -804,17 +804,22 @@ def _key(row: Mapping[str, Any]) -> tuple[str, str]:
     return str(row["erasure_id"]), str(row["source_uri"])
 
 
-async def _free_groups(org: str, namespace: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """The waiting rows of `namespace` no active hold covers, by (scope type, erasure id)."""
+async def free_rows(org: str, namespace: str, limit: int = WAITS_PER_PASS) -> list[dict[str, Any]]:
+    """Up to `limit` waiting rows of `namespace` that no active hold covers, in key order:
+    the rows `run_released` runs. HoldsUnreadable when the holds cannot be read."""
     held = await legal_holds.held_set(org, namespace)
     try:
-        rows = await store.free_waiting_rows(org, namespace, WAITS_PER_PASS)
+        rows = await store.free_waiting_rows(org, namespace, limit)
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return [r for r in rows if not held.covers(str(r["source_name"]) or None, r["source_uri"])]
+
+
+async def _free_groups(org: str, namespace: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """The waiting rows of `namespace` no active hold covers, by (scope type, erasure id)."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
-        if not held.covers(str(r["source_name"]) or None, r["source_uri"]):
-            groups[(str(r["scope_type"]), str(r["erasure_id"]))].append(r)
+    for r in await free_rows(org, namespace):
+        groups[(str(r["scope_type"]), str(r["erasure_id"]))].append(r)
     return groups
 
 

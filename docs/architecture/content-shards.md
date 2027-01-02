@@ -1918,16 +1918,21 @@ path calls either yet. For a namespace it:
    document, which the cell's release takes whole. A version written on the shard after the
    copy is no erasure's and stays. The rows go in by document address,
    `content_cutover_page_documents` documents at a time. Main's row stays `waiting` until
-   step 9, so a shard rebuilt before its backup verified reads it again. A waiting row no
-   shard's release leg would finish raises `CutoverMismatch` before step 1 places the
-   namespace, since step 9 would write it done with its erasure never run on the shard's
-   copy: a row that names no hold, which a restore's record writes for a document no active
-   hold covers; a speaker erasure's, as no content shard runs a speaker step yet; and a
-   label reach's at an address with held drafts (`label_reached_drafts`), whose drafts stay
-   in main but whose row also names the held versions, which move to the shard. The
-   namespace is copied once the cell's release has run the row on main, which for a row that
-   names no hold is its next pass and otherwise the hold's release; until then the copy's
-   end is not recorded and the deployment does not serve ([the run](#the-cutover-run));
+   step 9, so a shard rebuilt before its backup verified reads it again. Before step 1
+   places the namespace, the copy runs the waiting rows no active hold covers with the call
+   the release leg makes for them (`hold_waits.run_released`), until a call finishes none: a
+   row whose hold was released, or one that names no hold, which a restore's record writes
+   for a document no active hold covers, ends as the release leg would end it. A row it
+   leaves that no shard's release leg would finish then raises `CutoverMismatch`
+   (`content_cutover.refusal`), since its erasure would never run on the shard's copy: a row
+   that names no hold, which would carry no shard row; a speaker erasure's, as no content
+   shard runs a speaker step yet; and a label reach's at an address with held drafts
+   (`label_reached_drafts`), whose drafts stay in main but whose row also names the held
+   versions, which move to the shard. The namespace is copied once the release of the holds
+   that keep such a row has run it; until then the copy's end is not recorded and the
+   deployment does not serve ([the run](#the-cutover-run)). `loom content cutover check`
+   names these rows, by the same rule, before the copy runs ([the content cutover
+   check](../operations/upgrades.md#the-content-cutover-check));
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),
@@ -2002,13 +2007,17 @@ statement.
 9. It refuses before the copy ended for every org, while a namespace that a document head or
    a sync member of main names has no verified copy, or while a shard that holds copies has
    no verified backup. A namespace made after the copy ended holds no rows of main's and is
-   not waited for. Otherwise it writes done each of main's waiting erasure rows whose waits
-   the shards hold, deletes each migrated namespace's originals from main's store
-   (`blobs.delete`), deletes their documents-class rows from every census table that keeps
-   other classes beside them (the cell tables with a `vector_class` column, such as
-   `loom.vector_centroids`), empties every table of the guard, deletes each org's document
-   content keys from `loom.content_keys` and drops the Postgres tables content shards
-   replace (`store.DROPPED_PG`). A run stopped after the drop does the rest again.
+   not waited for. Otherwise it writes done each of main's waiting erasure rows that names a
+   hold and whose waits the shards hold. A row that names no hold appeared on main since the
+   copy, which refuses one, and its erasure never ran on the shard's copy: it stays waiting
+   and is logged. Step 9 does not run the release leg's call for it, whose steps end main's
+   copy alone and would write the row done with the shard's copy kept. It then deletes each
+   migrated namespace's originals from main's store (`blobs.delete`), deletes their
+   documents-class rows from every census table that keeps other classes beside them (the
+   cell tables with a `vector_class` column, such as `loom.vector_centroids`), empties every
+   table of the guard, deletes each org's document content keys from `loom.content_keys` and
+   drops the Postgres tables content shards replace (`store.DROPPED_PG`). A run stopped
+   after the drop does the rest again.
 
 A shard lost after the copy and before its backup verified stops step 8 with `ShardLost`:
 one that answers without its database, its `placement` table or a copied namespace's

@@ -12,9 +12,12 @@ which the compaction pass waits for; `status` prints each shard's load, the orgs
 a tenth of a shard's chunks, the namespaces past a shard's chunks, the sets where no shard
 placement draws from is under its target, the shards placement leaves out as stale and the
 shards that did not answer (`server.knowledge.app.content_capacity`,
-docs/architecture/content-directory.md). Postgres mode with content shards only: a
-ClickHouse-only or Loom Lite deployment has none, and each command refuses there before it
-connects."""
+docs/architecture/content-directory.md); `cutover check` names what the content cutover's
+copy, or a content writer, would refuse, and exits 1 while it names anything
+(`server.knowledge.app.content_cutover_check`,
+docs/operations/upgrades.md#the-content-cutover-check). Postgres mode with content shards
+only: a ClickHouse-only or Loom Lite deployment has none, and each command refuses there
+before it connects."""
 
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ _STATUS_PREFIX = "loom content status: "
 _MOVE_PREFIX = "loom content move: "
 _BUCKETS_PREFIX = "loom content buckets: "
 _WAREHOUSE_PREFIX = "loom content warehouse set: "
+_CHECK_PREFIX = "loom content cutover check: "
 _NO_SHARDS = "content shards exist only under the Postgres authority"
 
 
@@ -166,6 +170,7 @@ def _add_content_parser(sub: Any) -> None:
 
     _add_shard_parser(csub)
     _add_warehouse_parser(csub)
+    _add_cutover_parser(csub)
 
     # The first sentence names every list: the CLI reference prints it alone, cut at 200.
     text = (
@@ -269,6 +274,23 @@ def _add_warehouse_parser(csub: Any) -> None:
     )
     add_apply_flags(set_, writes="record the least replicas the writer service keeps")
     set_.set_defaults(func=_cmd_warehouse_set)
+
+
+def _add_cutover_parser(csub: Any) -> None:
+    """`loom content cutover` and its `check`."""
+    text = "Check the content tier's cutover copy before it runs."
+    cutover = csub.add_parser("cutover", help=text, description=text)
+    cusub = cutover.add_subparsers(dest="content_cutover_cmd", required=True, metavar="COMMAND")
+    text = (
+        "Print what the content tier's cutover copy, or a content writer, would refuse, read "
+        "from the deployment's stores without serving or writing. Until the copy has ended: "
+        "each erasure waiting on a legal hold that the copy would refuse, by namespace, with "
+        "its scope, the holds that keep it and the step that clears it. Always: no active "
+        "pooled shard, a batch log table a content writer does not start on, and an unset "
+        "content_writer_port or content_writer_secret. Exits 1 while it names anything."
+    )
+    check = cusub.add_parser("check", help=text, description=text)
+    check.set_defaults(func=_cmd_cutover_check)
 
 
 def _refusal(args: argparse.Namespace) -> str:
@@ -505,6 +527,23 @@ def _cmd_warehouse_set(args: argparse.Namespace) -> int:
 
     why = "records a content warehouse's writer replicas, which every org placed on it shares"
     return run_connected(_run, org_free=reads(why) if args.dry_run else writes(why))
+
+
+def _cmd_cutover_check(_args: argparse.Namespace) -> int:
+    from server.core import pg
+
+    if not pg.enabled():
+        print(_CHECK_PREFIX + _NO_SHARDS, file=sys.stderr)
+        return 2
+
+    async def _run(_ch: Any) -> int:
+        from server.knowledge.app import content_cutover_check
+
+        refused = await content_cutover_check.refusals()
+        print(json.dumps({"clean": not refused, "refusals": refused}, indent=2))
+        return 1 if refused else 0
+
+    return run_connected(_run, org_free=reads("reads what the content cutover would refuse"))
 
 
 def _cmd_status(_args: argparse.Namespace) -> int:

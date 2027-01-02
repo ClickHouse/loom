@@ -450,8 +450,13 @@ async def _check_finishable() -> None:
 
 
 async def _settle_waits(entry: Entry) -> None:
-    """Write done each of main's waiting rows of `entry`'s namespace whose waits its shards
-    hold; one they do not is left and logged."""
+    """Write done each of main's waiting rows of `entry`'s namespace that names a hold and
+    whose waits, one per hold, its shards hold; any other is left waiting and logged. A row
+    that names no hold carries no shard row: the copy refuses one, so such a row appeared on
+    main since the copy, and its erasure never ran on the shard's copy of its document. The
+    cell's release is not run for it here: its steps end main's copy alone
+    (`saga_steps.DOCUMENT_STEPS`), and it would write the row done with the shard's copy
+    kept."""
     rows = await store.waiting(entry.org, entry.namespace)
     if not rows:
         return
@@ -463,7 +468,7 @@ async def _settle_waits(entry: Entry) -> None:
     for r in rows:
         doc_key = content_seal.doc_address(str(r["source_uri"]))
         waits = {(int(h), str(r["erasure_id"]), doc_key) for h in r["hold_ids"]}
-        if waits <= held:
+        if waits and waits <= held:
             done.append(r)
     await store.write_done(done)
     if len(done) < len(rows):

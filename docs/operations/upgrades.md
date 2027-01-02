@@ -4144,6 +4144,34 @@ back:
    `job` with the operator Secret), and resume what rollback step 2 paused, on the old
    image.
 
+## The content cutover check
+
+Under the Postgres authority, the content tier's [cutover
+copy](../architecture/content-shards.md#the-cutover-copy) moves each namespace's documents
+from the cell's tables onto content shards, and the deployment does not serve while a
+namespace is refused. `loom content cutover check` reads the deployment's stores without
+serving or writing and prints what the copy, or a content writer, would refuse, each with
+the step that clears it:
+
+- until the copy has ended, each erasure waiting on a legal hold whose rows the copy would
+  refuse, by namespace, with its scope and the holds that keep its documents. The copy first
+  runs, as the release leg does, the waiting rows no active hold covers, so the check names
+  only rows an active hold keeps whose step no content shard runs, or that name no hold.
+  Releasing those holds lets the release leg finish the erasure;
+- no active pooled content shard to place namespaces on (`loom content shard add`);
+- a batch log table a content writer does not start on: `loom.content_batch_logs` on neither
+  SharedMergeTree nor two or more ClickHouse replicas;
+- an unset `LOOM_CONTENT_WRITER_PORT` or `LOOM_CONTENT_WRITER_SECRET`.
+
+It prints `clean` and the list of `refusals` as JSON, and exits 1 while the list is not
+empty. `loom doctor` prints each of them as a FAIL of its `content_cutover` line.
+
+Run the new build's check with every process of the old build stopped, once its
+`loom migrate` has applied its files (step 6 of [the full stop](#the-full-stop-from-14)),
+and again until it is clean; then start the new build. If a namespace is still refused when
+the new build starts, nothing serves: roll back as the full stop says, release on the old
+build the holds the refusal names, and upgrade again.
+
 ## Proposals stored as active rows
 
 A build that holds every [proposal](../features/memory/writing.md#proposals) for review

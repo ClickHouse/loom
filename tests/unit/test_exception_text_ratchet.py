@@ -181,6 +181,11 @@ BASELINE = {
     # client's CloudApiError, which holds of an answer its HTTP status or the error's class:
     # Loom-written, for the boot and `loom doctor`.
     "server/knowledge/app/content_backups.py": 2,
+    # HoldsUnreadable's text, which names a failed read by its class or a hold row this
+    # build cannot parse, and LogNotReplicated's, which names the batch log's engine and
+    # replicas: Loom-written, printed by `loom content cutover check` and `loom doctor` to
+    # the operator who ran them; no op answers them.
+    "server/knowledge/app/content_cutover_check.py": 2,
     # Why a replaced shard's database was not read or removed, and why its placement table
     # was not read: a store's error text in the report `loom content restore` prints and in
     # the finding `loom doctor` prints, each to the operator who ran it; no op answers it.

@@ -2149,8 +2149,8 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
     # 4e. The content warehouses' backups, deleted orgs' warehouses, the orgs due for
-    # dedicated shards, the shards whose rewrite waits past its bound and those whose daily
-    # step is late (Postgres only).
+    # dedicated shards, the shards whose rewrite waits past its bound, those whose daily
+    # step is late and what the content cutover would refuse (Postgres only).
     if settings_ok:
         checks += (
             _content_backups_checks()
@@ -2158,6 +2158,7 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
             + _content_capacity_checks()
             + _content_compaction_checks()
             + _content_daily_step_checks()
+            + _content_cutover_checks()
         )
 
     # 5. LLM provider resolution: what extraction runs on and
@@ -2254,6 +2255,27 @@ def _content_daily_step_checks() -> list[tuple[str, str, str]]:
         "interval plus a day"
     )
     return _findings_line("content_daily_step", content_masking.findings, passed)
+
+
+def _content_cutover_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_cutover` line: a FAIL for each thing the
+    content cutover's copy, or a content writer, would refuse, as `loom content cutover
+    check` names them (`content_cutover_check.refusals`); nothing under ClickHouse-only."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_cutover_check
+
+    async def findings() -> list[tuple[str, str]]:
+        refused = await _doctor_client_read(
+            "loom doctor reads what the content cutover would refuse",
+            lambda _client: content_cutover_check.refusals(),
+            timeout_s=_CONTENT_READ_S,
+        )
+        return [(FAIL, text) for text in refused]
+
+    return _findings_line("content_cutover", findings, content_cutover_check.CLEAN)
 
 
 def _findings_line(
