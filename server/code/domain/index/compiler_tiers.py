@@ -111,9 +111,18 @@ def named_detail_of(detail: object) -> tuple[str, int, str]:
     )
 
 
+def cleared_detail(reason: str, over: MovedAttempt | None) -> str:
+    """The detail a clear writes beside a tier's empty watermark (`entry_lock.clear_watermark`):
+    its `reason`, with `over`, the attempt whose record the clear takes, kept there until the
+    tier's next move accounts for it (`moved_attempt_of`). The reason alone for none."""
+    if over is None:
+        return reason
+    return json.dumps({"cleared": reason, "over": over._asdict()}, separators=(",", ":"))
+
+
 def named_over_of(detail: object) -> MovedAttempt | None:
-    """The attempt `named_detail` kept as `over`; None for a detail that holds none. A field
-    a later release adds to it is left unread."""
+    """The attempt `named_detail` or `cleared_detail` kept as `over`; None for a detail that
+    holds none. A field a later release adds to it is left unread."""
     held = _json_object(detail).get("over")
     if not isinstance(held, dict):
         return None
@@ -181,13 +190,15 @@ def moved_since_of(detail: object) -> int:
 
 
 def moved_attempt_of(entry: Mapping[str, Any] | None) -> MovedAttempt | None:
-    """The attempt of an uploaded batch whose move the watermark row `entry` records; None
-    for a native pass's move, a clear, and a move that kept no `since`, as an earlier
-    release's batch."""
+    """The attempt of an uploaded batch whose move the watermark row `entry` records, or
+    recorded until a clear took it (`cleared_detail`); None for a native pass's move, and a
+    move that kept no `since`, as an earlier release's batch."""
     detail, commit = (entry or {}).get("detail"), str((entry or {}).get("value") or "")
+    if not commit:
+        return named_over_of(detail)
     batch_id, digest, _ = moved_detail_of(detail)
     since = moved_since_of(detail)
-    if not (batch_id and since and commit) or pass_moved(detail):
+    if not (batch_id and since) or pass_moved(detail):
         return None
     return MovedAttempt(batch_id, digest, since, commit)
 

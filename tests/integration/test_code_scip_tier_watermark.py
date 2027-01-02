@@ -3989,13 +3989,16 @@ async def test_parts_sent_again_once_an_applied_batch_s_expired_mark_no_file_sta
 
 
 @pytest.mark.asyncio
-async def test_a_clear_marks_the_files_of_a_batch_replaced_since_the_pass_looked(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("after", ["the-batch", "a-pass"])
+@pytest.mark.parametrize("lands", ["before-the-clear", "after-the-clear"])
+async def test_a_clear_keeps_the_batch_it_takes_the_record_of_for_the_next_writer(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, lands: str, after: str
 ) -> None:
     """A pass clears its watermark before it builds in full, as the Go tier's module failure
-    does, and an upload replaces a part of the batch whose record the clear takes after the
-    pass looked at its parts (`check_unmoved`). That batch can apply, and move the watermark,
-    before the full run does: the clear marks the file its first apply wrote."""
+    does, and its worker stops as the clear lands. An upload replaces a part of the batch the
+    watermark recorded, after the pass looked at its parts (`check_unmoved`), before the
+    clear or after it. The next to write the tier's rows, that batch or a pass, marks the
+    file the batch's first apply wrote and its new parts leave out."""
     key = "scip_commit_ts"
     org, ns = unique_org("scip-ts-clear"), "code-ts-clear"
     repo = await _repo()
@@ -4006,14 +4009,28 @@ async def test_a_clear_marks_the_files_of_a_batch_replaced_since_the_pass_looked
     batch = await _stage(repo, org, ns, first, producer="scip-typescript")
     await _apply_uploads(org, monkeypatch, _ago(120))
     cfg = repo_config(org=org, namespace=ns, scip_producer="typescript")
+    write = CodeRepo.set_state
+
+    async def stops(self: CodeRepo, *args: Any, **kw: Any) -> int:
+        await write(self, *args, **kw)
+        raise RuntimeError("the worker stopped")
+
     async with entry_lock.tier_rows(key, org, ns):  # as `run_tier` runs each entry
         past = (await compiler_tier.read_watermark(repo, cfg, key)).version
         await entry_lock.check_unmoved(repo, org, ns)
+        if lands == "before-the-clear":
+            await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
+        with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="stopped"):
+            patch.setattr(CodeRepo, "set_state", stops)
+            await entry_lock.clear_watermark(repo, org, ns, key, detail="a full run", past=past)
+    if lands == "after-the-clear":
         await _stage(repo, org, ns, second, producer="scip-typescript", batch=batch)
-        assert await repo.scip_stale_marks(org, ns, "typescript") == set()
-        await entry_lock.clear_watermark(repo, org, ns, key, detail="a full run", past=past)
     assert await repo.get_state(org, ns, key) == ""
-    assert await repo.scip_stale_marks(org, ns, "typescript") == {TS}
+    assert await repo.scip_stale_paths(org, ns, [TS, "web/b.ts"]) == {TS, "web/b.ts"}
+    if after == "a-pass":
+        async with entry_lock.tier_rows(key, org, ns):
+            await entry_lock.claim_tier_rows(repo, org, ns)
+        assert await repo.scip_stale_marks(org, ns, "typescript") == {TS}
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert await repo.scip_stale_paths(org, ns, [TS, "web/b.ts"]) == {TS}
 

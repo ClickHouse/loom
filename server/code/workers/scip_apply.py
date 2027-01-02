@@ -47,10 +47,9 @@ from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
     applying_key,
+    moved_attempt_of,
     moved_by,
     moved_detail,
-    moved_detail_of,
-    moved_since_of,
     named_detail,
     named_since,
     watermark_key_for,
@@ -830,15 +829,15 @@ async def _rows_since(
     """The version the rows of the attempt that names itself under the tier's
     `applying_key` are read from, which its move keeps once the key is given up
     (`moved_detail`): the key row's (`named_since`), which an attempt that runs again with
-    the same parts keeps, or, where the watermark records the move of those parts already,
-    the one it holds, as an apply of them again writes no row of a file that holds its
-    commit's. An apply of them again once another batch moved the watermark finds no record
-    of the first. 0 with no key."""
+    the same parts keeps, or, where the watermark records the move of those parts already, or
+    its clear kept it (`moved_attempt_of`), the one it holds, as an apply of them again writes
+    no row of a file that holds its commit's. An apply of them again once another batch moved
+    the watermark finds no record of the first. 0 with no key."""
     watermark = watermark_key_for(tier)
     with own_write_reads():
-        moved = (await repo.get_state_entry(org, ns, watermark) or {}).get("detail")
-        if moved_detail_of(moved)[:2] == (batch_id, digest) and (since := moved_since_of(moved)):
-            return since
+        moved = moved_attempt_of(await repo.get_state_entry(org, ns, watermark))
+        if moved is not None and moved[:2] == (batch_id, digest):
+            return moved.since
         named = await repo.get_state_entry(org, ns, applying_key(watermark))
     version = int((named or {}).get("version") or 0)
     return named_since(version) if version else 0

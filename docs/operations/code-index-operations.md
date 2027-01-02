@@ -3810,14 +3810,18 @@ then, so the next to apply marks the files of both, also where the run stopped b
 that read. The move of a C++ full run stands, as the next run would index the whole tree
 again, and marks the files of the first apply its index does not list. Where that run
 stopped before the read, the files it indexed are marked too, and read stale until a
-delta or the next full run applies them. A part replaced once a later move stands, or a
-pass cleared the watermark to index in full, marks nothing: a file the new parts leave
-out reads current as the first apply left it. A Go upload is a batch per module, so only
-its last one to apply keeps a record. A batch that no longer holds a part stays pending
-too, until its uploader sends that part again. Parts that are no delta of the commit the record names apply nothing: the
-rest of an upload may follow them, so the batch fails only two minutes after its newest
-part. A batch whose record names no commit fails at once. Once a batch is applied or
-failed, a part that replaces one stored makes it pending again, and the next pass applies
+delta or the next full run applies them. A part replaced once a later move stands marks
+nothing: a file the new parts leave out reads current as the first apply left it. A pass
+that clears the watermark to index in full keeps the record in the cleared row, whose
+detail then holds the reason as `cleared` and the attempt as `over`. So where a part was
+replaced before the clear or after it, the next to apply, that batch or a pass, marks the
+files of the first apply, also where the run stopped as the clear landed. A Go upload is
+a batch per module, so only its last one to apply keeps a record. A batch that no longer
+holds a part stays pending too, until its uploader sends that part again. Parts that are
+no delta of the commit the record names apply nothing: the rest of an upload may follow
+them, so the batch fails only two minutes after its newest part. A batch whose record
+names no commit fails at once. Once a batch is applied or failed, a part that replaces
+one stored makes it pending again, and the next pass applies
 what is stored then; a part that repeats the one stored, or that finds none stored, leaves
 it as it is. A part replaces one stored while any copy of it kept (7 days) holds other
 bytes, so one whose insert got no answer, sent again, makes the batch pending too. Under

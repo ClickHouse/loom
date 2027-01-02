@@ -1472,13 +1472,44 @@ async def test_the_claim_looks_at_the_batch_a_failed_one_moved_over_too(
 
 
 def test_a_kept_attempt_reads_back_past_a_field_a_later_release_adds() -> None:
-    from server.code.domain.index.compiler_tiers import MovedAttempt, named_detail, named_over_of
+    from server.code.domain.index.compiler_tiers import (
+        MovedAttempt,
+        cleared_detail,
+        moved_attempt_of,
+        named_detail,
+        named_over_of,
+    )
 
     over = MovedAttempt("b0", "0" * 64, _NAMED_AT, "a" * 40)
     detail = named_detail("b" * 40, None, over=over)
     assert named_over_of(detail) == over
     assert named_over_of(detail.replace('"over":{', '"over":{"later":1,')) == over
     assert named_over_of(named_detail("b" * 40, None)) is None
+    cleared = cleared_detail("module failure", over)
+    assert moved_attempt_of({"value": "", "detail": cleared}) == over
+    assert cleared_detail("module failure", None) == "module failure"
+    assert moved_attempt_of({"value": "", "detail": "module failure"}) is None
+
+
+@pytest.mark.asyncio
+async def test_a_second_clear_keeps_the_batch_the_first_one_kept() -> None:
+    """A full run that fails after its watermark was cleared has the next pass clear it again
+    (`restart_full`): the batch whose record the first clear took is kept in the second's
+    row too, while its parts are those it applied."""
+    from server.code.app.index import entry_lock as el
+    from server.code.domain.index.compiler_tiers import MovedAttempt, cleared_detail
+
+    repo = _store()
+    repo.get_scip_batch.return_value = None  # its record expired: nothing replaced its parts
+    kept = cleared_detail("module failure", MovedAttempt("b0", "0" * 64, _NAMED_AT, "a" * 40))
+    _watermark_row(repo, {"value": "", "version": 5, "detail": kept})
+    cfg = repo_config(org="o", namespace="n")
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")
+        await el.claim_tier_rows(repo, "o", "n")
+        await el.clear_watermark(repo, "o", "n", "scip_commit_go", detail="module failure", past=5)
+    (cleared,) = repo.set_state.await_args_list
+    assert cleared.args[2:4] == ("scip_commit_go", "") and cleared.kwargs["detail"] == kept
 
 
 @pytest.mark.asyncio

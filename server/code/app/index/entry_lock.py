@@ -760,22 +760,20 @@ async def mark_reopened_rows(
     an unmoved one's (`mark_unmoved_rows`), where an upload replaced a part of its batch since
     (`replaced`): the new parts may leave out a file the attempt wrote. Such a batch is
     pending again, or failed where the upload stopped halfway, and applies once its other
-    parts land. The attempt is the one whose move the watermark records
+    parts land. The attempt is the one whose move the watermark records, or its clear kept
     (`moved_attempt_of`), none where that is the move of the apply `named`, read under those
     rows (`named_batch`), and is still owed, as the caller marks the files of `named`. The one
     `named` keeps (`over`) is marked too: its run may have stopped before it looked at that
     one's parts, or put its move back. Nothing where the attempt is one of `but`, a batch
     ID and a digest each: the caller's own, or one it marked. Answers the first whose parts
-    are still those it applied: the caller's write looks at them again once it lands
-    (`pass_move`, `clear_watermark`, `scip_apply._publish`)."""
-    from server.code.domain.index.compiler_tiers import moved_attempt_of, moved_detail_of
+    are still those it applied: the caller's move looks at them again once it lands
+    (`pass_move`, `scip_apply._publish`), and a clear keeps it (`clear_watermark`)."""
+    from server.code.domain.index.compiler_tiers import moved_attempt_of
     from server.core.ch import own_write_reads
 
     with own_write_reads():
-        entry = await repo.get_state_entry(org, namespace, watermark)
-    moved = moved_attempt_of(entry)
-    mover = moved_detail_of((entry or {}).get("detail"))[:2]
-    if named.owed and mover == (named.batch_id, named.digest):
+        moved = moved_attempt_of(await repo.get_state_entry(org, namespace, watermark))
+    if moved is not None and named.owed and moved[:2] == (named.batch_id, named.digest):
         moved = None
     kept: MovedAttempt | None = None
     for attempt in dict.fromkeys((moved, named.over)):
@@ -937,18 +935,24 @@ async def clear_watermark(
     updated_at: datetime | None = None,
 ) -> int:
     """Clear the tier's watermark for a full run, one version past `past`, `detail` its
-    reason, and answer the row's version. The clear takes the record of a batch's attempt as a
-    move does: its files are marked where an upload replaced a part since the claim, or
-    `check_unmoved`, looked (`mark_reopened_rows`), as the batch may apply before that run. A
-    part replaced once the clear stands marks nothing, as once a move does."""
+    reason, and answer the row's version. The row keeps the attempt whose record the clear
+    takes, where the claim, or `check_unmoved`, found its parts as it applied them
+    (`cleared_detail`). Every file of the tier reads stale under it, and the next to write the
+    tier's rows, a batch or a pass, looks at those parts first (`mark_reopened_rows`), so one
+    an upload replaced since, before the clear or after it, leaves no file unmarked."""
+    from server.code.domain.index.compiler_tiers import cleared_detail
+
     claim = _claim.get()
     over = claim.over if claim is not None and claim.key == (watermark, org, namespace) else None
-    cleared = await repo.set_state(
-        org, namespace, watermark, "", detail=detail, updated_at=updated_at, past=past
+    return await repo.set_state(
+        org,
+        namespace,
+        watermark,
+        "",
+        detail=cleared_detail(detail, over),
+        updated_at=updated_at,
+        past=past,
     )
-    if over is not None and await replaced(repo, org, namespace, watermark, over):
-        await _mark_attempt(repo, org, namespace, watermark, over)
-    return cleared
 
 
 async def stored_digest(repo: CodeRepo, org: str, namespace: str, batch_id: str, total: int) -> str:
@@ -986,8 +990,8 @@ async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
     claim: for a pass that resets its watermark before it builds (the Go tier's module
     failure, the JVM tier's note whose inputs changed), which lets batches apply while it
     builds. The reset takes the record of a batch's move, so the files of one whose parts an
-    upload replaced since are marked first (`mark_reopened_rows`), and by the reset where one
-    was replaced since this read (`clear_watermark`).
+    upload replaced since are marked first (`mark_reopened_rows`), and the reset keeps one
+    whose parts are still those it applied (`clear_watermark`).
     `BuildSuperseded` when a batch moved it since the pass read it. The reset lands one
     version past that row (`built_version`), so a batch that publishes after this read
     keeps its row too, and the claim finds it. Nothing outside a pass (`tier_rows`), for
