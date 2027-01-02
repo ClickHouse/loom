@@ -39000,7 +39000,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       through the edges that serve it, and a `deleted` edge keeps no address. Neither build
       finds by its edges a row a purge under an erasure cause left there, since such a
       purge deletes every edge of its keys; N's lineage worker finds those an erasure's
-      record still names (rule 1481, which states each record's limits). A turn an N-1
+      record still names (rule 1505, which states each record's limits). A turn an N-1
       worker takes of a namespace reads no page, and N reads the namespace at its own next
       turn. A rollback needs no step: N-1 leaves the rows its purges leave, reads no
       `kept_by` of a `deleted` edge, and N purges those rows once it serves again.
@@ -40128,7 +40128,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       links and those edges at its next reading of that page, and N-1's own erasure purges
       delete every edge of their keys, so N does not find by their edges the rows such a
       purge kept there, nor those any erasure purge before the upgrade kept; the lineage
-      worker finds those an erasure's record still names (rule 1481, which states each
+      worker finds those an erasure's record still names (rule 1505, which states each
       record's limits). A rollback needs no step: N-1 reads N's `deleted` edges of an
       erasure as any other, an erasure purge of both names deletes them with the rest, and
       N-1 leaves the rows living on under the namespace's name as it found them.
@@ -41100,7 +41100,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_sessions.py` and `tests/unit/test_run_state_store.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1481. **The lineage worker purges the rows a purge under the erasure cause of the
+1505. **The lineage worker purges the rows a purge under the erasure cause of the
       namespace's name alone left in its derived shadow, found by the erasure's records**
       (no migration, no setting, no wire field; `decision_residue.recorded_by_erasures`,
       `ledger_reads.decisions_erased`, `ledger_reads.decisions_released`,

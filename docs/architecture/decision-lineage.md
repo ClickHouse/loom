@@ -1939,7 +1939,7 @@ stands behind writes them `deleted`, with the label and the mark a purge under a
 cause writes, so the pass judges that row; once it takes the row, under the shadow's name
 alone or with the row living on under the namespace's name, the pass deletes them too, at
 a later turn where that delete fails. One that took the namespace's name alone, on an
-earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule 1481),
+earlier build or a build N-1 replica ([rolling upgrades](rolling-upgrades.md), rule 1505),
 deleted every edge too and left a key with no edge at all in the shadow, which its edges
 cannot tell from a decision whose edges the cascade dropped when its documents left with
 no privacy cause, which stays served. Of a page's keys with no edge whose newest version
@@ -4789,4 +4789,4 @@ back under the namespace's name in place of the move's tombstone there, and the 
 edges a purge under an erasure cause writes where it keeps a row there, which the pass
 deletes once the row is gone, are N's (rule 1480), and so is the purge of what a purge of
 the namespace's name alone under the erasure cause left in the derived shadow, found by the
-erasure's records (rule 1481).
+erasure's records (rule 1505).
