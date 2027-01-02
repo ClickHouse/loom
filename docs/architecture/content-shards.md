@@ -2273,6 +2273,12 @@ bytes, `doc_key8`. A page holds at most a million keys, a set of about 160 MiB, 
 numbers that fit one form field: runs go side by side while their keys fit, and a run of
 more keys, such as a restage's, goes a key range at a time in key order, each range's last
 key recorded in the run's partition (a `paged` row) once both its deletes have returned.
+Two reads find a range's last key. The first reads the run's keys past the range's start
+in the table's order, which stops a page on, at the namespace of the key after the page.
+The second reads the keys before that namespace, fewer than a page, and each state's first
+page of keys in it apart: a namespace's keys lie state by state, and sorting them all by
+key would read the whole namespace at every range. Each read stops within a few granules
+of its page, in blocks of one granule with no read-ahead, wherever the range starts.
 Each delete leaves a deleted version a restore made live again or can still make live, as a
 run's deletes do, counting the restore markers inserted after the settle time and the orphan
 lag before the shard's clock. Once both deletes of a page of whole runs have returned the
