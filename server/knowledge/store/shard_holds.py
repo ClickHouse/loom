@@ -2,11 +2,12 @@
 (docs/architecture/legal-holds.md#holds-on-content-shards; the SQL is
 `server.knowledge.domain.content_holds`'s): the source keys a hold keeps, the `held_keys`
 rows a document target lacks and their read-back, the holds that name a document, the hold
-rule's `erased` heads, the waiting `hold_waits` rows and the done rows the release leg
-writes. The writer writes the `held_keys` rows and the waits (`content_batch.Op.CARRY`), so
-they reach the batch log a restore replays. Each goes through the client its caller
-resolved, the writer's for every write and every read a step decides by, which sends it
-under the decision settings. ClickHouse-only and Loom Lite never call this module.
+rule's `erased` heads, the waiting `hold_waits` rows with their erasure's scope and the done
+rows the release leg writes. The writer writes the `held_keys` rows and the waits
+(`content_batch.Op.CARRY`), so they reach the batch log a restore replays. Each goes through
+the client its caller resolved, the writer's for every write and every read a step decides
+by, which sends it under the decision settings. ClickHouse-only and Loom Lite never call
+this module.
 """
 
 from __future__ import annotations
@@ -34,7 +35,8 @@ _WAIT_KEY = "Tuple(UInt32, UUID, FixedString(16))"
 # one's newest row: a done row outranks its wait. The shard compares the keys: it orders a
 # UUID by its second half first, which a comparison in Python does not.
 _WAITING = (
-    f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id FROM hold_waits FINAL "
+    f"{WAITS} SELECT hold, erasure, hex(doc_key) AS doc_key_hex, user_id, scope_type, versions "
+    "FROM hold_waits FINAL "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0 "
     f"AND (hold, erasure, doc_key) > {{after:{_WAIT_KEY}}} "
     f"AND (hold, erasure, doc_key) <= {{upto:{_WAIT_KEY}}} "
@@ -86,13 +88,16 @@ class Lacking:
 
 @dataclass(frozen=True)
 class Waiting:
-    """A `hold_waits` row not done: the user erasure `erasure` skipped `doc_key` under
-    `hold`, for the user `user_id`."""
+    """A `hold_waits` row not done: the erasure `erasure` of scope `scope_type` skipped
+    `doc_key` under `hold`; a user erasure's for the user `user_id`, another's for the
+    versions `versions`."""
 
     hold: int
     erasure: UUID
     doc_key: bytes
     user_id: str
+    scope_type: str
+    versions: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -230,6 +235,8 @@ async def waiting(
             _uuid(r["erasure"]),
             bytes.fromhex(str(r["doc_key_hex"])),
             str(r["user_id"]),
+            str(r["scope_type"]),
+            tuple(int(v) for v in r["versions"]),
         )
         for r in rows
     ]

@@ -4118,6 +4118,24 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
     assert "compute_cpu_s" in sql
 
 
+async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
+    """A summary by a caller who does not read a mirror's spend: the read of the sources its
+    decision mining rows book to, whose answer decides which of them the caller reads."""
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_app
+    from server.insights.store import cost as cost_store
+
+    day = date(2026, 3, 30)
+    inp = CostSummaryInput(org="acme", namespace="team-a", from_date=day, to_date=day)
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", day, day, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+    await cost_app._mining_cut(inp, where, params, client, include_marked=False)  # type: ignore[arg-type]
+    ((sql, _),) = client.sent
+    assert "AS source" in sql
+
+
 # A text longer than `refusals.ANCHOR` tokens, which carries an anchor: the hash of its
 # first run of that many tokens.
 _LONG_TEXT = "one two three four five six seven eight nine ten"
@@ -6585,6 +6603,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The marked and held rows a viewer's compute read leaves out.
     "viewer's compute read": _viewer_compute,
+    # The sources a viewer's summary reads the decision mining rows of, before it leaves out
+    # a per-item source's.
+    "viewer's mined sources read": _viewer_mined_sources,
     # Which of the tombstones a refused rollback batch wrote are still stored, before it
     # writes those links live again.
     "rollback turn link restoration": lambda c: apart_turns.restore_turn_links(

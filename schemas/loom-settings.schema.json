@@ -3450,7 +3450,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Document versions a user erasure reads from a content shard at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+          "description": "Document versions a user erasure reads from a content shard at a time, and those the release of a held erasure ends at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
         },
         "content_exhaustive_rows": {
           "default": 1100000,

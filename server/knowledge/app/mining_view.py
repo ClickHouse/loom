@@ -71,8 +71,8 @@ async def views(
     empty), and `waiting`, by source name, its channels waiting for the notice that names
     mining (`pending_notice`), `windows`, by source name, the window each source is under
     (`source_windows.window`), and `uncounted`, by source name, the sources whose mining
-    counts the read withholds (`sources._uncounted`), whose spend and discovery state are
-    not read: their views answer 0 and false. A failed read is noted for `op`."""
+    counts the read withholds (`sources._mining_uncounted`), whose spend and discovery
+    state are not read: their views answer 0 and false. A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 

@@ -640,15 +640,24 @@ admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 `namespace.list`, `admin.users` and the unread sources an erasure's status names
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
 included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
-namespace; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
-refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
-`namespace.join`, which the gate does not check, answers such a namespace in the words of
-one that does not exist, to a member too, as `namespace.list_mine` does not list it.
+namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
+diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
+`/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
+`vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
+and the repositories of `workers.status` before its cap; `workers.status` serves the
+text of a worker's pass to no caller it leaves a namespace out for. In another org than
+its token's, a platform admin holds a namespace a label names only through a platform
+grant there, so it reads no figure of a labelled namespace there without one on each.
+Each one the gate would refuse at the label step alone is noted as withheld with reason
+`labelled_namespace`. `namespace.join`, which the gate does not check, answers such a
+namespace in the words of one that does not exist, to a member too, as
+`namespace.list_mine` does not list it.
 Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
 name. Each of these reads the org's label state and is refused 503 when it cannot be
-read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+read, never answered as if no namespace had a label; `workers.status` leaves its
+repositories out instead and answers the rest. Where `namespace_labels.admits`
 admits a labelled namespace, the stored answer of the join or of an org admin's erasure
 records the caller's read, at viewer, of each namespace the label names; an erasure of a
 namespace that is not a collection records the namespace itself instead where it is
@@ -6462,7 +6471,10 @@ namespace, so a copy that carries a label column, which a reader that does not h
 entry is not served, is listed by its address alone, with no title and no upstream id, as
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
-([document sources](document-sources.md#a-sources-exclusion-list)).
+([document sources](document-sources.md#a-sources-exclusion-list)). The call's audit row
+keys the entries it lists, never a later part's address it was sent, and counts the
+copies it retired in `retired`, which a reader is served only where its labels hide none
+of them ([counts over every document](#counts-over-every-document)).
 
 A `document` rule of a source whose copies live in its namespace
 (`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
@@ -7673,8 +7685,18 @@ caller counts every row. Where the caller's label scope cannot be read,
   every copy), `oldest_seen` and `beyond_api_window`, inspect's `retirements`, its mining
   counts and its mining view's spend and `discovering` are left out. An assigned source
   whose copies live in the namespace gets no mining counts, spend, `discovering` or
-  `retirements` either. The mining of a source whose copies live in a mirror is read as
-  before: its own access decides it. The shared source's `status`, `health`, pause,
+  `retirements` either. A source whose copies live in a mirror, mirrored or observed,
+  shows no caller its mining counts, spend or `discovering`, a namespace admin included,
+  and none of them is read, as its turn counts go to no caller: each copy is read by the
+  people its own list admits, and the worker counts every copy once
+  (`sources._mining_uncounted`). Its entry is not marked `counts_withheld`, which speaks
+  of the caller's labels, and a read's coverage lists it with no `mining_queued`
+  (`coverage_sources._recount`). A read's coverage lists the `mining_queued` of a shared
+  or namespace-assigned source only to a caller whose label scope keeps every row of the
+  namespace (`coverage_sources._queued_shown`, `served_counts.counted_namespaces`): the
+  scope is read once over the namespaces asked whenever one holds such a source, whether
+  or not a count is held, and a scope that cannot be read lists none, noted
+  `label_scope_unread`. The shared source's `status`, `health`, pause,
   revocation and the times it was asked for and synced go to every reader of the
   namespace: they tell whether a turn failed, not what it counted. `knowledge.catalog`
   reads the label scope once for each namespace with a source whose copies live in the
@@ -7738,12 +7760,34 @@ caller counts every row. Where the caller's label scope cannot be read,
   names a namespace, which would let a reader confirm a guess. A request with no caller,
   whose scope reads no removal, names them as a principal that holds none reads them
   (`namespace_labels.principal_scope`), so its row names what a caller's row names. Only
-  these three ops read that scope (`counts_whole`'s `records_entries`): a source read,
-  which asks `counts_whole` too, reads nothing more for a request with no caller. The list
+  these three ops and a source's exclusion read that scope (`counts_whole`'s
+  `records_entries`, `served_counts.keep_entries`): a source read, which asks
+  `counts_whole` too, reads nothing more for a request with no caller. The list
   is null where the label state could not be read, where its removals went unread or past
   `label_removals_max`, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are
   computed when the op builds its audit row (`served_counts.labels`), so a source read
   computes none.
+- A source's exclusion (`knowledge.source.exclude`) counts in `retired` the copies it
+  retired, an email thread's other parts among them. Those are the copies its caller's
+  label scope keeps, so a copy another reader is not served can be among them. For a
+  source whose copies live in the namespace, the row's other fields are the list's
+  entries, which every reader of the namespace is shown (`knowledge.source.inspect`), and
+  what the caller sent: `add` counts the entries the call listed and `address_hmacs` holds
+  their keyed hashes, an email thread's at its first part's address whichever of its parts
+  were named, so no hash names a later part the caller named; `remove` counts the
+  addresses sent to let back in, and `released_hmacs` keys those the list held. So the row
+  goes to every reader and a document check keeps its verdict. The op keeps the label
+  state of the scope it read the copies with, and a request with no caller that of a
+  principal that holds none, as above (`served_counts.keep_entries`), and the row names
+  the lapsed removal entries of the namespace the count was taken under (`label_hmacs`).
+  The readers cut `retired` as they cut the counts above. A mirrored source's list is
+  shown to no reader, so its row holds none of `add`, `remove`, `retired`, `label_hmacs`
+  and the hash lists, and `excluded` is 0, as list answers it. An earlier build wrote such
+  a row with them; one that lists an address (`add` 1 or more), answers `excluded` 0 and
+  names no `label_hmacs` is that, since a namespace source's row answers every entry it
+  lists. Every reader reads it without those fields, and a document check matches none of
+  it (`served_counts.mirrored_exclusion`). An earlier row that only let entries back in
+  keeps them: it reads like a namespace source's row that emptied its list.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served

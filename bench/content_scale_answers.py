@@ -22,7 +22,9 @@ written into it in an access group of its own (`SET_GROUP`).
   command contract once with a search tool over the distractor namespace that this process
   serves (`shard_tool`), and once with today's `knowledge.search` at `--today-url`, which
   this process relays, paired by task (`bench/content_scale_agents.py`). Each reply's model
-  dollars join the results' spend as they arrive.
+  dollars join the results' spend as they arrive, and the tasks stop with no row once the
+  run's spend with them reaches the cap it recorded, or a drop took a service they run on
+  (`held`).
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ import os
 import secrets
 import shlex
 import sqlite3
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -558,6 +561,8 @@ def h1_services(args: argparse.Namespace) -> suites.Kept:
     services = suites.kept(found)
     if found.get("rung") != "H1" or services is None:
         raise SystemExit(f"{args.results} names no rung H1 run whose services are still kept")
+    if "usd" not in (found.get("spend_cap") or {}):
+        raise SystemExit(f"{args.results} records no spend cap, which the agents' tasks stop at")
     if not args.agent_command:
         raise SystemExit("the agents' tasks run an agent command: --agent-command")
     if not args.today_url:
@@ -942,6 +947,24 @@ def h1_section(
     }
 
 
+class Stopped(Exception):
+    """The agents' tasks stopped before their row (`held`)."""
+
+
+def held(path: str, services: Mapping[str, float] | None, answers: Mapping[str, Any]) -> None:
+    """Stopped once the run whose results are at `path` no longer keeps `services`, those it
+    kept when the agents' tasks started, or once its spend with the answers' spend
+    (`content_scale_hosted.metered`) reaches the cap it recorded: the guard drops the
+    services there, and a task run on what is left would count as a failure."""
+    run = json.loads(Path(path).read_text())
+    kept = (run.get("kept") or {}).get("services")
+    if not kept or kept != services:
+        raise Stopped("a drop took a service they run on")
+    cap = run["spend_cap"]["usd"]
+    if (dollars := hosted.metered(run, [answers], time.time())) >= cap:
+        raise Stopped(f"stopped at the spend cap: {hosted.cap_reached(dollars, cap)}")
+
+
 async def h1_agents(
     args: argparse.Namespace,
     entry: content_directory.Entry,
@@ -954,17 +977,21 @@ async def h1_agents(
     knowledge.search relayed by it, their model dollars an entry of the results' spend saved
     as each reply arrives. A run in which today's server left a call unanswered is broken
     (`agents.relay_app`), as its task would count as a failure of today's path. No row is
-    written when no agent searched the shard path's tool."""
+    written when no agent searched the shard path's tool, or when the tasks stopped at the
+    run's spend cap or at a drop of its services (`held`), read before they start, as each
+    reply arrives and once they end."""
     dollars: dict[str, Any] = {
         "what": f"rung H1's answers, run {args.run}: the agents' model calls",
         "hours": 0.0,
         "dollars": 0.0,
     }
     results["spend"].append(dollars)
+    services = (json.loads(Path(args.results).read_text()).get("kept") or {}).get("services")
 
     def spent(usd: float) -> None:
         dollars["dollars"] += usd
         save(results)
+        held(args.results, services, results)
 
     token = secrets.token_urlsafe(24)
     tool = agents.tool_app(shard_tool(entry, placed), token, args.org)
@@ -980,9 +1007,14 @@ async def h1_agents(
                 "today": agents.Served(relayed, today.token, relay.state.unanswered),
             }
             try:
+                held(args.results, services, results)
                 row = await agents.paired_runs(tasks, args.agent_tasks, served, args, spent)
+                # A run with no reply calls no `spent`: one after a drop is caught here.
+                held(args.results, services, results)
             except agents.Unpriced as e:
                 raise SystemExit(str(e)) from e
+            except Stopped as e:
+                raise SystemExit(f"the agents' tasks wrote no row: {e}") from e
             finally:
                 save(results)
     if not tool.state.searches:

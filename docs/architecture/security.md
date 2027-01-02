@@ -2036,11 +2036,15 @@ exist:
   no rows. `fleet.cost` grouped by org counts the namespaces of each org the caller may
   read: a row that took the others would tell their cost beside the rows grouped by
   namespace. When the restricted set of an org they read cannot be read, the reads that
-  leave rows out answer 503. `audit.summary` also leaves out, as an org-wide
-  `audit.list` does, the rows of a namespace whose default label the request does not
-  hold and of a collection the caller cannot read, an erasure row under `-` that names
-  one, and a row that names a labelled row the caller's label scope does not admit. Such
-  a row counts for no event type and moves no first or last time
+  leave rows out answer 503. `events.tail`, `budget.violations`, `consumers`,
+  `fleet.cost`, `vector_search.report` and the repositories of `workers.status` leave
+  out a namespace whose default label the caller does not hold the same way, and answer
+  503, or leave the repositories out, when an org's label state cannot be read
+  ([labels](labels.md)). `audit.summary` also leaves out, as an org-wide `audit.list`
+  does, the rows of a namespace whose default label the request does not hold and of a
+  collection the caller cannot read, an erasure row under `-` that names one, and a row
+  that names a labelled row the caller's label scope does not admit. Such a row counts
+  for no event type and moves no first or last time
   ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
@@ -3375,17 +3379,25 @@ of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
 operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a row is the
 org's whose bot its key or its revoker names. An `sa:` subject that is no registered
 bot's, such as a person's own token, names no org and is listed. A decision it cannot
-read in one org answers 503 for the whole read, and so does a restricted set a diagnostic
-cannot read in an org it reads; `workers.status` leaves its repositories out instead and
-answers the rest.
+read in one org answers 503 for the whole read, and so does a restricted set or a label
+state a diagnostic cannot read in an org it reads; `workers.status` leaves its
+repositories out instead and answers the rest. It also leaves out the repositories a
+diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
+whose default label it does not hold. The document anchor, memory link and vocabulary ref
+workers' pass outcomes count the repositories they skipped and name none of them; the
+server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds
 ([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
 (and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
-strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
-every token caller while the orgs or one decision cannot be read, gets each worker with
+strings of `last_outcome` and `detail`) to such a caller alone, and only where it may read
+every namespace of those orgs: the text can name any namespace or repository, and the
+route cannot tell which it names, so a restricted namespace the caller may not read, or
+one whose default label it does not hold, in any org cuts it. Any other caller, and every
+token caller while the orgs, one decision, a restricted set or a label state cannot be
+read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
 of its outcome. The error's text is in the server log, and the outcome's strings and the
 namespace are in `loom.worker_status` for an operator with database access. A figure that
