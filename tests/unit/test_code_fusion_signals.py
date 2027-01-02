@@ -515,6 +515,30 @@ def test_a_quoted_option_can_supply_the_requested_default(key: str) -> None:
     assert _first_script_hit([table, guard], query.split(" if")[0] + "?").body == guard.body
 
 
+@pytest.mark.parametrize(
+    ("parameters", "checked", "arguments", "linked"),
+    [
+        ("opts = options", "options", "{limit: 3, fast: true}", False),
+        ("opts, auditOpts", "auditOpts", "{limit: 3, fast: true}", False),
+        ("opts, auditOpts", "auditOpts", "{limit: 3, fast: true}, {x: 2}", False),
+        ("items, opts", "opts", "rows, {limit: 3, fast: true}", True),
+    ],
+)
+def test_the_validator_must_check_the_supplied_position(
+    parameters: str, checked: str, arguments: str, linked: bool
+) -> None:
+    table, reader, guard = _script_chunks(
+        "export const options = { limit: 1, fast: false };\n"
+        f"export function read({parameters}) {{ validate({checked}); return opts; }}\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+    )
+    table.score, reader.score, guard.score = 0.030, 0.019, 0.026
+    query = f"What does read({arguments}) return?"
+    assert (
+        _first_script_hit([table, reader, guard], query).body == (guard if linked else table).body
+    )
+
+
 def test_a_named_member_keeps_its_options_ahead_of_a_separate_writer() -> None:
     table, reader, owner, writer = _script_chunks(
         "export const options = { limit: 1, fast: false, size: 20 };\n"

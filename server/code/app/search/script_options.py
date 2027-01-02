@@ -96,7 +96,7 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
-def _direct_calls(pieces: list[CodeUnit], *, required: str) -> set[str]:
+def _direct_calls(pieces: list[CodeUnit], *, required: str, arity: int) -> set[str]:
     if not pieces or len({u.symbol for u in pieces}) != 1:
         return set()
     first, *rest = sorted(pieces, key=lambda u: u.start_line)
@@ -113,11 +113,16 @@ def _direct_calls(pieces: list[CodeUnit], *, required: str) -> set[str]:
     body = code[head.end() :].removesuffix(";").rstrip()
     # The options object must reach the check. A sibling can receive a
     # different object even in a straight sequence of calls.
-    params = head[0].strip().removesuffix("=>").strip().removesuffix(")")
-    param = re.search(r"(?:^|[(,=])\s*([a-zA-Z_$][\w$]*)\s*$", params)
-    if not param:
+    signature = head[0].strip().removesuffix("=>").strip()
+    params = (
+        signature.partition("(")[2].removesuffix(")")
+        if "(" in signature
+        else signature.rpartition("=")[2]
+    )
+    args = [s.strip() for s in params.split(",")]
+    if len(args) != arity or any(not re.fullmatch(r"[a-zA-Z_$][\w$]*", s) for s in args):
         return set()
-    argument = re.escape(param[1])
+    argument = re.escape(args[-1])
     straight = re.split(
         r"\b(?:if|else|switch|try|for|while|do|throw)\b|[?{}]|&&|\|\||=>",
         body.removeprefix("{"),
@@ -147,7 +152,11 @@ def _direct_calls(pieces: list[CodeUnit], *, required: str) -> set[str]:
 
 
 def _checks_named_call(
-    scored: list[tuple[CodeUnit, float]], unit: CodeUnit, requested: set[str]
+    scored: list[tuple[CodeUnit, float]],
+    unit: CodeUnit,
+    requested: set[str],
+    query: str,
+    fields: set[str],
 ) -> bool:
     """A sibling can use the same options for a different operation."""
     scope, _, check = unnumbered(unit.symbol).rpartition("::")
@@ -169,10 +178,22 @@ def _checks_named_call(
             exports.append(other)
     if not named:
         return True
-    if check in _direct_calls(named, required=check):
+    # Bind a literal in the only or final argument to the same parameter.
+    # Nested calls, multiple invocations and defaults can change that binding.
+    targets = {bare_name(unnumbered(u.symbol)) for u in named}
+    invocations = [m[3] for m in _CALL.finditer(query) if m[2] in targets]
+    arity = 1
+    if invocations:
+        args = re.fullmatch(r"\s*(?:([\w$]+|\{[^{}]*\})\s*,\s*)?(\{[^{}]*\})\s*", invocations[0])
+        if len(invocations) != 1 or not args or not fields <= _option_names(args[2]):
+            return False
+        arity += bool(args[1])
+    elif "(" in query:
+        return False
+    if check in _direct_calls(named, required=check, arity=arity):
         return True
     # A default export can check the options before calling a private worker.
-    calls = _direct_calls(exports, required=check)
+    calls = _direct_calls(exports, required=check, arity=arity)
     return check in calls and all(bare_name(unnumbered(u.symbol)) in calls for u in named)
 
 
@@ -270,7 +291,9 @@ def prefer_option_checks(
         if len(candidates) != 1:
             continue
         index = candidates[0]
-        if path not in tables or _checks_named_call(scored, scored[index][0], targets):
+        if path not in tables or _checks_named_call(
+            scored, scored[index][0], targets, query, tables[path]
+        ):
             leaders[path] = index
 
 
