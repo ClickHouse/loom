@@ -293,24 +293,36 @@ def _entry_calls(
             pass
         case _:
             return None
-    # A forwarded method on an external object or a string formatter
-    # can use both arguments without evaluating the expression.
-    if isinstance(result.func, ast.Attribute) and not isinstance(result.func.value, ast.Call):
-        return None
-    inputs = {
-        arg.id
-        for node in ast.walk(result)
-        if isinstance(node, ast.Call)
-        for arg in node.args
-        if isinstance(arg, ast.Name)
-    }
+    # Follow the receiver of each call to its origin. A formatter
+    # wrapped in a second call can use both inputs as ordinary text.
+    inputs: set[str] = set()
+    calls: set[str] = set()
+    while True:
+        for arg in result.args:
+            if not isinstance(arg, ast.Name):
+                return None
+            inputs.add(arg.id)
+        if any(not isinstance(kw.value, ast.Name) for kw in result.keywords):
+            return None
+        match result.func:
+            case ast.Name(id=name):
+                calls.add(name)
+                break
+            case ast.Attribute(value=ast.Call() as inner, attr=name):
+                if name in {"format", "format_map"}:
+                    return None
+                calls.add(name)
+                result = inner
+            case ast.Attribute(value=ast.Name(), attr=name) if (
+                name[:1].isupper() and not result.args and not result.keywords
+            ):
+                calls.add(name)
+                break
+            case _:
+                return None
     if not all(arg.arg in inputs for arg in fn.args.args[:2]):
         return None
-    return functions[0], {
-        node.func.id if isinstance(node.func, ast.Name) else node.func.attr
-        for node in ast.walk(result)
-        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute))
-    }
+    return functions[0], calls
 
 
 def _requested_names(query: str, name: str) -> set[str]:
@@ -403,6 +415,7 @@ def place_python_registry(
     # helpers, keeping any other explicitly named results in place.
     if not any(pool[i] is public for i in roots):
         return ranked
+    direct = frozenset(pool[i].unit_id for i in reserved if i < _FIRST_PAGE)
     reserved = tuple(i for i in reserved if pool[i] is not public)
     # The implementation and its registration belong together. If a
     # named result needs a slot, omit the lowest ranked helper first.
@@ -413,5 +426,6 @@ def place_python_registry(
             continue
         placed = _place(st, ranked, query, hidden, chosen, reserved=(*reserved, *competing))
         if placed is not ranked:
+            st.direct_sources = ranked, direct
             return placed
     return ranked

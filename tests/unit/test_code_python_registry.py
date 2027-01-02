@@ -251,10 +251,15 @@ def test_public_synchronous_method_selector(selector: str) -> None:
         "str((expr, data))",
         "expr.format_map(data)",
         "'{}: {}'.format(expr, data)",
+        "'{}: {}'.format(expr, data).strip()",
+        "str('{}: {}'.format(expr, data))",
+        "display().format(expr, data).strip()",
     ],
 )
 def test_preserve_the_function_that_processes_the_string_argument(result: str) -> None:
     rows = _rows()
+    # A separate hit named format should not be needed for this guard.
+    rows.pop(2)
     rows[0].symbol = "filters.runtime::format_message"
     rows[0].body = f"def format_message(expr, data): return {result}\n"
     state = _state()
@@ -430,6 +435,78 @@ async def _check_entry_source(
         assert not state.body_group
     bodies = {unit.unit_id: unit.body for unit in state.result.units}
     assert bodies[rows[slot].unit_id] == rows[slot].body
+
+
+@pytest.mark.parametrize("signature", [False, True])
+@pytest.mark.parametrize("reader", [False, True])
+async def test_direct_bodies_survive_the_cost_of_larger_cards(
+    reader: bool, signature: bool
+) -> None:
+    rows = _rows()
+    entry = rows[0]
+    entry.start_line = 33
+    entry.end_line = 35
+    entry.body = (
+        "def apply(expr, rows):\n"
+        "    '''Evaluate the expression on all rows and return an ordered list of results.'''\n"
+        "    return run(expr, rows)\n"
+    )
+    direct = {"apply"}
+    if reader:
+        entry.body = entry.body.replace("return run", "return Reader().run")
+        rows[1].kind = "class_skeleton"
+        rows[1].symbol = "filters.runtime::Reader"
+        rows[1].unit_id = "Reader"
+        rows[1].body = "class Reader:\n    def run(self, expr, rows): ...\n"
+        rows[1].end_line += 1
+        direct.add("Reader")
+    else:
+        rows.insert(4, rows.pop(0))
+    for rank, u in enumerate(rows, 1):
+        u.score = 1 / rank
+        u.vector_rank = rank
+        if signature:
+            u.signature = u.body.splitlines()[0].strip()
+    st = _state()
+    query = "What does filters.apply('bottom(rows)', data) return?"
+    repo = cast(Any, Mock(spec_set=[]))
+    ranked = await _order_window(
+        repo,
+        "o",
+        "ns",
+        st,
+        rows,
+        query=query,
+        top_k=5,
+        path_prefix="",
+        sort_by="score",
+        min_fan_in=0,
+        exclude_unit_ids=None,
+        allow_forwarded=True,
+    )
+    assert st.body_group
+    for cap in range(300, 601, 5):
+        before, _ = budget_units(rows[:5], cap)
+        await _serve_page(
+            repo,
+            "o",
+            "ns",
+            st,
+            ranked,
+            top_k=5,
+            bodies="auto",
+            token_budget=cap,
+            track_path="",
+            embedder=None,
+            question=query,
+        )
+        served = st.result.units
+        assert st.result.tokens_returned <= cap
+        assert [u.unit_id for u in served] == [u.unit_id for u in ranked[: len(served)]]
+        assert st.result.pool == ranked
+        assert {u.unit_id for u in before if u.unit_id in direct and u.body} <= {
+            u.unit_id for u in served if u.body
+        }, cap
 
 
 @pytest.mark.parametrize("name", ["run", "top"])
