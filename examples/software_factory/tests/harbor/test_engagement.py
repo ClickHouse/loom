@@ -318,6 +318,7 @@ class LiveTreatmentStop(TestCase):
         self.output.mkdir()
         self.trials = root / "trials"
         self.wait = mock.AsyncMock()
+        self.audit = mock.Mock()
 
     def run_job(self, attempts, *, cache=False):
         """A live job over `attempts` of (mode, failed treatment); the export lists the
@@ -370,7 +371,7 @@ class LiveTreatmentStop(TestCase):
             mock.patch.object(study, "solver_environment", nullcontext),
             mock.patch.object(study, "export", side_effect=export),
             mock.patch.object(study, "audit_provider_costs"),
-            mock.patch.object(study, "audit_fairness"),
+            mock.patch.object(study, "audit_fairness", self.audit),
             mock.patch.object(study, "run_judging"),
             mock.patch.object(study, "observed_cache_ttl_s", return_value=0),
             mock.patch.object(study, "wait_for_expiry", self.wait),
@@ -399,6 +400,7 @@ class LiveTreatmentStop(TestCase):
         with self.assertRaisesRegex(study.TreatmentFailed, study.TREATMENT_STOP):
             self.run_job([base, miss])
         self.assertEqual(self.intents(), 2)
+        self.audit.assert_not_called()
 
     def test_the_stop_comes_before_the_cache_expiry_wait(self):
         miss = ("natural", True)

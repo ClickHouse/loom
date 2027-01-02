@@ -173,7 +173,10 @@ def chart_data(protocol, entries, views_manifest):
     paired = paired_orders(rows, arms)
     for row in rows:
         row["comparison_included"] = row["order"] in paired
-    complete = len(observed) == len(protocol["schedule"])
+    # A failed treatment is no result, so a run that holds one is not complete.
+    complete = len(observed) == len(protocol["schedule"]) and not any(
+        result.get("failed_treatment") is True for result in observed.values()
+    )
     evaluation_complete = complete and views_manifest.get("evaluation_complete", complete)
     fairness_verified = views_manifest.get("fairness_verified")
     cache_verified = views_manifest.get("prompt_cache_verified")

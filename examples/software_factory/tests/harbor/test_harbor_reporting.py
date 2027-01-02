@@ -430,6 +430,8 @@ class HarborReporting(unittest.TestCase):
         self.assertIn("loom_hook_chars", [metric["key"] for metric in charts["metrics"]])
         failed = [row for row in charts["attempts"] if row["failed_treatment"]]
         self.assertEqual([(row["order"], row["state"]) for row in failed], [(2, "error")])
+        # Every attempt ran, but the failed treatment leaves the run partial, not judging.
+        self.assertEqual((charts["complete"], charts["run_status"]), (False, "partial"))
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)

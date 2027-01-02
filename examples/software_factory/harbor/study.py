@@ -880,10 +880,11 @@ async def run(
             if meter.blocked:
                 raise PermissionError("Unsettled provider billing stops the cohort")
             meter.set_phase(f"{kind}:{order}")
-        if spend_check:
-            spend_check()
+        # A failed treatment stops the run first: no larger cap would let it qualify.
         if kind == "live":
             check_treatment(output)
+        if spend_check:
+            spend_check()
         if not next_orders or order != next_orders.pop(0):
             raise PermissionError("Harbor changed the frozen trial order")
         scopes = selected_scopes(protocol, protocol["schedule"][order]) if kind == "live" else []
@@ -968,10 +969,10 @@ async def run(
         if workspaces and next_orders:
             workspaces[next_orders[0]].activate()
         if wait_for_cache and next_orders:
+            check_treatment(output)
             if spend_check:
                 # Stop before waiting out the cache for an attempt the cap refuses.
                 spend_check()
-            check_treatment(output)
             entry = next(
                 row for row in read(output / "live-attempts.json") if row["order"] == order
             )

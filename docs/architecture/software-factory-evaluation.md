@@ -157,9 +157,10 @@ and computes no contrast while one stands; the reports, summaries and charts cou
 but leave it out of every result total, rate and mean, and its spend shows in its own
 attempt rows and the run's spending summary. One failed treatment also fails the
 fairness audit's plugin row, and the primary study replays no attempt, so no later
-attempt can make the run qualify: before the next attempt, and before a cache wait,
-the live run stops once a Loom attempt was a failed treatment. It exits with status 3
-and the reason, as a spend stop does, and does not resume.
+attempt can make the run qualify: before the next attempt, before a cache wait, or,
+after the last attempt, before the audits, the live run stops once a Loom attempt was a
+failed treatment. It exits with status 3 and the reason, as a spend stop does, and does
+not resume.
 
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope
