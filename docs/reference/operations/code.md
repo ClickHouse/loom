@@ -145,7 +145,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read and `code.repos` lists to it, skipped: [{namespace, reason}]; a hidden one is not named. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped, that `code.repos` lists to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named. |
 | `verdict` | `str` | gap \| pending \| covered \| not_affected \| unknown — the worst branch's word |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| fix_not_found \| no_fix \| no_branches \| per-branch unknown reasons (deadline, no_index, no_branch_version, …) |
 | `fix` | `dict[str, Any]` | {pr_number, title, url, base_branch, minor_version, merged_at, merge_sha, changelog_category, src_components, files, hunk_contexts, ledger} plus, under `exact`, `patch: {files, hunks, added, removed, symbols}` |
@@ -189,7 +189,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read and `code.repos` lists to it, skipped: [{namespace, reason}]; a hidden one is not named. |
+| `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped, that `code.repos` lists to it and any `audience` reads: [{namespace, reason}]; a hidden one is not named. |
 | `branch` | `str` | the branch asked for ('' = none named) |
 | `branch_namespace` | `str` | The namespace of the branch asked for; "" when none was named. |
 | `branches` | `list[str]` | the release-branch namespaces the rows cover, newest first |
@@ -328,7 +328,7 @@ Which merged PRs last touched these lines, between release A and B?
 | `latest_pr` | `int` | the newest PR among those blame named (0 when none) |
 | `lines` | `dict[str, Any]` | {total, attributed, noise, outside_window, unmapped} |
 | `unmapped_commits` | `list[str]` | In-window commits whose lines no PR claims (direct pushes), in blame order; at most 20. |
-| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable and `code.repos` lists it to the caller}, introduced{status ok\|skipped, ms, git_calls… |
+| `legs` | `dict[str, Any]` | {blame{status, warm, ms, window_commits, graph_truncated}, ledger{status, skipped: [{namespace, reason: not_readable}] when the trunk is unreadable, `code.repos` lists it to the caller and any `audience` reads it}, introduced{status… |
 | `first_release_basis` | `str` | How `first_release` was derived; "" when the mirror has no branch-cut tags. |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed; the candidates stand without `has_test` / `caused_by` / `fixes`. |
@@ -378,7 +378,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 | `definitions_complete` | `bool` | False when more paths differ than the definition read covers; the definitions listed are those of the first paths in order. |
 | `truncated` | `bool` | True when any list above was cut at `limit`. |
 | `overlaps` | `list[BranchDiffOverlap]` | With `overlaps`: the other readable namespaces of the repository that change a definition `namespace` changes, against the same `against`. |
-| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable` (only one `code.repos` lists to the caller), `not_indexed` or `over_cap`. |
+| `overlaps_skipped` | `list[dict[str, str]]` | Namespaces the overlap read left out, each {namespace, reason}: `not_readable` (only one `code.repos` lists to the caller and any `audience` reads), `not_indexed` or `over_cap`. |
 | `as_of` | `dict[str, Any]` | Provenance and freshness of `namespace`'s index (branch, commit, lag_commits, stale). |
 | `against_as_of` | `dict[str, Any]` | The same for `against`'s index. |
 
