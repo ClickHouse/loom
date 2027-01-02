@@ -40766,8 +40766,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       MiB, and answered the same rows. On 1,212,000 audit rows of 20 orgs with 2,000
       registered repositories in each, a one-day summary of every org by a platform admin
       admitted to five repositories in each other org read 586,585 rows, 3.8 MiB (1.4 MiB
-      compressed), in 120 to 124 ms with at most 19.7 MiB in each statement, where N-1
-      read 465,385 rows, 3.0 MiB, in 70 to 72 ms with 5.6 MiB; the added rows are the
+      compressed), in 111 to 116 ms with at most 17.9 MiB in each statement, where N-1
+      read 465,385 rows, 3.0 MiB, in 66 to 69 ms with 5.3 MiB; the added rows are the
       registry's, read once by each of the three terms that take it. Neither build stores
       anything the other does not, so an upgrade and a rollback need no step.
       `tests/unit/test_admin_users_restricted_namespace.py`,
