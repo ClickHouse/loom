@@ -778,6 +778,7 @@ def test_an_allowed_admin_read_naming_an_org_checks_its_cell_before_it_reads(
     monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
     read = AsyncMock(return_value=[])
     for name in (
+        "audit_label_lists",
         "audit_summary",
         "budget_violations",
         "consumers",
@@ -1080,8 +1081,8 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
         lambda out: {r["key"].split("-")[0] for r in out["rows"]},
     ),
 }
-# The reads above that read the orgs of their window before their own statements.
-_ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+# The reads above, each of which reads the orgs of its window before its own statements.
+_ORGS_READ_FIRST = sorted(_EVERY_ORG_READS)
 # The listings outside `_EVERY_ORG_READS` that read every org, or each org their body
 # names: the case of `test_admin_listings_keep_to_admitted_orgs.py` that lists each with
 # an org refusing the admin.
@@ -1102,9 +1103,9 @@ class _Counted:
         self.ch = ch
         self.statements: list[str] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.statements.append(sql)
-        return await self.ch.query_all(sql, params)
+        return await self.ch.query_all(sql, params, **kw)
 
 
 def _rows_of_two_orgs(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> list[str]:

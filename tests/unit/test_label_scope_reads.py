@@ -553,6 +553,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.past_time_search:_heads_today",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
@@ -1266,13 +1267,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.item_links:co_mentions",
-            "server.knowledge.store.item_links:mention_forms_since",
+            "server.knowledge.store.item_links:_co_mentions",
+            "server.knowledge.store.item_links:_mention_forms",
         ),
-        "the entity suggestion pass's reads, whose one row per pair every admin of the "
+        "build the entity suggestion pass's reads, whose one row per pair every admin of the "
         "namespace is served: each reads only the namespace's own links that carry no label "
         "set and no removal entry (`item_links._EVERY_READER`), which every reader of it "
-        "reads whatever grants or settings change later",
+        "reads whatever grants or settings change later, less the copies a read of the "
+        "namespace withholds now",
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
     "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
@@ -1547,6 +1549,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "answer only leaves more of a trace's hits that name no row out "
         "(`key_holders.trace_hits_read`)"
     ),
+    "server.memory.store.reads:memory_shadows_holding_other_sets": (
+        "which derived shadows hold a memory row of a label set outside each one's live sets, "
+        "past the label condition: it reads label set ids alone and serves no row, and its "
+        "answer only makes a coding session's receipts in more namespaces judged "
+        "(`key_holders.reads_every_memory_set_in`)"
+    ),
+    "server.memory.store.receipt_reads:_every_row_served": (
+        "the memory keys a coding session's receipts name that the caller is served every row "
+        "of: it reads the rows of both names of each namespace where the caller's label "
+        "condition may hide one, at the keys the receipts name, those the condition leaves out "
+        "too, and tests the condition on each, since a receipt names a key and not the row that "
+        "served it; a key with a row the condition leaves out, or with none, keeps its receipts "
+        "out of the count and the list, and no row is served"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.decision_moves:chunk_rows",
@@ -1565,6 +1581,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.content_cutover:vectors",
         ),
         _CUTOVER,
+    ),
+    "server.knowledge.store.content_cutover:named_originals": (
+        "the content tier's cutover copy, which serves no caller: it reads the originals "
+        "main's versions of a namespace name, whatever label they carry, to copy each onto "
+        "the namespace's content shard once"
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.instructions:_moved_sql": (
@@ -1621,6 +1642,7 @@ LABEL_ORDERED: frozenset[str] = frozenset(
         "server.memory.store.reads:live_heads_of_key",
         "server.memory.store.reads:read_chunks",
         "server.memory.store.reads:read_entity_summaries",
+        "server.memory.store.receipt_reads:_every_row_served",
     }
 )
 

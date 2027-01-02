@@ -1229,56 +1229,73 @@ async def own_unpublished(
 async def other_sets_unpublished(
     org: str, shadow: str, sets: Iterable[int], tables: Collection[str]
 ) -> bool:
-    """Whether `shadow` holds rows ClickHouse may not show yet, on every replica, that may
-    be of a label set other than `sets`: a revision of another set or whose journal row
-    is not found, whose delivery still owes its memory row, is parked owing it (but with
-    PAYLOAD_CLEARED, which never sends), or left a memory row's marker no confirm has
-    seen on every replica; and any unconfirmed marker of a direct write to one of
-    `tables` (the ClickHouse tables the read judges, values of
-    `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. False, with no
-    statement, when `tables` leaves out loom.memory: a delivery publishes there alone,
-    entity summaries leave no marker, and a chunk is judged with its parent's memory
-    rows (`key_holders._judged_tables`). For a read that judges the shadow's rows in
-    `tables` against every set stored now (`key_holders.trace_hits_read`, which judges a
-    run's stored keys too, and `key_holders.names_served`) after a wait that leaves out
-    the revisions its caller does not read, waits for no parked delivery and confirms no
-    direct write's marker: a user's erasure deletes sets without waiting for the rows
-    that carry them, so such a row can still be in flight. One statement whatever it
-    finds, each kind one range of its index: memory_deliveries_owed and the markers'
-    primary key each read no further than `UNPUBLISHED_MAX` + 1 rows, whatever target or
-    table a row names; memory_deliveries_parked, in no order, as far as
-    `UNPUBLISHED_MAX` + 1 parked deliveries owing the memory row and past those parked
-    with PAYLOAD_CLEARED or owing no memory row, which that index does not tell apart.
-    Each row read is one probe of the journal's. A kind holding more than
-    `UNPUBLISHED_MAX` such rows answers True, since the rows past the bound are not
-    judged. It reads set ids alone, and its condition passes over rows the caller does
-    not read, so that caller runs it as private work."""
-    if pg.unstorable(org) or pg.unstorable(shadow):
-        return False  # Postgres holds no such scope, so nothing of it is owed
+    """Whether `shadow` holds rows ClickHouse may not show yet that may be of a label set
+    other than `sets` (`shadows_with_other_sets_unpublished` of the one shadow)."""
+    return shadow in await shadows_with_other_sets_unpublished(org, {shadow: sets}, tables)
+
+
+async def shadows_with_other_sets_unpublished(
+    org: str, sets_by_shadow: Mapping[str, Iterable[int]], tables: Collection[str]
+) -> set[str]:
+    """Those of the shadows of `sets_by_shadow` holding rows ClickHouse may not show yet,
+    on every replica, that may be of a label set other than the shadow's own sets: a
+    revision of another set or whose journal row is not found, whose delivery still owes
+    its memory row, is parked owing it (but with PAYLOAD_CLEARED, which never sends), or
+    left a memory row's marker no confirm has seen on every replica; and any unconfirmed
+    marker of a direct write to one of `tables` (the ClickHouse tables the read judges,
+    values of `reads.SHADOW_ROW_TABLES`), which names no revision and so no set. No
+    shadow, with no statement, when `tables` leaves out loom.memory: a delivery publishes there
+    alone, entity summaries leave no marker, and a chunk is judged with its parent's
+    memory rows (`key_holders._judged_tables`). For a read that judges the shadows' rows
+    in `tables` against every set stored now (`key_holders.trace_hits_read`, which judges
+    a run's stored keys too, `key_holders.names_served` and `key_holders.reads_every_memory_set_in`)
+    after a wait that leaves out the revisions its caller does not read, waits for no
+    parked delivery and confirms no direct write's marker: a user's erasure deletes sets
+    without waiting for the rows that carry them, so such a row can still be in flight.
+    One statement whatever it finds, each kind read in each shadow as one range of its
+    index: memory_deliveries_owed and the markers' primary key each read no further than
+    `UNPUBLISHED_MAX` + 1 rows, whatever target or table a row names;
+    memory_deliveries_parked, in no order, as far as `UNPUBLISHED_MAX` + 1 parked
+    deliveries owing the memory row and past those parked with PAYLOAD_CLEARED or owing
+    no memory row, which that index does not tell apart. Each row read is one probe of
+    the journal's and is tested against its own shadow's sets alone, each shadow's literal
+    cast to an array once, in a materialized CTE, not for each row. A shadow holding more
+    than `UNPUBLISHED_MAX` such rows of a kind is among those answered, since the rows past
+    the bound are not judged. It reads set ids alone, and its condition passes over rows
+    the caller does not read, so that caller runs it as private work."""
+    held = {
+        shadow: sorted(set(sets))
+        for shadow, sets in sets_by_shadow.items()
+        if not pg.unstorable(shadow)
+    }
+    if pg.unstorable(org) or not held:
+        return set()  # Postgres holds no such scope, so nothing of it is owed
     if "loom.memory" not in tables:
-        return False  # nothing Postgres holds bears on the rows judged
-    args: list[Any] = [org, shadow, MEMORY_ROW]
+        return set()  # nothing Postgres holds bears on the rows judged
+    args: list[Any] = [org, MEMORY_ROW]
     bind = label_scope.binder(args)
     most, scanned = bind(UNPUBLISHED_MAX), bind(UNPUBLISHED_MAX + 1)
-    known = bind(sorted(sets))
+    shadows = bind(sorted(held))
+    # One array literal of each shadow's own sets, beside it.
+    sets = bind(["{" + ",".join(map(str, held[shadow])) + "}" for shadow in sorted(held)])
     # A marker names its table without the schema; entity summaries leave none.
     named = {t.removeprefix("loom.") for t in tables}
     marked = bind(sorted(named & set(unconfirmed.TABLES)))
     outside = (
         "j.seq IS NULL OR NOT coalesce((j.payload->'row'->>'label_set_id')::numeric "
-        f"= ANY({known}::numeric[]), false)"
+        "= ANY(s.sets), false)"
     )
 
     def judged(table: str, alias: str, where: str, counts: str, order: str = "") -> str:
-        # The first rows of the kind in its index, numbered, so a row past the bound
-        # answers; each pointed at its journal row as the wait's read points it
-        # (`unpublished`), a direct write's marker at none; only those `counts` keeps are
-        # judged.
+        # The first rows of the kind in the shadow's range of its index, numbered, so a row
+        # past the bound answers; each pointed at its journal row as the wait's read points
+        # it (`unpublished`), a direct write's marker at none; only those `counts` keeps
+        # are judged.
         ordered = f"ORDER BY {alias}.{order}" if order else ""
         rows = (
             f"SELECT {alias}.org, {alias}.namespace, {alias}.seq, {alias}.committed_at, "
             f"{counts} AS counts, row_number() OVER ({ordered}) AS nth FROM {table} {alias} "
-            f"WHERE {alias}.org = $1 AND {alias}.namespace = $2{where} {ordered} "
+            f"WHERE {alias}.org = $1 AND {alias}.namespace = s.namespace{where} {ordered} "
             f"LIMIT {scanned}"
         )
         return (
@@ -1286,7 +1303,7 @@ async def other_sets_unpublished(
             f"WHERE d.nth > {most} OR (d.counts AND ({outside})))"
         )
 
-    owing = "d.targets & $3 <> 0"
+    owing = "d.targets & $2 <> 0"
     kinds = (
         judged("loom.memory_deliveries", "d", f" AND {_OWED_DELIVERY}", owing, "seq"),
         judged(
@@ -1297,7 +1314,13 @@ async def other_sets_unpublished(
         ),
         judged(unconfirmed.TABLE, "u", "", f"u.tbl = ANY({marked}::text[])", "id"),
     )
-    return bool(await pg.fetchval(f"SELECT {' OR '.join(kinds)}", *args))
+    rows = await pg.fetch(
+        "WITH s AS MATERIALIZED (SELECT t.namespace, t.sets::numeric[] AS sets "
+        f"FROM unnest({shadows}::text[], {sets}::text[]) AS t(namespace, sets)) "
+        f"SELECT s.namespace FROM s WHERE {' OR '.join(kinds)}",
+        *args,
+    )
+    return {str(r["namespace"]) for r in rows}
 
 
 async def parked_among(

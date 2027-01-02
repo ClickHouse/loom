@@ -4289,6 +4289,7 @@ async def _ranked() -> past_time.RankedRead:
         stated_dates_only=False,
         rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
 
 
@@ -4337,6 +4338,7 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
         stated_dates_only=False,
         rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
         matches=lambda _row: True,
+        horizon_s=None,
     )
     assert read.served == {}
 

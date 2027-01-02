@@ -13,6 +13,7 @@ takes a few statements per kind, never one per record."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import time
@@ -26,7 +27,8 @@ import pytest
 from server.core import governance_journal
 from server.core.ch import sequential_reads_var
 from server.core.governance_journal import GovernanceBypass
-from server.knowledge.app import entity_link_reads
+from server.knowledge.app import copy_freshness, entity_link_reads
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain.addresses import key
 from server.memory.app import entity_suggest_pass as sp
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, pair_ends
@@ -51,6 +53,13 @@ T0 = datetime(2026, 12, 1)
 SPEC = EntitySpec(key_pattern="[a-z][a-z0-9 -]{1,62}", suggest_min_score=0.6)
 EMAIL = "email:4f0c"
 BILLING = "entity:service/billing"
+
+
+def position_hash(*parts: str) -> int:
+    """A stand-in for the `cityHash64` a window's position orders by: any stable 64-bit
+    hash of the parts."""
+    digest = hashlib.blake2b("\0".join(parts).encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big")
 
 
 def _record(
@@ -115,14 +124,15 @@ class World:
             return self.kinds
 
         async def mention_forms_since(
-            org: str, ns: str, after: tuple[int, str], *, upto: int, limit: int, **kw: Any
+            org: str, ns: str, after: tuple[int, int], *, upto: int, limit: int, **kw: Any
         ) -> list[entity_link_reads.MentionForm]:
             newest: dict[str, int] = {}
             for n, a, v in self.mentions:
                 if n == ns and after[0] <= v <= upto:
                     newest[a] = max(v, newest.get(a, 0))
-            past = sorted((v, a) for a, v in newest.items() if (v, a) > after)[:limit]
-            return [entity_link_reads.MentionForm(a, v) for v, a in past]
+            at = sorted((v, position_hash(a), a) for a, v in newest.items())
+            past = [f for f in at if f[:2] > after][:limit]
+            return [entity_link_reads.MentionForm(a, v, h) for v, h, a in past]
 
         async def entity_alias_rows(
             org: str, keys: Sequence[int], readable: Sequence[str], **kw: Any
@@ -142,21 +152,25 @@ class World:
             org: str, ns: str, pairs: Sequence[tuple[Sequence[int], Sequence[int]]], **kw: Any
         ) -> list[int]:
             by_key = {key(org, a): a for ends in self.co for a in ends}
+            # a mention paired with itself: whether a live link names it
+            named = {key(org, a) for n, a, _ in self.mentions if n == ns}
             return [
-                self.co.get(frozenset({by_key.get(lk[0], ""), by_key.get(rk[0], "")}), 0)
+                int(lk[0] in named)
+                if list(lk) == list(rk)
+                else self.co.get(frozenset({by_key.get(lk[0], ""), by_key.get(rk[0], "")}), 0)
                 for lk, rk in pairs
             ]
 
         async def changed_since(
-            org: str, ns: str, after: tuple[int, str, str], *, upto: int, limit: int, **kw: Any
-        ) -> list[EntityRecord]:
-            def at(r: EntityRecord) -> tuple[int, str, str]:
-                return (r.version, r.kind, r.key)
+            org: str, ns: str, after: tuple[int, str, int], *, upto: int, limit: int, **kw: Any
+        ) -> list[tuple[EntityRecord, int]]:
+            def at(r: EntityRecord) -> tuple[int, str, int]:
+                return (r.version, r.kind, position_hash(r.key))
 
             rows = [
                 r for r in self.records if r.namespace == ns and r.version <= upto and at(r) > after
             ]
-            return sorted(rows, key=at)[:limit]
+            return [(r, at(r)[2]) for r in sorted(rows, key=at)[:limit]]
 
         async def by_keys(
             org: str, nss: Sequence[str], kind: str, keys: Sequence[str], **kw: Any
@@ -243,6 +257,21 @@ class World:
                 if not r.decision_id and r.state == "dropped" and r.version < cut
             ][:limit]
 
+        async def open_after(
+            org: str, ns: str, after: tuple[str, int], n: int, **kw: Any
+        ) -> list[tuple[PairRow, int]]:
+            rows = self.rows(ns)
+            held = {(r.kind, *r.ends) for r in rows if r.in_force}
+            at = sorted(
+                ((r.kind, position_hash(*r.ends)), r)
+                for r in rows
+                if not r.decision_id and r.state == "open" and (r.kind, *r.ends) not in held
+            )
+            return [(r, h) for (kind, h), r in at if (kind, h) > after][:n]
+
+        async def nothing_withheld(org: str, nss: Sequence[str], **kw: Any) -> Withheld:
+            return Withheld()
+
         async def delete_suggestions(org: str, ns: str, cuts: Sequence[PairCut], **kw: Any) -> None:
             gone = {(c.kind, c.left, c.right): c.version for c in cuts}
             self.versions = [
@@ -275,6 +304,8 @@ class World:
             (pairs_store, "oldest_open", oldest_open),
             (pairs_store, "expired_dropped", expired_dropped),
             (pairs_store, "delete_suggestions", delete_suggestions),
+            (pairs_store, "open_after", open_after),
+            (copy_freshness, "withheld", nothing_withheld),
         ]:
             monkeypatch.setattr(module, name, fake)
 
@@ -337,7 +368,8 @@ async def test_a_pass_writes_each_pair_with_its_evidence_as_its_own(world: World
     assert {v["source_class"] for v in world.versions} == {"derived"}
     assert done.opened == len(got) == 3
     assert world.marks["eng"] == pairs_store.Watermark(
-        (5, "entity:service/billing api"), (11, "service", "billing-v2")
+        (5, position_hash("entity:service/billing api")),
+        (11, "service", position_hash("billing-v2")),
     )
 
 
@@ -498,7 +530,8 @@ async def test_a_mention_whose_best_pairs_are_shut_opens_the_next_best(world: Wo
             )
         )
     world.mentions.append(("eng", mention, 5))
-    world.marks["eng"] = pairs_store.Watermark(records=(1, "service", "billing-f"))
+    # past every record of version 1: the records are read, the mention is not
+    world.marks["eng"] = pairs_store.Watermark(records=(1, "service", 2**64 - 1))
     done = await _pass(world)
     assert (done.opened, done.outranked) == (4, 0)
     assert {r.right: r.state for r in world.suggestions().values()} == {
@@ -758,7 +791,7 @@ async def test_a_row_newer_than_the_settle_bound_waits_for_a_later_pass(world: W
     _twins(world)
     world.records.append(_record("zeta", version=time.time_ns()))
     assert (await _pass(world)).records == 2
-    assert world.marks["eng"].records == (11, "service", "billing-v2")
+    assert world.marks["eng"].records == (11, "service", position_hash("billing-v2"))
 
 
 # --- the walk -------------------------------------------------------------------------------
@@ -1083,8 +1116,8 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
         .install(monkeypatch)
     )
 
-    async def changed(*_: Any, **__: Any) -> list[EntityRecord]:
-        return recs
+    async def changed(*_: Any, **__: Any) -> list[tuple[EntityRecord, int]]:
+        return [(r, i) for i, r in enumerate(recs)]
 
     async def none(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -1102,6 +1135,8 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     monkeypatch.setattr(pairs_store, "insert", none)
     monkeypatch.setattr(pairs_store, "open_total", lambda *a, **k: _zero_int())
     monkeypatch.setattr(pairs_store, "expired_dropped", none)
+    monkeypatch.setattr(pairs_store, "open_after", none)
+    monkeypatch.setattr(copy_freshness, "withheld", lambda *a, **k: _nothing_withheld())
 
     await sp.namespace_pass(ch, ORG, "eng")  # type: ignore[arg-type]
 
@@ -1205,6 +1240,10 @@ async def _zero() -> pairs_store.Watermark:
 
 async def _zero_int() -> int:
     return 0
+
+
+async def _nothing_withheld() -> Withheld:
+    return Withheld()
 
 
 async def test_a_retracted_alias_names_no_end_of_a_pair() -> None:

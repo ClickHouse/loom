@@ -1510,6 +1510,11 @@ Bulk passes leave extra copies per key until a merge. `code/app/index/compaction
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
 
+Each chunk insert writes its rows' prefix copies to every configured twin. They are cut
+off the event loop, on one thread of the process, so an insert of thousands of rows, an
+embed recovery pass's, does not hold the loop; an insert with no twin to write makes no
+hop.
+
 A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
 and a tombstone is the newest row of its key. Once per
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
