@@ -1691,8 +1691,8 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
     parts written as a patch part that reads apply and a merge folds in, no part rewritten;
     no compacted row left to a read that applies no patch parts; the cache-key drop accepted
     and no replica caching a key of a replaced part; merge rates within `MERGE_RATE_BAND` of
-    the local ones. Refused supersedes are recorded, and for a CPU under its line named
-    before the bound's own remedy."""
+    the local ones. Refused supersedes are recorded, and named before the bound's own remedy
+    for a CPU that fails under its line."""
     section = results.get("erasure_passes")
     if not section:
         return outcome("erasure_passes", [_missing("the masking and compaction passes")])
@@ -1744,7 +1744,9 @@ def erasure_passes(results: Results, model: Model) -> GateResult:
     # it little, so the bound's own remedy stays after it.
     then = ["derive the compaction bound's cost again and revisit its approval"]
     failed = {c.name for c in checks if c.verdict == "fail"}
-    if refused and any(n in failed and _under(section.get(k), line) for k, line, n in cpu):
+    if refused and any(
+        name in failed and _under(section.get(key), line) for key, line, name in cpu
+    ):
         then.insert(0, "find why the writer refused the leg's supersedes and run the leg again")
     if stale:
         then.append("a cached key that outlives its part takes the support path")
