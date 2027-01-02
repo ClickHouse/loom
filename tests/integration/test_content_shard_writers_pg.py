@@ -3,10 +3,11 @@ shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-writers.md#shard-writes): an ingest run's publish and a bulk
 add's commit, each run once through main's Postgres path and once through its shard write,
 leave on the shard the rows the cutover copies of main's result, table by table, sealed
-columns opened; a multi-row call refuses a moved head by row and writes the rest, as main's
-bulk commit does once it retries without it; a held namespace, an org at its documents
-limit and an unfinished erasure of the namespace refuse as main does, nothing written, and
-a user erasure waiting on a hold of the namespace holds back neither."""
+columns opened. A multi-row call with a moved head, one whose tombstones a hold keeps some
+or all of, and one that takes the org past its documents limit are each refused whole with
+main's error, nothing written, and a bulk commit's retry without the moved head writes the
+rest on both. An unfinished erasure of the namespace refuses as main does, and a user
+erasure waiting on a hold of the namespace holds back neither."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import pytest
 
 from loom_extractor import extract
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import ch, content_directory, org_quota, pg
+from server.core import ch, content_directory, governance_journal, org_quota, pg
 from server.core.errors import ErasureUnfinished, LegalHoldError, QuotaExceededError
 from server.embedding import get_embedder
 from server.knowledge.app import (
@@ -64,6 +65,9 @@ PAGE = (
     b"<html><body><h1>Guide</h1><p>Visible one.</p>"
     b'<p style="display:none">Hidden words.</p><p>Visible two.</p></body></html>'
 )
+# The same text with nothing hidden: the page as an extraction that found no hidden text
+# read it, which a hidden-text recheck then reads again.
+PLAIN = PAGE.replace(b' style="display:none"', b"")
 AUTHOR = {
     "agent": "importer",
     "user_id": "ana",
@@ -75,6 +79,10 @@ AUTHOR = {
 # a shard write's content version is its batch's, the cutover's main's version.
 _PLACED = {"org_id", "ns_id", "org", "namespace", "ins_time", "created_at", "content_version"}
 _BATCH = {"head_version", "writer_bucket", "access_group", "key_no", "wrapped_key", "enc"}
+# A superseded version's text: main keeps only its chunks, which the cutover copies as its
+# segments and hashes with the head's title (`content_cutover._head`), where a shard keeps
+# the version as it was written. Its hash, segments, vectors and originals are left out.
+_DERIVED = {"content_sha256"}
 
 
 @pytest.fixture
@@ -102,15 +110,16 @@ def _admitted(*rows: Mapping[str, Any]) -> DocumentAdmission:
     return DocumentAdmission(org, namespace, pairs)
 
 
-def _parsed() -> Parsed:
-    """A page extracted as the ingest run's extraction gives it, with a hidden block."""
-    a = extract(PAGE, "page.html")
+def _parsed(page: bytes = PAGE) -> Parsed:
+    """A page extracted as the ingest run's extraction gives it, by default with a hidden
+    block."""
+    a = extract(page, "page.html")
     artifact = parse_artifact(a.to_json(), fmt=a.format, max_bytes=1 << 24)
     return Parsed(
         artifact=artifact,
         rendered=render_text(artifact),
         chunks=structural.chunk_artifact(artifact, spec=window_spec(300, 0.83)),
-        original_size=len(PAGE),
+        original_size=len(page),
         admission=NO_NEW_TEXT,
         title="Guide",
         description="how to use the guide",
@@ -119,10 +128,10 @@ def _parsed() -> Parsed:
     )
 
 
-async def _stored(org: str, parsed: Parsed) -> tuple[str, Parsed]:
+async def _stored(org: str, parsed: Parsed, page: bytes = PAGE) -> tuple[str, Parsed]:
     """The upload and the run's artifact stored in `org`'s namespace, as the upload and the
     run store them; the upload's sha and `parsed` naming its artifact."""
-    upload = await blobs.put(org, NS, PAGE, uploader=AUTHOR["user_id"])
+    upload = await blobs.put(org, NS, page, uploader=AUTHOR["user_id"])
     artifact = await blobs.put(org, NS, parsed.artifact.to_json(), uploader=AUTHOR["user_id"])
     return upload, replace(parsed, artifact_sha256=artifact)
 
@@ -142,10 +151,12 @@ def _job(org: str, upload: str) -> dict[str, Any]:
     }
 
 
-async def _main_ingest(org: str, parsed: Parsed, version: int) -> dict[str, Any]:
+async def _main_ingest(
+    org: str, parsed: Parsed, version: int, page: bytes = PAGE
+) -> dict[str, Any]:
     """Main's publish of a run (`ingest_run._publish`): its chunks, then its document row;
     the row."""
-    upload, parsed = await _stored(org, parsed)
+    upload, parsed = await _stored(org, parsed, page)
     job, now = _job(org, upload), datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     dim = parsed.embedder.dim
     vectors = [_vector(i, dim) for i in range(len(parsed.chunks))]
@@ -162,17 +173,41 @@ async def _main_ingest(org: str, parsed: Parsed, version: int) -> dict[str, Any]
     return row
 
 
-async def _shard_ingest(org: str, parsed: Parsed, row: Mapping[str, Any]) -> None:
-    """The same run's publish in `org` through its shard write: main's row, under `org`."""
-    await _stored(org, parsed)
+async def _shard_ingest(
+    org: str, parsed: Parsed, row: Mapping[str, Any], page: bytes = PAGE, over: int = 0
+) -> None:
+    """The same run's publish in `org` through its shard write, over the version `over` it
+    read: main's row, under `org`."""
+    await _stored(org, parsed, page)
     moved = {**row, "org": org}
     await content_ingest.publish(
         moved,
-        over=0,
+        over=over,
         admission=_admitted(moved),
         chunks=parsed.chunks,
         marks=ingest_run.chunk_marks(parsed, []),
     )
+
+
+async def _main_recheck(org: str, live: Mapping[str, Any], parsed: Parsed) -> dict[str, Any]:
+    """Main's publish of a hidden-text recheck that found the page's hidden block
+    (`ingest_run._publish_recheck`): the live version's chunks copied with their new marks,
+    then the recheck's row over the live one; the row."""
+    _, parsed = await _stored(org, parsed)
+    head = await documents_repo.get_one(org, NS, URI)
+    assert head is not None and head.version == live["version"]
+    job = _job(org, str(live["blob_path"]))
+    r = ingest_run._Recheck(
+        head, parsed.rendered, True, parsed.artifact, parsed.artifact_sha256 or ""
+    )
+    version = documents_repo.version_past(head.version)
+    _, rechunked, _, _ = await ingest_run._rechunk_or_reflag(job, r, version)
+    assert rechunked
+    row = dict(ingest_run._recheck_row(job, r, head, version))
+    await documents_repo.insert_one(
+        row, admission=_admitted(row), over=head.version, retire_older=True, chunked=True
+    )
+    return row
 
 
 def _bulk_rows(org: str, version: int) -> list[dict[str, Any]]:
@@ -237,6 +272,52 @@ async def _main_bulk(org: str, version: int) -> list[dict[str, Any]]:
     return rows
 
 
+async def _main_bulk_delete(
+    org: str, version: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Main's bulk add, then its bulk delete (`writes._delete_bulk`): a tombstone of each
+    live row in one commit; the rows added and the tombstones."""
+    added = await _main_bulk(org, version)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    live = [await documents_repo.get_one(org, NS, u) for u in (URI, OTHER)]
+    rows = [
+        dict(
+            build_document_row(d, version=documents_repo.version_past(d.version), superseded_at=now)
+        )
+        for d in live
+        if d is not None
+    ]
+    async with _removal(org) as records:
+        await documents_repo.insert_many(
+            rows,
+            admission=NO_NEW_TEXT,
+            over={d.source_uri: d.version for d in live if d is not None},
+            retire_older={URI, OTHER},
+        )
+    assert await _recorded(records)
+    return added, rows
+
+
+def _removal(org: str) -> Any:
+    """A bulk delete's removal (`writes._removal`), whose records its store write writes."""
+    return governance_journal.removal(
+        "knowledge.bulk_delete",
+        org=org,
+        namespace=NS,
+        body={"addresses": [URI, OTHER]},
+        actor=AUTHOR["actor"],
+        at_store_write=True,
+    )
+
+
+async def _recorded(records: Sequence[str]) -> bool:
+    found = await pg.fetchval(
+        "SELECT count(*) FROM loom.governance_outbox WHERE record_id::text = ANY($1::text[])",
+        list(records),
+    )
+    return bool(records) and found == len(records)
+
+
 async def _shard_bulk(org: str, rows: Sequence[Mapping[str, Any]]) -> None:
     moved = [{**r, "org": org} for r in rows]
     refused = await content_documents.insert_many(
@@ -267,14 +348,22 @@ _IN_NAMESPACE = "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 
 async def _tables(entry: content_directory.Entry) -> dict[str, list[Any]]:
     """What the namespace's shard holds of its documents, by table: each head's plain
-    columns with its sealed metadata and segments opened, the segments' plain columns, the
-    vectors' keys and marks, and each original's part opened under the namespace's
-    source-0 sealing subkey."""
+    columns, each document's served version's sealed metadata and segments opened, the
+    served versions' segments' plain columns and vectors' keys and marks, and each part of
+    an original a served version names, opened under the namespace's source-0 sealing
+    subkey."""
     heads = await _rows(
         entry, f"SELECT * FROM heads FINAL {_IN_NAMESPACE} ORDER BY doc_key, content_version"
     )
-    at = {str(h["source_uri"]): (int(h["content_version"]), False) for h in heads}
+    served = {str(h["source_uri"]): h for h in heads if h["state"] != "superseded"}
+    at = {uri: (int(h["content_version"]), False) for uri, h in served.items()}
     opened = await shard_segments.versions_at(entry.org, entry.namespace, at, sealed=True)
+    versions = {(bytes(h["doc_key"]), int(h["content_version"])) for h in served.values()}
+    named = {
+        str(v.sealed.get(c) or "")
+        for v in opened.values()
+        for c in ("blob_path", "artifact_sha256")
+    }
     segments = await _rows(
         entry,
         "SELECT * EXCEPT (enc) FROM segments "
@@ -302,34 +391,67 @@ async def _tables(entry: content_directory.Entry) -> dict[str, list[Any]]:
         r["data"] = content_seal.open_original(bytes.fromhex(r["data"]), sealing, place)
         # The cutover knows an original's uploader alone (`loom.document_uploaders`).
         del r["agent"], r["session_id"]
+
+    def of_served(r: Mapping[str, Any]) -> bool:
+        return (bytes(r["doc_key"]), int(r["content_version"])) in versions
+
     return {
         "heads": [
-            (
-                _document(h, _PLACED | _BATCH),
-                opened[str(h["source_uri"])].sealed,
-                opened[str(h["source_uri"])].segments,
-            )
+            _document(h, _PLACED | _BATCH | (_DERIVED if h["state"] == "superseded" else set()))
             for h in heads
         ],
-        "segments": [_document(r) for r in segments],
-        "vectors": [_document(r) for r in vectors],
-        "document_blobs": [_document(r) for r in originals],
+        "served": [(opened[u].sealed, opened[u].segments) for u in sorted(served)],
+        "segments": [_document(r) for r in segments if of_served(r)],
+        "vectors": [_document(r) for r in vectors if of_served(r)],
+        "document_blobs": [_document(r) for r in originals if r["sha256"] in named],
     }
 
 
-@pytest.mark.parametrize("path", ["ingest", "bulk"])
+@pytest.mark.parametrize("path", ["ingest", "recheck", "bulk", "bulk_delete"])
 async def test_a_shard_write_leaves_the_rows_the_cutover_copies_of_mains_write(
-    shards: Shards, path: str
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    """Fails on main, which has no shard write of an ingest run's publish or a bulk add."""
+    """Fails on main, which has no shard write of an ingest run's publish, a recheck's, a
+    bulk add or a bulk delete."""
     main, shard = unique_org("sw-main"), unique_org("sw-shard")
-    await directory_cases.place(shard, NS, shards.pooled[0])
+    placed = await directory_cases.place(shard, NS, shards.pooled[0])
     version = time.time_ns()
     if path == "ingest":
         parsed = _parsed()
         await _shard_ingest(shard, parsed, await _main_ingest(main, parsed, version))
-    else:
+    elif path == "recheck":
+        # The recheck's run has no job row to save its stage in.
+        async def saved(job: dict[str, Any], version: int, over: int) -> dict[str, Any]:
+            return job
+
+        monkeypatch.setattr(ingest_run, "_save_version", saved)
+        plain, hidden = _parsed(PLAIN), _parsed()
+        live = await _main_ingest(main, plain, version, PLAIN)
+        await _shard_ingest(shard, plain, live, PLAIN)
+        await embed_drain.drain(list(placed.shard_ids()))
+        rechecked = await _main_recheck(main, live, hidden)
+        [(over, _)] = (await _shard_heads(placed)).values()
+        await _stored(shard, hidden)
+        moved = {**rechecked, "org": shard}
+        await content_ingest.recheck(
+            moved, over=over, admission=_admitted(moved), spans=hidden.rendered.spans, visible=()
+        )
+    elif path == "bulk":
         await _shard_bulk(shard, await _main_bulk(main, version))
+    else:
+        added, tombstones = await _main_bulk_delete(main, version)
+        await _shard_bulk(shard, added)
+        # Main's chunks carried their vectors before the delete.
+        await embed_drain.drain(list(placed.shard_ids()))
+        heads = await _shard_heads(placed)
+        async with _removal(shard) as records:
+            refused = await content_documents.insert_many(
+                [{**t, "org": shard} for t in tombstones],
+                admission=NO_NEW_TEXT,
+                over={u: heads[u][0] for u in (URI, OTHER)},
+            )
+        assert refused == {}
+        assert await _recorded(records)
     assert await content_cutover.cutover_org(main) == [NS]
     copied, written = await _entry(main), await _entry(shard)
     # The shard write queues its chunks to be embedded; the cutover copies main's vectors.
@@ -338,9 +460,15 @@ async def test_a_shard_write_leaves_the_rows_the_cutover_copies_of_mains_write(
     found, expected = await _tables(written), await _tables(copied)
     for table, rows in expected.items():
         assert found[table] == rows, table
-    assert [h["state"] for h, _, _ in found["heads"]] == ["live"] * len(found["heads"])
-    if path == "ingest":
-        [(_, sealed, segments)] = found["heads"]
+    states = {
+        "ingest": ["live"],
+        "recheck": ["superseded", "live"],
+        "bulk": ["live", "live"],
+        "bulk_delete": ["deleted", "deleted"],
+    }
+    assert [h["state"] for h in found["heads"]] == states[path]
+    if path in ("ingest", "recheck"):
+        [(sealed, segments)] = found["served"]
         assert sealed["blob_path"] and sealed["artifact_sha256"]
         assert any(s.hidden for s in segments)
         assert [r["data"] for r in found["document_blobs"]] != []
@@ -470,9 +598,14 @@ async def _hold(org: str, *targets: Target) -> None:
     await holds_store.write(hold_row(hold))
 
 
-async def test_a_held_namespaces_tombstones_are_refused_as_main_refuses_them(
-    shards: Shards,
+@pytest.mark.parametrize(
+    "target", [Target("source", "drive"), Target("document", URI)], ids=["all", "one"]
+)
+async def test_a_call_with_held_tombstones_is_refused_whole_as_main_refuses_it(
+    shards: Shards, target: Target
 ) -> None:
+    """With a document target, the call's other tombstone is held by nothing: main refuses
+    the whole call all the same (`documents._refuse_held`), and so does the shard write."""
     main, shard = unique_org("sw-held-main"), unique_org("sw-held-shard")
     entry = await directory_cases.place(shard, NS, shards.pooled[0])
     tags = [source_tag("drive")]
@@ -482,30 +615,34 @@ async def test_a_held_namespaces_tombstones_are_refused_as_main_refuses_them(
             await _main_write(rows, {URI: 0, OTHER: 0})
         else:
             assert await _shard_write(rows, {URI: 0, OTHER: 0}) == {}
-        await _hold(org, Target("source", "drive"))
+        await _hold(org, target)
     read_main, read_shard = await _main_rows(main), await _shard_heads(entry)
 
-    with pytest.raises(LegalHoldError) as held:
+    with pytest.raises(LegalHoldError) as main_refused:
         await _main_write(
             [_tombstone(main, u, tags=tags) for u in (URI, OTHER)],
             {u: read_main[u][0] for u in (URI, OTHER)},
         )
-    refused = await _shard_write(
-        [_tombstone(shard, u, tags=tags) for u in (URI, OTHER)],
-        {u: read_shard[u][0] for u in (URI, OTHER)},
-    )
-    assert str(held.value) == PRESERVED["delete"] and held.value.status_code == 423
-    assert sorted(refused) == sorted([URI, OTHER])
-    for e in refused.values():
-        assert isinstance(e, LegalHoldError)
-        assert (str(e), e.status_code) == (str(held.value), held.value.status_code)
+    with pytest.raises(LegalHoldError) as shard_refused:
+        await _shard_write(
+            [_tombstone(shard, u, tags=tags) for u in (URI, OTHER)],
+            {u: read_shard[u][0] for u in (URI, OTHER)},
+        )
+    held = main_refused.value
+    assert str(held) == PRESERVED["delete"] and held.status_code == 423
+    assert held.extra["held"] == ([URI, OTHER] if target.kind == "source" else [URI])
+    assert (str(shard_refused.value), shard_refused.value.status_code) == (str(held), 423)
+    assert shard_refused.value.extra == held.extra
     assert await _main_rows(main) == read_main
     assert await _shard_heads(entry) == read_shard
 
 
-async def test_an_org_at_its_documents_limit_is_refused_as_main_refuses_it(
-    shards: Shards,
+@pytest.mark.parametrize("adding", [1, 2])
+async def test_a_call_past_the_orgs_documents_limit_is_refused_whole_as_main_refuses_it(
+    shards: Shards, adding: int
 ) -> None:
+    """The org holds one document, with `adding` new ones in the call and one fewer left:
+    with two, main's commit refuses both, not the second alone."""
     main, shard = unique_org("sw-quota-main"), unique_org("sw-quota-shard")
     entry = await directory_cases.place(shard, NS, shards.pooled[0])
     # Main holds a counted org to its limit (`usage_counts`); the shards count their own.
@@ -516,22 +653,21 @@ async def test_an_org_at_its_documents_limit_is_refused_as_main_refuses_it(
         org_quota.DOCUMENTS,
     )
     for org in (main, shard):
-        org_quota.set_limit(org, org_quota.DOCUMENTS, 1)
+        org_quota.set_limit(org, org_quota.DOCUMENTS, adding)
     await _written(main, None, URI)
     await _written(shard, entry, URI)
     read_main, read_shard = await _main_rows(main), await _shard_heads(entry)
+    new = [f"doc://kb/new-{i}" for i in range(adding)]
 
     with pytest.raises(QuotaExceededError) as main_refused:
-        await _main_write([_row(main, OTHER, "one too many", time.time_ns())], {OTHER: 0})
+        await _main_write([_row(main, u, "one too many", time.time_ns()) for u in new], {})
     with pytest.raises(QuotaExceededError) as shard_refused:
-        row = _row(shard, OTHER, "one too many", time.time_ns())
-        await content_documents.insert_one(
-            row, admission=_admitted(row), over=0, text=Text(chunks=[_cut(row)])
-        )
+        await _shard_write([_row(shard, u, "one too many", time.time_ns()) for u in new], {})
     same = ("unit", "limit", "adding")
     assert {k: shard_refused.value.extra[k] for k in same} == {
         k: main_refused.value.extra[k] for k in same
     }
+    assert main_refused.value.extra["adding"] == adding
     assert shard_refused.value.status_code == main_refused.value.status_code == 409
     assert await _main_rows(main) == read_main
     assert await _shard_heads(entry) == read_shard

@@ -22,6 +22,7 @@ from annotated_types import Ge, Le
 from scripts.codegen import content_schema
 from server.core import ch, org_quota
 from server.core.content_load import Load
+from server.core.errors import QuotaExceededError
 from server.knowledge.app import content_metering as app
 from server.knowledge.app import content_quotas
 from server.knowledge.domain import content_metering as cm
@@ -966,6 +967,40 @@ async def test_what_the_batches_commit_counts_until_the_next_read(
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 100)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_STORED_BYTES}
     assert quotas.reads == []
+
+
+async def test_a_shard_writes_call_is_refused_whole_by_what_it_adds_in_all(
+    quotas: Quotas, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that takes the org past its documents limit is refused whole, adding what the
+    whole call adds, as main's commit counts it; a deletion in it gives its document back.
+    One past the stored bytes answers for its first entry that passes them. The check waits
+    for a read that is due, and refuses nothing while none landed."""
+    monkeypatch.setattr(settings, "content_org_max_bytes", 1_000)
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 11)
+    write = _entry(Op.WRITE, text="x" * 50)
+    with pytest.raises(QuotaExceededError) as refused:
+        await content_quotas.refuse_call("acme", [write, write], {})
+    assert quotas.reads == ["acme"]
+    found = refused.value.extra
+    assert (found["unit"], found["limit"], found["usage"], found["adding"]) == (
+        "documents",
+        11,
+        10,
+        2,
+    )
+    live = {KEY: [_stored(1, "live")]}
+    await content_quotas.refuse_call("acme", [_entry(Op.DELETE, 1), write, write], live)
+    await content_quotas.refuse_call("acme", [write], {})
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 100)
+    big = _entry(Op.WRITE, text="x" * 500)
+    with pytest.raises(QuotaExceededError) as stored:
+        await content_quotas.refuse_call("acme", [big, big], {})
+    assert (stored.value.extra["unit"], stored.value.extra["adding"]) == ("stored_bytes", 500)
+    assert quotas.reads == ["acme"]
+    content_quotas._orgs.clear()
+    quotas.failing = True
+    await content_quotas.refuse_call("acme", [big] * 3, {})
 
 
 async def test_a_read_that_landed_while_a_batch_committed_gets_only_its_fall_in_documents(

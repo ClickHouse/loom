@@ -360,22 +360,37 @@ switch routes the ops here.
 
 ### Shard writes
 
-Each writer of a document or per-document table under the Postgres authority has a shard
-write its call site switches to, taking the inputs the call site has, or a reason it has
-none: the table it writes goes at step 9 of the [cutover](content-shards.md#the-cutover-copy)
-with nothing in its place. `tests/unit/test_content_shard_writers.py` holds the ledger,
-finds the writers by the statements that name those tables, and fails on one it does not
-list. No op, worker, boot step or CLI command calls a shard write yet.
+Each writer of a document or per-document table under the Postgres authority is in a ledger
+with, for each table it writes, the shard write its call site switches to, taking the inputs
+the call site has, or a reason it has none: the table goes at step 9 of the
+[cutover](content-shards.md#the-cutover-copy) with nothing in its place. Two families name
+the change still to add their shard writes instead (`PENDING`): move, restore and the mirror
+and source-worker syncs, and the per-document tables the effects write.
+`tests/unit/test_content_shard_writers.py` holds the ledger, finds the writers by the
+statements that name those tables and by their calls of the documents' and chunks' store
+writes, and fails on one it does not list. No op, worker, boot step or CLI command calls a
+shard write yet.
 
 `content_documents.insert_many` and `insert_one` are `documents.insert_many` and
-`insert_one` on the rows' shard. Main's checks run first: a live row the suites' admission
-does not name refuses the call (503), and so does an unfinished erasure that may reach the
-namespace (`ErasureUnfinished`), before anything is sent; then `commit` sends the rows,
-refusing a held tombstone or an org past a limit by row. `content_ingest.publish` is an
-ingest run's publish, and a hidden-text recheck's: the document row, the run's cut with each
-chunk's mark (`ingest_run.chunk_marks`) and the originals the row serves (its upload or
-transcript and its artifact) as one write. A row's times are kept to the second, as main's
-head keeps them, so a shard write leaves the rows the cutover copies of main's result.
+`insert_one` on the rows' shard. Before they send anything they refuse the whole call where
+main does: a live row the suites' admission does not name (503), an unfinished erasure that
+may reach the namespace (`ErasureUnfinished`), a source whose head is not the version its
+writer read (`HeadMoved`), a deletion, or a dropped source tag, that a legal hold keeps,
+naming every held document, or either when the holds cannot be read
+(`HoldsUnreadableError`), and a call that takes the org past a limit by what it adds in all
+(`content_quotas.refuse_call`). Then they record a removal's governance records
+(`governance_journal.record_pending`) and send the rows as one batch. A head, hold or usage
+that changes after these reads refuses its own row alone, as the writer checks each entry
+again.
+
+`content_ingest.publish` is an ingest run's publish, and that of a hidden-text recheck that
+cuts the text again: the document row, the run's cut with each chunk's mark
+(`ingest_run.chunk_marks`) and the originals the row serves (its upload or transcript and
+its artifact), read once the checks passed, as one write. `content_ingest.recheck` is a
+recheck that keeps the live version's cut: it writes that version's segments with each
+chunk's new mark. A row's times are kept to the second, as main's head keeps them, and a
+tombstone keeps its sealed metadata, its deletion time among it, so a shard write leaves the
+rows the cutover copies of main's result.
 
 ## Embedding
 

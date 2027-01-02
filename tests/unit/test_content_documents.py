@@ -1,19 +1,26 @@
 """`content_documents`' pure parts: a row's text as segments, an original's sealed parts,
 the error each refusal answers and the refused rows a batch answers, the commits it refuses
-before any read, and a row's times kept to the second. `insert_many`'s checks before the batch: a live text the suites'
-admission does not name and an unfinished erasure refuse the call before anything is sent,
-and the batch's refusals come back by row, the one of `insert_one` raised."""
+before any read, and a row's times kept to the second.
+
+`insert_many` with no store: a live text the suites' admission does not name, an unfinished
+erasure, a moved head, a held document and a call past the documents limit each refuse the
+whole call before anything is sent, as main refuses them; the originals are read and a
+removal's governance records written once the checks passed, before the batch; and a refusal
+the writer meets after the checks comes back by row, the one of `insert_one` raised."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange
 from server.core.errors import (
@@ -31,15 +38,17 @@ from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.chunking import Chunk
-from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal
-from server.knowledge.domain.content_seal import DIRECT, SourceKey
+from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
+from server.knowledge.domain.content_seal import DIRECT, SourceKey, doc_address
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.extract.artifact import Locator
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.hidden_text import REASONS, HiddenSpan, passage_sha256
 from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_cutover as cutover_store
 from server.knowledge.store import erasure_hold
+from server.knowledge.store.documents import build_document_row
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 DIRECTORY = Directory(
@@ -364,90 +373,283 @@ def _doc(uri: str, sha: str = "sha-a", **fields: Any) -> dict[str, Any]:
     return {"superseded_at": None, **row, **fields}
 
 
-ADMITTED = DocumentAdmission("acme", "team", frozenset({("doc://a", "sha-a")}))
+def _row(uri: str, text: str = "the plan", **fields: Any) -> dict[str, Any]:
+    """A document row as main's writers build it."""
+    author = {"agent": "a", "user_id": "ann", "session_id": "s", "actor": "user:ann"}
+    return dict(
+        build_document_row(
+            prior=None,
+            org="acme",
+            namespace="team",
+            source_uri=uri,
+            content=text,
+            title=uri,
+            revision=1,
+            version=10,
+            source_class="imported",
+            **author,
+            **fields,
+        )
+    )
+
+
+def _gone(uri: str) -> dict[str, Any]:
+    return _row(uri, "", superseded_at=datetime(2026, 1, 2, 3, 4, 5))
+
+
+def _head(uri: str, version: int = 5, tags: tuple[str, ...] = ("source:drive",)) -> StoredHead:
+    return StoredHead(doc_address(uri), version, 9, "live", 1, "", (), tags, MappingProxyType({}))
+
+
+class _Held:
+    """Legal holds that keep `uris`."""
+
+    def __init__(self, *uris: str) -> None:
+        self.uris = set(uris)
+
+    def covers(self, _names: frozenset[str], uri: str) -> bool:
+        return uri in self.uris
+
+
+@dataclass
+class Shard:
+    """The namespace's shard as `insert_many` reads and writes it: its stored heads, its
+    holds (None: unreadable) and each address the batch refuses; and what the write did, in
+    order."""
+
+    heads: dict[str, StoredHead] = field(default_factory=dict)
+    holds: _Held | None = field(default_factory=_Held)
+    refusals: dict[str, Refusal] = field(default_factory=dict)
+    done: list[tuple[str, Any]] = field(default_factory=list)
+
+    def steps(self) -> list[str]:
+        return [step for step, _ in self.done]
+
+    def sent(self) -> list[Entry]:
+        return [e for step, entries in self.done if step == "submit" for e in entries]
 
 
 @pytest.fixture
-def _batch(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
-    """What `insert_many` does past its checks, in order: the erasure read of the rows'
-    namespace and the commit it sends, answering `doc://b` refused as moved."""
-    done: list[tuple[str, Any]] = []
+def shard(monkeypatch: pytest.MonkeyPatch, _quotas: None) -> Shard:
+    found = Shard()
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def stored(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
+        found.done.append(("heads", uris))
+        return {doc_address(u): [found.heads[u]] for u in uris if u in found.heads}
+
+    async def sources(_org: str, _namespace: str) -> cc.Sources:
+        return cc.Sources()
+
+    async def sealing_key(_entry: Directory) -> content_seal.SealingKey:
+        return content_seal.subkeys(SourceKey(b"\x07" * 32))[1]
 
     async def hold(org: str, namespace: str, *, what: str) -> None:
-        done.append(("hold", (org, namespace, what)))
+        found.done.append(("erasure", (org, namespace, what)))
 
-    async def commit(rows: list[dict[str, Any]], **kw: Any) -> dict[str, Exception]:
-        done.append(("commit", (rows, kw)))
-        return (
-            {"doc://b": HeadMoved("doc://b")}
-            if any(r["source_uri"] == "doc://b" for r in rows)
-            else {}
-        )
+    async def holds(_entry: Directory) -> _Held | None:
+        found.done.append(("holds", None))
+        return found.holds
 
+    async def prime(_org: str) -> None:
+        found.done.append(("quotas", None))
+
+    async def record_pending() -> None:
+        found.done.append(("record", None))
+
+    async def submit(_entry: Directory, entries: list[Entry]) -> list[Refusal | None]:
+        found.done.append(("submit", entries))
+        return [found.refusals.get(e.source_uri) for e in entries]
+
+    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "_stored", stored)
+    monkeypatch.setattr(cutover_store, "sources", sources)
+    monkeypatch.setattr(content_documents, "_sealing_key", sealing_key)
     monkeypatch.setattr(erasure_hold, "hold", hold)
-    monkeypatch.setattr(content_documents, "commit", commit)
-    return done
+    monkeypatch.setattr(content_documents, "_holds", holds)
+    monkeypatch.setattr(content_quotas, "prime", prime)
+    monkeypatch.setattr(governance_journal, "record_pending", record_pending)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    _limits(monkeypatch)
+    content_quotas.seed("acme", cm.Usage(documents=1))
+    return found
+
+
+def _texts(*uris: str) -> dict[str, Text]:
+    return {u: Text([Chunk(idx=0, text="the plan", context="")]) for u in uris}
 
 
 async def test_a_live_text_the_suites_did_not_admit_refuses_the_call_before_anything(
-    _batch: list[tuple[str, Any]],
+    shard: Shard,
 ) -> None:
+    admitted = DocumentAdmission("acme", "team", frozenset({("doc://a", "sha-a")}))
     with pytest.raises(BackendUnavailableError):
         await content_documents.insert_many(
-            [_doc("doc://a"), _doc("doc://c", "sha-c")], admission=ADMITTED, over={}
+            [_doc("doc://a"), _doc("doc://c", "sha-c")], admission=admitted, over={}
         )
-    assert _batch == []
+    assert shard.done == []
 
 
 async def test_an_unfinished_erasure_refuses_the_call_before_the_batch(
-    monkeypatch: pytest.MonkeyPatch, _batch: list[tuple[str, Any]]
+    monkeypatch: pytest.MonkeyPatch, shard: Shard
 ) -> None:
     async def held(org: str, namespace: str, *, what: str) -> None:
         raise erasure_hold.write_refused(whole_namespace=True)
 
     monkeypatch.setattr(erasure_hold, "hold", held)
+    row = _row("doc://a")
     with pytest.raises(ErasureUnfinished):
-        await content_documents.insert_many([_doc("doc://a")], admission=ADMITTED, over={})
-    assert _batch == []
+        await content_documents.insert_many(
+            [row], admission=_admitted(row), over={}, texts=_texts("doc://a")
+        )
+    assert shard.done == []
 
 
-async def test_insert_many_sends_one_commit_and_answers_its_refusals_by_row(
-    _batch: list[tuple[str, Any]],
+def _admitted(*rows: dict[str, Any]) -> DocumentAdmission:
+    pairs = frozenset((str(r["source_uri"]), str(r["content_sha256"])) for r in rows)
+    return DocumentAdmission("acme", "team", pairs)
+
+
+async def test_a_held_tombstone_refuses_the_whole_call_naming_each_held_one(
+    shard: Shard,
 ) -> None:
-    # A tombstone stores no text, so the suites name none.
-    gone = _doc("doc://b", "sha-b", superseded_at="2020-01-01 00:00:00")
-    text = Text([Chunk(idx=0, text="x", context="")])
-    refused = await content_documents.insert_many(
-        [_doc("doc://a"), gone],
-        admission=ADMITTED,
-        over={"doc://a": 0, "doc://b": 5},
-        texts={"doc://a": text},
-        built_from=[("doc://z", 3)],
-        originals={"doc://a": [b"file", b"artifact"]},
-    )
-    assert list(refused) == ["doc://b"] and isinstance(refused["doc://b"], HeadMoved)
-    [hold, (_, (rows, kw))] = _batch
-    assert hold == ("hold", ("acme", "team", erasure_hold.DOCUMENT_WRITE))
-    assert [r["source_uri"] for r in rows] == ["doc://a", "doc://b"]
-    assert kw == {
-        "over": {"doc://a": 0, "doc://b": 5},
-        "texts": {"doc://a": text},
-        "built_from": [("doc://z", 3)],
-        "carried": {},
-        "originals": {"doc://a": [b"file", b"artifact"]},
+    """Fails when the unheld tombstone is sent: main's `_refuse_held` refuses the whole call
+    before anything is written."""
+    shard.heads = {u: _head(u) for u in ("doc://a", "doc://b", "doc://c")}
+    shard.holds = _Held("doc://a", "doc://c")
+    with pytest.raises(LegalHoldError) as held:
+        await content_documents.insert_many(
+            [_gone("doc://a"), _gone("doc://b"), _gone("doc://c")],
+            admission=NO_NEW_TEXT,
+            over={"doc://a": 5, "doc://b": 5, "doc://c": 5},
+        )
+    assert held.value.message == PRESERVED["delete"]
+    assert held.value.extra == {
+        "namespace": "team",
+        "source_uri": "doc://a",
+        "held": ["doc://a", "doc://c"],
+        "held_count": 2,
     }
+    assert "submit" not in shard.steps() and "record" not in shard.steps()
 
 
-async def test_insert_one_raises_its_rows_refusal_and_sends_nothing_for_no_row(
-    _batch: list[tuple[str, Any]],
+async def test_unread_holds_refuse_a_call_that_deletes_and_a_call_that_adds_reads_none(
+    shard: Shard,
 ) -> None:
-    gone = _doc("doc://b", superseded_at="2020-01-01 00:00:00")
-    with pytest.raises(HeadMoved):
-        await content_documents.insert_one(gone, admission=NO_NEW_TEXT, over=5)
-    await content_documents.insert_one(_doc("doc://a"), admission=ADMITTED, over=0)
-    assert [sent[1]["over"] for step, sent in _batch if step == "commit"] == [
-        {"doc://b": 5},
-        {"doc://a": 0},
+    shard.heads = {"doc://a": _head("doc://a")}
+    shard.holds = None
+    with pytest.raises(HoldsUnreadableError) as unread:
+        await content_documents.insert_many(
+            [_gone("doc://a")], admission=NO_NEW_TEXT, over={"doc://a": 5}
+        )
+    assert unread.value.message == unreadable_message("delete")
+    assert "submit" not in shard.steps()
+    shard.done.clear()
+    row = _row("doc://new")
+    await content_documents.insert_many(
+        [row], admission=_admitted(row), over={}, texts=_texts("doc://new")
+    )
+    assert "holds" not in shard.steps() and "submit" in shard.steps()
+
+
+async def test_a_call_past_the_documents_limit_is_refused_whole_as_main_counts_it(
+    shard: Shard,
+) -> None:
+    """Fails when one of the two new documents is sent: with one left of the org's three,
+    main's commit refuses both, adding 2."""
+    shard.heads = {"doc://a": _head("doc://a")}
+    content_quotas.seed("acme", cm.Usage(documents=2))
+    rows = [_row("doc://b"), _row("doc://c")]
+    with pytest.raises(QuotaExceededError) as refused:
+        await content_documents.insert_many(
+            rows, admission=_admitted(*rows), over={}, texts=_texts("doc://b", "doc://c")
+        )
+    found = refused.value.extra
+    assert (found["unit"], found["limit"], found["usage"], found["adding"]) == (
+        "documents",
+        3,
+        2,
+        2,
+    )
+    assert "submit" not in shard.steps()
+    # A deletion in the call gives its document back, as main counts the call's delta.
+    both = [_gone("doc://a"), _row("doc://b")]
+    refused_rows = await content_documents.insert_many(
+        both, admission=_admitted(both[1]), over={"doc://a": 5}, texts=_texts("doc://b")
+    )
+    assert refused_rows == {}
+    assert [e.source_uri for e in shard.sent()] == ["doc://a", "doc://b"]
+
+
+async def test_originals_are_read_once_the_checks_passed_and_records_go_before_the_batch(
+    shard: Shard,
+) -> None:
+    """Fails when a refused write reads its originals, or when a removal's governance records
+    are left for the way out, after the batch."""
+    read: list[str] = []
+
+    async def originals_of(row: Any) -> list[bytes]:
+        read.append(str(row["source_uri"]))
+        return [b"file", b"artifact"]
+
+    row = _row("doc://b")
+    content_quotas.seed("acme", cm.Usage(documents=3))
+    with pytest.raises(QuotaExceededError):
+        await content_documents.insert_one(
+            row,
+            admission=_admitted(row),
+            over=0,
+            text=_texts("doc://b")["doc://b"],
+            originals_of=originals_of,
+        )
+    assert read == []
+    content_quotas.seed("acme", cm.Usage(documents=1))
+    shard.done.clear()
+    await content_documents.insert_one(
+        row,
+        admission=_admitted(row),
+        over=0,
+        text=_texts("doc://b")["doc://b"],
+        originals_of=originals_of,
+    )
+    assert read == ["doc://b"]
+    assert shard.steps() == ["erasure", "heads", "quotas", "record", "submit"]
+    [written] = shard.sent()
+    blobs = written.rows["document_blobs"]
+    assert [r["sha256"] for r in blobs] == [
+        hashlib.sha256(b"file").hexdigest(),
+        hashlib.sha256(b"artifact").hexdigest(),
     ]
+
+
+async def test_a_refusal_the_writer_meets_after_the_checks_comes_back_by_row(
+    shard: Shard,
+) -> None:
+    """A head, a hold or a quota that changed after the checks' reads refuses its own row
+    in the writer's batch, and the call's other rows are written; `insert_one` raises it."""
+    shard.heads = {u: _head(u) for u in ("doc://a", "doc://b")}
+    shard.refusals = {"doc://b": Refusal.HELD}
+    refused = await content_documents.insert_many(
+        [_gone("doc://a"), _gone("doc://b")],
+        admission=NO_NEW_TEXT,
+        over={"doc://a": 5, "doc://b": 5},
+    )
+    assert list(refused) == ["doc://b"] and isinstance(refused["doc://b"], LegalHoldError)
+    assert [e.source_uri for e in shard.sent()] == ["doc://a", "doc://b"]
+    with pytest.raises(LegalHoldError):
+        await content_documents.insert_one(_gone("doc://b"), admission=NO_NEW_TEXT, over=5)
     assert await content_documents.insert_many([], admission=NO_NEW_TEXT, over={}) == {}
-    assert len(_batch) == 4
+
+
+async def test_a_moved_head_refuses_the_call_before_the_batch(shard: Shard) -> None:
+    shard.heads = {u: _head(u) for u in ("doc://a", "doc://b")}
+    with pytest.raises(HeadMoved) as moved:
+        await content_documents.insert_many(
+            [_gone("doc://a"), _gone("doc://b")],
+            admission=NO_NEW_TEXT,
+            over={"doc://a": 5, "doc://b": 4},
+        )
+    assert moved.value.source_uri == "doc://b"
+    assert "submit" not in shard.steps()

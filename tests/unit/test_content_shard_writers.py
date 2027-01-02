@@ -3,11 +3,13 @@ one's call sites switch to (docs/architecture/content-writers.md#shard-writes).
 
 The modules are derived from the source tree by the switch's greps: a statement on a cell table
 the stale-reader guard names (`shard_replaced_tables.GUARDED`), a statement on a Postgres table
-the cutover drops (`content_cutover.DROPPED_PG`), an import of `pg_documents`, and a write of
-either kind of table by a statement, a table constant included. Every module found is in the
-ledger: a writer, with the tables it writes and its shard writes or the reason it has none, or
-a module that writes none of them (`NOT_WRITERS`). A new module that names such a table fails
-here until it is listed, and a writer by statement cannot be listed as no writer.
+the cutover drops (`content_cutover.DROPPED_PG`), an import of `pg_documents`, a write of
+either kind of table by a statement, a table constant included, and a call of a store write
+of the documents or their chunks (`STORE_WRITES`). Every module found is in the ledger: a
+writer, with the tables it writes and, for each, its shard writes, the reason it has none or
+the family still to add them, or a module that writes none of them (`NOT_WRITERS`). A new
+module the greps find fails here until it is listed, and a module found writing a table must
+list it.
 
 Two families of writers have no shard writes yet (`PENDING`): move, restore and the mirror and
 source-worker syncs; and the per-document tables the effects write. The change that adds the
@@ -26,6 +28,8 @@ from functools import cache
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from server.core import ch_names, shard_replaced_tables
 from server.knowledge.store.content_cutover import DROPPED_PG
 
@@ -34,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GUARDED_NAMES: Final = sorted(
     t.removeprefix(f"{ch_names.SCHEMA}.") for t in shard_replaced_tables.GUARDED
 )
+REPLACED: Final = frozenset({*GUARDED_NAMES, *DROPPED_PG})
 _TABLES: Final = "|".join([*GUARDED_NAMES, *DROPPED_PG])
 GUARDED_STATEMENT: Final = re.compile(
     rf"\b(FROM|JOIN|INTO|TABLE)\s+loom\.({'|'.join(GUARDED_NAMES)})\b"
@@ -50,19 +55,55 @@ TABLE_CONSTANT: Final = re.compile(
     rf"^\s*([A-Z_][A-Z0-9_]*)\s*(?::\s*Final(?:\[str\])?)?\s*=\s*[\"']loom\.({_TABLES})[\"']",
     re.MULTILINE,
 )
+# Text a write through a table constant needs; a source with none is not parsed for one.
+_CONSTANT_WRITE: Final = re.compile(rf"insert\w*\(\s*[A-Z_]|{_VERB}\{{[A-Z_]")
+_WRITE_WORDS: Final = ("insert", "INSERT", "ALTER", "DELETE", "TRUNCATE", "UPDATE")
+
+_VECTORS: Final = tuple(t for t in GUARDED_NAMES if t.startswith("chunk_vectors"))
+_HEADS: Final = ("documents", "knowledge_heads")
+_CHUNKS: Final = ("chunks", "chunk_ivf")
+_RETIRED: Final = ("chunk_supersessions",)
+
+# The store writes of the documents and their chunks, `module:function`, and the replaced
+# tables each writes: a module that calls one writes those tables, whatever it names.
+STORE_WRITES: Final[dict[str, tuple[str, ...]]] = {
+    "server.knowledge.store.documents:insert_one": _HEADS,
+    "server.knowledge.store.documents:insert_many": _HEADS,
+    "server.knowledge.store.documents:publish": ("documents", *_RETIRED),
+    "server.knowledge.store.documents:drop_committed": ("knowledge_heads", "knowledge_deliveries"),
+    "server.knowledge.app.chunk_writes:insert_chunks": _CHUNKS,
+    "server.knowledge.app.chunk_writes:copy_revision": _CHUNKS,
+    "server.knowledge.app.chunk_writes:copy_revisions": _CHUNKS,
+    "server.knowledge.app.chunk_writes:unretire": _RETIRED,
+    "server.knowledge.app.chunk_writes:carry_retirements": _RETIRED,
+    "server.knowledge.app.chunk_writes:reset_after_erasure": _VECTORS,
+    "server.knowledge.store.chunks:insert_chunks": ("chunks",),
+    "server.knowledge.store.chunks:copy_revision": ("chunks",),
+    "server.knowledge.store.chunks:copy_revisions": ("chunks",),
+    "server.knowledge.store.chunks:delete_versions": _CHUNKS,
+    "server.knowledge.store.chunks:mark_doc_superseded": _RETIRED,
+    "server.knowledge.store.chunks:mark_docs_superseded": _RETIRED,
+    "server.knowledge.store.chunks:retire_versions": _RETIRED,
+    "server.knowledge.store.chunks:carry_retirements": _RETIRED,
+}
+_STORE_MODULES: Final = frozenset(t.partition(":")[0] for t in STORE_WRITES)
+_STORE_PACKAGES: Final = frozenset(m.rpartition(".")[0] for m in _STORE_MODULES)
+# Text a call of a store write needs; a source with none is not parsed for one.
+_STORE_CALLS: Final = tuple(sorted({f"{t.partition(':')[2]}(" for t in STORE_WRITES}))
 
 # The cutover reads what it copies, under `shard_replaced_tables.migrating()`.
 CUTOVER: Final = frozenset({"server/knowledge/store/content_cutover.py"})
 
-# Why a writer has no shard twin.
+# Why a writer's write of a table has no shard twin.
 DROPPED: Final = "a Postgres document table step 9 drops; content shards hold its rows"
 PUBLICATION: Final = (
     "main's publication of Postgres heads to the cell, which the switch deletes with every "
     "wait on it: a shard's batch commits its own heads"
 )
 CHUNKS: Final = (
-    "the cell's chunk rows or their term rows: a shard's writer builds segments, postings and "
-    "term counts from a shard write's cut (`content_documents.Text`); ClickHouse-only keeps it"
+    "the cell's chunk rows, their vector copies, retirements or term rows: a shard's writer "
+    "builds segments, postings and term counts from a shard write's cut "
+    "(`content_documents.Text`) and retires a version with its head; ClickHouse-only keeps it"
 )
 VECTOR_INDEX: Final = (
     "the cell's vector index, which a shard's writer replaces with its own codes and "
@@ -80,9 +121,10 @@ ERASURE: Final = (
 
 @dataclass(frozen=True)
 class Writer:
-    """A module that writes one of the replaced tables: `tables`, and the shard writes
-    (`module:function`) its Postgres-mode call sites switch to, or why it has none, or the
-    family whose shard writes are still to come (`PENDING`)."""
+    """A module's writes of some of the replaced tables, `tables`, and one of: the shard
+    writes (`module:function`) its Postgres-mode call sites switch to, why the switch
+    deletes them with nothing in their place, or the family whose shard writes are still to
+    come (`PENDING`). A module whose tables go different ways lists one for each."""
 
     tables: tuple[str, ...]
     shard_writes: tuple[str, ...] = ()
@@ -90,102 +132,135 @@ class Writer:
     pending: str = ""
 
 
-_SINGLE = "server.knowledge.app.content_documents:commit"
 _MANY = "server.knowledge.app.content_documents:insert_many"
 _ONE = "server.knowledge.app.content_documents:insert_one"
-_DOCUMENT = ("chunks", "documents", "knowledge_heads")
-_PG_DOCUMENTS = (
-    "knowledge_heads",
-    "knowledge_deliveries",
-    "knowledge_published",
-    "erased_documents",
-)
-_VECTORS = tuple(t for t in GUARDED_NAMES if t.startswith("chunk_vectors"))
+_PUBLISH = "server.knowledge.app.content_ingest:publish"
+_RECHECK = "server.knowledge.app.content_ingest:recheck"
+_SYNC = (*_HEADS, *_CHUNKS, *_RETIRED, "knowledge_deliveries", *_VECTORS)
 
-WRITERS: Final[dict[str, Writer]] = {
-    # 1: ingest runs and bulk writes.
-    "server/knowledge/app/ingest_run.py": Writer(
-        _DOCUMENT, ("server.knowledge.app.content_ingest:publish",)
+WRITERS: Final[dict[str, tuple[Writer, ...]]] = {
+    # 1: ingest runs, hidden-text rechecks and bulk writes. Their chunks go with the shard
+    # write's cut.
+    "server/knowledge/app/ingest_run.py": (
+        Writer(_HEADS, (_PUBLISH, _RECHECK)),
+        Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),
+        Writer(_VECTORS, reason=VECTOR_INDEX),
     ),
-    # A single write's commit, a bulk add's and a bulk delete's.
-    "server/knowledge/app/writes.py": Writer(_DOCUMENT, (_SINGLE, _MANY, _ONE)),
-    "server/knowledge/store/documents.py": Writer(("documents", "knowledge_heads"), (_MANY, _ONE)),
+    # A single write, a bulk add and a bulk delete, through the documents store.
+    "server/knowledge/app/writes.py": (
+        Writer(_HEADS, (_MANY, _ONE)),
+        Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),
+        Writer(_VECTORS, reason=VECTOR_INDEX),
+    ),
+    "server/knowledge/store/documents.py": (
+        Writer(_HEADS, (_MANY, _ONE)),
+        Writer(_RETIRED, reason=CHUNKS),
+    ),
     # `loom authority migrate` writes a ClickHouse-authority deployment's documents.
-    "server/cli/authority_mover.py": Writer(("knowledge_heads", "knowledge_datasets"), (_SINGLE,)),
+    "server/cli/authority_mover.py": (
+        Writer(
+            ("knowledge_heads", "knowledge_datasets"),
+            ("server.knowledge.app.content_documents:commit",),
+        ),
+    ),
     # 2: move, restore, and the mirror and source-worker syncs.
-    "server/knowledge/app/move.py": Writer(_DOCUMENT, pending="moves"),
-    "server/knowledge/app/restore.py": Writer(_DOCUMENT, pending="moves"),
-    "server/knowledge/store/restore.py": Writer(
-        ("chunk_supersessions", "documents"), pending="moves"
+    "server/knowledge/app/move.py": (Writer(_SYNC, pending="moves"),),
+    "server/knowledge/app/restore.py": (Writer(_SYNC, pending="moves"),),
+    "server/knowledge/app/source_sync_mirror.py": (Writer(_HEADS, pending="moves"),),
+    "server/knowledge/app/source_worker_turns.py": (Writer(_HEADS, pending="moves"),),
+    "server/knowledge/store/restore.py": (
+        Writer(("chunk_supersessions", "documents"), pending="moves"),
     ),
-    "server/core/pg_cursors.py": Writer(("cursor_entries",), pending="moves"),
-    "server/knowledge/store/access_sets.py": Writer(("chunk_ivf",), pending="moves"),
+    "server/core/pg_cursors.py": (Writer(("cursor_entries",), pending="moves"),),
+    "server/knowledge/store/access_sets.py": (Writer(("chunk_ivf",), pending="moves"),),
     # 3: the per-document tables the effects write.
-    "server/knowledge/store/datasets.py": Writer(("datasets", "dataset_rows"), pending="effects"),
-    "server/knowledge/store/discussion_turns.py": Writer(("discussion_turns",), pending="effects"),
-    "server/knowledge/store/document_anchors.py": Writer(("document_anchors",), pending="effects"),
-    "server/knowledge/store/document_facets.py": Writer(("document_facets",), pending="effects"),
-    "server/knowledge/store/document_links.py": Writer(
-        ("document_links", "document_link_targets"), pending="effects"
+    "server/knowledge/store/datasets.py": (
+        Writer(("datasets", "dataset_rows"), pending="effects"),
     ),
-    "server/knowledge/store/document_marks.py": Writer(
-        ("document_marks", "document_mark_events", "document_open_marks"), pending="effects"
+    "server/knowledge/store/discussion_turns.py": (
+        Writer(("discussion_turns",), pending="effects"),
     ),
-    "server/knowledge/store/document_parses.py": Writer(("document_parses",), pending="effects"),
-    "server/knowledge/store/held_items.py": Writer(("knowledge_held_items",), pending="effects"),
-    "server/knowledge/store/item_links.py": Writer(
-        ("document_facets", "document_facet_items", "item_derivations"), pending="effects"
+    "server/knowledge/store/document_anchors.py": (
+        Writer(("document_anchors",), pending="effects"),
+    ),
+    "server/knowledge/store/document_facets.py": (Writer(("document_facets",), pending="effects"),),
+    "server/knowledge/store/document_links.py": (
+        Writer(("document_links", "document_link_targets"), pending="effects"),
+    ),
+    "server/knowledge/store/document_marks.py": (
+        Writer(
+            ("document_marks", "document_mark_events", "document_open_marks"), pending="effects"
+        ),
+    ),
+    "server/knowledge/store/document_parses.py": (Writer(("document_parses",), pending="effects"),),
+    "server/knowledge/store/held_items.py": (Writer(("knowledge_held_items",), pending="effects"),),
+    "server/knowledge/store/item_links.py": (
+        Writer(("document_facets", "document_facet_items", "item_derivations"), pending="effects"),
     ),
     # No shard twin.
-    "server/knowledge/store/pg_documents.py": Writer(
-        (*_PG_DOCUMENTS, "knowledge_datasets"), reason=DROPPED
+    "server/knowledge/store/pg_documents.py": (
+        Writer(
+            ("knowledge_heads", "knowledge_deliveries", "knowledge_published", "erased_documents"),
+            reason=DROPPED,
+        ),
+        Writer(("knowledge_datasets",), reason=DROPPED),
     ),
-    "server/knowledge/store/pg_datasets.py": Writer(("knowledge_datasets",), reason=DROPPED),
-    "server/knowledge/domain/sealed_documents.py": Writer(
-        ("knowledge_published",), reason=PUBLICATION
+    "server/knowledge/store/pg_datasets.py": (Writer(("knowledge_datasets",), reason=DROPPED),),
+    "server/knowledge/domain/sealed_documents.py": (
+        Writer(("knowledge_published",), reason=PUBLICATION),
     ),
-    "server/knowledge/app/pg_delivery.py": Writer(
-        ("documents", "knowledge_deliveries"), reason=PUBLICATION
+    "server/knowledge/app/pg_delivery.py": (
+        Writer(("documents", "knowledge_deliveries", *_RETIRED), reason=PUBLICATION),
     ),
-    "server/knowledge/app/texts_boot.py": Writer(("knowledge_published",), reason=PUBLICATION),
-    "server/knowledge/app/restore_reconcile.py": Writer(
-        ("documents", "knowledge_heads"), reason=PUBLICATION
+    "server/knowledge/app/texts_boot.py": (Writer(("knowledge_published",), reason=PUBLICATION),),
+    "server/knowledge/app/restore_reconcile.py": (Writer(_HEADS, reason=PUBLICATION),),
+    "server/knowledge/workers/pg_retention_sweep.py": (
+        Writer(("knowledge_deliveries", "erased_documents"), reason=PUBLICATION),
     ),
-    "server/knowledge/workers/pg_retention_sweep.py": Writer(
-        ("knowledge_deliveries", "erased_documents"), reason=PUBLICATION
+    "server/knowledge/store/chunks.py": (Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),),
+    "server/knowledge/app/chunk_writes.py": (Writer((*_CHUNKS, *_RETIRED), reason=CHUNKS),),
+    "server/knowledge/app/dedup.py": (Writer(_RETIRED, reason=CHUNKS),),
+    "server/insights/app/provider_rebuild_backend.py": (Writer(_RETIRED, reason=CHUNKS),),
+    "server/knowledge/store/chunk_terms.py": (Writer(("chunk_terms", "chunks"), reason=CHUNKS),),
+    "server/knowledge/store/chunk_vector_clear.py": (Writer(("chunks",), reason=CHUNKS),),
+    "server/core/schema/chunks_text_index_merges.py": (Writer(("chunks",), reason=CHUNKS),),
+    "server/memory/store/term_freq.py": (Writer(("chunk_term_freq",), reason=CHUNKS),),
+    "server/core/schema/prechecks.py": (Writer(("chunk_ivf",), reason=VECTOR_INDEX),),
+    "server/core/vectors/index/pg_state.py": (
+        Writer(("chunk_vector_state",), reason=VECTOR_INDEX),
     ),
-    "server/knowledge/store/chunks.py": Writer(
-        ("chunks", "chunk_ivf", "chunk_supersessions"), reason=CHUNKS
+    "server/knowledge/store/vector_copy.py": (Writer(("chunk_ivf",), reason=VECTOR_INDEX),),
+    "server/knowledge/store/vector_index.py": (Writer(_VECTORS, reason=VECTOR_INDEX),),
+    "server/knowledge/store/document_purge.py": (
+        Writer((*_CHUNKS, *_RETIRED, "datasets", "dataset_rows", "documents"), reason=PURGE),
     ),
-    "server/knowledge/store/chunk_terms.py": Writer(("chunk_terms", "chunks"), reason=CHUNKS),
-    "server/knowledge/store/chunk_vector_clear.py": Writer(("chunks",), reason=CHUNKS),
-    "server/core/schema/chunks_text_index_merges.py": Writer(("chunks",), reason=CHUNKS),
-    "server/memory/store/term_freq.py": Writer(("chunk_term_freq",), reason=CHUNKS),
-    "server/core/schema/prechecks.py": Writer(("chunk_ivf",), reason=VECTOR_INDEX),
-    "server/core/vectors/index/pg_state.py": Writer(("chunk_vector_state",), reason=VECTOR_INDEX),
-    "server/knowledge/store/vector_copy.py": Writer(("chunk_ivf",), reason=VECTOR_INDEX),
-    "server/knowledge/store/vector_index.py": Writer(_VECTORS, reason=VECTOR_INDEX),
-    "server/knowledge/store/document_purge.py": Writer(
-        ("chunk_supersessions", "datasets", "dataset_rows", "documents"), reason=PURGE
+    "server/knowledge/store/retired_purge.py": (Writer((*_CHUNKS, *_RETIRED), reason=PURGE),),
+    "server/knowledge/workers/retired_purge.py": (Writer(("chunks",), reason=PURGE),),
+    "server/knowledge/store/document_label_heads.py": (
+        Writer(("document_label_heads",), reason=LABELS),
     ),
-    "server/knowledge/store/retired_purge.py": Writer(
-        ("chunks", "chunk_ivf", "chunk_supersessions"), reason=PURGE
-    ),
-    "server/knowledge/workers/retired_purge.py": Writer(("chunks",), reason=PURGE),
-    "server/knowledge/store/document_label_heads.py": Writer(
-        ("document_label_heads",), reason=LABELS
-    ),
-    "server/erasure/store/steps_held.py": Writer(("documents", "chunks"), reason=ERASURE),
-    "server/erasure/store/steps_index_vectors.py": Writer(_VECTORS, reason=ERASURE),
-    "server/erasure/store/steps_labels.py": Writer(("documents", "chunks"), reason=ERASURE),
-    "server/erasure/store/steps_memory.py": Writer(("chunks", "chunk_ivf"), reason=ERASURE),
-    "server/erasure/store/steps_pg.py": Writer(
-        (*_PG_DOCUMENTS, "knowledge_datasets", "chunk_vector_state"), reason=ERASURE
+    "server/erasure/store/steps_held.py": (Writer(("documents", "chunks"), reason=ERASURE),),
+    "server/erasure/store/steps_index_vectors.py": (Writer(_VECTORS, reason=ERASURE),),
+    "server/erasure/store/steps_labels.py": (Writer(("documents", "chunks"), reason=ERASURE),),
+    "server/erasure/store/steps_memory.py": (Writer(("chunks", "chunk_ivf"), reason=ERASURE),),
+    "server/erasure/store/steps_pg.py": (
+        Writer(
+            (
+                "knowledge_heads",
+                "knowledge_deliveries",
+                "knowledge_published",
+                "erased_documents",
+                "knowledge_datasets",
+                "chunk_vector_state",
+            ),
+            reason=ERASURE,
+        ),
     ),
 }
 
-# The families whose shard writes are still to come; the change that adds the last empties it.
-PENDING: Final = {"moves": "move, restore and the syncs", "effects": "per-document tables"}
+# The families whose shard writes are still to come; the change that adds the last empties
+# it. moves: move, restore and the syncs; effects: the per-document tables.
+PENDING: Final = frozenset({"moves", "effects"})
 
 # The modules found that write none of the replaced tables: they read them (the switch's
 # shard reads replace those reads), name them in a list, or import `pg_documents` for a
@@ -213,6 +288,7 @@ NOT_WRITERS: Final = frozenset(
         "server/knowledge/app/bm25.py",
         "server/knowledge/app/catalog_tags.py",
         "server/knowledge/app/content_documents.py",
+        "server/knowledge/app/content_ingest.py",
         "server/knowledge/app/copy_rewrite.py",
         "server/knowledge/app/covering.py",
         "server/knowledge/app/drafts.py",
@@ -295,39 +371,99 @@ def _constants(src: str) -> dict[str, str]:
     return {m.group(1): m.group(2) for m in TABLE_CONSTANT.finditer(src)}
 
 
-def written(src: str) -> set[str]:
-    """The replaced tables `src` writes by a statement: named in it, or through a table
-    constant of its own or one it imports."""
-    found = {m.group(1) for m in WRITE_STATEMENT.finditer(src)}
-    found |= {m.group(1) for m in WRITE_CALL.finditer(src)}
+@cache
+def _module_constants(module: str) -> dict[str, str]:
+    """The table constants of the module named `module`, {} for one outside the tree."""
+    path = ROOT / (module.replace(".", "/") + ".py")
+    return _constants(path.read_text()) if path.exists() else {}
+
+
+def _by_constant(src: str, tree: ast.AST) -> set[str]:
+    """The replaced tables `src` writes through a table constant of its own or one it
+    imports."""
     constants = _constants(src)
-    for node in ast.walk(ast.parse(src)):
+    for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
-            path = ROOT / (node.module.replace(".", "/") + ".py")
-            other = _constants(path.read_text()) if path.exists() else {}
+            other = _module_constants(node.module)
             for a in node.names:
                 if a.name in other:
                     constants.setdefault(a.asname or a.name, other[a.name])
-    for name, table in constants.items():
-        if re.search(rf"insert\w*\(\s*{name}\b|{_VERB}\{{{name}\}}", src):
-            found.add(table)
+    return {
+        table
+        for name, table in constants.items()
+        if re.search(rf"insert\w*\(\s*{name}\b|{_VERB}\{{{name}\}}", src)
+    }
+
+
+def _store_calls(tree: ast.AST) -> set[str]:
+    """The store writes (`STORE_WRITES`) the module `tree` calls: `module.function(...)`
+    through the module imported under any name, or the function imported from it."""
+    modules: dict[str, str] = {}
+    functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for a in node.names:
+                if f"{node.module}.{a.name}" in _STORE_MODULES:
+                    modules[a.asname or a.name] = f"{node.module}.{a.name}"
+                elif f"{node.module}:{a.name}" in STORE_WRITES:
+                    functions[a.asname or a.name] = f"{node.module}:{a.name}"
+        elif isinstance(node, ast.Import):
+            modules.update({a.asname: a.name for a in node.names if a.asname in _STORE_MODULES})
+    found = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            target = f"{modules.get(f.value.id)}:{f.attr}"
+        elif isinstance(f, ast.Name):
+            target = functions.get(f.id, "")
+        else:
+            continue
+        if target in STORE_WRITES:
+            found.add(target)
+    return found
+
+
+def written(src: str) -> set[str]:
+    """The replaced tables `src` writes: by a statement that names one, through a table
+    constant of its own or one it imports, or by calling a store write (`STORE_WRITES`)."""
+    found = {m.group(1) for m in WRITE_STATEMENT.finditer(src)}
+    found |= {m.group(1) for m in WRITE_CALL.finditer(src)}
+    # Cheap text checks first: most modules hold neither, and are not parsed.
+    by_constant = any(w in src for w in _WRITE_WORDS) and bool(_CONSTANT_WRITE.search(src))
+    # A call through the module names the function; a function imported under another name
+    # is imported from the module's full name.
+    calls = any(p in src for p in _STORE_PACKAGES) and (
+        any(c in src for c in _STORE_CALLS) or any(m in src for m in _STORE_MODULES)
+    )
+    if not (by_constant or calls):
+        return found
+    tree = ast.parse(src)
+    if by_constant:
+        found |= _by_constant(src, tree)
+    if calls:
+        found |= {t for call in _store_calls(tree) for t in STORE_WRITES[call]}
     return found
 
 
 @cache
 def _found() -> dict[str, set[str]]:
-    """Every module the greps find, with the tables it writes by a statement."""
+    """Every module the greps find, with the replaced tables it writes."""
     out = {}
     for name, src in _modules():
         tables = written(src)
-        if (
-            tables
-            or GUARDED_STATEMENT.search(src)
-            or DROPPED_STATEMENT.search(src)
-            or _imports_pg_documents(src)
-        ):
+        # A statement names `loom.<table>`.
+        named = "loom." in src and bool(
+            GUARDED_STATEMENT.search(src) or DROPPED_STATEMENT.search(src)
+        )
+        if tables or named or _imports_pg_documents(src):
             out[name] = tables
     return out
+
+
+def _tables(name: str) -> list[str]:
+    return [t for w in WRITERS[name] for t in w.tables]
 
 
 def test_every_module_the_greps_find_is_in_the_ledger() -> None:
@@ -337,26 +473,37 @@ def test_every_module_the_greps_find_is_in_the_ledger() -> None:
     assert sorted((set(WRITERS) | NOT_WRITERS) - found) == [], "a module no grep finds"
 
 
-def test_a_writer_by_statement_is_listed_as_a_writer_of_what_it_writes() -> None:
+def test_a_module_found_writing_a_table_lists_it() -> None:
     for name, tables in _found().items():
         if name in CUTOVER or not tables:
             continue
         assert name in WRITERS, name
-        assert tables <= set(WRITERS[name].tables), name
+        assert tables <= set(_tables(name)), (name, sorted(tables - set(_tables(name))))
 
 
-def test_each_writer_has_its_shard_writes_or_a_reason_or_a_pending_family() -> None:
-    replaced = {*GUARDED_NAMES, *DROPPED_PG}
-    for name, w in WRITERS.items():
-        assert w.tables and set(w.tables) <= replaced, name
-        kinds = [bool(w.shard_writes), bool(w.reason), bool(w.pending)]
-        assert kinds.count(True) == 1, name
-        assert not w.pending or w.pending in PENDING, name
+def test_each_table_a_writer_lists_goes_one_way() -> None:
+    """Each table a writer lists has its shard writes, a reason or a pending family, and
+    only one of them."""
+    for name, writers in WRITERS.items():
+        tables = _tables(name)
+        assert len(tables) == len(set(tables)), name
+        assert set(tables) <= REPLACED, name
+        for w in writers:
+            assert w.tables, name
+            assert [bool(w.shard_writes), bool(w.reason), bool(w.pending)].count(True) == 1, name
+            assert not w.pending or w.pending in PENDING, name
+
+
+def test_each_store_write_is_a_coroutine_of_replaced_tables() -> None:
+    for target, tables in STORE_WRITES.items():
+        module, _, function = target.partition(":")
+        assert inspect.iscoroutinefunction(getattr(importlib.import_module(module), function))
+        assert tables and set(tables) <= REPLACED, target
 
 
 def test_each_shard_write_is_a_coroutine_whose_module_names_no_replaced_table() -> None:
-    for w in WRITERS.values():
-        for target in w.shard_writes:
+    for writers in WRITERS.values():
+        for target in {t for w in writers for t in w.shard_writes}:
             module, _, function = target.partition(":")
             assert inspect.iscoroutinefunction(getattr(importlib.import_module(module), function))
             src = (ROOT / (module.replace(".", "/") + ".py")).read_text()
@@ -376,3 +523,31 @@ def test_the_patterns_find_what_they_name() -> None:
     assert written(held + "c.insert(TABLE, rows)") == {"knowledge_held_items"}
     assert written('c.insert("loom.chunks", rows)') == {"chunks"}
     assert written('TABLE = "loom.chunks"\nSQL = f"SELECT * FROM {TABLE}"') == set()
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "from server.knowledge.store import documents as documents_repo\n"
+        "async def f(): await documents_repo.insert_one(row, admission=a, over=0)",
+        "async def f():\n"
+        "    from server.knowledge.store import documents\n"
+        "    await documents.insert_many(rows, admission=a, over={})",
+        "from server.knowledge.store.documents import insert_many as put\n"
+        "async def f(): await put(rows, admission=a, over={})",
+    ],
+)
+def test_a_call_of_a_store_write_is_a_write_of_its_tables(src: str) -> None:
+    """Fails when a module that writes documents through the store, as the syncs do, is not
+    found writing them."""
+    assert written(src) == set(_HEADS)
+    # A read of the store, or a write of another module's of the same name, is none.
+    assert written(src.replace("insert_", "get_")) == set()
+    assert (
+        written(
+            src.replace("store.documents", "store.other").replace(
+                "store import documents", "store import other"
+            )
+        )
+        == set()
+    )
