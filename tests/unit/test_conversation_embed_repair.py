@@ -894,19 +894,20 @@ async def test_backfill_failure_does_not_stall_embed_repair(walk, monkeypatch) -
 
 async def test_backfill_narrows_since_only_after_clean_complete_pass(walk, monkeypatch) -> None:
     seen_since: list[datetime] = []
-    outcomes = iter([False, True, True])
+    outcomes = iter([(0, False), (0, True), (0, True), (1, False), (0, True)])
 
     async def tracked_backfill(*, since: datetime, status: dict[str, bool] | None = None, **_kw):
         seen_since.append(since)
+        written, ok = next(outcomes)
         if status is not None:
-            status["complete"] = next(outcomes)
-        return 0
+            status["admitted_complete"] = ok
+            status["complete"] = False
+        return written
 
-    monkeypatch.setattr(repair, "_REPO_BACKFILL_CLEAN_AT", None)
+    monkeypatch.setattr(repair, "_REPO_BACKFILL_STATE", repair._RepoBackfillState())
     monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", tracked_backfill)
-    full_since = walk.now - timedelta(
-        seconds=repair.settings.conversation_embed_repair_window_seconds
-    )
+    window_s = repair.settings.conversation_embed_repair_window_seconds
+    full_since = walk.now - timedelta(seconds=window_s)
     # Pass 1: incomplete -> watermark does not advance; Pass 2 still scans full window.
     await _pass()
     assert seen_since[-1] == full_since
@@ -914,7 +915,79 @@ async def test_backfill_narrows_since_only_after_clean_complete_pass(walk, monke
     assert seen_since[-1] == full_since
     # Pass 2 completed cleanly -> Pass 3 narrows to the overlap around the clean watermark.
     first_clean = walk.now
-    walk.now = walk.now + timedelta(minutes=10)
+    walk.now = first_clean + timedelta(minutes=10)
     await _pass()
     expected = first_clean - timedelta(seconds=2 * repair.conversations.STORE_GRACE_S)
     assert seen_since[-1] == expected
+    # Pass 3 was clean on a short scan, which must NOT advance full_at past first_clean.
+    # Once the periodic full-sweep interval elapses, Pass 4 revisits the full window.
+    every_s = repair._repo_backfill_full_sweep_seconds()
+    walk.now = first_clean + timedelta(seconds=every_s)
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)
+    # Pass 4 wrote a row -> Pass 5 immediately revisits the full window again.
+    walk.now = walk.now + timedelta(minutes=1)
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)
+
+
+async def test_backfill_revisits_full_window_when_refused_org_resumes(walk, monkeypatch) -> None:
+    seen_since: list[datetime] = []
+    refused_orgs = ["off-org"]
+
+    async def dynamic_refused():
+        return list(refused_orgs)
+
+    async def tracked_backfill(*, since: datetime, status: dict[str, bool] | None = None, **_kw):
+        seen_since.append(since)
+        if status is not None:
+            status["admitted_complete"] = True
+            status["complete"] = not refused_orgs
+        return 0
+
+    monkeypatch.setattr(repair, "_REPO_BACKFILL_STATE", repair._RepoBackfillState())
+    monkeypatch.setattr(repair.org_registry, "work_refused", dynamic_refused)
+    monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", tracked_backfill)
+    window_s = repair.settings.conversation_embed_repair_window_seconds
+
+    # Pass 1: clean full pass while off-org is refused.
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)
+
+    # Pass 2: same refused org -> narrowed short scan; org-b newly refused during short scan.
+    refused_orgs[:] = ["off-org", "org-b"]
+    t_clean = walk.now
+    walk.now = t_clean + timedelta(minutes=5)
+    await _pass()
+    assert seen_since[-1] == t_clean - timedelta(seconds=2 * repair.conversations.STORE_GRACE_S)
+
+    # Pass 3: org-b resumes -> immediately revisits the full window.
+    refused_orgs[:] = ["off-org"]
+    walk.now = walk.now + timedelta(minutes=1)
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)
+
+    # Pass 4: off-org also resumes -> immediately revisits the full window.
+    refused_orgs[:] = []
+    walk.now = walk.now + timedelta(minutes=1)
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)
+
+
+async def test_backfill_revisits_full_window_on_backward_clock_jump(walk, monkeypatch) -> None:
+    seen_since: list[datetime] = []
+
+    async def tracked_backfill(*, since: datetime, status: dict[str, bool] | None = None, **_kw):
+        seen_since.append(since)
+        if status is not None:
+            status["admitted_complete"] = True
+            status["complete"] = True
+        return 0
+
+    monkeypatch.setattr(repair, "_REPO_BACKFILL_STATE", repair._RepoBackfillState())
+    monkeypatch.setattr(repair.conversation_repo, "backfill_embedding_repos", tracked_backfill)
+    window_s = repair.settings.conversation_embed_repair_window_seconds
+    await _pass()
+    walk.now = walk.now - timedelta(minutes=5)
+    await _pass()
+    assert seen_since[-1] == walk.now - timedelta(seconds=window_s)

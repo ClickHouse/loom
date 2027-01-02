@@ -2513,8 +2513,10 @@ async def backfill_embedding_repos(
     namespaces and session-held threads in a rotating hash order, preserves already
     approved scopes when the deadline expires during hold checks, chunks writes by
     percent-encoded URL size with `dedup=False` (keeping `form_params=False` so
-    `ch.execute` returns the written row count), and sets `status["complete"]` when the
-    window was cleanly scanned with nothing remaining."""
+    `ch.execute` returns the written row count), and records scan completion in `status`:
+    `status["admitted_complete"]` is True when every admitted org in the window was
+    cleanly scanned with zero held scopes and zero rows written, and `status["complete"]`
+    additionally requires `exclude_orgs` to be empty."""
     ch = ch or _default_client()
     total_s = max(1, min(120, int(max_execution_time)))
     deadline = time.monotonic() + total_s
@@ -2572,7 +2574,9 @@ async def backfill_embedding_repos(
                 dedup=False,
             )
     if status is not None:
-        status["complete"] = complete and written == 0
+        admitted_complete = complete and written == 0
+        status["admitted_complete"] = admitted_complete
+        status["complete"] = admitted_complete and not exclude_orgs
     return written
 
 

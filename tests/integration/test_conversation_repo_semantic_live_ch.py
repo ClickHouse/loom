@@ -688,3 +688,132 @@ async def test_backfill_embedding_repos_handles_500_long_multibyte_thread_ids(
         params={"org": org, "ns": ns},
     )
     assert cnt is not None and int(cnt["n"]) == 500
+
+
+@pytest.mark.asyncio
+async def test_clean_pass_backdated_import_and_resumed_org_caught_by_full_sweep(
+    _ch: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a clean pass sets the overlap watermark, an N-1 turn imported with a 1h-old
+    timestamp (or belonging to a previously refused org that resumes) is skipped by the
+    short scan, then stamped by the next full-window sweep and found by semantic search."""
+    from server.core import org_registry
+    from server.knowledge.workers import conversation_embed_repair as repair
+    from server.workers import pass_context
+
+    org, ns = scope
+    resumed_org = f"{org}-resumed"
+    resumed_ns = f"{ns}-resumed"
+    await _register_recording_namespace(_ch, org, ns)
+    await _register_recording_namespace(_ch, resumed_org, resumed_ns)
+
+    other_rows = await _ch.query_all(
+        "SELECT DISTINCT org FROM loom.conversation_embeddings FINAL "
+        "WHERE org NOT IN {ours:Array(String)} AND repo = '' AND embedding_dim > 0",
+        params={"ours": [org, resumed_org]},
+    )
+    other_orgs = [str(r["org"]) for r in other_rows]
+
+    t0 = naive_utc_now().replace(microsecond=0)
+    window_s = settings.conversation_embed_repair_window_seconds
+    full_since = t0 - timedelta(seconds=window_s)
+    state = repair._RepoBackfillState()
+    monkeypatch.setattr(repair, "_REPO_BACKFILL_STATE", state)
+    monkeypatch.setattr(conversation_repo, "_default_client", lambda: _ch)
+    monkeypatch.setattr(pass_context, "stop_requested", lambda: False)
+    monkeypatch.setattr(pass_context, "time_left", lambda: 120.0)
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: False)
+
+    # Pass 1: clean full scan while `resumed_org` (and any sibling test orgs) are excluded.
+    pass1_refused = [*other_orgs, resumed_org]
+    counts: dict[str, int] = {"repos_backfilled": 0}
+    await repair._run_repo_backfill(t0, full_since, pass1_refused, counts)
+    assert state.clean_at == t0
+    assert state.full_at == t0
+    assert state.refused == frozenset(pass1_refused)
+
+    # Backdated N-1 import (1h ago) in `org` and an older unstamped turn in `resumed_org`.
+    one_hour_ago = t0 - timedelta(hours=1)
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-backdated",
+        msg_id="m1",
+        content="backdated grpc deadline propagation incident notes",
+        repo="repo-backdated",
+        emb_repo="",
+        ts=one_hour_ago,
+    )
+    await _append_with_vec(
+        _ch,
+        org=resumed_org,
+        ns=resumed_ns,
+        agent="agent-a",
+        thread_id="t-resumed",
+        msg_id="m1",
+        content="resumed tenant shard rebalancing runbook",
+        repo="repo-resumed",
+        emb_repo="",
+        ts=one_hour_ago,
+    )
+
+    # Short pass at t0 + 1m (still refusing resumed_org) misses the 1h-old turn.
+    counts = {"repos_backfilled": 0}
+    t1 = t0 + timedelta(minutes=1)
+    await repair._run_repo_backfill(t1, t1 - timedelta(seconds=window_s), pass1_refused, counts)
+    assert counts["repos_backfilled"] == 0
+    assert state.full_at == t0
+    assert (
+        await _search(org, ns, "grpc deadline propagation", mode="semantic", repo="repo-backdated")
+        == []
+    )
+
+    # Once `resumed_org` resumes, the full window runs immediately and stamps BOTH turns.
+    counts = {"repos_backfilled": 0}
+    t2 = t0 + timedelta(minutes=2)
+    await repair._run_repo_backfill(t2, t2 - timedelta(seconds=window_s), other_orgs, counts)
+    assert counts["repos_backfilled"] >= 2
+    assert state.full_at is None
+    assert state.clean_at is None
+    backdated_hits = await _search(
+        org, ns, "grpc deadline propagation", mode="semantic", repo="repo-backdated"
+    )
+    assert [(h.ref, h.match) for h in backdated_hits] == [("session:t-backdated#1", "semantic")]
+    resumed_hits = await _search(
+        resumed_org,
+        resumed_ns,
+        "tenant shard rebalancing runbook",
+        mode="semantic",
+        repo="repo-resumed",
+    )
+    assert [(h.ref, h.match) for h in resumed_hits] == [("session:t-resumed#1", "semantic")]
+
+    # Next scenario: after a clean pass, a backdated turn is caught when the periodic
+    # full-window sweep fires.
+    t3 = t0 + timedelta(minutes=3)
+    counts = {"repos_backfilled": 0}
+    await repair._run_repo_backfill(t3, t3 - timedelta(seconds=window_s), other_orgs, counts)
+    assert state.full_at == t3
+
+    await _append_with_vec(
+        _ch,
+        org=org,
+        ns=ns,
+        agent="agent-a",
+        thread_id="t-periodic",
+        msg_id="m1",
+        content="periodic sweep catches late backdated import",
+        repo="repo-periodic",
+        emb_repo="",
+        ts=t3 - timedelta(hours=1),
+    )
+    t4 = t3 + timedelta(seconds=repair._repo_backfill_full_sweep_seconds())
+    counts = {"repos_backfilled": 0}
+    await repair._run_repo_backfill(t4, t4 - timedelta(seconds=window_s), other_orgs, counts)
+    assert counts["repos_backfilled"] >= 1
+    periodic_hits = await _search(
+        org, ns, "late backdated import", mode="semantic", repo="repo-periodic"
+    )
+    assert [(h.ref, h.match) for h in periodic_hits] == [("session:t-periodic#1", "semantic")]

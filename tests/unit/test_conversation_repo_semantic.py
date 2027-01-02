@@ -308,13 +308,18 @@ async def test_backfill_embedding_repos_skips_write_when_no_candidates(
         raise AssertionError("erasure_hold must not run when no candidates exist")
 
     monkeypatch.setattr(erasure_hold, "hold", fail_hold)
+    status: dict[str, bool] = {}
     assert (
         await conversation_repo.backfill_embedding_repos(
             since=datetime(2026, 6, 1, 0, 0),
+            exclude_orgs=("suspended-org",),
+            status=status,
             ch=_EmptyCH(),  # type: ignore[arg-type]
         )
         == 0
     )
+    # Excluded orgs mean the window is clean only for admitted orgs, never globally complete.
+    assert status == {"admitted_complete": True, "complete": False}
 
 
 async def test_backfill_embedding_repos_pages_past_held_namespaces_beyond_limit(
