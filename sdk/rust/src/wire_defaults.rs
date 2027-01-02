@@ -19779,6 +19779,15 @@ fn default_memory_get_by_id_output_entity_types(
 ) -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_readers_output_updated() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_readers_output_readers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_readers_output_memory_keys() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_health_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

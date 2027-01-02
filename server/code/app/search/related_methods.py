@@ -23,6 +23,7 @@ from server.code.app.search.java_companions import select_java_companions
 from server.code.app.search.java_context import select_java_context
 from server.code.app.search.java_documentation import select_documentation
 from server.code.app.search.java_members import select_java_members
+from server.code.app.search.java_overloads import select_static_overload
 from server.code.app.search.java_validation import select_java_validation
 from server.code.app.search.java_wrapper import select_java_wrapper, wrapper_request
 from server.code.app.search.priors import query_names_file
@@ -390,7 +391,9 @@ def place_java_context(
         checks = select_java_validation(ranked, query, duplicates, st.java_methods)
         if checks:
             return _place(st, ranked, query, duplicates, checks)
-    if companions := select_java_companions(ranked, query, duplicates, reserved):
+    if companions := select_static_overload(
+        ranked, query, duplicates, reserved
+    ) or select_java_companions(ranked, query, duplicates, reserved):
         trial, members = companions
         order = _place(st, trial, query, [], members, reserved=reserved)
         if order is not trial:
