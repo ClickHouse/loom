@@ -17,6 +17,7 @@ from server.code.domain.deadline import Budget
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.lang_rust import parse_rust
+from server.code.domain.extract.treesitter import ParsedFile
 from server.code.domain.units import CodeUnit, budget_units, estimate_unit_tokens, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.observability import degradations
@@ -85,6 +86,7 @@ def _repo(page: list[CodeUnit]) -> Mock:
         )
         for u in (page[0], page[-1])
     ]
+    repo.file_parser_definitions.return_value = list(repo.symbol_spans_by_ids.return_value)
     return repo
 
 
@@ -255,9 +257,9 @@ async def test_competing_rust_paths_preserve_the_outline(prefix: str, question: 
     assert await _reply(st, page, cap + 12, question) == budget_units(page, cap + 12)[0]
 
 
-@pytest.mark.parametrize("receiver", ["Queue", "Other"])
-async def test_a_trait_method_can_share_the_inherent_method_scope(receiver: str) -> None:
-    source = b"""pub struct Queue {
+def _queue_with_trait(receiver: str) -> ParsedFile:
+    source = b"""#[derive(Default)]
+pub struct Queue {
     items: Vec<u8>,
     capacity: usize,
     overflow: Option<u8>,
@@ -274,12 +276,19 @@ impl Legacy for RECEIVER {
     }
 }
 impl Queue {
+    pub fn new() -> Self { Self::default() }
+    pub fn get(&self) -> Option<u8> { self.items.first().copied() }
     pub fn take_one(&mut self) -> Option<u8> {
         self.items.pop()
     }
 }
 """
-    parsed = parse_rust("src/lib.rs", source.replace(b"RECEIVER", receiver.encode()))
+    return parse_rust("src/lib.rs", source.replace(b"RECEIVER", receiver.encode()))
+
+
+@pytest.mark.parametrize("receiver", ["Queue", "Other"])
+async def test_a_trait_method_can_share_the_inherent_method_scope(receiver: str) -> None:
+    parsed = _queue_with_trait(receiver)
     rows = [asdict(c) | {"chunk_id": c.chunk_id("ns")} for c in chunk_file(parsed)]
     repo = AsyncMock()
     repo.symbols_named.return_value = [asdict(s) for s in parsed.symbols if s.name == "take_one"]
@@ -344,6 +353,8 @@ def _siblings(python: bool = True) -> tuple[_SearchState, list[CodeUnit], int]:
     ("python", "query"),
     [
         (True, _PAIR),
+        (True, _PAIR.replace("Queue()", "Queue(items=make_values())")),
+        (True, _PAIR.replace("Queue()", "Queue([1, 2]) from tools.collections")),
         (
             False,
             "I start each test with `let mut q = Queue::new();`. "
@@ -372,6 +383,9 @@ async def test_two_calls_share_their_owners_space(python: bool, query: str) -> N
         "I use q = Queue(). What does q.get(q.take_one()) return?",
         "I use q = Queue(). q.get = stub. What do q.get() and q.take_one() return?",
         "I use q = Queue().items(). What do q.get() and q.take_one() return?",
+        "I use q = Queue()[0]. What do q.get() and q.take_one() return?",
+        "I use q = Queue() if active else Stack(). What do q.get() and q.take_one() return?",
+        "I use q = Queue() or Stack(). What do q.get() and q.take_one() return?",
         "I use q = Queue.make(). What do q.get() and q.take_one() return?",
         "I use q = Queue(). What do q.get() and q.take_one return?",
         "I use q = Queue(). Where are q.get() and q.take_one() defined?",
@@ -442,6 +456,7 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
     "declaration",
     [
         "capacity = 7",
+        "CAPACITY = 7\n    def __init__(self, limit=CAPACITY):",
         "def __init__(self, capacity: int = 7):",
         "def __init__(self, items=(), capacity=7):",
         "def __init__(self, items=make(items=()), capacity=7):",
@@ -462,6 +477,41 @@ async def test_another_owners_namesake_does_not_supply_the_second_method() -> No
     st, page, cap = _siblings()
     page[-1].symbol = "stream::Other::take_one"
     assert await _reply(st, page, cap, _PAIR) == budget_units(page, cap)[0]
+
+
+@pytest.mark.parametrize("receiver", ["Queue", "Other"])
+async def test_a_pair_keeps_the_outline_for_an_unranked_overload(receiver: str) -> None:
+    parsed = _queue_with_trait(receiver)
+    rows = [asdict(c) | {"chunk_id": c.chunk_id("ns")} for c in chunk_file(parsed)]
+    # Only the first declaration in each scope reached the ranking.
+    scopes = ["crate::Queue" + suffix for suffix in ("::get", "::new", "", "::take_one")]
+    hits = [next(r for r in rows if r["scope"] == scope) for scope in scopes]
+    page = [unit_from_chunk(r) for r in hits]
+    for u in page:
+        u.via = "both"
+    st = _state()
+    st.ranked_symbols = {str(r["chunk_id"]): r["symbol_ids"] for r in hits}
+    st.definition_rows = hits[1:3]
+    st.work["named_definitions"] = 2
+    repo = _repo(page)
+    for row in repo.symbol_spans_by_ids.return_value:
+        row["symbol_id"] = st.ranked_symbols[row["symbol_id"]][0]
+    repo.file_parser_definitions.return_value = [
+        dict(symbol_id=s.id, qualified_name=s.qualified_name)
+        for s in parsed.symbols
+        if s.qualified_name in (page[0].symbol, page[-1].symbol)
+    ]
+    query = "I use `Queue` with let mut q = Queue::new(). What do q.get() and q.take_one() return?"
+    cards, _ = budget_units(page, 0, bodies="none")
+    cap = sum(map(estimate_unit_tokens, [*page[:3], cards[-1]]))
+    before, _ = budget_units(page, cap)
+    assert before[2].body and before[-1].elided
+    after = await _reply(st, page, cap, query, repo=repo)
+    if receiver == "Queue":
+        assert "self.items.first()" in page[-1].body
+        assert after == before
+    else:
+        assert after[2].elided and "self.items.pop()" in after[-1].body
 
 
 async def test_a_direct_pair_keeps_a_namesake_on_the_page() -> None:

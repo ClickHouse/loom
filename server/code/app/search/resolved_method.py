@@ -11,6 +11,7 @@ from server.code.app.search.definitions import _MAX_NAMES
 from server.code.app.search.emitted_hook import _without_arguments
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
 from server.code.app.search.priors import _noise_path, asks_for_implementation
+from server.code.app.search.python_configuration import _ASSIGNMENT_END
 from server.code.app.search.ranked_python import source_lines
 from server.code.app.search.related_methods import _eligible
 from server.code.app.search.rust_evidence import _scope_matches
@@ -62,10 +63,8 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
     if len(targets) == 2 and outline.path.endswith(".py"):
-        # A constructor can supply the default used by both methods.
-        # Parameters of the two complete bodies remain visible there.
-        # A default expression can include parentheses. Bound each search
-        # by the next declaration instead of the first closing parenthesis.
+        # Defaults can include nested calls. Keep every other signature
+        # up to the next declaration, including the constructor's.
         parts = re.split(r"\bdef\s+(\w+)\s*\(", outline.body)
         for method, args in zip(parts[1::2], parts[2::2], strict=True):
             if method not in targets:
@@ -80,6 +79,10 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
             )
         )
     others = members - targets - {bare_name(outline.symbol)}
+    if len(targets) == 2:
+        # Prose can ask for the default capacity of a class with CAPACITY.
+        others = {name.casefold() for name in others}
+        subject = subject.casefold()
     return not others.isdisjoint(re.findall(r"\b\w+\b", subject))
 
 
@@ -161,6 +164,21 @@ def fit_resolved_method(
     return None
 
 
+def _ends_assignment(query: str, start: int) -> bool:
+    """A subscript or conditional after the constructor can change the receiver."""
+    depth = 1
+    for token in re.finditer(r"[()]", query[start:]):
+        depth += 1 if token[0] == "(" else -1
+        if not depth:
+            tail = query[start + token.end() :]
+            # A constructor example can name its package after the binding.
+            return bool(
+                _ASSIGNMENT_END.match(tail)
+                or re.match(r"\s+from\s+\w+(?:\.\w+)*[.!?,](?=\s|$)", tail)
+            )
+    return False
+
+
 def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) -> set[str]:
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
@@ -193,6 +211,7 @@ def _pair(query: str, outline: CodeUnit, page: list[CodeUnit], named: set[str]) 
         )
         if (
             not binding
+            or not _ends_assignment(query, binding.end())
             or re.search(rf"\b{receiver}\b", query[: binding.start()])
             or re.search(rf"\b{receiver}\b(?!\.\w+ *\()", query[binding.end() :])
             or re.search(r"\) *(?:\.|::)\w+", query[binding.end() :])
@@ -236,6 +255,13 @@ async def _whole_methods(
             not graph._owns(nodes[sid], u, first=True) or u.end_line != nodes[sid]["end_line"]
             for sid, u in zip(ids, methods, strict=True)
         ):
+            return methods, frozenset()
+        # A trait implementation can share an inherent method's name
+        # without either its id or its chunk appearing in the ranking.
+        definitions = await repo.file_parser_definitions(
+            org, ns, methods[0].path, names=[], qualified_names=[u.symbol for u in methods]
+        )
+        if sorted(row["symbol_id"] for row in definitions) != sorted(ids):
             return methods, frozenset()
         await graph._verify_files(repo, org, ns, nodes)
         return methods, frozenset(ids)
