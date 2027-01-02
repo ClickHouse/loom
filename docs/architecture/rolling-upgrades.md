@@ -40942,6 +40942,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A `memory.list` page that folds in per-item decisions, and a `memory.timeline`,
+      depend on no per-item decision their caller is refused** (no migration, no setting,
+      no stored form, no wire field; `decision_mirror.fold`, `decision_mirror.reads_on`,
+      `curation._per_item_events`). A page of N that reaches past a full read of the
+      collection's mirror, or would end the list short of it, reads the mirror on until it
+      no longer does, the decisions end or it read 1,000 of them, where N-1 ends a page at
+      the last row of a full read that holds an admitted decision, a refused row too: the
+      same request can be answered more entries, or `truncated` false, by N. Both builds'
+      `rows_read` and `next_mirror_cursor` count the rows each page read, refused ones
+      included, so a pager that reads its pages from both builds is served each admitted
+      decision once, in order below 1,000 a page. N's timeline reads the first 1,000
+      matching decisions of the mirror whatever its `top_k`, where N-1 reads twice
+      `top_k`: N can serve an admitted decision N-1 leaves out and count it in
+      `total_matching`. Both builds read the same stored rows and store nothing, so a
+      rollback needs no step. `tests/unit/test_decision_mirror_fold.py` and
+      `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

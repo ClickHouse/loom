@@ -971,48 +971,52 @@ async def test_a_page_names_a_per_item_decision_by_its_store_and_id() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rows", "admitted", "cap", "reads", "served", "position"),
+    ("rows", "admitted", "cap", "reads", "served", "truncated", "position"),
     [
-        # Four decisions, then three times as many again each time, at least 64, until a
-        # read holds the admitted one.
-        (600, 100, 1_000, [(0, 5), (4, 65), (68, 205)], True, 272),
+        # Four decisions, then three times as many again each time, at least 64, until the
+        # page no longer reaches past the read: two admitted fill it and a third follows.
+        (600, (100, 150, 200), 1_000, [(0, 5), (4, 65), (68, 205)], 2, True, 151),
+        # One admitted leaves the page short of its limit: read on until the decisions end,
+        # the page served as without the refused ones.
+        (600, (100,), 1_000, [(0, 5), (4, 65), (68, 205), (272, 729)], 1, False, 300),
         # None admitted: read on until the decisions end, the page served as without them.
-        (80, None, 1_000, [(0, 5), (4, 65)], False, 40),
+        (80, (), 1_000, [(0, 5), (4, 65)], 0, False, 40),
         # Three reads on reach the cap from the smallest leg.
-        (2_200, None, 1_000, [(0, 5), (4, 65), (68, 205), (272, 729)], False, 1_000),
+        (2_200, (), 1_000, [(0, 5), (4, 65), (68, 205), (272, 729)], 0, False, 1_000),
         # Never past the cap: a decision behind more refused ones comes on no page here.
-        (80, 30, 8, [(0, 5), (4, 5)], False, 8),
+        (80, (30,), 8, [(0, 5), (4, 5)], 0, False, 8),
     ],
 )
-async def test_a_page_reads_the_mirror_on_past_refused_decisions_it_took_whole(
+async def test_a_page_reads_the_mirror_on_while_it_reaches_past_the_read(
     monkeypatch: pytest.MonkeyPatch,
     rows: int,
-    admitted: int | None,
+    admitted: tuple[int, ...],
     cap: int,
     reads: list[tuple[int, int]],
-    served: bool,
+    served: int,
+    truncated: bool,
     position: int,
 ) -> None:
-    """Fails when a page that took every decision of a full read of refused ones is served
-    without reading on, so a decision its caller is admitted to past them comes on no page
-    once the collection's rows end; when it reads on past the read that found one, past
-    the decisions' end or past `MIRROR_FETCH_MAX`, or takes more than three reads on to
-    reach it; or when its position skips a decision read or counts one more."""
+    """Fails when a page that reaches past a full read of the mirror, or that would say no
+    more follow short of it, is served without reading on, so refused decisions in the
+    read cut the page or leave a decision its caller is admitted to past them on no page;
+    when it reads on once the page no longer reaches past the read, past the decisions'
+    end or past `MIRROR_FETCH_MAX`, or takes more than three reads on to reach it; or
+    when its position skips a decision read or counts one more."""
     from server.memory.app.query import _list_page, _mirror_position, _per_item_leg
 
     mirror = _decisions(rows)
     decisions = [r for r in mirror if r.memory_type == "decision"]
-    keys = set() if admitted is None else {decisions[admitted].memory_key}
     monkeypatch.setattr(decision_mirror, "MIRROR_FETCH_MAX", cap)
     _mirror_of(monkeypatch)
-    _admitting(monkeypatch, keys)
+    _admitting(monkeypatch, {decisions[i].memory_key for i in admitted})
     read = _mirror_rows(monkeypatch, mirror)
     per_item_scope.bind(DASHBOARD)
     asked = _list(limit=2, mirror_cursor="")
     page = await _list_page(asked, [], await _per_item_leg(asked, "fold", {}, 0))
     assert [(r["offset"], r["limit"]) for r in read] == reads
-    want = [decisions[admitted].memory_id] if served and admitted is not None else []
-    assert [r.memory_id for r in page.rows] == want and page.truncated is served
+    want = [decisions[i].memory_id for i in admitted][:served]
+    assert [r.memory_id for r in page.rows] == want and page.truncated is truncated
     assert page.mirror_cursor is not None
     cursor = asked.model_copy(update={"mirror_cursor": page.mirror_cursor})
     assert _mirror_position(cursor) == position
@@ -1653,7 +1657,9 @@ async def test_a_timeline_merges_the_admitted_decisions_under_the_collection(
     out = await curation.handle_memory_timeline(_timeline_input(10))
     # The mirror's read asks for no total, whose window would hold every matching event,
     # and reads decisions alone.
-    assert sorted(reads) == [(MIRROR, 21, False, "decision"), (COLLECTION, 10, True, "")]
+    # It reads every matching decision up to the cap, whatever `top_k`, and one more.
+    fetched = decision_mirror.MIRROR_FETCH_MAX + 1
+    assert sorted(reads) == [(MIRROR, fetched, False, "decision"), (COLLECTION, 10, True, "")]
     assert [e.content_excerpt for e in out.events] == ["event 0", "event 1", "event 3", "event 6"]
     per_item = [e for e in out.events if e.access]
     assert [(e.namespace, e.access) for e in per_item] == [(COLLECTION, "per_item")]
@@ -1710,7 +1716,6 @@ async def test_a_timeline_answers_a_caller_admitted_to_none_as_without_them(
     from server.memory.app import curation
 
     def asked(events: list[dict[str, Any]]) -> list[tuple[str, int, bool, str]]:
-        # top_k 2 reads at most 4 of the mirror's events, and one more to tell a full read.
         reads = _timeline(monkeypatch, [_event(COLLECTION, i, total=4) for i in own], events)
         _mirror_of(monkeypatch)
         _admitting(monkeypatch, set(), binds=binds)
@@ -1724,6 +1729,42 @@ async def test_a_timeline_answers_a_caller_admitted_to_none_as_without_them(
         answers.append(([e.content_excerpt for e in out.events], out.total_matching))
         assert {r[0] for r in reads} == ({COLLECTION, MIRROR} if binds else {COLLECTION})
     assert answers[0] == answers[1] == ([f"event {own[0]}", f"event {own[1]}"], 4)
+
+
+@pytest.mark.parametrize(
+    ("order", "own", "mirrored", "admitted"),
+    [
+        ("desc", (0, 30, 60), tuple(range(1, 26)), 20),
+        ("asc", (70, 30, 10), tuple(range(59, 34, -1)), 40),
+    ],
+)
+async def test_a_timeline_serves_and_counts_an_admitted_decision_behind_refused_ones(
+    monkeypatch: pytest.MonkeyPatch,
+    order: str,
+    own: tuple[int, ...],
+    mirrored: tuple[int, ...],
+    admitted: int,
+) -> None:
+    """Fails when the decisions a caller is refused change which admitted decision its
+    timeline serves or `total_matching`: refused decisions that took the places of a read
+    sized by `top_k` would leave an admitted one behind them out of both, so by varying
+    `top_k` a caller admitted to it could count the refused decisions that match ahead of
+    it."""
+    from server.memory.app import curation
+
+    per_item_scope.bind(DASHBOARD)
+    answers = []
+    for events in (mirrored, (admitted,)):
+        _timeline(
+            monkeypatch,
+            [_event(COLLECTION, i, total=len(own)) for i in own],
+            [_event(MIRROR, i, decision=True) for i in events],
+        )
+        _mirror_of(monkeypatch)
+        _admitting(monkeypatch, {_event(MIRROR, admitted, decision=True)["memory_key"]})
+        out = await curation.handle_memory_timeline(_timeline_input(2, order=order))
+        answers.append(([e.content_excerpt for e in out.events], out.total_matching))
+    assert answers[0] == answers[1] == ([f"event {own[0]}", f"event {admitted}"], 4)
 
 
 async def test_a_timeline_whose_per_item_read_fails_serves_the_collections_events(

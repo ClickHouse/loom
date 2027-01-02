@@ -22,21 +22,21 @@ read that folds them in and fails serves its own answer alone, noted
 The collection's other reads check through `admit`. A listing reads the collection's page,
 then a bounded leg of the mirror's decisions in the same order (`read_leg`: `leg_size`
 rows from the request's mirror position), admits the leg in one batched check, and merges
-the two by the listing's order before its limit (`fold`). A leg that came back full and
-holds a decision the caller is admitted to bounds a paged listing: no collection row older
-than the leg's last row is served. A leg of refused decisions alone sets no bound and no
-`more`, so a caller admitted to none gets the page of a collection without them. A page
-that takes every row of such a leg, or that would end the listing short of it, reads it on
-(`reads_on`, `read_on`), since a row past it may place on the page or follow it, at least
-quadrupling it each time up to `MIRROR_FETCH_MAX` rows a page, in three reads on at most,
-never a scan. A caller whose read plan binds no source reads no leg, and a leg under a
-plan whose read failed raises (`read_leg`) rather than answer an empty one, as does a
-check that counts (`counting_plan`, `counted_copies`, `counted_records`). A list that
-reads the mirror only to admit its rows reads nothing for a request no per-item decision
-can be served to (`serves_items`), and its check raises the same way (`admit`'s
-`listing`). A check that counts admits no copy past its source's recheck age that gets no
-live answer, and says so rather than read it as refused: the report's checks name it
-unconfirmed, and a listing's count of a leg that holds one names no number (`read_leg`).
+the two by the listing's order before its limit (`fold`). A refused decision takes no
+place and sets no `more`. A page that reaches past a leg that came back full, or that
+would end the listing short of it, reads the leg on (`reads_on`, `read_on`), since a row
+past it may place on the page or follow it, at least quadrupling it each time up to
+`MIRROR_FETCH_MAX` rows a page, in three reads on at most, never a scan: below that, a
+page is the one of a mirror without the refused decisions, and a caller admitted to none
+gets the page of a collection without them. A caller whose read plan binds no source
+reads no leg, and a leg under a plan whose read failed raises (`read_leg`) rather than
+answer an empty one, as does a check that counts (`counting_plan`, `counted_copies`,
+`counted_records`). A list that reads the mirror only to admit its rows reads nothing for
+a request no per-item decision can be served to (`serves_items`), and its check raises the
+same way (`admit`'s `listing`). A check that counts admits no copy past its source's
+recheck age that gets no live answer, and says so rather than read it as refused: the
+report's checks name it unconfirmed, and a listing's count of a leg that holds one names
+no number (`read_leg`).
 
 A per-item decision is served with the words of its governing item alone, the one document
 its check admitted: its outcome quote and check flags only when the quote was read said
@@ -653,8 +653,8 @@ async def read_on[R](
 ) -> Leg[R]:
     """`leg`, the leg of a listing that folds them in and that `reads_on` says to read on,
     with `read_on_size` more rows by `read(n)`, which reads past `leg`'s rows, checked under
-    the plan that checked `leg`: a page reads on three times at most before it finds an
-    admitted row, the mirror's end or `MIRROR_FETCH_MAX`."""
+    the plan that checked `leg`: a page reads on three times at most before it no longer
+    reaches past its leg, the mirror ends or it read `MIRROR_FETCH_MAX` rows."""
     assert leg.plan is not None  # `reads_on` reads on only a leg read under a plan
     size = read_on_size(len(leg.rows))
     return await _read_past(org, collection, mirror, leg.plan, leg, read, key_of, size=size)
@@ -841,40 +841,40 @@ class Folded[R]:
     """One page of a listing with the collection's per-item decisions folded in: the rows
     served in the listing's order, of which `per_item` came from the mirror (each the
     row's index in `rows`), how many rows of each leg the page read (the next page's
-    positions advance by them, the refused mirror rows included), and whether a later page
-    may serve more: a collection row, an admitted mirror row, or the rows past a leg that
-    bounded the page."""
+    positions advance by them, the refused mirror rows included), whether a later page
+    may serve more (a collection row or an admitted mirror row left over), and whether the
+    page reached past the mirror rows its leg read (`past_leg`): it took every one of them
+    and then a collection row, or ended short of its limit, so a mirror row past them may
+    place on it."""
 
     rows: list[R]
     per_item: frozenset[int]
     collection_read: int
     mirror_read: int
     more: bool
+    past_leg: bool
 
 
 def fold[R](
     collection_rows: Sequence[R],
     mirror_rows: Sequence[R],
-    mirror_full: bool,
     admitted: Callable[[R], bool],
     limit: int,
     at: Callable[[R], datetime],
 ) -> Folded[R]:
     """Merge a page of the collection (`collection_rows`, newest first, read one past
     `limit` so a row left over says more follow) with a leg of its mirror read in the same
-    order (`mirror_rows`, `mirror_full` when the leg stopped at its size), serving the
-    mirror rows `admitted` passes, newest first by `at`, a collection row first on a tie,
-    at most `limit`. A full leg that holds an admitted row bounds the page: a collection
-    row older than the leg's last row is not served, since an unread mirror row may come
-    first, so the page is short and both positions advance by what was read.
+    order (`mirror_rows`), serving the mirror rows `admitted` passes, newest first by `at`,
+    a collection row first on a tie, at most `limit`.
 
-    Neither the page nor `more` depends on a refused row: a full leg of refused rows alone
-    sets no bound, and a refused row left over says nothing follows, so a caller admitted
-    to none gets the page of a collection without them, whatever its limit. A page that
-    took every row of such a leg, or that ends the listing short of it, reads on past it
-    before it is served (`reads_on`); an admitted row past `MIRROR_FETCH_MAX` refused ones
-    comes on a later page, after collection rows older than it, or on none once the
-    collection's rows end first."""
+    Neither the page nor `more` depends on a refused row: a refused row takes no place on
+    the page, and one left over says nothing follows. A page that reaches past a full leg
+    (`Folded.past_leg`), or that ends the listing short of it, reads on past it before it
+    is served (`reads_on`), so it is the page of a mirror without the refused rows, and a
+    caller admitted to none gets the page of a collection without them, whatever its
+    limit. An admitted row past `MIRROR_FETCH_MAX` mirror rows a page comes on a later
+    page, after collection rows older than it, or on none once the collection's rows end
+    first."""
     served = [admitted(r) for r in mirror_rows]
     # Newest first. The sort is stable, so on a tie a collection row comes first and each
     # leg keeps its own order.
@@ -884,37 +884,36 @@ def fold[R](
         key=lambda t: t[0],
         reverse=True,
     )
-    boundary = at(mirror_rows[-1]) if mirror_full and any(served) else None
     rows: list[R] = []
     per_item: set[int] = set()
     read = [0, 0]
-    for when, leg, index, row in merged:
+    past_leg = False
+    for _, leg, index, row in merged:
         if len(rows) == limit:
-            break
-        if leg == 0 and boundary is not None and when < boundary:
             break
         read[leg] += 1
         if leg == 0:
+            # A collection row after every mirror row read: an unread one may come first.
+            past_leg = past_leg or read[1] == len(mirror_rows)
             rows.append(row)
         elif served[index]:
             per_item.add(len(rows))
             rows.append(row)
-    more = read[0] < len(collection_rows) or boundary is not None or any(served[read[1] :])
-    return Folded(rows, frozenset(per_item), read[0], read[1], more)
+    more = read[0] < len(collection_rows) or any(served[read[1] :])
+    past_leg = past_leg or len(rows) < limit
+    return Folded(rows, frozenset(per_item), read[0], read[1], more, past_leg)
 
 
 def reads_on(leg: Leg[Any], folded: Folded[Any]) -> bool:
     """Whether a page that folded `leg` in reads the mirror on past it before it is served
-    (`read_on`): the leg was read under a plan, came back full and admits none, and the
-    page took every row of it, so a row past it may place on the page, or the page says
-    no more follow, so an admitted row past it would come on no page; never past
+    (`read_on`): the leg was read under a plan and came back full, and the page reached
+    past it (`Folded.past_leg`), so a row past it may place on the page, or says no more
+    follow, so an admitted row past it would come on no page; never past
     `MIRROR_FETCH_MAX` rows a page."""
-    took_all = folded.mirror_read == len(leg.rows)
     return (
         leg.plan is not None
         and leg.full
-        and not leg.admitted
-        and (took_all or not folded.more)
+        and (folded.past_leg or not folded.more)
         and len(leg.rows) < MIRROR_FETCH_MAX
     )
 

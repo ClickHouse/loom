@@ -1870,10 +1870,9 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # was written again, or erased, while the page was read.
     rows_read: int = 0
     # With `mirror_cursor`, the `mirror_cursor` of the next page: where it folds the
-    # namespace's per-item decisions in from, beside its `offset`. A page whose read of
-    # them stopped at its size and holds one you are admitted to is cut before the
-    # namespace's rows older than the last one read, so it may hold fewer entries than
-    # `limit` with `truncated` true. Left out when the list folds none in.
+    # namespace's per-item decisions in from, beside its `offset`. The decisions you cannot
+    # read change neither the entries of a page nor `truncated`, unless a page reads 1,000
+    # of them first. Left out when the list folds none in.
     next_mirror_cursor: str | None = Field(default=None, exclude_if=lambda c: c is None)
     # Total rows matching this scope (ignores `limit`), so callers can show
     # "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. It counts the

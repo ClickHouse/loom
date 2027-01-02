@@ -1292,16 +1292,17 @@ not exist: `memory.get` by key, `memory.get_by_id`, `memory.history`, `memory.ti
 `knowledge.get`, `decision.precedents`, `search.query` and, with `include_per_item: true` and a `mirror_cursor`,
 `memory.list`. A recency list of the present folds them in newest first beside the collection's own rows: it first
 reads twice its `limit` of them (1,000 at most) a page, from `mirror_cursor` (`""` on a first page, then the
-`next_mirror_cursor` of the page before, which reads back only for you and the same filters); a page whose read of them
-came back full and holds one you are admitted to stops before the collection's rows older than the last one read, so it
-can hold fewer entries than `limit` with `truncated` true. A page whose read holds none you are admitted to reads on, up
-to 1,000 a page; a decision you are admitted to behind more than 1,000 you are not comes on a later page after older
-collection rows, or not at all once the collection's rows end first, and a narrower filter reaches it. A list that
-sends `include_per_item: true` with no `mirror_cursor` folds none in, and names `mirror_cursor` in `applied` (reason
-`per_item_not_folded`) in a collection with per-item sources. A list without `include_per_item` leaves them out and
-counts in `applied` those of the same first read that you are admitted to. `memory.timeline` merges in the admitted
-decisions among the first twice its `top_k` of them in its order (1,000 at most), and never leaves out a collection
-event for them, so an admitted decision past that read is not served; a narrower `since` or `until` reaches it. A
+`next_mirror_cursor` of the page before, which reads back only for you and the same filters); a page that would reach
+past that read, or end the list short of it, reads on, up to 1,000 a page, so the decisions you are not admitted to
+change neither the entries of a page nor `truncated`. A decision you are admitted to behind more than 1,000 you are not
+comes on a later page after older collection rows, or not at all once the collection's rows end first, and a narrower
+filter reaches it. A list that sends `include_per_item: true` with no `mirror_cursor` folds none in, and names
+`mirror_cursor` in `applied` (reason `per_item_not_folded`) in a collection with per-item sources. A list without
+`include_per_item` leaves them out and counts in `applied` those of the same first read that you are admitted to.
+`memory.timeline` reads the first 1,000 of them in its order, whatever its `top_k`, merges in those you are admitted to
+and adds them to `total_matching`, and never leaves out a collection event for them, so the decisions you are not
+admitted to change neither its events nor its count; an admitted decision past that read is neither served nor
+counted, and a narrower `since` or `until` reaches it. A
 `decided_in` link names such a decision at the collection's address, `decision:<collection>/<key>`. The dashboard's
 memory drawer of such a decision shows **Visible to the item's list only**.
 

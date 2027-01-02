@@ -1064,8 +1064,8 @@ def _row_ref(row: Any) -> tuple[str, str]:
 async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
     """The page of the namespace's `limit + 1` rows `rows`, with the per-item decisions of
     `leg` folded in by the list's order (`decision_mirror.fold`) when it read some, the
-    mirror read on past a leg of refused decisions the page took whole
-    (`decision_mirror.reads_on`)."""
+    mirror read on past a full leg the page reached past or that it ends the list short of
+    (`decision_mirror.reads_on`), so no refused decision changes the page."""
     if leg is None or not leg.folds:
         return _ListPage(rows[: input.limit], len(rows) > input.limit, min(len(rows), input.limit))
     mirror_leg = leg.mirror
@@ -1090,7 +1090,6 @@ def _fold(
     return decision_mirror.fold(
         rows,
         mirror_leg.rows,
-        mirror_leg.full,
         lambda r: str(r.memory_key) in mirror_leg.admitted,
         input.limit,
         lambda r: r.created_at,

@@ -1,10 +1,9 @@
 """The fold of a collection's per-item decisions into a listing
 (`server.memory.app.decision_mirror.fold`): merged by the listing's order before its
-limit, a refused decision never served or counted, a full mirror leg that holds an
-admitted decision bounding the page, a page that took a full leg of refused ones whole, or
-that ends the collection short of it, reading on (`reads_on`), so paging reaches every
-admitted decision once, and a page that
-refused decisions alone change in no way its caller reads."""
+limit, a refused decision never served or counted, a page that reaches past a full mirror
+leg, or that ends the collection short of it, reading on (`reads_on`), so paging reaches
+every admitted decision once, and a page that refused decisions change in no way its
+caller reads."""
 
 from __future__ import annotations
 
@@ -44,17 +43,9 @@ def _rows(prefix: str, minutes: list[int], refused: frozenset[int] = frozenset()
 def _fold(
     collection: list[Row], mirror: list[Row], limit: int, size: int
 ) -> decision_mirror.Folded[Row]:
-    """One page as a listing reads it: `limit + 1` collection rows and `size + 1` mirror
-    rows from each leg's position."""
-    leg, full = mirror[: size + 1], len(mirror) > size
-    return fold(
-        collection[: limit + 1],
-        leg[:size],
-        full,
-        lambda r: r.open,
-        limit,
-        lambda r: r.at,
-    )
+    """One page as a listing reads it: `limit + 1` collection rows and `size` mirror rows
+    from each leg's position."""
+    return fold(collection[: limit + 1], mirror[:size], lambda r: r.open, limit, lambda r: r.at)
 
 
 def test_merges_by_order_before_the_limit() -> None:
@@ -67,14 +58,21 @@ def test_merges_by_order_before_the_limit() -> None:
     assert (page.collection_read, page.mirror_read, page.more) == (2, 2, True)
 
 
-def test_a_full_leg_with_an_admitted_row_cuts_the_page_at_its_last_row() -> None:
-    """Fails when a collection row older than the last row of a full leg that holds an
-    admitted row is served, which an unread mirror row might precede."""
+def test_a_page_that_reaches_past_a_full_leg_reads_on_whatever_it_admits() -> None:
+    """Fails when a page reaches past a full leg that holds an admitted row without reading
+    on, which an unread mirror row might precede, or is cut at the leg's last row, a
+    refused one: the page would then be short, or say more follow, by the refused rows the
+    leg read."""
     collection = _rows("c", [1, 2, 3])
-    mirror = _rows("m", [10, 9, 8, 7], refused=frozenset({10, 8, 7}))
-    page = _fold(collection, mirror, 3, 2)
-    assert [r.name for r in page.rows] == ["m9"] and page.more
-    assert (page.collection_read, page.mirror_read) == (0, 2)
+    mirror = _rows("m", [10, 9, 8, 7, 6], refused=frozenset({10, 8, 7}))
+    page = _page(collection, mirror, 3, 2)
+    assert [r.name for r in page.rows] == ["m9", "m6", "c3"] and page.more
+    assert (page.collection_read, page.mirror_read) == (1, 5)
+    first = _fold(collection, mirror, 3, 2)
+    assert [r.name for r in first.rows] == ["m9", "c3", "c2"] and first.past_leg
+    assert decision_mirror.reads_on(
+        decision_mirror.Leg(mirror[:2], True, frozenset({"m9"}), _PLAN), first
+    )
 
 
 def test_a_full_leg_of_refused_rows_alone_sets_no_bound() -> None:
@@ -200,6 +198,25 @@ def test_a_caller_admitted_to_none_pages_as_through_a_collection_without_them(
     collection = _rows("c", list(range(0, 40, 3)))
     mirror = _rows("m", list(range(1, 60)), refused=frozenset(range(1, 60)))
     assert _pages(collection, mirror, limit, size) == _pages(collection, [], limit, size)
+
+
+# A few admitted rows among many refused ones, in every place a leg can end.
+_FEW = frozenset(range(1, 60)) - {7, 30, 31, 45}
+
+
+@pytest.mark.parametrize("limit", [1, 2, 4, 9])
+@pytest.mark.parametrize("size", [1, 2, 5])
+def test_a_caller_admitted_to_some_pages_as_through_a_mirror_without_the_refused_ones(
+    limit: int, size: int
+) -> None:
+    """Fails when decisions the caller is refused change any page of a caller admitted to
+    others, its rows, how many collection rows it read or whether more follow: a page cut
+    at a refused row that ended a full leg would be short by the refused rows the leg
+    read, and by varying `limit` the caller could narrow when a refused one was made."""
+    collection = _rows("c", list(range(0, 40, 3)))
+    mirror = _rows("m", list(range(1, 60)), refused=_FEW)
+    admitted = [r for r in mirror if r.open]
+    assert _pages(collection, mirror, limit, size) == _pages(collection, admitted, limit, size)
 
 
 def test_the_leg_is_bounded() -> None:
