@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -169,6 +170,26 @@ async def test_a_busy_an_erased_or_an_empty_repository_is_left_alone(plane: _Pla
     assert sorted(result.skipped) == [f"{ORG}/code-a: busy", f"{ORG}/code-b: being erased"]
     # an erased repository is skipped under its lease: no owed entry is settled there
     assert plane.steps == []
+
+
+async def test_the_pass_outcome_counts_the_skipped_repositories_and_names_none(
+    plane: _Plane, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the outcome a pass stores, which `workers.status` serves as the worker's
+    pass text, names a skipped repository or why it was skipped, or when the log stops
+    naming each once."""
+    plane.busy = {refs_pass.lease_name(ORG, "code-a")}
+    plane.erased = {"code-b"}
+    plane.live = {"code-a", "code-b"}
+    with caplog.at_level(logging.INFO, logger=refs_pass.log.name):
+        outcome = (await _pass(plane)).as_dict()
+    assert outcome["skipped"] == 2
+    assert all(isinstance(v, int) for v in outcome.values())
+    logged = [r.getMessage() for r in caplog.records if r.name == refs_pass.log.name]
+    assert sorted(m for m in logged if "skipped" in m) == [
+        f"vocabulary refs: {ORG}/code-a skipped: busy",
+        f"vocabulary refs: {ORG}/code-b skipped: being erased",
+    ]
 
 
 async def test_one_slice_settles_owed_entries_around_the_follow_each_until_its_end(

@@ -82,6 +82,9 @@ MINE_UPLOADS_MIGRATION: Final = 491
 # since an older one writes the row without the column and settles a row mined at its
 # revision without mining it (schemas/migrations/504_decision_mining_compare_keys.sql).
 COMPARE_ASKS_MIGRATION: Final = 504
+# The ledger operation the decision mining worker books each document's run to, under the
+# source it mined (`args['source_id']`).
+LEDGER_OPERATION: Final = "worker.decision_mining"
 # The kind and the name of a namespace's uploads as the source they are mined as. No
 # registered source holds the name: a source's name is lower-case letters, digits, `-`
 # and `_`.

@@ -170,6 +170,10 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
     (`content_writer._send_to_source_copies`), so that copy lacks none the namespace's
     shards hold when the rule runs there. A version whose source key no hold keeps gets no
     row, and the rule erases it. The rows written."""
+    if not holds.shard.doc_holds:
+        return 0
+    async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
     rows = await lacking_rows(entry, holds)
     if not rows:
         return 0
@@ -187,13 +191,11 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
 async def lacking_rows(entry: Entry, holds: Holds) -> dict[tuple[str, int], list[dict[str, Any]]]:
     """The `held_keys` row of each version a document target of `holds` names that lacks
     one, by (source_uri, content_version), each read on the shard that holds its document's
-    bucket, with a key made for each hold that has none: the version's document key
-    re-wrapped under the hold's key. A version whose source key no hold keeps gets no
-    row."""
+    bucket: the version's document key re-wrapped under the hold's key. A caller makes the
+    holds' keys before it calls this: a hold with no key gets no row, as one released since
+    the read gets none. A version whose source key no hold keeps gets no row either."""
     if not holds.shard.doc_holds:
         return {}
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.shard.doc_holds])
     by_shard: dict[int, set[bytes]] = {}
     for doc_key, _ in holds.shard.docs:
         by_shard.setdefault(entry.shard_of(doc_key), set()).add(doc_key)

@@ -859,8 +859,9 @@ async def class_tables(names: Sequence[str]) -> list[str]:
 
 async def delete_documents_class(table: str, org: str, namespaces: Sequence[str]) -> None:
     """Delete the documents class's rows of `org`'s `namespaces` from the cell table `table`,
-    `loom.<table>`."""
-    await ch.get_client().execute(
+    `loom.<table>`, checked against a move of the org (`ch.mutate_org`)."""
+    await ch.mutate_org(
+        [org],
         f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} "
         "AND vector_class = 'documents'",
         params={"org": org, "ns": sorted(namespaces)},

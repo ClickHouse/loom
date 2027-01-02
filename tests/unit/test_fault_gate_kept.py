@@ -43,7 +43,8 @@ SEARCH = "search.example.invalid:8443"
 RESULTS = {
     "kept": {
         "cloud_org": "org 1",
-        "services": ["search-id", "writer-id"],
+        # Each service's price an hour, as the run records them.
+        "services": {"search-id": 4.0, "writer-id": 5.0},
         "writer": WRITER,
         "search": SEARCH,
         "database": "content_ladder",
