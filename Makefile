@@ -142,9 +142,9 @@ test: test-integration
 
 # The cl100k file the hosted embedders count with, into tiktoken's cache. Unit tests reach
 # no network to fetch it, so the unit targets run this first. tiktoken keeps quiet when it
-# cannot write its default cache directory, so the file is checked after the fetch. It can
-# be missing then only from that directory or where the cache directory is set empty, and a
-# writable directory in TIKTOKEN_CACHE_DIR fixes both.
+# cannot write its default cache directory, so the file is checked after the fetch. The file
+# is then missing only when that default directory is not writable or the cache directory is
+# set empty; a writable directory in TIKTOKEN_CACHE_DIR fixes both.
 cl100k:
 	$(PYTHON) -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 	@$(PYTHON) -c "import sys; from server.embedding import _provider; m = _provider.cl100k_missing(); sys.exit(m and f'{m}: name a writable directory in TIKTOKEN_CACHE_DIR')"
