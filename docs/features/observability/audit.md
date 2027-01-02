@@ -723,6 +723,15 @@ to no caller. A
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,
 which only such a row names.
+The aggregates over the trail count only rows `audit.list` would list to their caller:
+`/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
+last activity `admin.users` and an evidence pack's `grants` file answer for each account
+([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). The
+reads of per-item decisions, which `audit.list` lists to the decision's own reader, count
+for no caller, so an account whose only activity is such reads shows no last activity.
+Neither counts a row of a restricted namespace the caller may not read, of a namespace
+whose default label the request does not hold or of a collection it cannot read, nor an
+erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or
@@ -1104,11 +1113,14 @@ All settings are in the [configuration reference](../../reference/configuration.
   fail-open writes whose insert raised since it started, its `memory.set` receipts that were
   not acknowledged, and its `memory.set.verdict` rows whose peers could not be read, in
   total and by event type: `GET /v1/health?include=events` reports them under `events.audit`
-  (`dropped`, `by_event_type`), and the `loom.audit.dropped` counter carries the same
-  numbers by `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While
-  the count is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
-  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
-  banner and `loom doctor --client` show it ([problem
+  (`dropped`, `by_event_type`) to a platform admin's token and, with auth off, to every
+  caller, since the count grows with every org's writes while ClickHouse refuses them, and
+  to anyone else `failures_seen`, true once the process lost a row; the
+  `loom.audit.dropped` counter carries the same numbers by `event_type`
+  ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count is above 0 the
+  process lists the problem `audit_writes_dropped` (`warn`) in the `problems` of
+  `/v1/health`, with the total and up to five event types for the callers shown the counts,
+  so the dashboard banner and `loom doctor --client` show it ([problem
   codes](../../operations/monitoring.md#v1health)). The count is the answering process's
   own, starts at 0 on a restart and names no org, namespace or actor. The verifier cannot
   report a row that was not inserted: no hash and no sealed count disagrees. The count is an

@@ -1,8 +1,9 @@
 """`/v1/health` answers anyone, so its `code_tier_failing` problem names each failing
 entry that is not restricted (repository@branch, org and namespace) and its error
 only to a platform admin's token without per-namespace roles; any other caller, or a
-token that does not verify, reads the reasons and fixes without the entries. Its
-`code_tier_far_behind` warning counts tiers and names no entry."""
+token that does not verify, reads the reasons and fixes without the entries, and, with
+auth on, without a count of entries, passes or commits. Its `code_tier_far_behind`
+warning names no entry, and counts tiers for a platform admin alone while auth is on."""
 
 from __future__ import annotations
 
@@ -92,9 +93,12 @@ def test_any_other_caller_reads_the_reason_without_the_entry(
     client: TestClient, headers: Any
 ) -> None:
     message, cache = _tier_message(client, _bearer(["writer"]) if headers == "writer" else headers)
-    assert "clang_full: git lock held, 4 failed passes" in message
+    # the tiers failing are every org's entries: the reason, and no count
+    assert message == (
+        "Code-index tiers are failing, so what they answer trails the branch: clang_full: git "
+        "lock held. code.repos and the repository page name each entry."
+    )
     assert cache != "no-store"
-    assert not any(s in message for s in ("o/a", "code-a", "/srv", "ToolOutputError"))
 
 
 def test_an_admin_token_that_cannot_be_checked_reads_no_entry(
@@ -120,21 +124,26 @@ def test_a_platform_admin_reads_a_restricted_entry_by_its_reason_alone(
     assert "o/s" not in message and "code-s" not in message
 
 
-def test_any_caller_reads_the_tiers_far_behind_as_a_count(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("caller", ["anyone", "a platform admin"])
+def test_the_tiers_far_behind_are_counted_for_a_platform_admin_alone(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    """The far-behind snapshot reaches `/v1/health` as one warning that counts the tiers by
-    tier and names no entry."""
+    """The far-behind snapshot reaches `/v1/health` as one warning that names no entry: a
+    platform admin reads the tiers counted by tier, anyone else the tiers alone."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_tier_far_behind_commits", 100)
     recorder._BEHIND = {"ingest": (150,)}
-    r = client.get("/v1/health")
+    r = client.get("/v1/health", headers=_bearer(["platform_admin"]) if caller != "anyone" else {})
     assert r.status_code == 200
     (p,) = [p for p in r.json()["problems"] if p["code"] == "code_tier_far_behind"]
     assert p["severity"] == "warn"
-    assert p["message"].startswith(
+    lead = (
         "1 code-index tier trails the fetched branch tip by more than 100 commits without "
         "failing (ingest 1)"
+        if caller != "anyone"
+        else "Code-index tiers trail the fetched branch tip by more than 100 commits without "
+        "failing (ingest)"
     )
+    assert p["message"].startswith(lead)
     assert "code-a" not in p["message"]

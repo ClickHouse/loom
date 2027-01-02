@@ -9,17 +9,23 @@ export function earlierVersions(history: MemoryHistoryEntry[], idx: number): Mem
 
 /** Whether the history lists `h` without its text: a redacted version, one it withholds,
  * or one whose value its read found no row of (no value and no hash). Such a version
- * carries no attested hash, no lock reason, and none of the tags `LEFT_OUT_WITHOUT_TEXT`
+ * carries no attested hash, no lock reason, and none of the tags `leftOutWithoutText`
  * names. */
 export function listedWithoutText(h: MemoryHistoryEntry): boolean {
   return !!h.redacted_at || !!h.withheld || (h.value == null && !h.content_sha256);
 }
 
-// The tags the history leaves out of a version it lists without its text: a set-aside's
-// note and the labels a write sets from the text (the server's
-// `curation._ABOUT_THE_TEXT`), and, of a key with a `high` version, the people tags
-// (`decision_schema.OWNER_TAG`, `MAKER_TAG`).
-const LEFT_OUT_WITHOUT_TEXT = ["set-aside-note:", "sensitivity:", "attribute:", "decision:owner:", "decision:maker:"];
+// The tags the history leaves out of a version it lists without its text, each compared in
+// lower case as the server compares them: a set-aside's note and the labels a write sets
+// from the text, which hold their prefix anywhere (`curation._ABOUT_THE_TEXT`), and, of a
+// key with a `high` version, the people tags, which start with theirs
+// (`decision_schema.PEOPLE_FAMILY`).
+const ABOUT_THE_TEXT = ["set-aside-note:", "sensitivity:", "attribute:"];
+const PEOPLE = ["decision:owner:", "decision:maker:"];
+const leftOutWithoutText = (tag: string) => {
+  const low = tag.toLowerCase();
+  return ABOUT_THE_TEXT.some((p) => low.includes(p)) || PEOPLE.some((p) => low.startsWith(p));
+};
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -54,7 +60,7 @@ export function historyChange(h: MemoryHistoryEntry, earlier: MemoryHistoryEntry
   // out there that one side lacks is one it does not list: nothing says it changed.
   const unlisted = listedWithoutText(h) || listedWithoutText(prev);
   const compared = (all: readonly string[] | undefined) =>
-    unlisted ? all?.filter((t) => !LEFT_OUT_WITHOUT_TEXT.some((p) => t.startsWith(p))) : all;
+    unlisted ? all?.filter((t) => !leftOutWithoutText(t)) : all;
   const tags = setDiff(compared(h.tags), compared(prev.tags));
   if (tags.added.length || tags.removed.length) {
     out.push(["tags", ...tags.added.map((t) => `+${t}`), ...tags.removed.map((t) => `−${t}`)].join(" "));

@@ -223,8 +223,11 @@ async def _served(
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
     the request's read scope and label condition (`past_time.bounds_and_heads`): one
-    statement on ClickHouse, and under the Postgres authority the bounds from
-    ClickHouse's history and the heads from the authority in a second. Each key is
+    statement on ClickHouse. Under the Postgres authority the bounds come from
+    ClickHouse's history and the heads from the authority in a second statement; a
+    request that reads a set of the shadow also reads the shadow's kept heads before the
+    bounds, one statement for each 512 keys, whose row keys' heads the bounds statement
+    takes from the history, and the shadow's head versions after the heads. Each key is
     judged by the head a read by key serves (`served_head`) and its own name's bounds,
     which carry the key's facts across its readable names (`past_time.key_wide`). The
     statement that named the page applied the same check to the same head of

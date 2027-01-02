@@ -1220,7 +1220,7 @@ async def test_of_two_first_commits_of_a_source_one_is_refused(
 
 
 async def test_an_erasure_over_a_parked_delivery_completes(
-    call: Any, pg_conn: Any, org: str, ns: str, control_plane_url: str
+    call: Any, pg_conn: Any, org: str, ns: str, control_plane_url: str, mint_test_token: Any
 ) -> None:
     """A parked delivery's lease is endless: the erasure waits only as long as its last
     send could still land (`fenced_until`), here not at all."""
@@ -1244,8 +1244,14 @@ async def test_an_erasure_over_a_parked_delivery_completes(
         ns,
     )
     assert await pg_documents.parked_count() >= 1
+    # The parked counts cover every org's rows: a platform admin reads them.
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="pg-operator")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
-        health = (await c.get("/v1/health?include=postgres")).json()
+        health = (
+            await c.get(
+                "/v1/health?include=postgres", headers={"Authorization": f"Bearer {operator}"}
+            )
+        ).json()
     assert health["postgres"]["parked_knowledge_deliveries"] >= 1
     out = await call(
         "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}

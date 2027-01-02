@@ -4,6 +4,7 @@ and the deployment catalogue (server/insights/api/models_ops.py has the wire mod
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime
@@ -13,6 +14,7 @@ from server.core import capacity_class, label_scope, request_work
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.core.read_envelope import NextCall
+from server.core.vectors.index import budget as part_limits
 from server.insights.api.models_ops import (
     ExtractorRoute,
     OpCapability,
@@ -43,12 +45,25 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# The parts check fails before inserts do. ClickHouse refuses
-# an INSERT at parts_to_throw_insert (3000 by default, the Cloud ceiling too);
-# a table at 90 % of it is already in trouble.
+# The parts check fails before inserts do. ClickHouse refuses an INSERT into a partition
+# at parts_to_throw_insert active parts in it, and into a table at max_parts_in_total
+# active parts in all its partitions: each the table's own, else the server's default,
+# read from ClickHouse (`_insert_limits`). A partition or a table at 90 % of its limit is
+# already in trouble, and half of it is `warn`.
+PARTS_FAIL_SHARE = 0.9
+PARTS_WARN_SHARE = 0.5
+# The limits a table is judged by when ClickHouse's cannot be read: the engine's defaults.
 PARTS_THROW_DEFAULT = 3000
-PARTS_FAIL_AT = int(PARTS_THROW_DEFAULT * 0.9)
-PARTS_WARN_AT = int(PARTS_THROW_DEFAULT * 0.5)
+PARTS_TOTAL_DEFAULT = 100_000
+# How long a process keeps the limits it read: the server's configuration changes on a
+# reload or a restart, and the check should not read system.tables on every call.
+LIMITS_SECONDS = 300.0
+# The tables `clickhouse_parts` lists to a caller that reads the figures.
+PARTS_TOP_TABLES = 20
+
+# What a check whose figures count every org's rows says to a caller that does not read
+# them (`_figures_shown`); its `data.figures` is `withheld`.
+FIGURES_WITHHELD = "the figures that count every org's rows are withheld"
 
 REQUIRED_SCHEMA_COLUMNS: dict[str, tuple[str, ...]] = {
     "memory_embeddings": (
@@ -356,24 +371,184 @@ def _read_schema_sql() -> str:
     return SCHEMA_SQL.read_text()
 
 
-async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
+_MERGE_REPAIR = (
+    "merges are failing: read system.part_log for the exception; a skip index the "
+    "server cannot build is excluded with ALTER TABLE … MODIFY SETTING "
+    "exclude_materialize_skip_indexes_on_merge (for loom.chunks' content_text or "
+    "context_text, set LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false and run loom "
+    "migrate); parts near the insert limit refuse writes with TOO_MANY_PARTS"
+)
+
+
+def _at(entry: tuple[str, int, int], share: float) -> bool:
+    """Whether `entry` (a table, its active parts in its fullest partition or in all, and
+    the limit ClickHouse refuses an insert at, 0 for none) holds `share` of its limit."""
+    _, parts, limit = entry
+    return bool(limit) and parts >= int(limit * share)
+
+
+def _parts_failure(
+    worst: dict[str, Any] | None,
+    fullest: tuple[str, int, int],
+    largest: tuple[str, int, int],
+    *,
+    shown: bool,
+) -> str:
+    """The `fail` detail: the failed merge first, then the partition, then the table at its
+    limit. A caller not `shown` the figures reads the table and the limit, no count."""
+    (hot, max_parts, throw), (big, max_total, limit) = fullest, largest
+    if worst:
+        code = int(worst["error_code"])
+        if shown:
+            return (
+                f"{int(worst['failures'])} failed merges on loom.{worst['table']} in 15 min "
+                f"(error code {code})"
+            )
+        return f"merges on loom.{worst['table']} are failing (error code {code})"
+    if _at(fullest, PARTS_FAIL_SHARE):
+        if shown:
+            return (
+                f"{hot} has {max_parts} active parts in one partition (inserts refused at {throw})"
+            )
+        return (
+            f"a partition of {hot} has reached 90% of the {throw} active parts at which "
+            "inserts are refused"
+        )
+    if shown:
+        return f"{big} has {max_total} active parts in all (inserts refused at {limit})"
+    return (
+        f"{big} has reached 90% of the {limit} active parts in one table at which "
+        "inserts are refused"
+    )
+
+
+def _parts_within(
+    fullest: tuple[str, int, int], largest: tuple[str, int, int], *, shown: bool
+) -> tuple[Literal["ok", "warn"], str, str]:
+    """Status, detail and repair below both limits' 90 %: half of either limit is `warn`.
+    A caller not `shown` the figures reads the table and the limit, no count."""
+    (hot, max_parts, throw), (big, max_total, limit) = fullest, largest
+    in_partition = _at(fullest, PARTS_WARN_SHARE)
+    in_table = _at(largest, PARTS_WARN_SHARE)
+
+    def refused(at: int, setting: str) -> str:
+        return f"inserts refused at {at}" if at else f"no {setting}"
+
+    if shown:
+        detail = (
+            f"max active parts in one partition of a loom table = {max_parts} ({hot}, "
+            f"{refused(throw, 'parts_to_throw_insert')}), in one table = {max_total} "
+            f"({big}, {refused(limit, 'max_parts_in_total')})"
+        )
+    elif in_partition:
+        detail = (
+            f"a partition of {hot} holds more than half of the {throw} "
+            "active parts at which inserts are refused"
+        )
+    elif in_table:
+        detail = (
+            f"{big} holds more than half of the {limit} active parts "
+            "in one table at which inserts are refused"
+        )
+    else:
+        detail = (
+            "every partition holds fewer than half of its parts_to_throw_insert, and every "
+            "table fewer than half of its max_parts_in_total, the active parts at which "
+            "inserts are refused"
+        )
+    if not (in_partition or in_table):
+        return "ok", detail, ""
+    what = f"parts_to_throw_insert ({throw})" if in_partition else f"max_parts_in_total ({limit})"
+    repair = (
+        f"half-way to {what}: review insert batching / async inserts for "
+        "high-part tables, and check system.part_log for merges that fail"
+    )
+    return "warn", detail, repair
+
+
+# Each table's (parts_to_throw_insert, max_parts_in_total) as this process last read them,
+# and when (monotonic).
+_LIMITS: dict[str, tuple[float, tuple[int, int]]] = {}
+
+
+def _limits_of(row: dict[str, Any]) -> tuple[int, int]:
+    """(parts_to_throw_insert, max_parts_in_total) of an `insert_limits` row: each the
+    table's own, else the server's default for its engine (`budget.limit_of`)."""
+    engine = str(row.get("engine") or "")
+
+    def limit(kind: str) -> int:
+        own, plain = str(row.get(f"own_{kind}") or ""), int(row.get(f"plain_{kind}") or 0)
+        return part_limits.limit_of(engine, own, plain, int(row.get(f"replicated_{kind}") or 0))
+
+    return limit("throw"), limit("total")
+
+
+async def _insert_limits(tables: set[str], ch: Any) -> tuple[dict[str, tuple[int, int]], list[str]]:
+    """The (parts_to_throw_insert, max_parts_in_total) ClickHouse applies to each of
+    `tables`, 0 for none, kept for `LIMITS_SECONDS`, read in one statement for the tables
+    not kept; and the tables whose limits were not read, which are judged at the engine's
+    defaults so the check still judges them."""
+    now = time.monotonic()
+    out = {
+        t: kept[1] for t in tables if (kept := _LIMITS.get(t)) and now - kept[0] < LIMITS_SECONDS
+    }
+    if unread := sorted(tables - out.keys()):
+        try:
+            rows = await ops_store.insert_limits(unread, ch=ch)
+        except Exception as e:  # noqa: BLE001 — an unread limit is judged at the default, never fails the check
+            log.info("ops.health: insert limits of %s not read: %s", unread, type(e).__name__)
+            rows = []
+        for row in rows:
+            table = str(row["table"])
+            out[table] = _limits_of(row)
+            _LIMITS[table] = (now, out[table])
+    defaults = (PARTS_THROW_DEFAULT, PARTS_TOTAL_DEFAULT)
+    return {t: out.get(t, defaults) for t in tables}, sorted(tables - out.keys())
+
+
+async def _clickhouse_parts_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     """Parts and the merges that should be shrinking them.
-    A merge that failed in the last quarter hour, or a table within 10 % of
-    parts_to_throw_insert, is `fail` with the error code and the repair; half
-    of the limit is `warn`; a quiet store is `ok`. A read failure of
-    system.parts is `fail` too — the check that cannot run is not a check.
-    system.part_log is replica-local and does not exist on a fresh server
+    A merge that failed in the last quarter hour, a partition within 10 % of
+    parts_to_throw_insert, which ClickHouse applies to each partition, or a table within
+    10 % of max_parts_in_total, which it applies to all of a table's partitions, is `fail`
+    with the error code and the repair; half of either limit is `warn`; a quiet store is
+    `ok`. The partition judged is the fullest and the table the one with the most active
+    parts, each against the limit ClickHouse applies to its table (`_insert_limits`): no
+    Loom table sets its own. A limit that cannot be read is judged at the engine's
+    default, and the detail, naming its table, and `data.limits_read` say so. `top_tables`
+    holds the fullest partitions' tables and the table with the most active parts. A read
+    failure of system.parts
+    is `fail` too — the check that cannot run is not a
+    check. system.part_log is replica-local and does not exist on a fresh server
     until its first flush, so its read is guarded on its own: absent means
-    "no failures seen", said in `data["part_log"]`, never a failure."""
+    "no failures seen", said in `data["part_log"]`, never a failure. A table partitioned
+    by org or namespace holds a part per partition, so its parts count them, its rows
+    count every org's, and so do its failed merges, which run per partition: a caller
+    that does not read those figures (`shown` false) gets the status, the failed merges
+    without their count and the repair, with no table's parts or rows."""
 
     try:
         parts = await ops_store.active_parts_by_table(ch=ch)
-        max_parts = max((int(r["parts"]) for r in parts), default=0)
+        # Most parts in one partition first; most parts in one table, over every table.
+        top = parts[0] if parts else None
+        most = max(parts, key=lambda r: int(r["parts"])) if parts else None
+        tables = {str(r["table"]) for r in (top, most) if r is not None}
+        limits, unread = await _insert_limits(tables, ch)
+        fullest = (
+            (f"loom.{top['table']}", int(top["partition_parts"]), limits[top["table"]][0])
+            if top
+            else ("", 0, 0)
+        )
+        largest = (
+            (f"loom.{most['table']}", int(most["parts"]), limits[most["table"]][1])
+            if most
+            else ("", 0, 0)
+        )
         # A merge that keeps failing is the failure, the part count is its
         # symptom: merges dying on a skip index the server cannot build only
         # show up as a part-count "warn" until every INSERT is refused. Failed merges in
-        # the last quarter hour, or a table within reach of parts_to_throw_insert (3000
-        # by default), fail here.
+        # the last quarter hour, or a partition or a table within reach of its insert
+        # limit, fail here.
         part_log = "read"
         try:
             failed = await ops_store.failed_merges_15m(ch=ch)
@@ -381,41 +556,39 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
             failed = []
             log.info("ops.health: system.part_log not read: %s: %s", type(e).__name__, e)
             part_log = f"absent: {caller_text(e)}"
-        near_throw = [r for r in parts if int(r["parts"]) >= PARTS_FAIL_AT]
         status: Literal["ok", "warn", "fail"]
-        if failed or near_throw:
-            status = "fail"
+        if failed or _at(fullest, PARTS_FAIL_SHARE) or _at(largest, PARTS_FAIL_SHARE):
             worst = failed[0] if failed else None
-            detail = (
-                f"{int(worst['failures'])} failed merges on loom.{worst['table']} in 15 min "
-                f"(error code {int(worst['error_code'])})"
-                if worst
-                else f"{near_throw[0]['table']} has {int(near_throw[0]['parts'])} active parts "
-                f"(inserts refused at {PARTS_THROW_DEFAULT})"
-            )
-            repair = (
-                "merges are failing: read system.part_log for the exception; a skip index the "
-                "server cannot build is excluded with ALTER TABLE … MODIFY SETTING "
-                "exclude_materialize_skip_indexes_on_merge (for loom.chunks' content_text or "
-                "context_text, set LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false and run loom "
-                "migrate); parts near the insert limit refuse writes with TOO_MANY_PARTS"
-            )
+            status = "fail"
+            repair = _MERGE_REPAIR
+            detail = _parts_failure(worst, fullest, largest, shown=shown)
         else:
-            status = "ok" if max_parts < PARTS_WARN_AT else "warn"
-            detail = f"max active parts per loom table = {max_parts}"
-            repair = (
-                f"half-way to parts_to_throw_insert ({PARTS_THROW_DEFAULT}): review insert "
-                "batching / async inserts for high-part tables, and check system.part_log "
-                "for merges that fail"
-                if max_parts >= PARTS_WARN_AT
-                else ""
+            status, detail, repair = _parts_within(fullest, largest, shown=shown)
+        data: dict[str, Any] = {
+            "failed_merges": failed,
+            "part_log": part_log,
+            "limits_read": not unread,
+        }
+        if unread:
+            # Only these tables: the other's limits, kept or read, are the detail's.
+            named = " and ".join(f"loom.{t}" for t in unread)
+            detail = (
+                f"{detail}; insert limits of {named} not read, judged at "
+                f"{PARTS_THROW_DEFAULT} in a partition and {PARTS_TOTAL_DEFAULT} in a table"
             )
+        if shown:
+            # The fullest partitions first, and the table nearest max_parts_in_total, which
+            # a table of many small partitions can leave out of them.
+            listed = parts[:PARTS_TOP_TABLES]
+            data["top_tables"] = listed if most is None or most in listed else [*listed, most]
+        else:
+            data["failed_merges"] = [
+                {k: v for k, v in row.items() if k != "failures"} for row in failed
+            ]
+            data["figures"] = "withheld"
+            detail = f"{detail}; {FIGURES_WITHHELD}"
         return OpsHealthCheck(
-            name="clickhouse_parts",
-            status=status,
-            detail=detail,
-            data={"top_tables": parts, "failed_merges": failed, "part_log": part_log},
-            repair=repair,
+            name="clickhouse_parts", status=status, detail=detail, data=data, repair=repair
         )
     except Exception as e:  # noqa: BLE001 — an unreadable system.parts is a fail check, never raised
         return OpsHealthCheck(
@@ -456,10 +629,13 @@ async def _backups_check(ch: Any) -> OpsHealthCheck:
     return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
 
 
-async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+async def _capacity_class_check(ch: Any, *, shown: bool) -> OpsHealthCheck:
     """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
     class's bound, naming the run the next class needs; `ok` within it and with no class
-    admitted. Every count in it is the deployment's: no org's name or row."""
+    admitted. Every count in it is the deployment's, every org's rows, so a caller that
+    does not read those figures (`shown` false) gets the status, the class, the state and
+    the SLO marks, and the bound used and the next class only where the readiness reason
+    names them to any caller (`capacity_class.uncounted_summary`)."""
     try:
         j = await capacity_class_app.judge_now(ch)
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
@@ -473,11 +649,16 @@ async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
             ),
         )
     warn = capacity_class.warns(j)
+    if shown:
+        detail, data = capacity_class.detail(j), capacity_class.summary(j)
+    else:
+        detail = f"{capacity_class.uncounted_detail(j)}; {FIGURES_WITHHELD}"
+        data = {**capacity_class.uncounted_summary(j), "figures": "withheld"}
     return OpsHealthCheck(
         name="capacity_class",
         status="warn" if warn else "ok",
-        detail=capacity_class.detail(j),
-        data=capacity_class.summary(j),
+        detail=detail,
+        data=data,
         repair=capacity_class.next_run(j) if warn else "",
     )
 
@@ -828,6 +1009,44 @@ def _probe_error(check: str, e: Exception) -> str:
     return caller_text(e)
 
 
+async def _figures_shown(org: str, whole: OrgRead | None) -> bool:
+    """Whether the caller reads the figures that count every org's rows: with auth off,
+    whatever token it sends, for a platform admin, and for a caller that reads `org`
+    whole (`whole`, `org_whole_read` as the handler read it, None to read it here), in an
+    org that may hold no labelled row (`label_scope.may_hold_labelled_rows`), and that
+    every org admits (`every_org_admits`, which also decides who reads a pass's text in
+    `/v1/admin/workers.status`). With one org the figures are that org's, so a caller
+    that reads part of it, by its grants or its labels, could subtract what it reads; no
+    label scope can cut a figure of part metadata. False while the org's reach or label
+    state, the orgs or one org's decision cannot be read, and for a request with no
+    principal while auth is on."""
+    from server.auth.authz import is_platform_admin
+    from server.auth.context import current_auth
+    from server.insights.app.admin_routes import every_org_admits
+    from server.settings import settings
+
+    if not settings.auth_actually_required():
+        return True
+    auth = current_auth()
+    if auth is None:
+        return False
+    if is_platform_admin(auth):
+        return True
+    if whole is None:
+        whole = (await org_whole_read(org))[0]
+    if whole != "read":
+        return False
+    try:
+        if await label_scope.may_hold_labelled_rows(org):
+            return False
+        return await every_org_admits(auth)
+    except Exception as e:  # noqa: BLE001 — the health answers with the figures withheld
+        # The 503 of an org list or a decision that cannot be read lands here too, and a
+        # label state that cannot be read.
+        log.warning("ops.health: deployment figures withheld (%s)", type(e).__name__)
+        return False
+
+
 def _not_counted(name: str, read: OrgRead) -> OpsHealthCheck:
     """A whole-org count left out for a caller that does not read the org whole
     (`not_permitted`), or whose reach could not be told (`unread`)."""
@@ -930,20 +1149,25 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     is no health problem, and counts as a warning when its reach could not be told
     (`unread`), a read that failed. The embedding stubs and the procedures count only the
     rows the caller's label scope over the same admits (`_label_scope`), and a scope that
-    cannot be read leaves both out as `unread`."""
+    cannot be read leaves both out as `unread`. The figures that count every org's rows
+    (the capacity class's size, each table's parts and rows, each worker's outcome) go
+    only to a caller that reads them (`_figures_shown`); any other gets those checks with
+    `data.figures` `withheld`."""
     from server.auth.authz import check_authorized, is_platform_admin
     from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
     from server.operations.base import Role
-    from server.workers.status import get_registry, shown_worker_row
+    from server.workers.status import figureless_worker_row, get_registry, shown_worker_row
 
     if input.namespace:
         try:
             await check_authorized(current_auth(), Role.VIEWER, input.org, input.namespace)
         except PermissionError as e:
             raise AuthInsufficientError(str(e)) from e
-    counted: OrgRead = "read" if input.namespace else (await org_whole_read(input.org))[0]
+    whole = None if input.namespace else (await org_whole_read(input.org))[0]
+    counted: OrgRead = "read" if whole is None else whole
+    shown = await _figures_shown(input.org, whole)
     ch = get_client()
     checks: list[OpsHealthCheck] = await _schema_checks()
     labels = await _label_scope(input.org, input.namespace) if counted == "read" else None
@@ -977,9 +1201,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     checks += [
-        await _clickhouse_parts_check(ch),
+        await _clickhouse_parts_check(ch, shown=shown),
         await _backups_check(ch),
-        await _capacity_class_check(ch),
+        await _capacity_class_check(ch, shown=shown),
     ]
     checks.append(await _memory_text_index_check(ch))
     checks.append(await _code_text_index_check(ch))
@@ -1061,10 +1285,13 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     # The registry is the process's, every org's passes in it: an org admin reads each
-    # worker's error kind and its outcome's counts, never an error's text or a string
-    # that names another org (`/v1/admin/workers.status` has those).
+    # worker's error kind, and its outcome's counts only where it reads every org's figures,
+    # never an error's text or a string that names another org (`/v1/admin/workers.status`
+    # has those).
     worker_status = {name: shown_worker_row(row) for name, row in get_registry().snapshot().items()}
-    checks.append(_workers_check(worker_status))
+    if not shown:
+        worker_status = {name: figureless_worker_row(row) for name, row in worker_status.items()}
+    checks.append(_workers_check(worker_status, shown=shown))
 
     if is_platform_admin(current_auth()):
         checks += [_governance_bypass_check(), await _governance_journal_check()]
@@ -1080,10 +1307,11 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     return OpsHealthOutput(checks=checks, worker_status=worker_status, overall=overall)
 
 
-def _workers_check(worker_status: dict[str, dict[str, Any]]) -> OpsHealthCheck:
+def _workers_check(worker_status: dict[str, dict[str, Any]], *, shown: bool) -> OpsHealthCheck:
     """`warn` naming the workers of this process's registry with a failure streak. A worker
     held for an LLM is left out, as `ops.incidents` leaves it out: it runs no pass that
-    could end its streak."""
+    could end its streak. With `shown` false the rows carry no outcome, which the check's
+    data marks `withheld`."""
     from server.workers.registry import llm_held_worker_names
 
     held = llm_held_worker_names()
@@ -1092,11 +1320,16 @@ def _workers_check(worker_status: dict[str, dict[str, Any]]) -> OpsHealthCheck:
         for name, row in worker_status.items()
         if row.get("consecutive_failures", 0) and name not in held
     ]
+    detail = "workers healthy" if not failed else "workers have recent failures"
+    data: dict[str, Any] = {"failed_workers": failed}
+    if not shown:
+        detail = f"{detail}; {FIGURES_WITHHELD}"
+        data["figures"] = "withheld"
     return OpsHealthCheck(
         name="workers",
         status="ok" if not failed else "warn",
-        detail="workers healthy" if not failed else "workers have recent failures",
-        data={"failed_workers": failed},
+        detail=detail,
+        data=data,
         repair="inspect worker logs and rerun the failed worker pass" if failed else "",
     )
 
