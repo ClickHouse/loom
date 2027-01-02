@@ -771,12 +771,19 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     rows its label scopes leave out (`per_item_scope.counting_rows`): under `own` and
     `none` the rows themselves (`rows_left_out`), not the documents they carry
     (`per_item_scope.counting_listed_rows`)."""
+    from server.memory.app.memory_readers import reset_withheld, stamp_coverage, withheld_in_scope
+
+    reset_withheld()
     with per_item_scope.counting_rows(), per_item_scope.counting_listed_rows():
         out = await _list_op(input)
     if out.coverage is None:
         out.coverage = _list_coverage(out)
         if (team := private_notes.team_part(out)) is not out:
             team.coverage = _list_coverage(team)
+    held = await withheld_in_scope(
+        input.org, input.namespace, input.agent, input.user_id, input.session_id
+    )
+    out.coverage = stamp_coverage(out.coverage, held)
     return out
 
 
@@ -1526,7 +1533,19 @@ def _score_identity(
     if input.user_id != "*":
         own_kept = own_kept_read(per_item_scope.current().own_kept, label, input.namespace)
         writer.append("user_id = {uid:String}")
-        statement.append(user_sql(input.user_id, input.namespace, own_kept, params))
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        statement.append(
+            reach_sql(
+                user_sql(input.user_id, input.namespace, own_kept, params),
+                params,
+                caller_principals(input.user_id),
+            )
+        )
+    else:
+        from server.memory.domain.memory_readers import caller_principals, reach_sql
+
+        statement.append(reach_sql(None, params, caller_principals(input.user_id)))
     if input.session_id != "*":
         sessions.append("session_id = {sid:String}")
         params["sid"] = input.session_id
@@ -2009,6 +2028,37 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         rows = await memory_repo.overlay_usage_totals_many(rows)
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)
+    rows, held_readers = _without_other_readers(rows, input.user_id)
+    return await _bulk_answers(input, rows, keep, canonical, successors, parent_of, held_readers)
+
+
+def _without_other_readers(
+    rows: list[MemoryRow], user_id: str | None
+) -> tuple[list[MemoryRow], int]:
+    """The rows `user_id` may read, and how many a reader list held back."""
+    from server.memory.domain.memory_readers import blocks, caller_principals, readers_of
+
+    principals = caller_principals(user_id)
+    admitted: list[MemoryRow] = []
+    held = 0
+    for row in rows:
+        if blocks(readers_of(row), principals):
+            held += 1
+            continue
+        admitted.append(row)
+    return admitted, held
+
+
+async def _bulk_answers(
+    input: MemoryBulkGetInput,
+    rows: list[MemoryRow],
+    keep: Any,
+    canonical: dict[str, str],
+    successors: dict[str, str],
+    parent_of: dict[str, str],
+    held_readers: int,
+) -> MemoryBulkGetOutput:
+    """The bulk answer for rows the caller may read. A key a reader list held back is missing."""
     # Same answer as memory.get, so a bulk reader (the OKF exporter, the dashboard preload)
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
@@ -2076,7 +2126,12 @@ async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
         served_by = {k: fetched[k if k in fetched else parent_of[k]][0] for k in results}
         set_states([(out, served_by[k]) for k, out in results.items()], states)
     missing = [k for k in input.memory_keys if k not in results]
-    return MemoryBulkGetOutput(results=results, missing=missing)
+    coverage = None
+    if held_readers:
+        from server.memory.app.memory_readers import stamp_coverage
+
+        coverage = stamp_coverage(None, held_readers)
+    return MemoryBulkGetOutput(results=results, missing=missing, coverage=coverage)
 
 
 async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOutput:

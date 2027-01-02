@@ -524,9 +524,9 @@ async def select_factory(
     return await _checked(st, lambda: selected if verify() else (), "script factory")
 
 
-async def _checked(
-    st: _SearchState, select: Callable[[], tuple[int, ...]], stage: str
-) -> tuple[int, ...]:
+async def _checked[T: tuple[Any, ...]](
+    st: _SearchState, select: Callable[[], T], stage: str
+) -> T | tuple[()]:
     deadline = st.result.budget
     if deadline and not deadline.left_ms():
         deadline.drop(stage)

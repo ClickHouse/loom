@@ -1397,6 +1397,8 @@ async def _bulk_build_rows(
             "updated_at": now_utc.replace(tzinfo=None),
             **({"seq": entry.seq} if "seq" in entry.model_fields_set else {}),
         }
+        if entry.readers is not None:
+            memory_row["readers"] = list(entry.readers)
         memory_row = _full_version_row(state, memory_row, now_utc.replace(tzinfo=None))
         result = _BulkSetResult(
             memory_key=entry.memory_key, version=version, memory_id=str(memory_row["memory_id"])

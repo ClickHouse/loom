@@ -54,6 +54,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemorySetOutput>, crate::CallFailure> {
         self.call("memory.set", &request, options).await
     }
+    /// Call `memory.grant`.
+    pub async fn memory_grant(
+        &self,
+        request: crate::MemoryReadersInput,
+    ) -> Result<crate::MemoryReadersOutput, crate::Error> {
+        self.memory_grant_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.grant` with per-request options and metadata.
+    pub async fn memory_grant_with_options(
+        &self,
+        request: crate::MemoryReadersInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryReadersOutput>, crate::CallFailure> {
+        self.call("memory.grant", &request, options).await
+    }
+    /// Call `memory.revoke`.
+    pub async fn memory_revoke(
+        &self,
+        request: crate::MemoryRevokeInput,
+    ) -> Result<crate::MemoryReadersOutput, crate::Error> {
+        self.memory_revoke_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.revoke` with per-request options and metadata.
+    pub async fn memory_revoke_with_options(
+        &self,
+        request: crate::MemoryRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryReadersOutput>, crate::CallFailure> {
+        self.call("memory.revoke", &request, options).await
+    }
     /// Call `memory.pin`.
     pub async fn memory_pin(
         &self,

@@ -1167,12 +1167,14 @@ class MemoryClient:
         confidence: float,
         source_trace: str,
         labels: list[str] | None = None,
+        readers: list[str] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The `memory.set` / `memory.pin` body. An option rides only when set:
         None, False and an empty string or list are unset; 0 is a value.
         `labels` rides whenever it is not None: `[]` declares content from
-        outside Loom."""
+        outside Loom. `readers` does the same: left out keeps the stored list,
+        `[]` keeps today's reach, and any other list replaces that reach."""
         payload = self._identity(user_id, session_id, run_id=run_id, agent_id=agent_id)
         payload.update(
             {
@@ -1193,6 +1195,8 @@ class MemoryClient:
             payload[name] = v
         if labels is not None:
             payload["labels"] = list(labels)
+        if readers is not None:
+            payload["readers"] = list(readers)
         return payload
 
     async def get(
@@ -1299,6 +1303,7 @@ class MemoryClient:
         derived_from_run: str = "",
         stage: str | None = None,
         only_for: str | None = None,
+        readers: list[str] | None = None,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1416,8 +1421,8 @@ class MemoryClient:
         memory said again keeps its scope (`memory.apply_everywhere` lifts it).
         It never limits who can read the memory. A call that names no branch and
         repository keeps it for the session, and one that names no session either
-        is refused (422, `SCOPE_UNKNOWN`). A set with `stage` or `only_for` is
-        sent and checked as one with `labels` is.
+        is refused (422, `SCOPE_UNKNOWN`). A set with `stage`, `only_for` or
+        `readers` is sent alone and checked as one with `labels` is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1452,15 +1457,14 @@ class MemoryClient:
             stage=stage,
             only_for=only_for,
             seq=seq,
+            readers=readers,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
         coalescer = self._set_coalescer()
         if coalescer is not None and set(payload) - set(_IDENTITY_KEYS) <= _BULK_ENTRY_KEYS:
             # From the third set inside one 200 ms window this identity's sets travel as one
-            # memory.bulk_set (the same four verdicts). The result then carries the bulk row's
-            # `memory_key` / `version` plus `coalesced`, `conflict_verdict` and `noop`;
-            # `memory_id` / `content_sha256` are point-path fields a coalesced write omits.
+            # memory.bulk_set. A coalesced result omits memory_id and content_sha256.
             return cast("MemorySetResult", await coalescer.submit(payload))
         return cast("MemorySetResult", await self._agent.transport.post("/v1/memory.set", payload))
 
@@ -1602,6 +1606,7 @@ class MemoryClient:
         derived_from_run: str = "",
         stage: str | None = None,
         only_for: str | None = None,
+        readers: list[str] | None = None,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A later write
         close to a pinned row is refused (409 PINNED_CONFLICT) instead of conflicting, or,
@@ -1645,6 +1650,7 @@ class MemoryClient:
             stage=stage,
             only_for=only_for,
             seq=seq,
+            readers=readers,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
