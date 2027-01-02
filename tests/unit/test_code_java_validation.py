@@ -341,9 +341,31 @@ async def test_the_named_receiver_must_accept_the_configured_type(
     assert not any("BadNumber" in u.body for u in st.result.units)
 
 
-@pytest.mark.parametrize("change", ["matching", "other", "comment", "detached", "extra"])
-def test_the_callback_must_come_from_the_stage_factory_on_the_reader(change: str) -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        "matching",
+        "other",
+        "comment",
+        "detached",
+        "extra",
+        "shadowed",
+        "overload",
+        "missing_import",
+        "wrong_literal",
+        "boolean",
+        "chained",
+        "sibling",
+        "caught",
+        "indirect",
+        "wrong_arity",
+        "literal",
+    ],
+)
+async def test_the_callback_must_come_from_the_stage_factory_on_the_reader(change: str) -> None:
     rows, st = _indirect()
+    if change != "missing_import":
+        rows[0].body += "import static pkg.Stage.active;\n"
     rows[2].body = rows[2].body.replace("Stage stage", "Stage stage = active()")
     rows[12] = _function(
         14,
@@ -364,8 +386,44 @@ def test_the_callback_must_come_from_the_stage_factory_on_the_reader(change: str
         )
     elif change == "extra":
         rows[12].body = rows[12].body.replace("String input", "Integer input")
-    place_java_context(st, rows, _QUERY, [])
-    assert st.body_group == (("6", "7", "9", "10") if change == "matching" else ("6", "7"))
+    elif change in {"overload", "shadowed"}:
+        if change == "overload":
+            rows[12].body = rows[12].body.replace("active()", "active(boolean foo)")
+        rows.append(
+            _function(
+                15,
+                "active",
+                "static Stage active() { return another; }",
+                "FrameReader" if change == "shadowed" else "Stage",
+            )
+        )
+        if change == "overload":
+            rows[-1].symbol += "#2"
+    elif change in {"boolean", "wrong_literal", "wrong_arity"}:
+        rows[12].body = rows[12].body.replace("active()", "active(final boolean foo)")
+        if change != "wrong_arity":
+            arg = "true" if change == "boolean" else "42"
+            rows[2].body = rows[2].body.replace("active()", f"active({arg})")
+    elif change in {"chained", "literal"}:
+        call = 'active("choice")' if change == "literal" else "active().other()"
+        rows[2].body = rows[2].body.replace("active()", call)
+    elif change == "sibling":
+        rows[12].body = rows[12].body.replace(
+            "String input", "try { open(); } catch (Failure e) { log(e); } String input"
+        )
+    elif change in {"caught", "indirect"}:
+        call = "caller.handle(input, token, result);"
+        code = (
+            "Runnable work = () -> " + call
+            if change == "indirect"
+            else "try { " + call + " } catch (BadNumber ignored) {}"
+        )
+        rows[12].body = rows[12].body.replace(call, code)
+    ordered = await _order(st, rows, _QUERY)
+    accepted = change in {"matching", "boolean", "sibling"}
+    assert st.body_group == (("6", "7", "9", "10") if accepted else ("6", "7"))
+    await _serve(st, ordered, _QUERY, 1200)
+    assert any("BadNumber" in u.body for u in st.result.units) == accepted
 
 
 @pytest.mark.parametrize("kind", ["Field<?>", "NumberField", "AuditSink", "Field<String>", ""])

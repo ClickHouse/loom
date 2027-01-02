@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from server.code.app.search.java_context import _argument, _Method, _method
+from server.code.app.search.java_context import _argument, _compatible, _Method, _method
 from server.code.app.search.java_members import _INERT, _closes_block
 from server.code.app.search.java_wrapper import _source
 from server.code.app.search.preview_delegation import MAX_BODY_CHARS
+from server.code.domain.anchor import unnumbered
 from server.code.domain.extract.call_guards import _balanced_outer
 from server.code.domain.units import CodeUnit
 
@@ -19,7 +20,7 @@ class Routes(NamedTuple):
     methods: list[_Method]
     pool: list[CodeUnit]
     fields: dict[str, set[str]]
-    assignments: dict[str, set[str]]
+    assignments: dict[str, set[tuple[str, str]]]
     base: str
     concrete: str
 
@@ -74,13 +75,14 @@ def routes_for(
 ) -> Routes | None:
     path = pool[action.index].path
     fields: dict[str, set[str]] = {}
-    assignments: dict[str, set[str]] = {}
+    assignments: dict[str, set[tuple[str, str]]] = {}
     for unit in pool:
         if unit.path != path:
             continue
         if len(unit.body) > MAX_BODY_CHARS:
             return None
-        body = _INERT.sub(" ", unit.body)
+        # Leave a marker for a literal argument. Removing it would change arity.
+        body = _INERT.sub(lambda m: " " if m[0].startswith("/") else "#", unit.body)
         if unit.kind != "function":
             for kind, member in re.findall(
                 r"(?<![\w.])([A-Z]\w*(?:<[\w?, ]+>)?)\s+([a-z]\w*)\s*(?=[=;])", body
@@ -89,10 +91,49 @@ def routes_for(
         for member, factory, args in re.findall(
             r"\b([a-z]\w*)\s*=(?!=)\s*(?:([a-z]\w*)\s*(\([^;{}]*\))\s*;)?", body
         ):
-            assignments.setdefault(member, set()).add(
-                factory if args and _balanced_outer(args) else ""
-            )
+            call = (factory, args[1:-1].strip()) if args and _balanced_outer(args) else ("", "")
+            assignments.setdefault(member, set()).add(call)
     return Routes(methods, pool, fields, assignments, base, concrete)
+
+
+def _assigned_override(
+    routes: Routes, reader: str, path: str, owner: str, assigned: set[tuple[str, str]]
+) -> str:
+    """Resolve one imported factory with literal arguments and no visible overload."""
+    if len(assigned) != 1:
+        return ""
+    factory, args = next(iter(assigned))
+    if not factory or (
+        args and not re.fullmatch(r"(?:true|false|-?\d+)(?:\s*,\s*(?:true|false|-?\d+))*", args)
+    ):
+        return ""
+    imported = False
+    candidates = []
+    for i, unit in enumerate(routes.pool):
+        if unit.path not in {reader, path}:
+            continue
+        if unit.kind == "function":
+            if unnumbered(unit.symbol).rpartition(".")[2] == factory:
+                if unit.path == reader:
+                    return ""
+                candidates.append((i, unit))
+        elif unit.path == reader:
+            body = _INERT.sub(" ", unit.body)
+            if re.search(rf"\b(?:[A-Z]\w*|void) +{factory} *\(", body):
+                return ""
+            if re.search(rf"\bimport static [\w.]+\.{owner}\.(?:\*|{factory}) *;", body):
+                imported = True
+    if not imported or len(candidates) != 1:
+        return ""
+    index, unit = candidates[0]
+    match = re.fullmatch(
+        rf"(static {owner} {factory} *\([^()]*\)) *{{ *return new {owner} *\( *\) *{{ "
+        r"(@Override .+}) *} *; *}",
+        _source(unit, factory),
+    )
+    if not match or not _compatible(_Method(index, owner, factory, match[1], match[2]), args):
+        return ""
+    return match[2]
 
 
 def _route_source(action: _Method, direct: tuple[str, str], routes: Routes) -> str:
@@ -101,27 +142,16 @@ def _route_source(action: _Method, direct: tuple[str, str], routes: Routes) -> s
     owner = routes.receiver_type(member)
     if not owner:
         return ""
-    assigned = routes.assignments.get(member)
-    path = routes.pool[action.index].path.removesuffix(action.owner + ".java") + owner + ".java"
+    reader = routes.pool[action.index].path
+    path = reader.removesuffix(action.owner + ".java") + owner + ".java"
+    if assigned := routes.assignments.get(member):
+        return _assigned_override(routes, reader, path, owner, assigned)
     bodies = []
     for i, unit in enumerate(routes.pool):
         if unit.path != path or unit.kind != "function":
             continue
-        if not assigned:
-            if m := _method(i, unit):
-                if m.name == name:
-                    bodies.append(m.declaration + "{" + m.body)
-            continue
-        factory = unit.symbol.rpartition(".")[2]
-        if assigned != {factory} or not factory:
-            continue
-        match = re.fullmatch(
-            rf"static {owner} {re.escape(factory)} *\([^()]*\) *{{ *return new {owner} *\( *\) *{{ "
-            r"(@Override .+}) *} *; *}",
-            _source(unit, factory),
-        )
-        if match:
-            bodies.append(match[1])
+        if (method := _method(i, unit)) and method.name == name:
+            bodies.append(method.declaration + "{" + method.body)
     return bodies[0] if len(bodies) == 1 else ""
 
 
@@ -143,6 +173,11 @@ def _forwards(callback: str, name: str, types: tuple[str, str, str], handler: _M
         body,
     )
     if not call:
+        return False
+    # A callback inside a try block can swallow the exception. An earlier,
+    # completed block in the same handler cannot catch this call.
+    prefix = body[: call.start()]
+    if prefix.count("{") != prefix.count("}") or not re.search(r"(?:^|[;}]) *$", prefix):
         return False
     params = handler.declaration.partition("(")[2].split(",")[:-2]
     if not call[1]:
