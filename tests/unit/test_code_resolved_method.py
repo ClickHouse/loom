@@ -268,10 +268,15 @@ async def test_one_call_keeps_a_requested_member(
         "DEFAULT_VALUE = 7",
     ],
 )
-async def test_an_unrelated_parameter_can_be_a_word_in_the_question(declaration: str) -> None:
+@pytest.mark.parametrize(
+    "query",
+    ["I call Queue.take_one. What value does it return?", "What value does Queue.take_one return?"],
+)
+async def test_an_unrelated_parameter_can_be_a_word_in_the_question(
+    declaration: str, query: str
+) -> None:
     st, page, cap = _example(True)
     page[0].body = page[0].body.replace("# An unrelated entry in the outline.", declaration, 1)
-    query = "I call Queue.take_one. What value does it return?"
     before, _ = budget_units(page, cap)
     assert declaration in before[0].body and before[1].elided
     after = await _reply(st, page, cap, query)

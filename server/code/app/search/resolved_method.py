@@ -81,7 +81,7 @@ def _field_lines(body: str) -> str:
 def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # The object of a return question can also be a member's name.
     subject = re.sub(
-        r"\bwhat (?:value|result|output)s? (?=(?:do|does|did|will|would) [^?!.]*\breturn\b)",
+        r"\bwhat (?:value|result|output)s? (?=(?:do|does|did|will|would) [^?!]*\breturn\b)",
         "what ",
         subject,
         flags=re.I,
