@@ -3348,29 +3348,43 @@ The other labelled tables follow the same placement:
   only falls due as time passes, and the guards judge at their own instant after the legs,
   which a leg's deadline does not bound: a leg waits for its slots first, an attempt may
   be retried, and the shared legs run after. So with a window in force the guards refuse a
-  search whose set tested the window once they read past its horizon
-  (503 `BACKEND_UNAVAILABLE`, reason `search_outlived_horizon`): the refusal depends on
-  the time, the caller's label scope and the window alone. The set reads those heads from
-  `loom.memory FINAL` and joins them to the keys after the grouping, with the label
-  condition in their aggregates alone. On ClickHouse, for a request that reads a set of
-  the shadow, the head of a row key whose stored head is another person's kept version is
-  taken from its history below that version, as the guards take it
+  search whose set tested a readable head today against the window once they read past its
+  horizon (503 `BACKEND_UNAVAILABLE`, reason `search_outlived_horizon`): the refusal
+  depends on the time, the caller's label scope and the window alone. The set reads those
+  heads from `loom.memory FINAL` and joins them to the keys after the grouping, with the
+  label condition in their aggregates alone. On ClickHouse, for a request that reads a set
+  of the shadow, the head of a row key whose stored head is another person's kept version
+  is taken from its history below that version, as the guards take it
   (`past_time._heads_taken`). For a request that reads a shadow, the statement that judges
-  each name apart (`past_time_search._by_name`) judges each name's readable head today
-  against that name's versions, and the key carries the head those tests pick over the
-  versions the condition admits. The guards then count it `pending` or `retention_window`,
-  as a read by key answers it and as a namespace without the hidden version ranks and
-  counts it, so the gap counts, the candidates and the statements are that namespace's
-  whenever the guards answer. The set judges every readable head today against the
-  versions it reads, and the window at its horizon, so it can rank a key whose head the
-  head check then passes, which the label check drops in turn; and under a user erasure
-  the fence drops such a key for a hidden version a consolidation wrote, as it does on a
-  list. A key the tests over every version keep through its other name is ranked by that
-  name's head, where a namespace without the hidden version may rank it by the hidden
-  version's name, so its place among the candidates can differ though the guards count it
-  alike. Under a scope that reads label columns the set reads them on every version of the
-  scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
-  with hidden versions, and the request holds its store figures back by its scope
+  each name apart (`past_time_search._by_name`) joins them onto each name's row before the
+  rows are grouped by key, judges each name's readable head today against that name's
+  versions, and the key carries the head those tests pick over the versions the condition
+  admits. Its picks put first a name whose readable head today the head check serves and
+  whose head at the bound passes the set's tests, is of a life the window has not passed
+  and, under `stated_dates_only`, states its start, as a read by key serves a version it
+  finds before any other answer, and finds none of a name whose head today the check
+  removes, drops or finds the history behind, or, under the Postgres authority, whose head
+  today is another person's kept version: where the window removes the namespace's head, a
+  hit shows the shadow's version though the namespace's is newer. Under the Postgres
+  authority that holds for the pick alone: a read by key leaves that whole name out, while
+  the statement still counts the name's `high` and consolidated versions, its anonymizing
+  expiry and its deletes, so a shadow with any of those can leave the key out where a read
+  by key serves the other name's version. The anonymizing expiry is tested against the
+  highest of the names' heads, which no pick moves. A key a delete ended after the bound
+  is kept where a readable head today answers for it too, as the guards count it before
+  they read the delete. The guards then count it `pending` or `retention_window`, as a
+  read by key answers it and as a namespace without the hidden version ranks and counts
+  it, so the gap counts, the candidates and the statements are that namespace's whenever
+  the guards answer. The set judges every readable head today against the versions it
+  reads, and the window at its horizon, so it can rank a key whose head the head check
+  then passes, which the label check drops in turn; and under a user erasure the fence
+  drops such a key for a hidden version a consolidation wrote, as it does on a list. A key
+  the tests over every version keep through its other name is ranked by that name's head,
+  where a namespace without the hidden version may rank it by the hidden version's name,
+  so its place among the candidates can differ though the guards count it alike. Under a
+  scope that reads label columns the set reads them on every version of the scope, and
+  with `as_of` their start columns too, so the rows and bytes it reads grow with hidden
+  versions, and the request holds its store figures back by its scope
   (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
   a read at a past time reports as `before_retained_history` and `retained_from`, is read
   under the whole condition on each version (`past_time.oldest_version`,
