@@ -40966,7 +40966,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1501. **A namespace's event refs read binds the repositories the caller may read before
+1501. **`inbox.register` refuses another namespace's question inbox name with one 422,
+      registered or not** (no migration, no setting, no stored form, no wire field;
+      `inboxes.handle_inbox_register`). N answers a name that starts with `questions-`,
+      is not the caller's namespace's own question inbox and is not held by the caller's
+      namespace with 422 `VALIDATION_FAILED`, whether or not another namespace registered
+      it. N-1 answers such a name another namespace registered with 409
+      `INBOX_OWNED_ELSEWHERE`, which names the owner to a caller who may read it, and a
+      free one with the same 422. During the upgrade the answer is that of the build of
+      the replica that serves the call; neither build writes an inbox for such a name, and
+      both let a namespace edit a `questions-` inbox it holds. The change stores nothing,
+      so a rollback needs no step. `tests/unit/test_task_inbox.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
+1502. **Under the Postgres authority the migration runner sends a mode view's variant in
+      the place of a file's statement that creates or replaces the view** (no migration,
+      no setting, no wire field, no stored form; `mode_views.defined_by`,
+      `_mode_view_variant` in `server/core/schema/migrate.py`). At a statement that
+      creates or replaces a view of `mode_views`, which holds `sql_v1_conversations`,
+      N's runner sends the view's variant and not the file's text once every table the
+      variant reads exists, so from then such a statement does not store a file's
+      ClickHouse-only text, and it sends no second statement for the view after the
+      file. While a table the variant reads does not exist it sends the file's statement
+      as written, and the end of its run puts the variant in, as the end of an N-1 run
+      does. An N-1 runner sends the file's text for such a view and puts the variant in
+      after the file. The files N adds are applied by N's runner (rule 1), which is the
+      supported order: N-1 carries none of them, and an N-1 runner handed them with
+      `--migrations-dir` applies them as N-1 does. An N-1 runner that finds a file it
+      does not know in the ledger leaves the view as N made it (rule 690). Both builds
+      hold the same variant, a file's checksum and its `_migrations` row are the same
+      from either runner, and under the ClickHouse authority the runner of either build
+      sends the file's statement for the view, so a rollback needs no step.
+      `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1503. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
+      binding serves the caller** (no migration, no setting, no stored form, no wire field;
+      `loom_reads.similar_scope`, `loom_reads._item_prefixes`, `loom_reads._read_on`). N
+      searches nothing for a binding with no container, and searches a restricted read
+      namespace only when the tracker namespace is restricted with an audience that holds
+      one of its containers. It keeps the search to the item addresses of the requested
+      families in the binding's containers (the audience's alone when every namespace
+      searched is restricted) where they fit its `uri_prefix`, and when hits that added no
+      item took places among fewer kept items than requested, sends the search again once,
+      wider by those places: at most twice the first page, within the widest page a vector
+      index's graph serves when the first page was within it, and within
+      `search_top_k_max`. It appends the new items after the first reply's, and answers
+      `tracker_unavailable` when the deadline cuts that second search. N-1 searches every
+      read namespace the caller reads, counts each in `query.namespaces_unsearched` past
+      the search's limit, sends no address prefix and keeps what its one page admits. So
+      the same call can be answered, by the replica it reaches, fewer items or `empty` by
+      N-1 and more items by N; as many items in another order, or other items, each with
+      another `search_score`, since the address prefixes change which documents rank in the
+      page; or `tracker_unavailable` by N where N-1 served its one page, when N's first
+      search served and the deadline cut its second. Each holds for every call once every
+      replica runs N, and a rollback needs no step. `tests/unit/test_tracker_loom_reads.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1504. **A namespace's event refs read binds the repositories the caller may read before
       its bound** (no migration, no setting, no wire field;
       `event_refs.repositories_named`, `event_refs.cued_in_namespace`,
       `event_ref_reads.trunk_reach`, `event_ref_reads.marked_memories`,

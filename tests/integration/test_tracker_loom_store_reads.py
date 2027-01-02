@@ -172,11 +172,12 @@ async def test_similar_equals_search(synced_issues_corpus: Corpus) -> None:
 
     cfg = tracker_namespace(corpus.org, corpus.tracker)
     assert cfg is not None and cfg.store_spec is not None
-    scope = await loom_gate.read_scope(cfg)
+    reach, searched = loom_reads.similar_scope(cfg, await loom_gate.read_scope(cfg))
     request = loom_reads.similar_request(
         cfg,
         cfg.store_spec,
-        scope,
+        reach,
+        searched,
         None,
         text=text,
         frames=[],
