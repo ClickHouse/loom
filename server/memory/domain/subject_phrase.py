@@ -31,15 +31,17 @@ _EXPLICIT_CORRECTION = re.compile(
     re.IGNORECASE,
 )
 # Wording that asks for the value the subject held before the latest change.
+# `restore`, `roll back`, and `put ... back` only at the start: a later fact
+# that merely contains the word is not an undo. `the way it was` only at the end.
 _UNDO = re.compile(
-    r"\b(?:undo|revert|restore)\b"
-    r"|\broll back\b"
+    r"\b(?:undo|revert)\b"
     r"|\bgo back to\b"
-    r"|\bput\b.+\bback\b"
-    r"|\bthe way it was\b"
     r"|\bundo the\b.+\bchange\b"
     r"|\bit is\b.+\bagain\b"
-    r"|\bis\b.+\bagain\b",
+    r"|\bis\b.+\bagain\b"
+    r"|^(?:please\s+)?(?:restore|roll back)\b"
+    r"|^(?:please\s+)?put\b.+\bback\b"
+    r"|\bthe way it was\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 _UNDO_LEAD = re.compile(
@@ -157,12 +159,13 @@ def named_subject(text: str) -> str:
 def named_matches(named: str, stored: str) -> bool:
     """Whether `named` (from `named_subject`) is the subject `stored` states.
 
-    The stored subject keeps its article (`the cache region`). The undo drops
-    that article with the other leading determiners.
+    Both sides drop a leading determiner and a trailing change-word, so
+    "that last primary shard change" matches `the primary shard` and
+    `the last primary shard`.
     """
     if not named or not stored:
         return False
-    return named == stored or stored.removeprefix("the ") == named
+    return _trimmed(stored) == _trimmed(named)
 
 
 def again_value(text: str) -> str:

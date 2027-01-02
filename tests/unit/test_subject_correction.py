@@ -21,6 +21,7 @@ from server.memory.domain.subject_phrase import (
     again_value,
     correction_wording,
     explicit_correction,
+    named_matches,
     named_subject,
     subject_phrase,
     undo_wording,
@@ -135,6 +136,25 @@ def test_an_undo_names_the_stored_subject(text: str, subject: str) -> None:
     assert undo_wording(text)
     assert named_subject(text) == subject
     assert not undo_wording("the cache region is osaka")
+
+
+def test_a_fact_that_mentions_restore_is_not_an_undo() -> None:
+    assert not undo_wording("the restore window is tuesday")
+    assert not undo_wording("do not roll back the build target")
+    assert not undo_wording("the cache region stayed the way it was yesterday")
+    assert undo_wording("please restore the cache region")
+    assert named_matches(
+        named_subject("revert the last primary shard"),
+        subject_phrase("the last primary shard is delta7"),
+    )
+    assert named_matches(
+        named_subject("revert that last primary shard change"),
+        subject_phrase("the primary shard is delta7"),
+    )
+    assert not named_matches(
+        named_subject("roll back the build target change"),
+        subject_phrase("the cache region is osaka"),
+    )
 
 
 @pytest.mark.asyncio
@@ -351,6 +371,11 @@ async def test_a_subject_floor_row_does_not_mark_the_cosine_verdict(env: NS) -> 
             "the build target is west",
             "the build target is east",
         ),
+        (
+            "revert the last primary shard",
+            "the last primary shard is sigma2",
+            "the last primary shard is delta7",
+        ),
     ],
 )
 async def test_undo_phrasings_restore_the_stored_subject(
@@ -370,6 +395,24 @@ async def test_undo_phrasings_restore_the_stored_subject(
     assert res.restore_peer is not None
     assert res.restore_peer.memory_id == "m-old"
     assert [p.memory_id for p in res.refined_peers] == ["m-live"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_fact_about_restore_is_not_a_revert(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.rows.append(_row("m-live", "k-live", "the restore window is friday", dist=0.44))
+    pred = _row("m-old", "k-old", "the restore window is monday", dist=0.0)
+    pred["status"] = "superseded"
+    pred["superseded_by"] = "m-live"
+
+    async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [pred]
+
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_predecessors", history)
+    res = await _check("the restore window is tuesday")
+    assert res.verdict == "clear"
+    assert res.restore_peer is None
 
 
 @pytest.mark.asyncio
