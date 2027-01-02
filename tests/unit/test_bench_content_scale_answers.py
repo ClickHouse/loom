@@ -30,14 +30,12 @@ from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench.knowledge_retrieval import digest
-from server.auth import fanout
 from server.core import content_directory
 from server.core.schema import content_migrate
 from server.embedding import content as content_embedding
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import access_scope, content_search, copy_freshness, readable
+from server.knowledge.app import content_search
 from server.knowledge.app.search_legs import fused_rows
-from server.knowledge.domain import access_groups
 from server.knowledge.domain.access_groups import PRINCIPAL_ALL, PRINCIPAL_NAMESPACE
 from server.knowledge.domain.content_seal import doc_address
 from server.llm.embedding_route import Reads
@@ -1202,35 +1200,9 @@ async def test_an_agent_call_that_leaves_the_scope_to_the_op_reads_both_sets_on_
             ],
         ),
     ]
+    # Today's server got each call for both sets, the addressed one first; what it reads for
+    # such a call is checked on the real server by the probe's all_mine search.
     assert sorted(today_asked) == [both, both[::-1]]
-
-    # Today's server reads the same calls' namespaces as the one caller the token is: the
-    # fan-out over a token that reads both sets reads the addressed set, then the other; one
-    # scope over both, with the caller's principals and both namespaces ordinary; and a call
-    # that names the other set reads the same two.
-    async def nothing_withheld(org: str, namespaces: Sequence[str], **kw: Any) -> Any:
-        return copy_freshness.Withheld()
-
-    async def admitted(*args: Any, **kw: Any) -> None:
-        return None
-
-    monkeypatch.setattr(copy_freshness, "withheld", nothing_withheld)
-    monkeypatch.setattr(readable.authz, "check_authorized", admitted)
-    ns_ids = {"beir-arguana": 11, "beir-scidocs": 12}
-    caller = access_groups.principals(subject="bench-agent")
-    cap = settings.knowledge_search_max_namespaces
-    for addressed, other in (both, both[::-1]):
-        split = fanout.Fanout("bench", tuple(both), cap).split(addressed)
-        assert split == fanout.Split([addressed, other], [])
-        scope = await access_scope.shard_scope(
-            "bench", {ns: ns_ids[ns] for ns in split.read}, caller
-        )
-        assert scope.principals == caller
-        assert set(scope.terms) == set(scope.ordinary) == {11, 12}
-        assert await readable.readable_namespaces("bench", addressed, [other]) == [
-            addressed,
-            other,
-        ]
 
 
 async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(

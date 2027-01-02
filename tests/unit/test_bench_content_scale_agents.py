@@ -3,6 +3,7 @@ search tool is served on a local port."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import shlex
@@ -25,6 +26,7 @@ from starlette.routing import Route
 from bench import agent_command
 from bench import content_scale_agents as agents
 from bench import content_scale_gates as gates
+from server.cli.access import _add_mint_token_parser
 from server.core.read_envelope import LegCoverage, VectorLeg
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.observability import cost_accumulator
@@ -696,10 +698,17 @@ async def test_an_end_users_token_is_refused_before_any_search() -> None:
     app = _today_server(search, list(sets), subject="user:alice")
     async with agents.serving(app) as url:
         today = agents.Served(f"{url}/0", "agent-token")
-        with pytest.raises(SystemExit, match="end user user:alice's") as refused:
+        with pytest.raises(SystemExit, match=r"is an end user's \(user:alice\)") as refused:
             await agents.today_probe(today, "bench", sets)
-    assert "mint a viewer token" in str(refused.value)
-    assert "--namespaces beir-arguana,beir-scidocs --roles viewer" in str(refused.value)
+    why = str(refused.value)
+    assert "mint a viewer token for the sets' namespaces for a subject that holds" in why
+    # The remedy is a command `loom mint-token` parses once `<agent>` names the subject.
+    command = why.rpartition("(loom ")[2].removesuffix(")").replace("<agent>", "bench-agent")
+    parser = argparse.ArgumentParser()
+    _add_mint_token_parser(parser.add_subparsers())
+    minted = parser.parse_args(shlex.split(command))
+    assert (minted.subject, minted.org, minted.roles) == ("bench-agent", "bench", ["viewer"])
+    assert minted.namespaces == ["beir-arguana,beir-scidocs"]
     assert asked == []
     assert app.state.introspected == 2
 
@@ -736,7 +745,11 @@ async def test_todays_probe_refuses_a_set_its_all_mine_search_does_not_read() ->
         today = agents.Served(f"{url}/0", "agent-token")
         with pytest.raises(SystemExit, match="does not read beir-scidocs") as refused:
             await agents.today_probe(today, "bench", sets)
-    assert "knowledge_search_fanout_kinds" in str(refused.value)
+    # Each way the fan-out leaves a namespace out is named, with its remedy.
+    why = str(refused.value)
+    assert "its kind is outside knowledge_search_fanout_kinds, when it is deleted," in why
+    assert "or when knowledge_search_max_namespaces cuts it" in why
+    assert why.endswith("restore the namespace, or raise the cap")
     assert len(app.state.bodies) == 2
 
     # A reply that does not say which namespaces it read fails closed.
@@ -745,6 +758,15 @@ async def test_todays_probe_refuses_a_set_its_all_mine_search_does_not_read() ->
         today = agents.Served(f"{url}/0", "agent-token")
         with pytest.raises(SystemExit, match="cannot tell which namespaces"):
             await agents.today_probe(today, "bench", sets)
+    # So does a coverage in another shape, which names no namespace it read.
+    for coverage in (
+        {"legs": [{"leg": "knowledge", "vector": [{"method": "brute_force"}]}]},
+        {"legs": [{"leg": "knowledge", "vector": ["beir-arguana"]}]},
+        {"legs": ["knowledge"]},
+        {"legs": {"leg": "knowledge"}},
+        ["knowledge"],
+    ):
+        assert agents.vector_namespaces({"coverage": coverage}) is None
 
 
 async def test_the_tool_answers_me_as_todays_transport_and_op_do() -> None:

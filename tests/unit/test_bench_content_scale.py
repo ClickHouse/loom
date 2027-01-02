@@ -43,6 +43,7 @@ import json
 import os
 import pickle
 import re
+import select
 import subprocess
 import sys
 import threading
@@ -697,7 +698,7 @@ def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     with cli.run_lock(out) as held:
         assert held
         assert cli.main([*argv, "--resume"]) == 2
-    assert f"refused: {cli.LOCK_HELD} {out}" in capsys.readouterr().err
+    assert f"refused: another run, a drop or a guard holds {out}" in capsys.readouterr().err
     assert len(resumed) == 1
     assert read == ["svc-w", "svc-s"]
 
@@ -1138,27 +1139,28 @@ def test_a_lock_held_in_another_process_refuses_run_drop_and_guard_before_any_ch
         "    time.sleep(600)\n"
     )
     root = Path(__file__).resolve().parents[2]
-    child = subprocess.Popen(
-        [sys.executable, "-c", holder, str(out)],
-        stdout=subprocess.PIPE,
-        text=True,
-        env={**os.environ, "PYTHONPATH": str(root)},
-    )
-    try:
-        assert child.stdout is not None
-        assert child.stdout.readline() == "held\n"
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    argv = [sys.executable, "-c", holder, str(out)]
+    # Leaving the block closes the child's pipe and waits for it.
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, env=env) as child:
+        try:
+            assert child.stdout is not None
+            # A child that hangs before it prints fails the test rather than hanging it.
+            ready, _, _ = select.select([child.stdout], [], [], 120)
+            assert ready, "the process holding the lock printed nothing in 120 s"
+            assert child.stdout.readline() == "held\n"
 
-        # Refused before any check: the billing record and the Cloud API go unread.
-        assert cli.main(_hosted_argv(tmp_path, out)) == 2
-        assert capsys.readouterr().err == f"refused: {cli.LOCK_HELD} {out}\n"
-        assert read == []
-        for command in ("drop", "guard"):
-            assert cli.main([command, "--results", str(out)]) == 2
-            assert capsys.readouterr().err == f"refused: {cli.RUN_LIVE}\n"
-        assert out.read_text() == before
-    finally:
-        child.kill()
-        child.wait()
+            # Refused before any check: the billing record and the Cloud API go unread.
+            assert cli.main(_hosted_argv(tmp_path, out)) == 2
+            refusal = f"refused: another run, a drop or a guard holds {out}\n"
+            assert capsys.readouterr().err == refusal
+            assert read == []
+            for command in ("drop", "guard"):
+                assert cli.main([command, "--results", str(out)]) == 2
+                assert capsys.readouterr().err == f"refused: {cli.RUN_LIVE}\n"
+            assert out.read_text() == before
+        finally:
+            child.kill()
 
     # The kernel let go of the lock of the process killed while it held it.
     with cli.run_lock(out) as held:

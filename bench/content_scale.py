@@ -807,38 +807,43 @@ def billing_refusal(args: argparse.Namespace) -> str | None:
 
 
 def _refused(args: argparse.Namespace) -> str | None:
-    """Why `run` may not start. Each check returns its reason, or raises OSError or
-    ValueError naming an input file it cannot use, which `run` refuses on too. A hosted rung
-    checks first that it would overwrite no record of services still billing."""
-    rung = gates.RUNGS[args.rung]
-    endpoints = (
-        {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
-    )
-    why = billing_refusal(args) if rung.hosted else None
-    why = why or gates.hosted_refusal(rung, endpoints, args.approve_spend)
-    if why is None and rung.name == "H1":
-        why = rung_l_refusal(args)
-    if why is None and rung.name == "H3":
-        why = generator_refusal(args)
-    if why is None and rung.hosted and rung.name not in gates.LEGS:
-        why = f"rung {rung.name}'s legs are not in this harness yet"
-    # The build's capabilities refuse before a hosted run's own checks, which read its
-    # corpus whole.
-    why = why or gates.refusal(rung)
-    if why is None and not rung.hosted:
-        why = rig_refusal(args)
-    # Off Linux each loader would fail once its load is written, and again on a resume.
-    if why is None and rung.hosted and sys.platform != "linux":
-        why = f"rung {rung.name} runs on Linux: its loaders read their peak RSS from /proc"
-    if why is None and rung.hosted:
-        from bench import content_scale_hosted as hosted
+    """Why `run` may not start: a check's reason, or the OSError or ValueError, naming the
+    file, of an input file a check cannot use. A hosted rung checks first that it would
+    overwrite no record of services still billing."""
+    try:
+        rung = gates.RUNGS[args.rung]
+        endpoints = (
+            {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
+        )
+        why = billing_refusal(args) if rung.hosted else None
+        why = why or gates.hosted_refusal(rung, endpoints, args.approve_spend)
+        if why is None and rung.name == "H1":
+            why = rung_l_refusal(args)
+        if why is None and rung.name == "H3":
+            why = generator_refusal(args)
+        if why is None and rung.hosted and rung.name not in gates.LEGS:
+            why = f"rung {rung.name}'s legs are not in this harness yet"
+        # The build's capabilities refuse before a hosted run's own checks, which read its
+        # corpus whole.
+        why = why or gates.refusal(rung)
+        if why is None and not rung.hosted:
+            why = rig_refusal(args)
+        # Off Linux each loader would fail once its load is written, and again on a resume.
+        if why is None and rung.hosted and sys.platform != "linux":
+            why = f"rung {rung.name} runs on Linux: its loaders read their peak RSS from /proc"
+        if why is None and rung.hosted:
+            from bench import content_scale_hosted as hosted
 
-        why = hosted.refusal(args)
-        # Last, as it reads each service from the Cloud API.
-        if why is None:
-            why = asyncio.run(
-                hosted.service_refusal(args.cloud_org, list(args.service), args.writer, args.search)
-            )
+            why = hosted.refusal(args)
+            # Last, as it reads each service from the Cloud API.
+            if why is None:
+                why = asyncio.run(
+                    hosted.service_refusal(
+                        args.cloud_org, list(args.service), args.writer, args.search
+                    )
+                )
+    except (OSError, ValueError) as e:  # an input file a check cannot use
+        return str(e)
     return why
 
 
@@ -861,25 +866,18 @@ def run(args: argparse.Namespace) -> int:
     each service, so none reads a file a live run, a drop or a guard's reading writes. Rung
     L's results are local: it takes no lock."""
     if args.rung == "L":
-        return 2 if _refuses(args) else _rung_l(args)
-    out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with run_lock(out) as held:
-        if not held:
-            print(f"refused: {LOCK_HELD} {args.out}", file=sys.stderr)
-            return 2
-        return 2 if _refuses(args) else _hosted(args, out)
-
-
-def _refuses(args: argparse.Namespace) -> bool:
-    """Whether a check refuses `run` (`_refused`), printing why when one does."""
-    try:
         why = _refused(args)
-    except (OSError, ValueError) as e:  # an input file a check cannot use
-        why = str(e)
-    if why is not None:
-        print(f"refused: {why}", file=sys.stderr)
-    return why is not None
+        if why is None:
+            return _rung_l(args)
+    else:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with run_lock(out) as held:
+            why = _refused(args) if held else f"another run, a drop or a guard holds {args.out}"
+            if why is None:
+                return _hosted(args, out)
+    print(f"refused: {why}", file=sys.stderr)
+    return 2
 
 
 def _hosted(args: argparse.Namespace, out: Path) -> int:
@@ -952,9 +950,6 @@ def run_lock(path: Path) -> Iterator[bool]:
 
 # Why `drop` and `guard` leave the results of a run that holds its lock.
 RUN_LIVE = "the run is still running: it drops or keeps its services as it ends"
-# Why a hosted run does not start on results whose lock another process holds: a run holds
-# it while it lives, and a drop and each reading of a guard while they act.
-LOCK_HELD = "another run, a drop or a guard holds"
 
 
 @contextlib.contextmanager

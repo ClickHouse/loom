@@ -2812,48 +2812,55 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
     from a caller that is no end user: addressed with 400, named with 422, both
     `VALIDATION_FAILED`. The shard path reads the sets a call reaches as the addressed set's
     reader, with the other sets' documents besides, so every call reads the distractors at
-    the share one reader was drawn to. Today's path reads every namespace a call reaches as
-    the one caller the token is, with one set of principals for all of them, and the sets'
-    namespaces there hold the sets' documents alone, with no distractors. Before anything is
-    written, the token is read on today's server: its subject and its claim (`/v1/whoami`),
-    and what the server lets it read (`namespace.list_accessible`), since a flat token also
-    reads where its subject holds a grant. An end user's token (`user:<id>`, which an
-    end-user issuer signs) refuses the run, since today's server reads a call with no
-    `namespace_scope` as `this` for an end user, where the shard path's tool reads it as
-    `all_mine`: mint a viewer token for the sets' namespaces. A token that reads the whole
-    org or a namespace outside the two sets' namespaces refuses the run, since an `all_mine`
+    the share one reader was drawn to. Today's path reads every namespace a call reaches
+    with the one token, and the sets' namespaces there hold the sets' documents alone, with
+    no distractors.
+
+    Before anything is written, the token is read on today's server: its subject and its
+    claim (`/v1/whoami`), and what the server lets it read (`namespace.list_accessible`),
+    since a flat token also reads where its subject holds a grant. An end user's token
+    (`user:<id>`, which an end-user issuer signs) refuses the run, since today's server
+    reads a call with no `namespace_scope` as `this` for an end user, where the shard path's
+    tool reads it as `all_mine`: mint a viewer token for the sets' namespaces for a subject
+    that holds no other grant, as the example above does. A token that reads the whole org
+    or a namespace outside the two sets' namespaces refuses the run, since an `all_mine`
     search would reach it on today's path alone: mint it for the two sets for a subject that
     holds no other grant, or scope it to them with `--namespace-role`, whose claim a grant
     does not widen. Then today's is searched in each set's namespace, once as the tool asks
     it and once with `all_mine` and `coverage: "full"`, whose knowledge leg names each
     namespace its vector search ranked. An error or an empty page refuses the run, and so
-    does a set the `all_mine` search does not read, or a reply that does not say which it
-    read: the server's fan-out leaves out a namespace whose kind its
-    `knowledge_search_fanout_kinds` does not name, a setting no viewer token can read, so
-    register the set's namespace under a kind the setting names, or add its kind to the
-    setting. The two runs of a task get the same request but for the tool's address, whose
-    path starts with a prefix of the task's own. A task succeeds when a document the reply
-    relies on is among the query's relevant ones; a run past its budget fails, unless
-    today's server still held one of its relayed calls when the run ended, which makes it
-    broken. A run is broken when the agent command crashes or answers outside the contract,
-    or when today's server left one of its relayed calls with no reply by the time the run
-    ended, or answered it with a server error, a 429 or a 401, since an agent whose search
-    failed still replies and its task would count as a failure of today's path. A 403 or a
-    404 from today's server is the op refusing the call, which fails the task and breaks no
-    run: a call outside the sets' namespaces, which the shard path's tool refuses too, or,
-    in a namespace the probe found the token reads, a grant revoked or a namespace removed
-    after the probe, a change to the run's own setup. A task whose run broke on either path
-    is left out and replaced by the next test query while the broken tasks stay within a
-    tenth of those asked; past that no task starts and the verdict stays unresolved, which
-    may mean today's server failed rather than the agent command. No row is written when no
-    agent searched the shard path's tool. The verdict passes when the paired bootstrap's
-    lower bound of the shard path's success minus today's stays above -3 points over 300
-    tasks or more. Each run's model dollars are saved in the results' spend as it ends,
-    beside the spend an earlier run saved in `--out`: priced from its reply's usage or, for
-    a run that ended with no reply, from the usage file its request names (`usage_file`);
-    the row's `unreplied_runs` counts those runs. A run with no reply and no usage file,
-    usage with no price, or usage by model that holds fewer tokens than its totals stops the
-    run. The usage files are in a temporary directory, removed once the tasks end or stop.
+    does a reply that does not say which namespaces it read, or a set the `all_mine` search
+    does not read. The server's fan-out leaves a namespace out when its kind is outside
+    `knowledge_search_fanout_kinds`, when it is deleted, or when
+    `knowledge_search_max_namespaces` cuts it, and no viewer token can read those settings:
+    register the set's namespace under a kind the setting names or add its kind to the
+    setting, restore the namespace, or raise the cap.
+
+    The two runs of a task get the same request but for the tool's address, whose path
+    starts with a prefix of the task's own. A task succeeds when a document the reply relies
+    on is among the query's relevant ones; a run past its budget fails, unless today's
+    server still held one of its relayed calls when the run ended, which makes it broken. A
+    run is broken when the agent command crashes or answers outside the contract, or when
+    today's server left one of its relayed calls with no reply by the time the run ended, or
+    answered it with a server error, a 429 or a 401, since an agent whose search failed
+    still replies and its task would count as a failure of today's path. A 403 or a 404 from
+    today's server is the op refusing the call, which fails the task and breaks no run: a
+    call outside the sets' namespaces, which the shard path's tool refuses too, or, in a
+    namespace the probe found the token reads, a grant revoked or a namespace removed after
+    the probe, a change to the run's own setup.
+
+    A task whose run broke on either path is left out and replaced by the next test query
+    while the broken tasks stay within a tenth of those asked; past that no task starts and
+    the verdict stays unresolved, which may mean today's server failed rather than the agent
+    command. No row is written when no agent searched the shard path's tool. The verdict
+    passes when the paired bootstrap's lower bound of the shard path's success minus today's
+    stays above -3 points over 300 tasks or more. Each run's model dollars are saved in the
+    results' spend as it ends, beside the spend an earlier run saved in `--out`: priced from
+    its reply's usage or, for a run that ended with no reply, from the usage file its
+    request names (`usage_file`); the row's `unreplied_runs` counts those runs. A run with
+    no reply and no usage file, usage with no price, or usage by model that holds fewer
+    tokens than its totals stops the run. The usage files are in a temporary directory,
+    removed once the tasks end or stop.
 
 - The corpus is real text (`--texts`, a UTF-8 JSONL file of `{"text": ..., "path": ...}`
   documents), chunked as a write chunks it and embedded by the content embedder the settings

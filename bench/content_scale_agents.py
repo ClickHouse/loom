@@ -502,11 +502,12 @@ async def token_reads(client: httpx.AsyncClient, org: str, asked: Sequence[str])
     sets = ", ".join(asked)
     if principal_id(subject, USER):
         raise SystemExit(
-            f"the agent's token in {TOKEN} is end user {subject}'s: today's knowledge.search "
-            'reads a call that leaves out namespace_scope as "this" for an end user, and the '
-            "shard path's tool as all_mine, so the pairs would compare unlike reads: mint a "
-            f"viewer token for the sets' namespaces (loom mint-token --namespaces "
-            f"{','.join(asked)} --roles viewer)"
+            f"the agent's token in {TOKEN} is an end user's ({subject}): today's "
+            'knowledge.search reads a call that leaves out namespace_scope as "this" for an '
+            "end user, and the shard path's tool as all_mine, so the pairs would compare "
+            "unlike reads: mint a viewer token for the sets' namespaces for a subject that "
+            f"holds no other grant (loom mint-token --subject <agent> --org {org} "
+            f"--namespaces {','.join(asked)} --roles viewer)"
         )
     past = "which an all_mine search would reach on today's path alone"
     if reads_org or "*" in claimed:
@@ -536,9 +537,10 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None
     names each namespace its vector search ranked. Once it passes, the token reads the sets'
     namespaces and no other, and an `all_mine` call reads every set there, as it does on the
     shard path: the server's fan-out leaves out a namespace of a kind
-    `knowledge_search_fanout_kinds` does not name, and no viewer token can read that
-    setting. SystemExit on an error, an empty page, a set the `all_mine` search did not
-    read, or a reply that does not say which it read."""
+    `knowledge_search_fanout_kinds` does not name, a deleted one, or one past
+    `knowledge_search_max_namespaces`, and no viewer token can read those settings.
+    SystemExit on an error, an empty page, a set the `all_mine` search did not read, or a
+    reply that does not say which it read."""
     headers = {"Authorization": f"Bearer {today.token}"}
     async with httpx.AsyncClient(base_url=today.base_url, headers=headers, timeout=PROBE_S) as c:
         await token_reads(c, org, list(asked))
@@ -550,7 +552,7 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None
                 reply = got.json()
                 if not isinstance(reply, dict):
                     raise TypeError("the reply is not a JSON object")
-            except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            except (httpx.HTTPError, ValueError, TypeError) as e:
                 raise SystemExit(
                     f"today's knowledge.search at {today.base_url} in {body['namespace']}: {e}"
                 ) from e
@@ -581,17 +583,22 @@ async def today_probe(today: Served, org: str, asked: Mapping[str, str]) -> None
                 raise SystemExit(
                     f"an all_mine search in {namespace} on today's server at {today.base_url} "
                     f"does not read {', '.join(missing)}, so an all_mine call would read fewer "
-                    "sets there than on the shard path: the server's fan-out leaves out a "
-                    "namespace whose kind is outside its knowledge_search_fanout_kinds, so "
-                    "register it under a kind the setting names, or add its kind to the setting"
+                    "sets there than on the shard path. Today's fan-out leaves a namespace "
+                    "out when its kind is outside knowledge_search_fanout_kinds, when it is "
+                    "deleted, or when knowledge_search_max_namespaces cuts it: register the "
+                    "set under a kind the setting names or add its kind to the setting, "
+                    "restore the namespace, or raise the cap"
                 )
 
 
 def vector_namespaces(reply: Mapping[str, Any]) -> set[str] | None:
     """The namespaces a knowledge.search reply's knowledge leg ranked by vector, one
     `coverage.legs[].vector` entry each, which the full coverage view lists whole; None when
-    the reply lists none."""
-    for leg in (reply.get("coverage") or {}).get("legs") or []:
-        if leg.get("leg") == "knowledge" and leg.get("vector"):
-            return {v["namespace"] for v in leg["vector"]}
+    the reply lists none, or not in that shape."""
+    try:
+        for leg in (reply.get("coverage") or {}).get("legs") or []:
+            if leg.get("leg") == "knowledge" and leg.get("vector"):
+                return {v["namespace"] for v in leg["vector"]}
+    except (AttributeError, KeyError, TypeError):  # a coverage in another shape
+        return None
     return None
