@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import bind_query
 
 import server.code.app.blame as h
 import server.code.app.symbol.history as hs
 from server.code.api.models_history import CodeBlameRangeInput, CodeHistoryInput
 from server.code.app import answers_cache, answers_entry
 from server.code.app.index import pr_reviews as pr
+from server.code.app.index import review_placement
 from server.code.domain.index import blame_range as br
 from server.code.store.index import CodeRepo
 
@@ -99,6 +102,42 @@ async def test_one_keyed_read_without_final_for_every_pr() -> None:
     await repo.review_comments_on_prs(ORG, NS, [], [PATH])
     await repo.review_comments_on_prs(ORG, NS, [1], [PATH], per_pr=0)
     assert len(ch.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_review_placement_reads_keep_long_paths_and_words_within_http_fields() -> None:
+    # Escaping apostrophes doubles the width of these otherwise valid Git path segments.
+    prefix = ("'" * 200 + "/") * 18
+    paths = [f"{prefix}{i:03d}.py" for i in range(20)]
+    words = [f"{'a' * 180}{i:03d}" for i in range(800)]
+    ch = _CH()
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+
+    def bound(params: dict[str, Any], key: str) -> list[str]:
+        return [
+            value
+            for name, part in params.items()
+            if name == key or name.startswith(f"{key}_")
+            for value in part
+        ]
+
+    async def check(read: Awaitable[Any], statements: int, *, with_words: bool = False) -> None:
+        await read
+        assert len(ch.calls) == statements
+        assert [path for _, params in ch.calls for path in bound(params, "paths")] == paths
+        for sql, params in ch.calls:
+            _, fields = bind_query(sql, params, UTC)
+            sizes = {name: len(field.encode()) for name, field in fields.items()}
+            assert max(sizes.values()) <= 128 * 1024, sizes
+            if with_words:
+                assert bound(params, "words") == words
+        ch.calls.clear()
+
+    await check(repo.review_comments_for(ORG, NS, paths, newest_per_definition=True), 1)
+    await check(repo.review_comments_on_prs(ORG, NS, [1], paths), 1)
+    await check(repo.paths_indexed(ORG, NS, paths), 3)
+    await check(repo.definitions_held(ORG, NS, paths, words, "test-model"), 3, with_words=True)
+    await check(review_placement._definition_rows(repo, ORG, NS, paths), 3)
 
 
 def test_fold_is_bounded_newest_first_humans_only_and_counts_the_file() -> None:

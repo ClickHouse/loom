@@ -8,12 +8,13 @@ import os
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import bind_query
 
 from server.clients.github import ReviewComment, parse_review_comment
 from server.code.app.index import gitrepo, mirror_locks, mirrors, packs, review_placement
@@ -618,6 +619,45 @@ async def _shown(
     assert got is not None
     shown, count = got[7]
     return [r["reviewer"] for r in shown], count
+
+
+async def test_a_full_range_of_a_long_path_keeps_its_reviews_and_file_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if clickhouse_local.CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    mirror = _Mirror(tmp_path, monkeypatch)
+    path = "svc/" + "a" * 120 + ".py"
+    source = "".join(f"def calculate_{i:03d}(): return 0\n" for i in range(400))
+    at = _at_head(mirror, source, path)
+    lines = (1, 400)
+    keys = await review_placement.definitions_in_range_at(*at, [path], lines)
+    assert len(keys) == 800
+    _, unsplit = bind_query(
+        "SELECT {within:Array(String)}", {"within": ["\n".join(key) for key in keys]}, UTC
+    )
+    assert len(unsplit["param_within"].encode()) > 128 * 1024
+
+    name, sid = next(
+        (name, sid) for _, name, sid in keys if sid and name.endswith("::calculate_399")
+    )
+    on_id, on_name, file_only = (_comment(cid, at[2], 400) for cid in (3, 2, 1))
+    on_id.symbol, on_id.symbol_id, on_id.symbol_overloaded = name, sid, True
+    on_id.author = "on_id"
+    on_name.symbol, on_name.symbol_id, on_name.author = name, "old-signature", "on_name"
+    for comment in (on_id, on_name, file_only):
+        comment.path = path
+    stored = review_rows("o", "n", 7, [on_id, on_name, file_only])
+    ch = clickhouse_local.FieldBoundCH(
+        tmp_path / "reviews", clickhouse_local.ddl("code_pr_reviews"), *map(_inserted, stored)
+    )
+    got = await reviews_for(CodeRepo(ch), "o", "n", [7], [path], per_pr=3, lines=lines, at=at)
+
+    assert ch.statements == 1
+    assert got is not None
+    shown, count = got[7]
+    assert [r["reviewer"] for r in shown] == ["on_id", "on_name"]
+    assert count == 3
 
 
 @pytest.mark.parametrize(

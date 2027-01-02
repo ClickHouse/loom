@@ -12,6 +12,7 @@ from typing import Any, TypedDict, cast
 from server.code.domain import pr_reviews
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _pr_within_head
+from server.core.ch_params import fits, one_of
 
 
 class ContextPackRow(TypedDict):
@@ -95,6 +96,10 @@ class ReviewsMixin(CodeRepoBase):
         alone would keep the review of a PR that merged after the bound."""
         if not paths:
             return []
+        wanted = paths[:50]
+        in_paths, path_params = "path IN {paths:Array(String)}", {"paths": wanted}
+        if not fits(wanted):
+            in_paths, path_params = one_of("path", wanted, "paths")
         # PR numbers and merge times only: a `files` filter reads the array column
         where_before = (
             """AND comment_created_at < {before:DateTime}
@@ -114,7 +119,7 @@ class ReviewsMixin(CodeRepoBase):
                    author, body, comment_created_at
             FROM loom.code_pr_reviews FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
+              AND {in_paths} AND tombstoned_at IS NULL
               AND pr_number != {{excl:UInt32}} AND in_reply_to = 0
               AND comment_id != 0
               AND (NOT {{humans:Bool}} OR is_bot = false)
@@ -128,7 +133,7 @@ class ReviewsMixin(CodeRepoBase):
                 "offset": offset,
                 "org": org,
                 "ns": ns,
-                "paths": paths[:50],
+                **path_params,
                 "excl": exclude_pr,
                 "humans": humans_only,
                 "limit": limit,
@@ -167,8 +172,18 @@ class ReviewsMixin(CodeRepoBase):
         nums = sorted({int(n) for n in pr_numbers if n})[: pr_reviews.MAX_PRS]
         if not nums or not paths or per_pr <= 0:
             return []
+        wanted = list(dict.fromkeys(paths))[:20]
+        in_paths, path_params = "path IN {paths:Array(String)}", {"paths": wanted}
+        if not fits(wanted):
+            in_paths, path_params = one_of("path", wanted, "paths")
+        keys = ["\n".join(key) for key in within or []]
+        in_symbol, within_params = one_of(
+            "concat(path, '\\n', symbol, '\\n', symbol_id)", keys, "within"
+        )
+        # Both predicates share the same bound chunks.
+        in_name, _ = one_of("concat(path, '\\n', symbol, '\\n')", keys, "within")
         return await self._ch.query_all(
-            """
+            f"""
             SELECT pr_number, comment_id, path, line, author, excerpt,
                    comment_created_at, on_file, in_range
             FROM (
@@ -182,36 +197,33 @@ class ReviewsMixin(CodeRepoBase):
                 FROM (
                     SELECT pr_number, comment_id, path, line, author, is_bot,
                            tombstoned_at, comment_created_at,
-                           substringUTF8(body, 1, {chars:UInt32}) AS excerpt,
-                           ({anywhere:Bool}
-                            OR concat(path, '\\n', symbol, '\\n', symbol_id)
-                               IN {within:Array(String)}
-                            OR (NOT symbol_overloaded AND concat(path, '\\n', symbol, '\\n')
-                               IN {within:Array(String)})) AS in_range
+                           substringUTF8(body, 1, {{chars:UInt32}}) AS excerpt,
+                           ({{anywhere:Bool}} OR {in_symbol}
+                            OR (NOT symbol_overloaded AND {in_name})) AS in_range
                     FROM loom.code_pr_reviews
-                    WHERE org = {org:String} AND namespace = {ns:String}
-                      AND pr_number IN {nums:Array(UInt32)}
-                      AND path IN {paths:Array(String)}
+                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                      AND pr_number IN {{nums:Array(UInt32)}}
+                      AND {in_paths}
                       AND comment_id != 0
                     ORDER BY version DESC
                     LIMIT 1 BY pr_number, comment_id
                 )
                 WHERE tombstoned_at IS NULL AND is_bot = false AND author != ''
-                  AND lower(author) NOT IN {bots:Array(String)}
+                  AND lower(author) NOT IN {{bots:Array(String)}}
                   AND NOT startsWith(lower(author), 'robot-')
-                  AND NOT arrayExists(s -> endsWith(lower(author), s), {sfx:Array(String)})
+                  AND NOT arrayExists(s -> endsWith(lower(author), s), {{sfx:Array(String)}})
             )
-            WHERE (in_range AND rn <= {per:UInt32}) OR rn = 1
+            WHERE (in_range AND rn <= {{per:UInt32}}) OR rn = 1
             ORDER BY pr_number, in_range DESC, comment_created_at DESC, comment_id DESC
-            LIMIT {limit:UInt32}
+            LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "nums": nums,
-                "paths": list(dict.fromkeys(paths))[:20],
+                **path_params,
                 "anywhere": within is None,
-                "within": ["\n".join(key) for key in within or []],
+                **within_params,
                 "chars": max(1, int(excerpt_chars)),
                 "per": int(per_pr),
                 "bots": [b.lower() for b in (bots or [])],

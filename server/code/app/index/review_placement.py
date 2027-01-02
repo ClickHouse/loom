@@ -45,6 +45,7 @@ from server.code.domain.extract.lane_tree import TwinSymbol
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.store.pr_reviews_rows import ReviewComment
 from server.core.ch import own_write_reads
+from server.core.ch_params import chunks
 from server.embedding.embedder import served_model_label
 from server.observability import degradations
 from server.settings import settings
@@ -280,11 +281,13 @@ async def definitions_in_range_at(
 
 
 async def _definition_rows(repo: Any, org: str, ns: str, paths: list[str]) -> list[dict[str, Any]]:
-    if not paths:
-        return []
-    rows: list[dict[str, Any]] = await repo.functions_for_paths(
-        org, ns, paths, limit=_ROWS_LIMIT, kinds=PLACED_KINDS, source_only=True
-    )
-    if len(rows) >= _ROWS_LIMIT:
-        raise RuntimeError(f"more than {_ROWS_LIMIT} definitions in {len(paths)} files")
+    rows: list[dict[str, Any]] = []
+    for batch in chunks(paths):
+        rows.extend(
+            await repo.functions_for_paths(
+                org, ns, batch, limit=_ROWS_LIMIT, kinds=PLACED_KINDS, source_only=True
+            )
+        )
+        if len(rows) >= _ROWS_LIMIT:
+            raise RuntimeError(f"more than {_ROWS_LIMIT} definitions in {len(paths)} files")
     return rows
