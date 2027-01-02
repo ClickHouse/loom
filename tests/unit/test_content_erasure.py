@@ -935,6 +935,42 @@ async def test_a_user_step_whose_writers_a_move_holds_runs_again_without_countin
     assert not saga._gives_back_attempt(saga_steps.ErasureStepError(step, starting.value))
 
 
+async def test_a_speaker_wait_end_and_note_whose_writers_a_move_holds_run_again_uncounted(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A speaker step's wait and end of a shard document, and its release's note of the
+    decision keys, go through the writer as the user step's entries do: MoveHoldsWriters
+    while a move holds the writers, whose attempt the saga gives back."""
+    moving = Directory(**{**TEAM.__dict__, "state": "moving", "target": (ShardRange(0, 1, 2),)})
+    fakes.entries = [moving]
+    sent: list[cb.Entry] = []
+
+    async def starting(_entry: Directory, entries: Sequence[cb.Entry]) -> list[None]:
+        sent.extend(entries)
+        raise content_writer.WriterStarting(30)
+
+    monkeypatch.setattr(content_writer, "submit", starting)
+    monkeypatch.setattr(content_speaker, "_decision_keys", AsyncMock(return_value={}))
+    head = _stored(b"a" * 16, 2, "live")
+    d = content_speaker.ShardDocument(_uri(b"a" * 16), (head,), head)
+    erasure = str(uuid.uuid4())
+    freed = content_speaker.Freed((1,))
+    for call in (
+        content_speaker.wait(moving, erasure, "speaker", [content_speaker.Wait(d, (1,))]),
+        content_speaker.end(moving, [(d.source_uri, 2)], kept=(), erasure_id=erasure, actor="a"),
+        content_speaker.note_decisions(moving, erasure, d, freed, ["m:acme/team/ship"]),
+    ):
+        with pytest.raises(MoveHoldsWriters) as e:
+            await call
+        assert saga._gives_back_attempt(saga_steps.ErasureStepError("speaker.rewrite", e.value))
+    assert [(x.op, x.content_version) for x in sent] == [
+        (cb.Op.CARRY, 2),
+        (cb.Op.ERASE, 2),
+        (cb.Op.CARRY, 2),
+    ]
+    assert sent[2].rows["hold_waits"][0]["decision_keys"] == ["m:acme/team/ship"]
+
+
 async def test_a_user_step_waits_out_a_restore_of_any_namespace_of_the_org(
     fakes: _Fakes,
 ) -> None:

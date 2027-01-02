@@ -1310,6 +1310,38 @@ async def test_the_waits_of_a_speaker_erasure_are_read_by_document_and_by_erasur
     assert await shard_store.erasures_waiting(c, 7, [], both, apart=apart) == set()
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_decision_keys_a_wait_keeps_are_read_by_hold_and_document(
+    tmp_path: Path,
+) -> None:
+    """On a shard's `hold_waits` table: each row of one erasure with decision keys, done or
+    waiting, of any scope, its newest row's keys."""
+    c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
+    a, b, d = (bytes([n]) * 16 for n in (1, 2, 3))
+    rows = [
+        (1, _EARLY, a, 0, "speaker", "['k1']", 1),
+        (1, _EARLY, a, 0, "speaker_added", "['k1', 'k2']", 2),
+        (2, _EARLY, a, 1, "speaker", "['k3']", 1),
+        (1, _EARLY, b, 0, "speaker", "[]", 1),
+        (1, _LATE, d, 0, "speaker", "['k4']", 1),
+    ]
+    c.create(
+        "INSERT INTO hold_waits (org_id, ns_id, hold, erasure, doc_key, done, org, user_id, "
+        "scope_type, decision_keys, ins_time) VALUES "
+        + ", ".join(
+            f"(7, 11, {hold}, '{e}', unhex('{k.hex()}'), {done}, 'acme', '-', '{scope}', "
+            f"{keys}, toDateTime64({at}, 3))"
+            for hold, e, k, done, scope, keys, at in rows
+        )
+    )
+    assert await shard_store.decision_keys(c, 7, 11, _EARLY, [a, b, d]) == {
+        (1, a): ("k1", "k2"),
+        (2, a): ("k3",),
+    }
+    assert await shard_store.decision_keys(c, 7, 11, _LATE, [a, d]) == {(1, d): ("k4",)}
+    assert await shard_store.decision_keys(c, 7, 21, _EARLY, [a]) == {}
+
+
 async def test_an_erasure_waits_while_a_content_shard_keeps_one_of_its_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

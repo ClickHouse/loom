@@ -186,11 +186,6 @@ class ShardDocument:
             if h.content_version in versions
         ]
 
-    def ends_below_live(self) -> list[tuple[str, int]]:
-        """`ends_below` while the head is live, else `ends`."""
-        live = self.head is not None and self.head.state == "live"
-        return self.ends_below() if live else self.ends()
-
     def newest(self) -> int:
         """The newest version stored: the one a wait of the document is carried on."""
         return max(h.content_version for h in self.heads)
@@ -389,51 +384,79 @@ class Freed:
 
 async def wait(entry: Entry, erasure_id: str, scope_type: str, waits: Sequence[Wait]) -> None:
     """A `hold_waits` row of scope `scope_type` per hold of each of `waits`, carried
-    through the writer on the document's newest version, so the batch log a restore replays
-    holds it. The release leg runs it once no hold names the document
-    (`content_erasure.finish_waits`)."""
+    through the writer (`_carry_waits`). A row keeps the decision keys the row it replaces
+    holds, whatever its scope, as the cell's `record_waits` keeps them. The release leg runs
+    it once no hold names the document (`content_erasure.finish_waits`)."""
+    if not waits:
+        return
     erasure = uuid.UUID(erasure_id)
+    kept = await _decision_keys(entry, erasure, [doc_address(w.doc.source_uri) for w in waits])
+    docs = []
+    for w in waits:
+        key = doc_address(w.doc.source_uri)
+        rows = [
+            content_holds.wait_row(
+                entry,
+                hold,
+                erasure,
+                key,
+                "-",
+                done=False,
+                scope_type=scope_type,
+                versions=w.versions,
+                decision_keys=kept.get((hold, key), ()),
+            )
+            for hold in w.holds
+        ]
+        docs.append((w.doc, rows))
+    await _carry_waits(entry, docs)
+
+
+async def _carry_waits(
+    entry: Entry, docs: Sequence[tuple[ShardDocument, Sequence[dict[str, Any]]]]
+) -> None:
+    """The `hold_waits` rows of each document of `docs` carried through the writer on its
+    newest version, so the batch log a restore replays holds them."""
     await content_erasure.write_waits(
         entry,
         [
             cb.Entry(
-                w.doc.source_uri,
+                d.source_uri,
                 cb.Op.CARRY,
-                content_version=w.doc.newest(),
-                rows={
-                    "hold_waits": tuple(
-                        content_holds.wait_row(
-                            entry,
-                            hold,
-                            erasure,
-                            doc_address(w.doc.source_uri),
-                            "-",
-                            done=False,
-                            scope_type=scope_type,
-                            versions=w.versions,
-                        )
-                        for hold in w.holds
-                    )
-                },
+                content_version=d.newest(),
+                rows={"hold_waits": tuple(rows)},
             )
-            for w in waits
+            for d, rows in docs
         ],
     )
 
 
+async def _decision_keys(
+    entry: Entry, erasure: uuid.UUID, doc_keys: Collection[bytes]
+) -> dict[tuple[int, bytes], tuple[str, ...]]:
+    """The decision keys the rows of `erasure` of `doc_keys` hold on `entry`'s shards, by
+    (hold, doc_key)."""
+    found: dict[tuple[int, bytes], tuple[str, ...]] = {}
+    for shard_id, keys in sorted(_by_shard(entry, doc_keys).items()):
+        c = await content_directory.writer_client(shard_id)
+        found |= await shard_holds.decision_keys(c, entry.org_id, entry.ns_id, erasure, keys)
+    return found
+
+
 async def note_decisions(
-    entry: Entry, erasure_id: str, doc_key: bytes, freed: Freed, keys: Collection[str]
+    entry: Entry, erasure_id: str, d: ShardDocument, freed: Freed, keys: Collection[str]
 ) -> None:
-    """The `speaker` waits of `freed` written again naming `keys` too, before the purge
-    of those decisions, which deletes their heads first: a purge left unconfirmed is tried
-    again by key, as `hold_waits.note_decision_keys` does on the cell."""
-    c = await content_directory.writer_client(entry.shard_of(doc_key))
+    """The `speaker` waits of `freed`, of the document `d`, written again naming `keys`
+    too, through the writer as `wait` writes them, before the purge of those decisions,
+    which deletes their heads first: a purge left unconfirmed is tried again by key, after
+    a restore's replay too, as `hold_waits.note_decision_keys` does on the cell."""
+    erasure = uuid.UUID(erasure_id)
     rows = [
         content_holds.wait_row(
             entry,
             hold,
-            uuid.UUID(erasure_id),
-            doc_key,
+            erasure,
+            doc_address(d.source_uri),
             "-",
             done=False,
             scope_type=SPEAKER_WAIT,
@@ -441,7 +464,7 @@ async def note_decisions(
         )
         for hold in freed.holds
     ]
-    await shard_holds.insert_waits(c, rows)
+    await _carry_waits(entry, [(d, rows)])
 
 
 async def rewrite(entry: Entry, key: SpeakerKey, d: LoadedDoc, planned: PlannedRewrite) -> bool:

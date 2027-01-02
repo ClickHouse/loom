@@ -39,7 +39,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   the user step's do: a shard deletes an original only with its namespace's drop.
 - A speaker erasure's steps (`content_speaker`) end the versions of the documents they
   change through the same writers (`end_versions`), and write a held document's waits
-  through them too (`write_waits`).
+  through them too (`write_waits`), as its release writes the decision keys it notes on a
+  wait.
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
   the scope its row names: the user step for a user's; a speaker erasure's release for
   one of its scopes (`speaker_saga.release_on_shard`, `release_ends_on_shard`), whose
@@ -262,7 +263,8 @@ async def placed(org: str, namespaces: Sequence[str]) -> list[Entry]:
 
 async def write_waits(entry: Entry, waits: Sequence[cb.Entry]) -> None:
     """The carries of the `hold_waits` rows of a speaker step's held documents
-    (`content_speaker.wait`) through `entry`'s writer, apart from the step's other entries,
+    (`content_speaker.wait`), or of the waits its release notes decision keys on
+    (`note_decisions`), through `entry`'s writer, apart from the step's other entries,
     checked against the placement the step read first."""
     if not waits:
         return
