@@ -238,8 +238,17 @@ async def test_a_continuation_needs_one_adjacent_header(change: str) -> None:
     assert order[0] == rows[0] and not st.go_result_windows
 
 
-@pytest.mark.parametrize("ambiguous", [True, False])
-async def test_another_branch_below_the_cursor_limit_still_counts(ambiguous: bool) -> None:
+@pytest.mark.parametrize(
+    ("body", "ambiguous"),
+    [
+        (_BRANCH, True),
+        ("    b.sheet.Text = mode\n", True),
+        ("    b.sheet.Offset = len(mode)\n", False),
+    ],
+)
+async def test_another_branch_below_the_cursor_limit_still_counts(
+    body: str, ambiguous: bool
+) -> None:
     rows, st = _rows(split=True), _state()
     head = rows.pop()
     source = rows[4]
@@ -251,7 +260,6 @@ async def test_another_branch_below_the_cursor_limit_still_counts(ambiguous: boo
             "end_line": source.end_line + 1,
         }
     )
-    body = _BRANCH if ambiguous else "    b.sheet.Text = mode\n"
     rows.append(_unit("emit", "func emit(b *builder, mode string) {\n" + body + "}", 1000))
     _pin(st, rows[4])
     order = await place_related(st, rows, _QUERY, [head])
@@ -845,3 +853,99 @@ async def test_unshadowed_package_calls_still_reach_the_writer() -> None:
     _pin(st, rows[4])
     order = await _order(st, rows, _QUERY)
     assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        "setText(b); setStarts(b)",
+        "setStarts(b); setText(b)",
+        "setText(b)",
+        "setStarts(b)",
+        "if enabled(mode) { setText(b) }; setStarts(b)",
+    ],
+)
+async def test_later_helpers_can_replace_the_collected_fields(calls: str) -> None:
+    rows = _rows()
+    source = rows[4]
+    body = source.body.replace("collect(b, mode)", "collect(b, mode); " + calls)
+    rows[4] = _unit("Load", body, source.start_line)
+    rows.append(_unit("setText", "func setText(b *builder) { b.sheet.Text = alternate() }", 1000))
+    rows.append(_unit("setStarts", "func setStarts(b *builder) { b.sheet.Starts = nil }", 1010))
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize("site", ["producer", "writer", "other"])
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "reset := b.Reset; reset()",
+        "run(b.Reset)",
+        "var reset func() = b.Reset; reset()",
+        "var _, reset = mode, b.Reset; reset()",
+        "run((b.Reset))",
+        "reset := b.sheet.Reset; reset()",
+        "run(b.sheet.Reset)",
+    ],
+)
+async def test_method_values_on_the_context_can_reset_the_result(site: str, effect: str) -> None:
+    rows = _rows()
+    source = rows[4]
+    if site == "writer":
+        writer = rows[9]
+        body = writer.body.replace("return", effect + "; return")
+        rows[9] = _unit("collect", body, writer.start_line)
+    else:
+        if site == "other":
+            rows.append(
+                _unit("emit", "func emit(b *builder, mode string) { " + effect + " }", 1000)
+            )
+            effect = "emit(b, mode)"
+        body = source.body.replace("collect(b, mode)", "collect(b, mode); " + effect)
+        rows[4] = _unit("Load", body, source.start_line)
+    rows.append(
+        _unit("builder::Reset", "func (b *builder) Reset() { b.sheet = alternate() }", 1010)
+    )
+    await _keeps_lead(rows, budget=700)
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "exclusive"),
+    [
+        ("if enabled(mode) { collect(b, mode) } else { setText(b) }", True),
+        ("if enabled(mode) { collect(b, mode) }; if raw(mode) { setText(b) }", False),
+        ("for more() { if raw(mode) { setText(b); break }; collect(b, mode); break }", True),
+        ("for more() { if raw(mode) { setText(b) }; collect(b, mode); break }", False),
+        ("collect(b, mode); for more() { setText(b); break }", False),
+    ],
+)
+async def test_a_sibling_writer_must_run_on_an_exclusive_path(
+    dispatch: str, exclusive: bool
+) -> None:
+    rows, st = _rows(), _state()
+    source = rows[4]
+    block = "if enabled(mode) {\n        collect(b, mode)\n    }"
+    body = source.body.replace(block, "check(b.input)\n    " + dispatch)
+    assert body != source.body
+    rows[4] = _unit("Load", body, source.start_line)
+    rows.append(_unit("setText", "func setText(b *builder) { b.sheet.Text = alternate() }", 1000))
+    if not exclusive:
+        await _keeps_lead(rows, budget=700)
+        return
+    _pin(st, rows[4])
+    order = await _order(st, rows, _QUERY)
+    assert [u.unit_id for u in order[:5]] == [*_METHODS, "collect", "Load"]
+
+
+async def test_the_writer_cannot_call_an_alternate_setter_before_returning() -> None:
+    rows = _rows()
+    producer, writer = rows[4], rows[9]
+    source = producer.body.replace(
+        "}\n    return b.sheet", "} else { setText(b) }\n    return b.sheet"
+    )
+    rows[4] = _unit("Load", source, producer.start_line)
+    rows[9] = _unit(
+        "collect", writer.body.replace("return", "setText(b); return"), writer.start_line
+    )
+    rows.append(_unit("setText", "func setText(b *builder) { b.sheet.Text = alternate() }", 1000))
+    await _keeps_lead(rows, budget=700)

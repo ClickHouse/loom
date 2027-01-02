@@ -22,6 +22,7 @@ from server.code.app.search.go_callbacks import (
 from server.code.app.search.go_evidence import (
     _INERT,
     _QUOTED,
+    _clean,
     _declaration,
     _lines,
     package_selector,
@@ -387,9 +388,18 @@ def _package_calls(node: Any, calls: dict[str, int]) -> dict[str, int]:
     return visible
 
 
+def _data_fields(shape: CodeUnit, member: str) -> set[str]:
+    """Only direct data fields can be distinguished from bound methods by name."""
+    scalar = r"bool|byte|rune|string|u?int(?:8|16|32|64)?|uintptr|float(?:32|64)|complex(?:64|128)"
+    field = re.compile(rf"(\w+)\s+(?:\[\])?(?:{scalar})")
+    return {member} | {
+        m[1] for line in _clean(_lines(shape)).splitlines() if (m := field.fullmatch(line.strip()))
+    }
+
+
 def _branch(
-    node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str]
-) -> list[tuple[int, int]] | None:
+    node: Any, calls: dict[str, int], typ: str, member: str, fields: set[str], data: set[str]
+) -> tuple[tuple[int, int] | None, set[str]] | None:
     """An unverified helper cannot establish that another helper is the only writer."""
     params = _params(node)
     position = calls[_text(node, "name")]
@@ -397,7 +407,7 @@ def _branch(
         return None
     obj = params[position][0]
     if obj == "_":
-        return []
+        return None, set()
     forwarded = _package_calls(node, calls)
     body = list(named_descendants(_field(node, "body"), stop_at="func_literal"))
     matches = [
@@ -443,28 +453,40 @@ def _branch(
         }:
             continue
         if parent.type == "argument_list":
-            # Follow recursion among the helpers covered by this same check.
-            if forwarded.get(_text(parent.parent, "function")) != _parts(parent).index(use):
+            # Recursion in a different arm cannot justify a call inside the writer.
+            if visible or forwarded.get(_text(parent.parent, "function")) != _parts(parent).index(
+                use
+            ):
                 return None
             continue
-        if parent.type != "selector_expression" or parent == _field(parent.parent, "function"):
+        if (
+            parent.type != "selector_expression"
+            or parent == _field(parent.parent, "function")
+            or _text(parent, "field") not in data
+        ):
             return None
-        if _text(parent, "field") == member and not visible:
+        if _text(parent, "field") == member:
+            # A visible fallback follows the selected branch's unconditional return.
+            if visible and use.start_byte >= matches[0].end_byte:
+                continue
             selector = parent.parent
             if not _field_use(selector):
                 return None
-            outside.add(_text(selector, "field"))
-    if "" in outside or fields <= outside:
-        return None
+            field = _text(selector, "field")
+            if not visible and selector.parent.type == "expression_list" and field in fields:
+                outside.add(field)
     if not window:
-        return []
+        return None, outside
     # A default arm depends on every other label, including the ones that follow it.
     if window.type == "default_case":
         window = window.parent
-    return [(window.start_point.row, window.end_point.row - int(window.end_point.column == 0))]
+    return (
+        window.start_point.row,
+        window.end_point.row - int(window.end_point.column == 0),
+    ), outside
 
 
-def _calls(node: Any, binding: Any, result: Any, method: str) -> dict[str, int]:
+def _calls(node: Any, binding: Any, result: Any, method: str, data: set[str]) -> dict[str, int]:
     """Account for the context wherever it is passed, including inside another call."""
     local = _text(result, "operand")
     member = _text(result, "field")
@@ -478,7 +500,7 @@ def _calls(node: Any, binding: Any, result: Any, method: str) -> dict[str, int]:
             continue
         parent = use.parent
         if parent.type == "selector_expression":
-            if _field(parent.parent, "function") == parent:
+            if _text(parent, "field") not in data or _field(parent.parent, "function") == parent:
                 return {}
             if _text(parent, "field") != member or parent == result:
                 continue
@@ -596,6 +618,44 @@ def _prefix(steps: list[Any], item: str, values: tuple[str, ...]) -> bool:
     return True
 
 
+def _separate_writers(node: Any, names: set[str]) -> bool:
+    """Calls in opposite arms or exiting the same scan cannot overwrite each other."""
+    if len(names) == 1:
+        return True
+    paths: list[dict[Any, Any]] = []
+    for call in named_descendants(node):
+        if call.type != "call_expression" or _text(call, "function") not in names:
+            continue
+        step = call.parent
+        if step.type != "expression_statement":
+            return False
+        exits = _text(step.next_named_sibling) == "break"
+        path = {}
+        while step != node:
+            parent = step.parent
+            if parent.type == "if_statement" and step.type == "block":
+                path[parent] = step
+            if parent.type == "for_statement":
+                if not exits:
+                    return False
+                path[parent] = call
+                exits = False
+            if parent.type in {
+                "expression_switch_statement",
+                "type_switch_statement",
+                "select_statement",
+            }:
+                return False
+            step = parent
+        if any(
+            not any(path[key] != previous[key] for key in path.keys() & previous.keys())
+            for previous in paths
+        ):
+            return False
+        paths.append(path)
+    return True
+
+
 def _writer(
     ranked: list[CodeUnit],
     duplicates: Sequence[CodeUnit],
@@ -637,12 +697,16 @@ def _writer(
         return ()
     package = producer.symbol.partition("::")[0]
     owner = method.symbol.rpartition("::")[0]
-    if field_type(units, f"{package}::{typ}", member, embedded=False) != owner:
+    context = f"{package}::{typ}"
+    if field_type(units, context, member, embedded=False) != owner:
         return ()
-    calls = _calls(source.node, binding, result, bare_name(method.symbol))
+    data = _data_fields(units[context], member)
+    calls = _calls(source.node, binding, result, bare_name(method.symbol), data)
     if not 1 <= len(calls) <= 4 or _package_calls(source.node, calls) != calls:
         return ()
     matches = []
+    writers: set[str] = set()
+    outside: set[str] = set()
     for name in calls:
         symbol = f"{package}::{name}"
         if not (pair := _chunks(ranked, duplicates, symbol, producer.path)):
@@ -657,14 +721,24 @@ def _writer(
             for n in named_descendants(fn.node)
         ):
             return ()
-        branches = _branch(fn.node, calls, typ, member, set(observed))
-        if branches is None:
+        effect = _branch(fn.node, calls, typ, member, set(observed), data)
+        if effect is None:
             return ()
-        for start, end in branches:
+        span, writes = effect
+        if span or writes:
+            writers.add(name)
+        outside.update(writes)
+        if span:
+            start, end = span
             if base + start < unit.start_line or base + end > unit.end_line:
                 return ()
             matches.append((i, base + start, base + end))
-    if len(matches) != 1 or matches[0][0] >= _POOL_KEEP:
+    if (
+        len(matches) != 1
+        or matches[0][0] >= _POOL_KEEP
+        or set(observed) <= outside
+        or not _separate_writers(source.node, writers)
+    ):
         return ()
     return *matches[0], producer.start_line + binding.start_point.row
 
