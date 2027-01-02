@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
+import json
 import time
+import zipfile
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -329,6 +332,55 @@ async def test_a_pack_sent_whole_is_counted_ok_once_with_the_bytes_sent(monkeypa
 
     await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
     assert body and counted == [("ok", len(body))]
+    assert [r["state"] for r in world.got.rows] == ["running", "done"]
+
+
+async def test_a_grants_file_whose_last_activity_is_unjudged_is_sent_with_it_withheld(
+    monkeypatch,
+) -> None:
+    """Fails when the activity read of the grants file raises inside the probe, which every
+    resend would answer alike with a 503. The real reader and activity read run over audit
+    rows that carry more label lists than one read judges: the pack is sent, and each grant
+    row has a null `last_active` marked withheld."""
+    from server.identity.app import admin_users
+    from server.insights.app import compliance_sections as sections
+    from tests.unit._compliance_world import World as Listings
+
+    world = World(monkeypatch, ["grants"])
+    world.readers["grants"] = sections.READERS["grants"]  # type: ignore[assignment]
+    activity = admin_users.last_active_by_subject
+    listings = Listings().install(monkeypatch)
+    monkeypatch.setattr(admin_users, "last_active_by_subject", activity)
+    listings.namespaces["acme"] = ["team"]
+    listings.serve(
+        "grants.list", "acme", "team", {"rows": [{"subject": "ana@example.com", "role": "admin"}]}
+    )
+    sent: list[str] = []
+
+    class Audit:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(sql)
+            return [{"labels": ""}, {"labels": "[]"}]
+
+    monkeypatch.setattr(admin_users, "get_client", Audit)
+    monkeypatch.setattr(admin_users, "ACTIVITY_LABEL_LISTS_MAX", 1)
+    response = await world.post()
+    body = bytearray()
+
+    async def send(message: dict[str, Any]) -> None:
+        body.extend(message.get("body", b""))
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+    with zipfile.ZipFile(io.BytesIO(bytes(body))) as z:
+        rows = [json.loads(line) for line in z.read("grants.jsonl").splitlines()]
+    assert [(r["subject"], r["last_active"], r["last_active_withheld"]) for r in rows] == [
+        ("ana@example.com", None, True)
+    ]
+    # Past the bound no label is judged and no last event read.
+    assert len(sent) == 1 and "SELECT DISTINCT" in sent[0]
     assert [r["state"] for r in world.got.rows] == ["running", "done"]
 
 

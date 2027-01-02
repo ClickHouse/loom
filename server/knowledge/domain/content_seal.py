@@ -37,6 +37,7 @@ _WRAP_LABEL = b"loom content shard: document key wrap"
 _SEALING_LABEL = b"loom content shard: original seal"
 _DIGEST_LABEL = b"loom content shard: vector input digest"
 _HOLD_WRAP_LABEL = b"loom content hold: document key wrap"
+_HOLD_SEALING_LABEL = b"loom content hold: original seal"
 # How `document_blobs.sha256` spells a digest.
 _HEX_DIGITS = "0123456789abcdef"
 
@@ -105,6 +106,13 @@ def hold_wrap_key(hold: HoldKey) -> WrapKey:
     algorithms."""
     _expect(hold, HoldKey)
     return WrapKey(_derive(hold.secret, _HOLD_WRAP_LABEL))
+
+
+def hold_sealing_key(hold: HoldKey) -> SealingKey:
+    """The subkey of a hold's key that seals the originals the hold keeps in
+    `document_blobs`, derived as `hold_wrap_key` is, under a label of its own."""
+    _expect(hold, HoldKey)
+    return SealingKey(_derive(hold.secret, _HOLD_SEALING_LABEL))
 
 
 def new_document_key() -> DocumentKey:
@@ -231,8 +239,9 @@ def _original_cipher(key: SealingKey, at: bytes) -> AESGCM:
 
 
 def seal_original(data: bytes, key: SealingKey, at: bytes) -> bytes:
-    """An upload's original sealed under its namespace's source-0 sealing subkey for the
-    place `at`: a fresh nonce, then the AES-256-GCM ciphertext."""
+    """An original sealed for the place `at` under a sealing subkey, its namespace's
+    source-0 one or the key of a hold that keeps it (`hold_sealing_key`): a fresh nonce,
+    then the AES-256-GCM ciphertext."""
     nonce = os.urandom(_NONCE_BYTES)
     return nonce + _original_cipher(key, at).encrypt(nonce, data, at)
 
