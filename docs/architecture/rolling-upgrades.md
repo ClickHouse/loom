@@ -40942,6 +40942,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A legal hold's repository target is held for an admin whose hold counts are
+      withheld, with no read of its documents** (no migration, no setting, no stored form,
+      no wire field; `legal_holds._validated`). For an admin whose label scope does not keep
+      every row of the namespace and of its derived shadow (`_Counted.whole`), N reads none
+      of a repository's documents in `knowledge.legal_hold.place` and in an `update` that
+      adds the target, dry run or not, and holds the repository whether or not the
+      namespace has a document of it. N-1 reads the repository's documents in the namespace,
+      whatever their labels, and refuses one with none `unknown_repository`. While both
+      serve, the same call can be answered on N and refused on N-1 for such an admin; a
+      hold N wrote on a repository with no document yet is read by both builds as any
+      repository target, and keeps the documents the code ingest pass later writes at its
+      addresses. An admin whose counts are answered and a request with no caller are
+      answered the same on both builds, and both write the same hold rows, so a rollback
+      needs no step. `tests/unit/test_hold_counts_served.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

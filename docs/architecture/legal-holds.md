@@ -49,9 +49,10 @@ Reads take no lease: they read `FINAL`.
   address alone: a source's document that links the repository carries its `repo:<id>`
   tag too, and no repository target holds it. A target names the repository by its
   `repo:<id>` tag, its 10-hex id or its git remote where that names a host, an owner
-  and a name, and is stored as the id;
-  `place` refuses one with no document of the namespace (`detail.reason`
-  `unknown_repository`).
+  and a name, and is stored as the id. `place` and `update` refuse one with no document
+  of the namespace (`detail.reason` `unknown_repository`) to an admin whose hold counts
+  are answered; any other admin has it held with no read of its documents, whether or
+  not it has one ([counts and labels](#counts-and-labels)).
 
 A refusal that names a target's value (`detail.reason` `unknown_source`,
 `unknown_document` or `unknown_target`) writes it as a quoted name, whole between single
@@ -581,7 +582,11 @@ admin, `place`, `update`, `release`, `list` and `get` answer the hold with
 `documents_let_go` and `let_go_kept`. The statements that would count them for the
 answer are not run; those that count a placement's or a change's audit row run as private
 work (below). The decision is made from the label state alone, before any count is read,
-so the answer does not depend on whether a hidden document is held.
+so the answer does not depend on whether a hidden document is held. Nor does whether a
+`repository` target is accepted: for an admin whose counts are withheld, `place` and
+`update` read none of its documents and hold it whether or not the namespace has one
+(`_validated`), where an admin whose counts are answered is refused one with none as
+`unknown_repository`.
 
 The label state names the sets this process loaded, so it cannot vouch for a shadow
 document stored under a set it has not loaded yet, or under one no longer stored. The

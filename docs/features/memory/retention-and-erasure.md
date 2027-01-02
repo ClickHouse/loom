@@ -2931,12 +2931,13 @@ namespace's mirror is held there too: the hold keeps its copies in the mirror, a
 coverage answers `mirrored: true` on that target, since nobody's read counts them. A
 `repository` target names a repository by its `repo:<id>` tag, its id or its git remote,
 and covers every document the code ingest pass keeps for it in the namespace
-(`repo-doc:<id>:<path>`); `place` refuses one with no document there as
-`unknown_repository`. A document target, an `if_removed` one and a removed one may also be
-a Google Drive or Slack link to a stored document: the hold stores and answers the
-document's address, and a link that names no live document, nor one deleted within the
-89-day restore window, is refused as `unknown_document`. When your labels may hide a
-document of the namespace, a document target is held as every address it may name a
+(`repo-doc:<id>:<path>`); `place` and `update` refuse one with no document there as
+`unknown_repository`, unless your labels may hide a document of the namespace: then it is
+held whether or not it has one. A document target, an `if_removed` one and a removed one
+may also be a Google Drive or Slack link to a stored document: the hold stores and
+answers the document's address, and a link that names no live document, nor one deleted
+within the 89-day restore window, is refused as `unknown_document`. When your labels may
+hide a document of the namespace, a document target is held as every address it may name a
 document by instead: the value as typed and each of its other forms, a link's thread and
 channel-day among them, so one link can add several targets, a copy you cannot read is
 held too, and nothing is refused as `unknown_document`. Removing a target the hold names

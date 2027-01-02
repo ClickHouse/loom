@@ -30,8 +30,9 @@ import pytest
 
 from server.auth import context as auth_context
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.code.domain.index.repo_documents import address, repo_id
 from server.core import diagnostics, label_scope, leases, naming, request_work
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import BadConfigError, PreconditionFailedError, ValidationError
 from server.core.label_scope import LabelScope
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.domain.failure_reason import caller_audit_subject
@@ -57,6 +58,8 @@ OTHER = "other"
 # A removal entry of the namespace that lapsed, which the partial reader does not hold.
 ENTRY = "hr#1:everyone"
 HIDDEN = "docs://a/hidden"
+# A repository with no document in the namespace until a test stores one.
+RID = repo_id("https://git.example/acme/handbook.git", "acme/handbook")
 
 # The statements that count what a hold keeps or what its release lets run: a caller whose
 # counts are withheld sends none of them.
@@ -435,6 +438,77 @@ def test_a_hold_op_records_its_counts_whole_whoever_sends_it(
     with monkeypatch.context() as m:
         _no_caller(m)
         assert {op: _counts(_audited(op)) for op in _AUDITED} == recorded
+
+
+def _hide_repository(w: HoldsWorld, kind: str) -> None:
+    """The second world of a repository target: the repository's one document in the
+    namespace, which the caller is not served."""
+    inside = address(RID, "README.md")
+    if kind == "removal":
+        w.doc(inside, title="README.md", reach_removed=[ENTRY])
+    else:
+        # The tombstone a labelled write left under the namespace when it moved the
+        # document into the shadow under set 7, which the caller does not read.
+        w.doc(inside, deleted=True)
+
+
+def _repository_outcome(op: str) -> Any:
+    """The answer of a dry run that places a hold over the repository, or adds it to H-7,
+    dumped as the wire carries it, or the reason of its refusal."""
+    target = [HoldTargetInput(kind="repository", value=f"repo:{RID}")]
+    body = (
+        _body("place").model_copy(update={"targets": target})
+        if op == "place"
+        else KnowledgeLegalHoldUpdateInput(
+            org=ORG, namespace=NS, hold_id="H-7", add_targets=target, dry_run=True
+        )
+    )
+    handler = getattr(legal_holds, f"handle_knowledge_legal_hold_{op}")
+    try:
+        return asyncio.run(handler(body)).model_dump()
+    except BadConfigError as e:
+        return e.extra["reason"]
+
+
+@pytest.mark.parametrize("kind", sorted(SCOPES))
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_a_repository_target_is_taken_alike_whether_or_not_it_has_a_document_the_caller_is_not_served(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
+) -> None:
+    """Fails when a placement or an added target over a repository answers a caller whose
+    counts are withheld otherwise, or sends other statements, when the repository's only
+    document in the namespace is one they are not served than when it has none there:
+    refused in one world and held in the other. Such a caller has the repository held with
+    no read of its documents, as their answer counts none of it."""
+    _install(monkeypatch, kind)
+    answers: list[Any] = []
+    without = _noted(corpus, lambda: answers.append(_repository_outcome(op)))
+    _hide_repository(corpus, kind)
+    hidden = _noted(corpus, lambda: answers.append(_repository_outcome(op)))
+    assert answers[1] == answers[0]
+    assert hidden == without
+    hold = answers[0]["hold"]
+    assert hold["counts_withheld"] is True
+    assert ("repository", RID) in [(t["kind"], t["value"]) for t in hold["targets"]]
+
+
+@pytest.mark.parametrize("caller", ("whole", "none"))
+@pytest.mark.parametrize("op", ("place", "update"))
+def test_a_caller_whose_counts_are_whole_is_refused_a_repository_with_no_document(
+    corpus: HoldsWorld, monkeypatch: pytest.MonkeyPatch, op: str, caller: str
+) -> None:
+    """Fails when a caller who reads every row of the namespace and of its shadow, or a
+    request with no caller, is not refused a repository with no document in the namespace
+    (`unknown_repository`, the refusal a mistyped id gets), or is refused one whose only
+    document other readers are not served."""
+    _install(monkeypatch, None)
+    if caller == "none":
+        _no_caller(monkeypatch)
+    assert _repository_outcome(op) == "unknown_repository"
+    _hide_repository(corpus, "removal")
+    hold = _repository_outcome(op)["hold"]
+    assert hold["counts_withheld"] is False
+    assert {c["target"]: c["documents"] for c in hold["coverage"]}[f"repository:{RID}"] == 1
 
 
 def _ready(monkeypatch: pytest.MonkeyPatch) -> None:
