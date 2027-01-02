@@ -423,8 +423,8 @@ class TrackerSimilarOutput(AudienceEcho):
     # and finishes in the background), `timings_ms` per leg. On a binding over Loom's
     # store: `store` (`loom`), number, known, kinds, families, `text_chars` (the query
     # sent to Loom's search), the wall (`before`), `record`, `not_served` (`incident`,
-    # which no family holds) and `namespaces_unsearched` (the read namespaces past the
-    # search's 100, when there are any)
+    # which no family holds) and `namespaces_unsearched` (the read namespaces the binding
+    # can serve items from past the search's 100, when there are any)
     query: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # per leg: served | empty | skipped | restricted_required | zero_embedding
     # | not_computed | tracker_unavailable — a leg that did not run is named,

@@ -54,6 +54,14 @@ class SessionRun:
     metadata: Mapping[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class RunNamespace:
+    """A namespace runs of a coding session lie in, and the earliest start among them."""
+
+    namespace: str
+    began: datetime
+
+
 def session_run_id(org: str, subject: str, session_id: str, pinned_user: str = "") -> str:
     """The implicit run of a token's MCP session: the same for every call and web
     process of the session, and one no token of another subject can make by sending the

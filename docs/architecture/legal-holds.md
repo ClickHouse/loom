@@ -1383,25 +1383,26 @@ rows no active hold names any more the step of each row's scope, and writes the 
 versions: the user step for a user erasure's, and an `erased` head on each version the row
 names for a namespace's, a list's or a label reach's, whose waits the [cutover
 copy](content-shards.md#the-cutover-copy) carries from the cell with the versions it copied
-or the label reach named. A version written after those stays. A row of a scope the build
-has no step for stays waiting. It reads `content_hold_release_page` waiting rows of a
-namespace at a time until they or its share of the pass's time run out. A pass takes the
-shards, and a shard's namespaces, in an order it draws at random, and walks the waiting rows
-of a namespace with more than a page of them from one picked at random, wrapping round once.
-Each shard has an even share of the time the pass has left when its turn comes, and each
-namespace an even share of its shard's, so a walk that ends early passes its time on. The
-rows a hold still names, which every pass reads again, then do not keep the walk from the
-rows after them, nor from the namespaces after theirs while their shard's share lasts: a
-namespace whose rows outlast its share is read to the end of the page that passes it, one
-page at least, and every other one is walked whose turn comes before the shard's share runs
-out. A shard with more namespaces than its share has page reads for leaves the last of them,
-in the order drawn, to a later pass, which draws another. A hold whose release fails, a
-shard that cannot be read, and a namespace whose holds cannot be read or whose step fails
-each wait for a later pass, while the others run. Each of these is noted on the pass as a
-failure, except holds that cannot be read. A namespace being restored or dropped, or
-[moved](content-shards.md#moving-a-namespace) and not flipped yet, leaves each hold that
-covers it for a later pass, counted `not_active` in the pass outcome. The hold's active
-namespaces get the rule at once and not again at each pass that leaves the hold: the
+or the label reach named, and the label reach step writes on the shard with the versions it
+would end ([erasure](content-shards.md#erasure)). A version written after those stays. A row
+of a scope the build has no step for stays waiting. It reads `content_hold_release_page`
+waiting rows of a namespace at a time until they or its share of the pass's time run out. A
+pass takes the shards, and a shard's namespaces, in an order it draws at random, and walks
+the waiting rows of a namespace with more than a page of them from one picked at random,
+wrapping round once. Each shard has an even share of the time the pass has left when its
+turn comes, and each namespace an even share of its shard's, so a walk that ends early
+passes its time on. The rows a hold still names, which every pass reads again, then do not
+keep the walk from the rows after them, nor from the namespaces after theirs while their
+shard's share lasts: a namespace whose rows outlast its share is read to the end of the page
+that passes it, one page at least, and every other one is walked whose turn comes before the
+shard's share runs out. A shard with more namespaces than its share has page reads for
+leaves the last of them, in the order drawn, to a later pass, which draws another. A hold
+whose release fails, a shard that cannot be read, and a namespace whose holds cannot be read
+or whose step fails each wait for a later pass, while the others run. Each of these is noted
+on the pass as a failure, except holds that cannot be read. A namespace being restored or
+dropped, or [moved](content-shards.md#moving-a-namespace) and not flipped yet, leaves each
+hold that covers it for a later pass, counted `not_active` in the pass outcome. The hold's
+active namespaces get the rule at once and not again at each pass that leaves the hold: the
 worker's process keeps a record of each hold it left in place, with the namespaces it ruled,
 each by its id, generation and shard entries, for an hour after its last write and for
 10,000 holds by default. A namespace is so ruled once more when one of the three changes, as
