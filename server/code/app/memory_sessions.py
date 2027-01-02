@@ -15,7 +15,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
-from server.auth.directory import repositories_read_once
 from server.code.app import session_walk
 from server.code.app.call_identity import OwnPrincipals
 from server.code.app.coding_session_reach import SessionReach, memories_served, session_reach
@@ -65,8 +64,7 @@ async def with_memory(
     """The page after `before` of both kinds of session, with what each was served. `code` is
     the code half's page, one session longer when more follow."""
     if q.repo_ids:
-        # The listed reach and the gate read the org's repository registry once between them.
-        with repositories_read_once():
+        with session_walk.registry_once(q.org):
             reach = await _repo_reach(q)
     else:
         reach = await session_reach(q.org, [])
@@ -86,33 +84,46 @@ async def with_memory(
     return SessionPage(page, served, next_at)
 
 
+# A namespace the scope's sessions ran in, after 1 where one of them was the caller's, else 0.
+type Key = tuple[int, str]
+
+
 async def _repo_reach(q: MemoryQuery) -> SessionReach:
     """The caller's reach over the namespaces the scope's sessions ran in, those it reads, at
-    most REPO_NAMESPACES of them, those of its own runs first. A further one it reads, or a
-    page past the first that could not be read, notes `memory_sessions_capped`."""
+    most REPO_NAMESPACES of them, those of its own runs first. A further one it reads where
+    the listing would show a session (one it ran in, or one it administers), or a page past
+    the first that could not be read, notes `memory_sessions_capped`. The walk takes half
+    of what is left of the op's budget, so the reads of the sessions keep the rest."""
     reach = session_walk.Reach(q.org)
     among = await session_walk.listed_reach(q.org)
 
-    async def page(after: tuple[int, str] | None) -> tuple[list[tuple[int, str]], list[str]]:
-        return await coding_sessions.repo_run_namespaces(
+    async def page(after: Key | None) -> tuple[list[Key], list[Key]]:
+        keys = await coding_sessions.repo_run_namespaces(
             q.org, q.repo_ids, q.own.actors, after=after, among=among
         )
+        return keys, keys
 
-    async def any_namespace(past: Sequence[str]) -> bool:
-        return True
+    async def lists_one(past: Sequence[Key]) -> bool:
+        # `recent_sessions` lists the caller's own sessions, and everyone's where it
+        # administers the namespace.
+        return any(own for own, _ns in past) or bool(reach.administered(ns for _o, ns in past))
 
     walked = await session_walk.walk(
         reach,
         await page(None),
         page,
-        str,
+        _key_namespace,
         coding_sessions.REPO_NAMESPACES,
-        any_namespace,
-        session_walk.deadline(OP),
+        lists_one,
+        session_walk.deadline(OP, share=0.5),
     )
     if walked.cut or walked.failed is not None:
         degradations.partial("code_index", "memory_sessions_capped", walked.failed or "")
-    return reach.of(walked.kept)
+    return reach.of(ns for _own, ns in walked.kept)
+
+
+def _key_namespace(key: Key) -> str:
+    return key[1]
 
 
 async def _memory_only(

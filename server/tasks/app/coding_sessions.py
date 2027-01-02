@@ -14,7 +14,7 @@ from server.tasks.app.run import _parse_metadata
 from server.tasks.domain.repo_ref import run_repo_name
 from server.tasks.domain.run_states import BRANCH_CHARS
 from server.tasks.domain.run_text import clean
-from server.tasks.domain.session_runs import SessionRun
+from server.tasks.domain.session_runs import RunNamespace, SessionRun
 from server.tasks.store import run_state as state_store
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunStateRow
@@ -33,23 +33,33 @@ class RecentSession:
     last_ts: datetime
 
 
-# The runs one page of `runs_of_session` lists; one past it says there are more.
+# The runs `runs_of_session` lists, and the namespaces one page of
+# `run_namespaces_of_session` lists; one past either says more follow.
 SESSION_RUNS = runs_store.SESSION_RUNS
+SESSION_NAMESPACES = runs_store.SESSION_NAMESPACES
+
+
+async def run_namespaces_of_session(
+    org: str, session_id: str, *, after: str = "", among: Sequence[str] | None = None
+) -> list[RunNamespace]:
+    """A page of the namespaces the runs begun in the session lie in, in any namespace of
+    the org or of `among` where it is given, those after `after` in name order: at most
+    SESSION_NAMESPACES + 1, one past the bound saying the next page starts after the
+    last, each with the earliest start of its runs."""
+    rows = await runs_store.session_run_namespaces(
+        get_client(), org, session_id, after=after, among=among
+    )
+    return [RunNamespace(str(r["namespace"]), as_aware_utc(r["began"])) for r in rows]
 
 
 async def runs_of_session(
-    org: str,
-    session_id: str,
-    *,
-    after: tuple[str, str] = ("", ""),
-    among: Sequence[str] | None = None,
+    org: str, session_id: str, namespaces: Sequence[str]
 ) -> tuple[list[tuple[str, str]], list[SessionRun]]:
-    """A page of the runs begun in the session, in any namespace of the org or of `among`
-    where it is given, those whose `(namespace, run_id)` sorts after `after`, in that
-    order: the pairs it lists, at most SESSION_RUNS + 1, one past the bound saying the
-    next page starts after the last, and the runs among them that name the session now."""
+    """The runs begun in the session in `namespaces`, in `(namespace, run_id)` order: the
+    pairs it lists, at most SESSION_RUNS + 1, one past the bound saying more follow, and
+    the runs among them that name the session now."""
     ch = get_client()
-    rows = await runs_store.session_runs(ch, org, session_id, after=after, among=among)
+    rows = await runs_store.session_runs(ch, org, session_id, namespaces)
     listed = [(str(r["namespace"]), str(r["run_id"])) for r in rows]
     kept = await runs_store.still_in_session(ch, org, session_id, listed)
     runs = [
@@ -88,15 +98,15 @@ async def repo_run_namespaces(
     *,
     after: tuple[int, str] | None = None,
     among: Sequence[str] | None = None,
-) -> tuple[list[tuple[int, str]], list[str]]:
+) -> list[tuple[int, str]]:
     """A page of the namespaces sessions in `repo_ids` ran in lately, those of `own_actors`
-    first, in any namespace of the org or of `among` where it is given, past `after`: the
-    keys it lists, at most REPO_NAMESPACES + 1, one past the bound saying the next page
-    starts after the last, and their namespaces."""
-    keys = await state_store.repo_namespaces(
+    first, in any namespace of the org or of `among` where it is given, past `after`, as
+    keys: 1 where one of those sessions was of `own_actors`, else 0, and the namespace. At
+    most REPO_NAMESPACES + 1, one past the bound saying the next page starts after the
+    last."""
+    return await state_store.repo_namespaces(
         get_client(), org, repo_ids, own_actors, after=after, among=among
     )
-    return keys, [ns for _own, ns in keys]
 
 
 async def recent_sessions(

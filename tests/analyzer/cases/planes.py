@@ -2075,11 +2075,12 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `session.receipt`, `session.list` and the memory half of
     `code.agent_sessions`, with and without background work that names an MCP connection's
     run alone; the pages of where the rows lie, the first and one past it, among every
-    namespace and among those a token lists; whether namespaces past the bound of those the
-    calls were made in hold a request of the caller's own; the memories served, and whether
-    namespaces past the bound of those served from hold one, to a caller every row is
-    served and to one whose labels may hide a row of a namespace; and the checks of the
-    derived shadows' label sets that tell those apart."""
+    namespace and among those a token lists, and the runs of the namespaces kept; whether
+    namespaces past the bound of those the calls were made in, or of the runs, hold a
+    request of the caller's own; the memories served, and whether namespaces past the
+    bound of those served from hold one, to a caller every row is served and to one whose
+    labels may hide a row of a namespace; and the checks of the derived shadows' label
+    sets that tell those apart."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -2089,14 +2090,16 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
     connections = ["c1"] if c["connections"] else []
     window: dict[str, Any] = {"since": _DT, "until": _DT}
-    await runs.session_runs(ch, ORG, "s1")
-    await runs.session_runs(ch, ORG, "s1", after=(NS, "r1"), among=[NS])
+    await runs.session_run_namespaces(ch, ORG, "s1")
+    await runs.session_run_namespaces(ch, ORG, "s1", after=NS, among=[NS])
+    await runs.session_runs(ch, ORG, "s1", [NS])
     await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
     await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
     await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, after=NS, among=[NS], ch=ch)
     await session_cost.holds_own_call(rows, ch=ch)
+    await session_cost.holds_own_call(rows, every_run=True, ch=ch)
     await session_cost.shared_connections(rows, ["c1"], ch=ch)
     await session_cost.ledger_cost(rows, connections, [], ch=ch)
     await session_cost.turn_cost(rows, ch=ch)

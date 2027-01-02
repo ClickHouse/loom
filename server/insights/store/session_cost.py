@@ -13,6 +13,7 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.session_sql import (
+    BY_ANY_RUN,
     BY_RUN,
     BY_SESSION,
     WINDOW,
@@ -107,11 +108,17 @@ async def ledger_namespaces(
     ]
 
 
-async def holds_own_call(rows: SessionRows, *, ch: _CHClient | None = None) -> bool:
+async def holds_own_call(
+    rows: SessionRows, *, every_run: bool = False, ch: _CHClient | None = None
+) -> bool:
     """Whether one of `rows.namespaces` holds a call of the session the caller made: a
-    request of its own, as `ledger_cost` counts it."""
+    request of its own, as `ledger_cost` counts it. `every_run` matches a call that names
+    any run begun in the session in those namespaces, not only one of `rows.runs`."""
     inner = labelled(
-        "1 AS one", "loom.agent_events", f"kind != 'worker' AND {own('subject')} AND {_NOT_A_LOOK}"
+        "1 AS one",
+        "loom.agent_events",
+        f"kind != 'worker' AND {own('subject')} AND {_NOT_A_LOOK}",
+        by_run=BY_ANY_RUN if every_run else BY_RUN,
     )
     found = await (ch or _default_client()).query_all(
         f"SELECT 1 AS own_call FROM ({inner}) LIMIT 1", params=rows.params()

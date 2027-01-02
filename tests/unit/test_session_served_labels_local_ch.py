@@ -7,12 +7,11 @@ a caller whose labels hide no row, which counts every receipt in one statement. 
 row of a label set the caller's scope was not built with, stored since or no longer stored,
 makes the namespace one the caller's labels may hide a row of; those checks run once a
 request, for every namespace at once. Under the Postgres authority the judgment waits for
-ClickHouse to hold every memory row Postgres committed, a row the caller's labels hide
-too, and a wait that fails, or a check of the label sets that fails there, withholds the
-namespace. A label scope that cannot be read counts no
-receipt it cannot judge. The cut of a session past the bound of the namespaces it was
-served from that a receipt reads follows only the namespaces past the bound the caller
-reads where it sees a receipt it is served."""
+ClickHouse to hold every memory row Postgres committed, a row the caller's labels hide too,
+and a wait that fails, or a check of the label sets that fails there, withholds the
+namespace. A label scope that cannot be read counts no receipt it cannot judge. The cut of
+a session past the bound of the namespaces it was served from that a receipt reads follows
+only the namespaces past the bound the caller reads where it sees a receipt it is served."""
 
 from __future__ import annotations
 

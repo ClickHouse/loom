@@ -4,6 +4,7 @@ one failed read leaves, and what a later page checks again."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -18,7 +19,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from server.auth import fail_closed
 from server.auth.context import current_auth_var
-from server.auth.directory import ClassificationUnavailable
+from server.auth.directory import ClassificationUnavailable, repositories_read
 from server.auth.jwt import AuthInfo
 from server.code.app import coding_session_reach, session_walk
 from server.code.app.call_identity import OwnPrincipals
@@ -132,7 +133,7 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     def namespaces(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
         return [{"ns": ns, **kw} for ns in sorted({r["ns"] for r in rows})]
 
-    ch.on("FROM loom.agent_runs", lambda sql, p: _runs_read(s.runs, p))
+    ch.on(RUNS_ROUTE, lambda sql, p: _runs_read(s.runs, sql, p))
     ch.on(LEDGER_NAMES, lambda *_: namespaces(s.ledger, conn_of=[(CONN, "ana")]))
     ch.on(LEDGER_COST, lambda *_: s.ledger)
     ch.on(SHARED, [])
@@ -166,19 +167,36 @@ def session(monkeypatch: pytest.MonkeyPatch) -> Session:
     return s
 
 
-def _runs_read(runs: list[dict[str, Any]], params: Any) -> list[dict[str, Any]]:
-    """A read of `loom.agent_runs` as the store makes it: a page of the session's runs in
-    `(namespace, run_id)` order past the cursor, among the names it is bounded to; the
-    pairs still in the session; or the rows of a run."""
+RUN_NAMESPACES = "min(started_at) AS began"
+RUNS_PAGE = "LIMIT 1 BY namespace, run_id"
+# A read of the runs, not a check of a request of the caller's own over them.
+RUNS_ROUTE = re.compile(r"\A(?![\s\S]*AS own_call)[\s\S]*FROM loom\.agent_runs")
+
+
+def _runs_read(runs: list[dict[str, Any]], sql: str, params: Any) -> list[dict[str, Any]]:
+    """A read of `loom.agent_runs` as the store makes it: a page of the namespaces the
+    session's runs lie in, in name order past the cursor, among the names it is bounded
+    to; the runs of some namespaces in `(namespace, run_id)` order; the pairs still in the
+    session; or the rows of a run."""
 
     def pair(r: dict[str, Any]) -> tuple[str, str]:
         return r["namespace"], r["run_id"]
 
-    if "after_ns" in params:
-        among = params.get("among")
-        after = (params["after_ns"], params["after_run"])
-        found = [r for r in runs if pair(r) > after and (among is None or r["namespace"] in among)]
-        return sorted(found, key=pair)[: params["lim"]]
+    def bound(prefix: str) -> set[str] | None:
+        parts = [v for k, v in params.items() if k == prefix or k.startswith(f"{prefix}_")]
+        return {name for part in parts for name in part} if parts else None
+
+    if RUN_NAMESPACES in sql:
+        among = bound("among")
+        began: dict[str, datetime] = {}
+        for r in runs:
+            if r["namespace"] > params["after"] and (among is None or r["namespace"] in among):
+                began[r["namespace"]] = min(r["started_at"], began.get(r["namespace"], NOW))
+        listed = [{"namespace": ns, "began": began[ns]} for ns in sorted(began)]
+        return listed[: params["lim"]]
+    if RUNS_PAGE in sql:
+        names = bound("ns") or set()
+        return sorted((r for r in runs if r["namespace"] in names), key=pair)[: params["lim"]]
     if "pairs" in params:
         return [r for r in runs if pair(r) in {tuple(p) for p in params["pairs"]}]
     return runs
@@ -800,14 +818,17 @@ def test_calls_past_the_bound_mark_the_cut_only_where_the_caller_is_shown_one(
 def test_runs_past_the_bound_mark_the_cut_only_where_the_receipt_shows_one(
     session: Session,
 ) -> None:
-    """Fails when the runs of a session mark the cut by how many there are: more than one
-    read lists, those past the bound in namespaces the caller does not read, must answer
-    not truncated. A run past the bound marks the cut where the receipt would show it: in
-    a namespace the caller administers, with no statement, or where it holds a request of
-    its own in the session. Another person's run where it only views, or in another
-    person's own place, marks none."""
-    session.runs = [_run("team", f"r{i:03d}") for i in range(256)]
-    session.runs += [_run("x-hidden", f"r{i:03d}") for i in range(100)]
+    """Fails when the runs of a session mark the cut by how many there are, or are read by
+    how many lie where the caller is shown none. The namespaces the runs lie in are read
+    page by page, past those the caller does not read, and the runs only among those it
+    reads. More runs there than one read lists mark the cut where the receipt would show
+    a run past the bound: in a namespace the caller administers, with no statement, or
+    where it holds a request of its own in the session, over every run there. Another
+    person's run where it only views, or in another person's own place, marks none."""
+    hidden = [f"h{i:03d}" for i in range(600)]
+    session.runs = [_run(ns, "r000") for ns in hidden]
+    session.runs += [_run("team", f"r{i:03d}") for i in range(256)]
+    session.runs += [_run("x-hidden", f"r{i:04d}") for i in range(2000)]
     session.ledger = [ledger_row("team", "request", "1")]
     own_in: set[str] = set()
     session.ch.on(
@@ -821,24 +842,69 @@ def test_runs_past_the_bound_mark_the_cut_only_where_the_receipt_shows_one(
         assert out.coverage is not None and noted == []
         return out.coverage.truncated
 
-    def pages() -> list[tuple[str, str]]:
-        page = "LIMIT 1 BY namespace, run_id"
-        return [(s.params["after_ns"], s.params["after_run"]) for s in session.ch.statements(page)]
+    def pages() -> list[str]:
+        return [s.params["after"] for s in session.ch.statements(RUN_NAMESPACES)]
+
+    def runs_read() -> list[list[str]]:
+        return [s.params["ns"] for s in session.ch.statements(RUNS_PAGE)]
 
     def checks() -> list[tuple[list[str], list[str]]]:
-        return [(s.params["ns"], s.params["runs"]) for s in session.ch.statements(OWN_CALL)]
+        every_run = "run_id IN (SELECT run_id FROM loom.agent_runs"
+        statements = session.ch.statements(OWN_CALL)
+        assert all(every_run in s.sql for s in statements)
+        return [(s.params["ns"], s.params["runs"]) for s in statements]
 
-    assert truncated() is False and pages() == [("", ""), ("x-hidden", "r000")]
+    assert truncated() is False and pages() == ["", "h512"] and runs_read() == [["team"]]
+    assert checks() == []
     session.runs.append(_run("zz", "r000"))
     session.readable = {"team", "zz"}
-    assert truncated() is False and checks() == [(["zz"], ["r000"])]
+    assert truncated() is False and checks() == [(["zz"], [])]
+    assert runs_read() == [["team", "zz"]]
     own_in.add("zz")
-    assert truncated() is True and checks() == [(["zz"], ["r000"])]
+    assert truncated() is True and checks() == [(["zz"], [])]
     own_in.clear()
     session.admin = {"zz"}
     assert truncated() is True and checks() == []
     session.admin, session.places = set(), {"zz"}
-    assert truncated() is False and checks() == []
+    assert truncated() is False and checks() == [] and runs_read() == [["team"]]
+
+
+def test_runs_in_more_namespaces_than_one_walk_keeps_mark_the_cut_where_shown(
+    session: Session,
+) -> None:
+    """Fails when runs in more namespaces the caller reads than one walk keeps mark the
+    cut by how many there are: a namespace past the bound marks it where the caller holds
+    a request of its own in the session there, each page past the bound checked once. The
+    runs are read among the namespaces kept, and those past their bound are checked in
+    one statement over the namespaces they lie in, unless the namespaces marked the cut."""
+    names = [f"a{i:03d}" for i in range(520)]
+    session.runs = [_run(ns, "r000") for ns in names]
+    session.ledger = [ledger_row("a000", "request", "1")]
+    session.readable = set(names)
+    own_in: set[str] = set()
+    session.ch.on(
+        OWN_CALL, lambda sql, p: [{"own_call": 1}] if own_in.intersection(p["ns"]) else []
+    )
+
+    def truncated() -> bool:
+        app._RECEIPTS.clear()
+        session.ch.calls.clear()
+        out, noted = ask()
+        assert out.coverage is not None and noted == []
+        return out.coverage.truncated
+
+    def checks() -> list[list[str]]:
+        return [s.params["ns"] for s in session.ch.statements(OWN_CALL)]
+
+    walked = [names[512:513], names[513:]]
+    assert truncated() is False and checks() == [*walked, names[256:512]]
+    (read,) = session.ch.statements(RUNS_PAGE)
+    assert sorted(n for k, v in read.params.items() if k.startswith("ns") for n in v) == names[:512]
+    own_in.add("a300")
+    assert truncated() is True and checks() == [*walked, names[256:512]]
+    own_in.clear()
+    own_in.add("a519")
+    assert truncated() is True and checks() == walked
 
 
 def test_a_viewer_with_no_rows_in_a_session_of_many_runs_sees_no_session(
@@ -854,6 +920,32 @@ def test_a_viewer_with_no_rows_in_a_session_of_many_runs_sees_no_session(
     app._RECEIPTS.clear()
     assert many.model_dump() == ask()[0].model_dump()
     assert many.empty_reason == "no_such_session" and noted == []
+
+
+def test_a_session_of_many_runs_is_read_within_the_walks_seconds(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when how long the walk of a session's runs takes follows how many runs lie
+    where the caller is shown none: thousands of another person's runs in a namespace it
+    only views, and in one it does not read, take a few statements, so a viewer with no
+    row answers as for a session that does not exist, within the walk's seconds, where
+    each read of the runs takes a tenth of them."""
+    clock = [0.0]
+    monkeypatch.setattr(session_walk, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(session_walk, "deadline", lambda op: clock[0] + 1.0)
+
+    def runs_read(sql: str, params: Any) -> list[dict[str, Any]]:
+        clock[0] += 0.1
+        return _runs_read(session.runs, sql, params)
+
+    session.answers(RUNS_ROUTE, runs_read)
+    session.runs = [_run("hidden", f"h{i:04d}") for i in range(5000)]
+    session.runs += [_run("team", f"r{i:04d}") for i in range(5000)]
+    session.ch.on(OWN_CALL, [])
+    out, noted = ask()
+    assert out.empty_reason == "no_such_session" and noted == []
+    assert len([s for s in session.ch.calls if RUNS_ROUTE.search(s.sql)]) == 3
+    assert len(session.ch.statements(OWN_CALL)) == 1
 
 
 def test_a_run_the_caller_does_not_reach_widens_no_read(session: Session) -> None:
@@ -892,7 +984,7 @@ def test_the_pages_of_a_listed_reach_are_read_among_its_names(
         session_walk, "directory", lambda: SimpleNamespace(repositories=repositories)
     )
     session.ledger = [ledger_row("team", "request", "1")]
-    needles = (LEDGER_NAMES, RECEIPT_NAMES, "LIMIT 1 BY namespace, run_id")
+    needles = (LEDGER_NAMES, RECEIPT_NAMES, RUN_NAMESPACES)
 
     def asked_as(auth: AuthInfo | None) -> None:
         app._RECEIPTS.clear()
@@ -961,6 +1053,9 @@ def test_a_reach_past_a_list_is_read_over_the_org(
     held = current_auth_var.set(AuthInfo(**claims))
     try:
         assert asyncio.run(session_walk.listed_reach("o")) is None
+        with session_walk.registry_once("o"):
+            # Only where the list reads the registry do the gate's checks share its read.
+            assert (repositories_read() is None) is (token != "registry_unread")
     finally:
         current_auth_var.reset(held)
 
@@ -985,7 +1080,7 @@ def test_a_page_past_the_first_that_fails_leaves_the_receipt_degraded(
     session.ledger = [ledger_row("team", "request", "1")]
     session.served = [served_row("team", "k", 1)]
     session.readable, session.admin = {"team", *found, "zz"}, {"team", *found}
-    with caplog.at_level("ERROR", logger=app.__name__):
+    with caplog.at_level("ERROR", logger=session_walk.__name__):
         out, noted = ask()
     assert out.empty_reason == "" and out.cost is not None and out.reads is not None
     assert out.coverage is not None and out.coverage.truncated is False
@@ -996,7 +1091,7 @@ def test_a_page_past_the_first_that_fails_leaves_the_receipt_degraded(
 
     failure[0] = TypeError("a program's own error")
     app._RECEIPTS.clear()
-    with caplog.at_level("ERROR", logger=app.__name__):
+    with caplog.at_level("ERROR", logger=session_walk.__name__):
         out, noted = ask()
     assert out.coverage is not None and out.coverage.truncated is False
     assert any(note.startswith("session: cut_unread") for note in noted)
@@ -1034,6 +1129,31 @@ def test_a_walk_past_its_seconds_reads_no_further(
     app._RECEIPTS.clear()
     with pytest.raises(BackendTimeoutError):
         ask()
+
+
+def test_a_check_out_of_time_while_the_callers_principals_are_read_leaves_the_receipt(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check past the runs' bound that runs out of time while the read of the
+    caller's own principals is still running cancels that read, and the receipt fails
+    with it: the check ends with no cut, noted `cut_unread`, and the receipt answers from
+    the rest."""
+
+    async def slow(org: str) -> OwnPrincipals:
+        await asyncio.sleep(0.3)
+        return OWN
+
+    monkeypatch.setattr(app, "own_principals", slow)
+    monkeypatch.setattr(session_walk, "deadline", lambda op: time.monotonic() + 0.1)
+    session.runs = [_run("team", f"r{i:03d}") for i in range(300)]
+    session.ledger = [ledger_row("alpha", "request", "1")]
+    session.readable = {"team", "alpha"}
+    session.ch.on(OWN_CALL, [])
+    out, noted = ask()
+    assert out.empty_reason == "" and out.cost is not None
+    assert out.coverage is not None and out.coverage.truncated is False
+    assert any(note.startswith("session: cut_unread") for note in noted)
+    assert session.ch.statements(OWN_CALL) == []
 
 
 def test_a_grant_check_past_the_first_page_notes_nothing(session: Session) -> None:

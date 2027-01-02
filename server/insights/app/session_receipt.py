@@ -29,7 +29,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth.authz import row_in_scope
-from server.auth.directory import repositories_read_once
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app import session_walk
 from server.code.app.agent_use import names_digest
@@ -69,8 +68,6 @@ OP = "session.receipt"
 log = logging.getLogger(__name__)
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
-_LONGEST = session_pages.LONGEST
-_HOUR = timedelta(hours=1)
 # Whole receipts as JSON: page 2 is cut from one.
 _RECEIPTS: TtlCache[tuple[Any, ...], str] = TtlCache(
     30.0, name="session.receipt", maxsize=64, weigh=len, maxweight=16 << 20
@@ -149,8 +146,7 @@ async def handle_session_receipt(input: SessionReceiptInput) -> SessionReceiptOu
     at = decode_offset(input.cursor, filters) if input.cursor else None
     # Every page reads the window page 1 read, which holds the second it was asked in.
     until = at.until if at else utc_now().replace(microsecond=0) + timedelta(seconds=1)
-    # The listed reach and the gate read the org's repository registry once between them.
-    with degradations.unit(), repositories_read_once():
+    with degradations.unit(), session_walk.registry_once(org):
         whole = await _whole(input, until, started)
     offset = at.offset if at else 0
     end = offset + input.limit
@@ -267,7 +263,7 @@ async def _found(org: str, sid: str, asked: datetime, until: datetime) -> _Found
     walks = (runs, called, served)
     failed = next((w.failed for w in walks if w.failed is not None), None)
     if failed is not None:
-        _noted(failed, "cut_unread")
+        degradations.partial("session", "cut_unread", failed)  # the walk logged a bug
     names = {
         *(run.namespace for run in runs.kept),
         *(c.namespace for c in called.kept),
@@ -350,8 +346,8 @@ async def _receipt(
     first_ts, last_ts = min(times, default=None), max(times, default=None)
     began = min((run.started_at for run in runs), default=None)
     kept_since = rows.until - timedelta(days=settings.retention_read_receipts_days)
-    starts_before = (began is not None and began < rows.until - _LONGEST) or (
-        not widened and first_ts is not None and first_ts < rows.since + _HOUR
+    starts_before = (began is not None and began < rows.until - session_pages.LONGEST) or (
+        not widened and first_ts is not None and first_ts < rows.since + session_pages.LEAD
     )
     running = receipt.is_running(runs, last_ts, rows.until)
     silent = None if running else receipt.silent_of(runs)

@@ -9,33 +9,40 @@ the caller reads shows it a row, which marks the cut, or the pages end. The firs
 the request's own read; a page past it runs as private work inside the walk's seconds, and
 its grant checks note nothing: whether there is such a page follows namespaces the caller
 may not read. A page past the first that fails, runs out of time, or meets a grant check
-that could not be verified ends the walk with what it kept and no cut.
+that could not be verified ends the walk with what it kept and no cut; a program's own
+error there is logged with its traceback.
 
 Where the caller's token lists the namespaces it can read (`listed_reach`), every page is
 read among them alone, so a namespace outside the list is never walked; elsewhere the pages
 cover every namespace of the org. Either way how long a walk takes, and whether one runs
-out of time, can follow namespaces the caller does not read: a listed token's list holds
-repositories and collections it may hold no grant on, and those still fill pages."""
+out of time, can follow namespaces the caller is shown no row in: those it does not read,
+and past the bound those it reads where nothing shows it a row. A listed token's list
+holds repositories and collections it may hold no grant on, and those still fill pages.
+Each page holds up to a bound of namespaces, whatever rows each holds."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import time
 from collections.abc import Callable, Coroutine, Iterable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from server.auth.context import current_auth, named_claims
-from server.auth.directory import ClassificationUnavailable, directory
+from server.auth.directory import ClassificationUnavailable, directory, repositories_read_once
+from server.auth.jwt import AuthInfo
 from server.code.app.coding_session_reach import SessionReach, session_reach
 from server.core.ch import op_named, statement_timeout
 from server.core.diagnostics import private_work
-from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, LoomServerError
 from server.observability import degradations
 from server.observability.budgets import judged_budget_ms, request_time_left_s
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
+log = logging.getLogger(__name__)
 # not a setting: the least a walk is given when the op's budget is nearly spent
 _MIN_WALK_S = 0.5
 
@@ -103,13 +110,30 @@ class Reach:
         )
 
 
-def deadline(op: str) -> float:
-    """When a walk's pages past the first stop: what is left of the op's budget, at least
-    `_MIN_WALK_S`, and with no request's budget bound the op's own budget."""
+def deadline(op: str, *, share: float = 1.0) -> float:
+    """When a walk's pages past the first stop: `share` of what is left of the op's budget,
+    or of `_MIN_WALK_S` where less is left, and with no request's budget bound of the op's
+    own budget. A walk that leaves reads of the same budget to follow takes a share."""
     left = request_time_left_s(op)
     if math.isinf(left):
         left = judged_budget_ms(op, OP_BUDGETS_P99_MS[op]) / 1000.0
-    return time.monotonic() + max(_MIN_WALK_S, left)
+    return time.monotonic() + share * max(_MIN_WALK_S, left)
+
+
+def _claimed(auth: AuthInfo | None, org: str) -> list[str] | None:
+    """The namespaces of `org` a token's roles name, where its gate admits no further
+    (`listed_reach`); None where it admits past a list."""
+    if auth is None or auth.creator or not auth.has_ns_roles():
+        return None
+    claimed = [ns for ns, _role in auth.ns_roles] if auth.claims_org(org) else []
+    return None if "*" in auth.namespaces or "*" in claimed else claimed
+
+
+def registry_once(org: str) -> AbstractContextManager[None]:
+    """`repositories_read_once` where `listed_reach` reads `org`'s repositories, so the gate's
+    checks of the walks' namespaces share its read; elsewhere nothing, and each check keeps
+    its key read."""
+    return repositories_read_once() if _claimed(current_auth(), org) is not None else nullcontext()
 
 
 async def listed_reach(org: str) -> list[str] | None:
@@ -120,10 +144,8 @@ async def listed_reach(org: str) -> list[str] | None:
     past a list (a flat, delegated or wildcard token, or sign-in off) or the repositories
     cannot be read: the walks then read every namespace of the org."""
     auth = current_auth()
-    if auth is None or auth.creator or not auth.has_ns_roles():
-        return None
-    claimed = [ns for ns, _role in auth.ns_roles] if auth.claims_org(org) else []
-    if "*" in auth.namespaces or "*" in claimed:
+    claimed = _claimed(auth, org)
+    if auth is None or claimed is None:
         return None
     try:
         repositories = await directory().repositories(org)
@@ -140,13 +162,16 @@ async def walk[K, T](
     cap: int,
     shown: Callable[[Sequence[T]], Coroutine[Any, Any, bool]],
     stop_at: float,
+    *,
+    cut: bool = False,
 ) -> Walked[T]:
     """The items the caller reaches, from `first`, the first page (`page` with no key: the
     keys it lists in order, one past `cap` when more follow, and the items among them),
     and the pages after it (`page` after the last key of the one before), at most `cap`.
     Past those, a further item the caller reaches that `shown` says shows it a row marks
-    the cut. The pages past the first, and every `shown` check, run as private work, each
-    inside what is left until `stop_at`, a `time.monotonic()` reading."""
+    the cut; where the cut is known already (`cut`), a walk that holds `cap` items reads
+    no further. The pages past the first, and every `shown` check, run as private work,
+    each inside what is left until `stop_at`, a `time.monotonic()` reading."""
     listed, items = first
     await reach.check((namespace(i) for i in items), first=True)
     kept: list[T] = []
@@ -158,17 +183,40 @@ async def walk[K, T](
         more = len(listed) > cap
         if not past and not more:
             return Walked(kept)
+        if cut and len(kept) == cap:
+            return Walked(kept, cut=True)
         try:
             with private_work(logs_after=True), op_named():
-                cut: bool = await _bounded(shown(past), stop_at) if past else False
-                if cut:
+                shows: bool = await _bounded(shown(past), stop_at) if past else False
+                if shows:
                     return Walked(kept, cut=True)
                 if not more:
                     return Walked(kept)
                 listed, items = await _bounded(page(listed[-1]), stop_at)
                 await _bounded(reach.check((namespace(i) for i in items), first=False), stop_at)
-        except Exception as e:  # noqa: BLE001 — a page past the first never fails the receipt
-            return Walked(kept, failed=e)
+        except Exception as e:  # noqa: BLE001 — a later page never fails a receipt or a memory half
+            return Walked(kept, failed=_ended(e))
+
+
+async def shown_past(
+    shown: Coroutine[Any, Any, bool], stop_at: float
+) -> tuple[bool, Exception | None]:
+    """Whether what lies past a bound shows the caller a row (`shown`), checked as a walk
+    checks it: as private work inside what is left until `stop_at`; and the error of a
+    check that failed or ran out of time, which marks no cut."""
+    try:
+        with private_work(logs_after=True), op_named():
+            return await _bounded(shown, stop_at), None
+    except Exception as e:  # noqa: BLE001 — a check past the bound never fails the receipt
+        return False, _ended(e)
+
+
+def _ended(e: Exception) -> Exception:
+    """`e`, the error that ended a walk early, logged with its traceback where it is a
+    program's own error: the listing answers without it."""
+    if not isinstance(e, LoomServerError):
+        log.error("a walk past its first page failed", exc_info=e)
+    return e
 
 
 async def _bounded[T](work: Coroutine[Any, Any, T], stop_at: float) -> T:

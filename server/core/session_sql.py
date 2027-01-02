@@ -22,6 +22,12 @@ WINDOW: Final = "ts >= {since:DateTime} AND ts < {until:DateTime}"
 # Each branch of a read of the session's rows; an OR of two columns would use no bloom index.
 BY_SESSION: Final = "session_id = {sid:String}"
 BY_RUN: Final = "session_id != {sid:String} AND run_id IN {runs:Array(String)}"
+# `BY_RUN` over every run begun in the session in the namespaces read, for a read past the
+# bound of the runs listed, where there is no list of them.
+BY_ANY_RUN: Final = (
+    "session_id != {sid:String} AND run_id IN (SELECT run_id FROM loom.agent_runs"
+    " WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND session_id = {sid:String})"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,16 +79,18 @@ def seen(column: str) -> str:
     return f"(namespace IN {{admin:Array(String)}} OR {own(column)})"
 
 
-def labelled(select: str, table: str, where: str, *, connections: bool = False) -> str:
+def labelled(
+    select: str, table: str, where: str, *, connections: bool = False, by_run: str = BY_RUN
+) -> str:
     """The session's rows of `table` that hold `where`, each once: those that name the
-    session, then those that name one of its runs and no session or another. `connections`
-    adds the background rows that name no session but the implicit run of an MCP connection
-    (`{conns}`)."""
+    session, then those that name one of its runs (`by_run`) and no session or another.
+    `connections` adds the background rows that name no session but the implicit run of an
+    MCP connection (`{conns}`)."""
     head = (
         f"SELECT {select} FROM {table} WHERE org = {{org:String}}"
         f" AND namespace IN {{ns:Array(String)}} AND {WINDOW} AND {where}"
     )
-    branches = [f"{head} AND {BY_SESSION}", f"{head} AND {BY_RUN}"]
+    branches = [f"{head} AND {BY_SESSION}", f"{head} AND {by_run}"]
     if connections:
         branches.append(
             f"{head} AND kind = 'worker' AND session_id IN ('', '-')"

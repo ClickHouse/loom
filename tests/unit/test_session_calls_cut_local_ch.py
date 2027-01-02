@@ -1,10 +1,9 @@
 """Where a coding session's rows lie for the caller of `session.receipt` (`session_pages`), on
-clickhouse-local: the namespaces its calls were made in and the runs begun in it are read
-page by page in key order, past those the caller does not read; past the bound a namespace
-marks the cut only where the caller reads it and is shown a call there, any call of one it
-administers or a request of its own, and a run only where the caller reaches it, never by
-how many it does not read. A token that lists what it reads has every page read among those
-names."""
+clickhouse-local: the namespaces its calls were made in, and those its runs lie in, are read
+page by page in name order, past those the caller does not read, and the runs among those it
+reaches; past the bound a namespace marks the cut only where the caller reads it and is
+shown a row there, any of one it administers or a request of its own, never by how many it
+does not read. A token that lists what it reads has every page read among those names."""
 
 from __future__ import annotations
 
@@ -171,37 +170,50 @@ def _runs(among: Sequence[str] | None) -> session_walk.Walked[Any]:
     return asyncio.run(walk())
 
 
-def test_the_runs_are_read_past_those_the_caller_does_not_reach(
+def test_the_runs_are_read_among_the_namespaces_the_caller_reaches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the runs of a session are read with no order the cursor follows, or a
-    run the caller does not reach counts toward the bound or the cut: each page lists 257
-    runs in `(namespace, run_id)` order past the last pair of the one before, a run a later
-    begin moved to another session and a connection's implicit run are none of them, and
-    past the 256 kept a run marks the cut only where the receipt would show it: in a
-    namespace the caller administers, not in one it only views where it holds no request
-    of its own."""
+    """Fails when the runs of a session are read outside the namespaces the caller reaches,
+    or a run it does not reach counts toward the bound or the cut. The namespaces the runs
+    lie in are read in name order past the cursor, each with its earliest start, among the
+    names a token lists where it lists them; the runs are read among those the caller
+    reaches, 257 in `(namespace, run_id)` order, where a run a later begin moved to another
+    session and a connection's implicit run are none of them. Past the 256 kept, the
+    namespaces of the runs left mark the cut only where the receipt would show a run: one
+    the caller administers, with no statement, or one where it holds a request of its own
+    in the session, one that names only a run of the session there included."""
     ch = asyncio.run(_world(tmp_path))
     sent = _wired(monkeypatch, ch, set(), set())
     team = [f"t{i:03d}" for i in range(256)]
 
-    def pages() -> list[tuple[str, str]]:
-        return [(p["after_ns"], p["after_run"]) for sql, p in sent if "LIMIT 1 BY" in sql]
+    def pages() -> list[str]:
+        return [p["after"] for sql, p in sent if "AS began" in sql]
+
+    def runs_read() -> list[list[str]]:
+        return [p["ns"] for sql, p in sent if "LIMIT 1 BY" in sql]
+
+    def checks() -> list[list[str]]:
+        return [p["ns"] for sql, p in sent if "SELECT 1 AS own_call" in sql]
 
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == ([], False)
-    assert pages() == [("", ""), ("r_team", "t253")]
-    # The runs of one namespace the caller reads, then one past the bound.
+    assert pages() == [""] and runs_read() == [] and checks() == []
+    found = asyncio.run(coding_sessions.run_namespaces_of_session(ORG, SID, after="r_hidden"))
+    begun = (NOW - timedelta(hours=1)).replace(tzinfo=UTC)
+    assert [(n.namespace, n.began) for n in found] == [("r_team", begun), ("r_zz", begun)]
+    # The runs of one namespace the caller reads: the moved run is listed past the bound.
     sent = _wired(monkeypatch, ch, {"r_team"}, set())
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, False)
+    assert runs_read() == [["r_team"]] and checks() == [["r_team"]]
     sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, set())
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, False)
-    assert [p["ns"] for sql, p in sent if "SELECT 1 AS own_call" in sql] == [["r_zz"]]
+    assert checks() == [["r_team", "r_zz"]]
     sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, {"r_zz"})
     walked = _runs(None)
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, True)
+    assert checks() == []
     # A run past the namespaces the caller does not read is kept, with no cut.
     sent = _wired(monkeypatch, ch, {"r_zz"}, set())
     walked = _runs(None)
@@ -210,7 +222,20 @@ def test_the_runs_are_read_past_those_the_caller_does_not_reach(
     sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, set())
     walked = _runs(["r_team"])
     assert ([r.run_id for r in walked.kept], walked.cut) == (team, False)
-    assert pages() == [("", ""), ("r_team", "t999")]
+    assert runs_read() == [["r_team"]] and checks() == [["r_team"]]
+    # A request of ana's own that names only a run of the session past the bound.
+    at = (NOW - timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M:%S")
+    asyncio.run(
+        ch.execute(
+            f"INSERT INTO loom.agent_events ({_EVENT}, run_id) VALUES"
+            f" ('{ORG}', 'r_zz', 'a', '-', '-', 'memory.search', 'request', 'ana', 'qz',"
+            f" '{at}', 'z0')"
+        )
+    )
+    sent = _wired(monkeypatch, ch, {"r_team", "r_zz"}, set())
+    walked = _runs(None)
+    assert ([r.run_id for r in walked.kept], walked.cut) == (team, True)
+    assert checks() == [["r_team", "r_zz"]]
 
 
 def test_the_pages_of_calls_are_read_among_the_names_a_token_lists(

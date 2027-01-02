@@ -106,7 +106,8 @@ class _Repo:
 class Memory:
     """The runs of `sessions` and the memories they were `served`, at `served_at` when it
     names one, for a caller who reads every namespace the runs lie in, `names`, but those
-    `hidden`; every read of the runs, and of their namespaces, is kept."""
+    `hidden`, administers those of `admin` and ran a session in those of `own`; every read
+    of the runs, and of their namespaces, is kept."""
 
     REPO_NAMESPACES = 512
 
@@ -116,21 +117,31 @@ class Memory:
         self.served_at: dict[str, datetime] = {}
         self.names = ["team"]
         self.hidden: set[str] = set()
+        self.admin: set[str] = set()
+        self.own: set[str] = set()
         self.asked: list[dict[str, Any]] = []
         self.pages: list[tuple[int, str] | None] = []
+        self.page_s = 0.0  # how long a page past the first takes
 
     async def repo_run_namespaces(
         self, *a: Any, after: tuple[int, str] | None, among: Any
-    ) -> tuple[list[tuple[int, str]], list[str]]:
+    ) -> list[tuple[int, str]]:
+        """The keys in the order the store lists them: the caller's own first, then by name."""
         self.pages.append(after)
-        names = [ns for ns in sorted(self.names) if after is None or ns > after[1]]
-        page = names[: self.REPO_NAMESPACES + 1]
-        return [(0, ns) for ns in page], page
+        if after is not None:
+            await asyncio.sleep(self.page_s)
+        keys = sorted(((int(ns in self.own), ns) for ns in self.names), key=lambda k: (-k[0], k[1]))
+        if after is not None:
+            keys = [k for k in keys if (-k[0], k[1]) > (-after[0], after[1])]
+        return keys[: self.REPO_NAMESPACES + 1]
 
     async def session_reach(self, org: str, names: Any) -> SessionReach:
         readable = tuple(sorted(set(names) - self.hidden))
         return SessionReach(
-            readable=readable, admin=(), viewer_unverified=False, admin_unverified=False
+            readable=readable,
+            admin=tuple(sorted(self.admin.intersection(readable))),
+            viewer_unverified=False,
+            admin_unverified=False,
         )
 
     async def recent_sessions(self, org: str, ns: Any, **kw: Any) -> list[RecentSession]:

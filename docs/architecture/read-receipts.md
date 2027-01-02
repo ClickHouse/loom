@@ -1755,10 +1755,9 @@ The handler is `server/insights/app/session_receipt.py`.
   statement waits for ClickHouse to hold every memory row Postgres committed there, a row
   the caller does not read too, and a wait that fails leaves out every receipt of those
   namespaces and notes `servings_unpublished`; when nothing else shows, the receipt
-  answers that wait's error. Elsewhere every receipt
-  is kept. A namespace the caller administers shows the session
-  only where the session's calls, turns or runs lie in it or a serving there is kept
-  ([labels](labels.md#what-a-coding-session-was-served)).
+  answers that wait's error. Elsewhere every receipt is kept. A namespace the caller
+  administers shows the session only where the session's calls, turns or runs lie in it
+  or a serving there is kept ([labels](labels.md#what-a-coding-session-was-served)).
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1788,20 +1787,21 @@ The handler is `server/insights/app/session_receipt.py`.
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
   caller's. The live state of the runs is read beside them; when it cannot be read, `repo` and
-  `branch` are empty and `client` is the one the turns name. Before them, the session's runs,
-  the namespaces its calls were made in and those it was served from are each walked in key
-  order (`session_pages`), past those the caller does not read, keeping at most 256 runs and
-  512 namespaces of each kind that it reads; the halves read what the walks kept. Past a
-  bound, a further run in a namespace the caller administers or where it holds a request
-  of its own, or a namespace it reads where it is shown a call (any call of a namespace it
-  administers, a request of its own elsewhere, `holds_own_call`) or served a receipt
-  (`serves_any`), marks the receipt `truncated`; one it does not read, or where it is
-  shown nothing, marks no cut however many there are. A page
-  past the first runs as private work within the op's budget; when one fails or runs out of
-  time, the walk marks no cut and `degraded` notes `session: cut_unread`
-  ([labels](labels.md#what-a-coding-session-was-served)). The whole receipt is cached for 30
-  seconds per caller, the namespaces the walks kept and their reach, label scope, session,
-  window and cut; a later page walks and checks the reach again.
+  `branch` are empty and `client` is the one the turns name. Before them, the namespaces the
+  session's runs lie in, those its calls were made in and those it was served from are each
+  walked in name order (`session_pages`), past those the caller does not read, keeping at
+  most 512 of each kind that it reads, and the runs are read among the namespaces kept, at
+  most 256; the halves read what the walks kept. Past a bound, a further namespace with
+  runs the caller administers or where it holds a request of its own, or a namespace it
+  reads where it is shown a call (any call of a namespace it administers, a request of
+  its own elsewhere, `holds_own_call`) or served a receipt (`serves_any`), marks the
+  receipt `truncated`; one it does not read, or where it is shown nothing, marks no cut
+  however many there are. A page past the first runs as private work within the op's
+  budget; when one fails or runs out of time, the walk marks no cut and `degraded` notes
+  `session: cut_unread` ([labels](labels.md#what-a-coding-session-was-served)). The whole
+  receipt is cached for 30 seconds per caller, the namespaces the walks kept and their
+  reach, label scope, session, window and cut; a later page walks and checks the reach
+  again.
 
 `session.list` counts a page's servings with `served_counts`, by the session's id alone, and
 counts again, as private work, each namespace where the caller's labels may hide a row, a
