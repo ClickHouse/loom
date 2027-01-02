@@ -194,6 +194,41 @@ def test_only_local_initialization_can_supply_both_named_operations(setup: str) 
         assert ranked is rows and not st.body_group
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+@pytest.mark.parametrize("hook", ["__getattribute__", "__new__", "__init_subclass__"])
+def test_a_base_dispatch_override_keeps_the_ordinary_order(hook: str, hidden: bool) -> None:
+    rows, st = _bus(), _state()
+    rows[1].body = rows[1].body.replace("class Bus:", "class Bus(Base):")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    base = _type("Base", 100, (hook, "(self, key): return lookup(key)"))
+    if not hidden:
+        rows.extend(base)
+    assert place_python_operations(st, rows, _PAIR, base if hidden else []) is rows
+    assert not st.body_group
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_the_package_can_export_a_different_class(hidden: bool) -> None:
+    rows, st = _bus(), _state()
+    for row in rows:
+        if row.path == "src/queue.py":
+            row.path = "src/queue/legacy.py"
+            row.symbol = row.symbol.replace("src.queue::", "src.queue.legacy::")
+    rows[0], rows[1], rows[3], rows[-1] = rows[-1], rows[3], rows[0], rows[1]
+    init = CodeUnit(
+        unit_id="export",
+        path="src/queue/__init__.py",
+        start_line=1,
+        end_line=1,
+        body="from .current import Bus\n",
+        via="both",
+    )
+    if not hidden:
+        rows.insert(4, init)
+    assert place_python_operations(st, rows, _PAIR, [init] if hidden else []) is rows
+    assert not st.body_group
+
+
 @pytest.mark.parametrize("i", [2, 5, 9])
 @pytest.mark.parametrize("hidden", [True, False])
 def test_competing_source_cannot_identify_a_binding(i: int, hidden: bool) -> None:

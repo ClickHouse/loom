@@ -15,10 +15,11 @@ from server.code.app.search.python_bindings import (
     writes_attribute,
 )
 from server.code.app.search.python_callback import _known_prefix
-from server.code.app.search.python_local_helpers import _local_method, _supplied
+from server.code.app.search.python_local_helpers import _exported, _local_method, _supplied
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.ranked_python import plain_function, production_source, source_lines
 from server.code.app.search.receiver_methods import (
+    _OVERRIDES,
     _calls,
     _consistent_outlines,
     _Function,
@@ -184,6 +185,16 @@ def _owner(ranked: list[CodeUnit], hidden: list[CodeUnit], example: _Example) ->
         or not _names_owner([outline, *ranked], hidden, module, name, name)
     ):
         return None
+    if prefix:
+        package = prefix.rpartition(".")[2]
+        folder, _, file = outline.path.rpartition("/")
+        units = ranked + hidden
+        # An import in the package can select a different implementation.
+        if file != "__init__.py" and (
+            source == prefix or any(u.path == folder + "/__init__.py" for u in units)
+        ):
+            if not _exported(outline, units, package, name, frozenset()):
+                return None
     return idx
 
 
@@ -209,6 +220,19 @@ def _direct(unit: CodeUnit, call: ast.Call | None) -> ast.FunctionDef | None:
     ):
         return None
     return fn
+
+
+def _base_hooks(header: str, rows: list[CodeUnit]) -> bool:
+    bases = set(re.findall(r"\w+", header.partition("(")[2]))
+    hooks = _OVERRIDES | {"__getattr__", "__init_subclass__"}
+    for row in rows:
+        owner, _, member = unnumbered(row.symbol).rpartition("::")
+        if member in hooks and bare_name(owner) in bases:
+            return True
+        if row.kind == "class_skeleton" and member in bases:
+            if len(row.body) > MAX_BODY_CHARS or any(hook in row.body for hook in hooks):
+                return True
+    return False
 
 
 def _local_init(fn: _Function) -> bool:
@@ -270,8 +294,12 @@ def _members(
         chain.append(fn)
     header = _outline_source(outline).partition("\n")[0]
     if "(" in header and not header.endswith(("():", "(object):")):
-        if not _local_init(chain[0]) or any(
-            isinstance(n, ast.Name) and n.id == "super" for fn in chain for n in ast.walk(fn)
+        if (
+            not _local_init(chain[0])
+            or _base_hooks(header, ranked + hidden)
+            or any(
+                isinstance(n, ast.Name) and n.id == "super" for fn in chain for n in ast.walk(fn)
+            )
         ):
             return None
     # The initializer is already in the chain. A lookup can construct another
