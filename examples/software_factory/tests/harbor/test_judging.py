@@ -120,7 +120,7 @@ class BlindJudging(unittest.TestCase):
         self.assertNotIn("D", visible)
         for count in (1, 6):
             candidates = list(enumerate((self.candidates * 2)[:count]))
-            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "per scheduled"):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "two to 5"):
                 blind_input(self.task, candidates, seed=741, validate_candidate=validate_candidate)
 
     def test_diff_keeps_special_path_characters_in_quoted_headers(self):

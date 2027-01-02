@@ -90,7 +90,7 @@ def validate_schedule(rows):
     return tasks
 
 
-def contrasts(arms=tuple(PRIMARY)):
+def contrasts(arms):
     """Keep memory's incremental effect separate from the code-index effect; only pairs
     whose two arms the run holds."""
     pairs = (

@@ -766,6 +766,7 @@ def export(protocol: dict, job_name="live") -> dict:
         "scheduled": len(protocol["schedule"]),
         cache_field: cache_verified,
         "attempt_budget_usd": protocol["attempt_budget_usd"],
+        "blind_judge": protocol.get("judge", {}).get("enabled") is not False,
         "arms": {},
     }
     if protocol.get("anthropic_workspace_ids"):

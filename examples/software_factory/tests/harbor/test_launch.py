@@ -292,7 +292,7 @@ class PublicLauncher(unittest.TestCase):
         record = launch.read(self.output / "launch.json")
         self.assertEqual((record["arms"], record["blind_judge"]), (list(PRIMARY), "on"))
 
-    def test_resume_keeps_the_frozen_arms_and_judge(self):
+    def test_run_freezes_the_arms_and_judge_it_names(self):
         docker = FakeDocker(interrupt=True)
         cohort = ["baseline", "loom-scip", "loom-scip-memory"]
         launch.execute(
@@ -306,14 +306,6 @@ class PublicLauncher(unittest.TestCase):
         )
         record = launch.read(self.output / "launch.json")
         self.assertEqual((record["arms"], record["blind_judge"]), (cohort, "off"))
-        before = len(docker.calls)
-        for changed in ({"arms": list(PRIMARY)}, {"blind_judge": "on"}):
-            with (
-                self.subTest(changed=changed),
-                self.assertRaisesRegex(launch.LaunchError, "frozen arms and blind judge"),
-            ):
-                launch.execute("resume", self.output, root=self.root, docker=docker, **changed)
-        self.assertEqual(len(docker.calls), before)
 
     def test_run_is_one_command_with_owned_images_and_identical_readonly_paths(self):
         docker = FakeDocker()

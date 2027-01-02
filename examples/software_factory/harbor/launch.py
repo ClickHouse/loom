@@ -599,7 +599,7 @@ def execute(
     blind_judge=None,
 ):
     """`arms` and `blind_judge` are frozen by `run` (None there means all arms, judge on);
-    a resume that names either must name the frozen value."""
+    resume reads the frozen values."""
     if amount is not None:
         raise LaunchError("--budget-usd is a gateway allowance, which native runs refuse")
     if study == "corrections" and attempt_budget_usd is not None:
@@ -670,7 +670,7 @@ def execute(
                 evaluation=evaluation,
                 pilot_task=pilot_task,
                 pilot_repeats=pilot_repeats,
-                arms=arms or tuple(PRIMARY),
+                arms=arms,
             )
             docker.workspaces = qualify_workspaces(
                 workspace_manifest(Path(manifest_path).expanduser()),
@@ -769,10 +769,6 @@ def _execute(
             return 2
         if pilot_task is not None and pilot_task != record["pilot_task"]:
             raise LaunchError("Resume must keep the frozen pilot selection")
-        if (arms is not None and list(arms) != record.get("arms")) or (
-            blind_judge is not None and blind_judge != record.get("blind_judge")
-        ):
-            raise LaunchError("Resume must keep the frozen arms and blind judge")
         if (
             record.get("kind") != "loom-factory-launch"
             or record.get("schema_version") != 1

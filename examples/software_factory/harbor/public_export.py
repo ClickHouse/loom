@@ -399,6 +399,7 @@ def export_public(protocol, output: Path, *, require_complete=False):
             "metadata": metadata,
             "solver": protocol["solver"],
             "attempt_budget_usd": protocol["attempt_budget_usd"],
+            "blind_judge": protocol.get("judge", {}).get("enabled") is not False,
             "prompt_cache_isolation": protocol.get("prompt_cache_isolation"),
             "prompt_cache_verified": study_cache_verified(protocol, entries),
             "attempts": public,

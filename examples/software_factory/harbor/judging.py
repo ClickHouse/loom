@@ -96,7 +96,7 @@ def _file_patch(path: str, before: str | None, after: str | None) -> dict[str, s
 def blind_input(task, candidates, *, seed, validate_candidate, public_documents=None):
     """Return the judge-visible data and a separate private order mapping."""
     if not 2 <= len(candidates) <= len(PRIMARY):
-        raise ValueError("Judging requires one candidate per scheduled arm")
+        raise ValueError(f"Judging takes two to {len(PRIMARY)} candidates")
     documents = {} if public_documents is None else public_documents
     if not isinstance(documents, dict) or any(
         not isinstance(key, str) or not key or not isinstance(value, str)

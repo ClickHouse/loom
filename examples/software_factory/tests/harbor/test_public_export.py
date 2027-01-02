@@ -122,6 +122,7 @@ class NativePublicExport(TestCase):
         path = self.root / "public/results.json"
         public = json.loads(path.read_text())
         self.assertEqual(public["attempt_budget_usd"], "0.6")
+        self.assertIs(public["blind_judge"], True)
         row = public["attempts"][0]
         self.assertFalse(row["resolved"])
         self.assertEqual(row["generation_cost_usd"], 0.02)
@@ -140,6 +141,12 @@ class NativePublicExport(TestCase):
             public["native_artifact_sha256"]["0/agent/claude-code.txt"],
             hashlib.sha256((self.trial / "agent/claude-code.txt").read_bytes()).hexdigest(),
         )
+
+    def test_a_run_with_the_judge_off_says_so(self):
+        self.protocol["judge"] = {"enabled": False}
+        export_public(self.protocol, self.root / "public", require_complete=True)
+        public = json.loads((self.root / "public/results.json").read_text())
+        self.assertIs(public["blind_judge"], False)
 
     def test_budget_stopped_attempt_is_marked_and_its_session_totals_stay_unknown(self):
         stop = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"

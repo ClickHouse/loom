@@ -160,11 +160,10 @@ class TreatmentContracts(unittest.TestCase):
                 ("loom-scip-memory", "loom-scip"),
             ),
         )
-        self.assertEqual(contrasts(), contrasts(tuple(PRIMARY)))
-        self.assertEqual(len(contrasts()), 8)
+        self.assertEqual(len(contrasts(tuple(PRIMARY))), 8)
 
     def test_memory_is_paired_with_its_own_compiler_and_baseline(self):
-        pairs = set(contrasts())
+        pairs = set(contrasts(tuple(PRIMARY)))
         for tier in ("treesitter", "scip"):
             self.assertIn((f"loom-{tier}-memory", f"loom-{tier}"), pairs)
             self.assertIn((f"loom-{tier}-memory", "baseline"), pairs)

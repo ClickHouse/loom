@@ -223,6 +223,7 @@ class SharedPlanning(unittest.TestCase):
         )
         self.assertEqual(set(plan["success_target"]), {"loom-scip", "loom-scip-memory"})
         self.assertIs(plan["judge"]["enabled"], False)
+        self.assertNotIn("judge_fixed", [metric["key"] for metric in plan["metrics"]])
         self.assertEqual(len(plan["schedule"]), 9)
 
     def test_public_or_execution_profile_drift_is_refused(self):

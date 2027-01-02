@@ -128,8 +128,9 @@ are measured against the unchanged base. A posthoc blind judge sees the original
 issue, public historical facts and candidate source differences; it cannot send
 feedback to the coding agent. `run --blind-judge off` freezes the judge off in the
 plan: the live job ends after its attempts, `study judge` refuses, the spend check
-and summary count no judgment, and the reports say that hidden tests alone grade.
-The launch record freezes `--arms` and `--blind-judge`, and resume keeps them.
+and summary count no judgment, the reports say that hidden tests alone grade, and
+`summary.json` and `results.json` record the judge as off. The launch record freezes
+`--arms` and `--blind-judge`, and resume keeps them.
 
 Harbor's trajectory supplies total tool calls, Loom calls and generation cost,
 including recorded subagent activity. Session input, output and cache token totals

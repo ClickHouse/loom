@@ -132,7 +132,9 @@ def freeze_plan(
             if name != "baseline"
         },
         "arms": {name: {"label": PRIMARY[name].label, **PRIMARY[name].identity()} for name in arms},
-        "metrics": [dict(metric) for metric in METRICS],
+        "metrics": [
+            dict(metric) for metric in METRICS if blind_judge or metric["key"] != "judge_fixed"
+        ],
         "files": {},
     }
     plan["comparison_cohorts"] = comparison_cohorts(plan)

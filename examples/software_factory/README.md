@@ -81,13 +81,13 @@ judgments assess submitted fixes after coding. Each attempt starts a fresh
 Claude Code session. The report averages the session cost and agent time and
 retains Anthropic’s cache token counts.
 
-`--pilot-task` runs one selected issue once in each of the five arms, with two
-base/reference controls and one blind judgment. It preserves the issue, historical
-facts, hidden tests and full regression checks. Setup builds compiler artifacts,
-native indexes and memory namespaces for the selected task. A single-issue
-pilot gives descriptive results. Keep every pilot, including
-negative and failed attempts, and declare the task before running. Resume uses
-the selection frozen in the launch record.
+`--pilot-task` runs one selected issue once in each of the run's arms, with two
+base/reference controls and, unless the judge is off, one blind judgment. It preserves
+the issue, historical facts, hidden tests and full regression checks. Setup builds
+compiler artifacts, native indexes and memory namespaces for the selected task. A
+single-issue pilot gives descriptive results. Keep every pilot, including negative and
+failed attempts, and declare the task before running. Resume uses the selection frozen
+in the launch record.
 
 Run the callback-order pilot with provider prompt caching disabled:
 

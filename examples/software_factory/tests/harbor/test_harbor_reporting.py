@@ -228,6 +228,7 @@ class HarborReporting(unittest.TestCase):
         summary = export(self.protocol)
         self.assertEqual(summary["observed"], 0)
         self.assertEqual(summary["attempt_budget_usd"], "0.6")
+        self.assertIs(summary["blind_judge"], True)
         self.assertEqual(summary["reporting"]["native_views"]["status"], "awaiting_source_job")
         report = read(self.root / "reports/comparison.json")
         self.assertFalse(report["complete"])
