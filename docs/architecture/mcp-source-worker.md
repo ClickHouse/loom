@@ -29,7 +29,9 @@ contract between the two. Running the worker is in its
 - `source_worker/loom_source_worker/live_ops.py` (`LiveOpService.answer`) runs one
   operation of a live profile for its grant, and
   `source_worker/loom_source_worker/live_profiles.py` (`load_live_profiles`) reads the
-  live profiles at startup ([live operations](#live-operations)).
+  live profiles at startup ([live operations](#live-operations));
+  `source_worker/loom_source_worker/feed.py` (`entries`) reads an RSS 2.0 or Atom feed
+  as the entries a `feed` operation answers as rows.
 - `source_worker/loom_source_worker/watch.py` (`WatchRegistry`) keeps the watching
   session of each connection and what each source was told since its last call, in
   memory only.
@@ -344,9 +346,9 @@ operation: the call, the parameter schema, the kind (`query`, `get`, `status` or
 worker refuses to start on a profile whose origin is not `https://host[:port]` or whose
 `bearer_audience` is not an `https` URL at that origin, an operation over the other
 transport, an operation whose HTTP request names a `result` that contradicts the
-operation's (`json` for a `text` operation, `text` for a `structured` one), an operation
-that admits more bytes than one read (`content_bytes`), or one past the read mapping's
-complexity budget.
+operation's (`json` for a `text` or `feed` operation, `text` for a `structured` one),
+an operation that admits more bytes than one read (`content_bytes`), or one past the
+read mapping's complexity budget.
 
 A profile holds no secret. A `service` operation is sent with the record its
 `service_records` names for the caller's organization: an operator's record owned by
@@ -421,6 +423,22 @@ that is empty or holds a `.` or `..` segment once decoded is refused as
 request whose path and query pass 2,048 characters once percent-encoded is refused as
 `param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
 `false` and `""` are sent, and only an absent or null one is left out.
+
+An operation whose `result` is `feed` reads its answer, an HTTP body or a tool's one
+text, as an RSS 2.0 or Atom feed (`feed.entries`), and its result is the list of the
+feed's entries, each an object with the keys `id`, `title`, `link`, `published`,
+`updated` and `summary`, null where the entry holds none. Only the format's own elements
+fill a key, as children of the item or entry, and a date, RFC 822 or RFC 3339, is
+written in UTC with `Z`, null when it is neither. HTML text reads as its text through
+the converter pages read through (`readers/html_text.py`). The parser is the standard
+library's expat, with a handler that refuses a document type declaration where it
+starts: no entity beyond XML's predefined ones is expanded, and no external entity or
+DTD is fetched. That refusal, a document that is not well-formed XML, and one whose root
+is neither `<rss>` nor Atom's `<feed>` are `unavailable: upstream_error`. The bytes
+parsed are the answer's, within `max_result_bytes`, and reading stops at the entry past
+1,001, one more than the most rows an operation answers, so a feed of many small entries
+makes no more objects than that and still reads `truncated`. An operation that names
+another `result` reads a feed's answer as it reads any text.
 
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its

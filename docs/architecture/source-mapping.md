@@ -194,7 +194,9 @@ one text block, which is the document). A listing is never `text`. An HTTP reque
 reads the answer as its own `result` says, `json` or `text` (in the character set the
 answer declares). A request that names none reads a `text` call's answer as text and
 another's as JSON; a `text` call's request that names `json`, or a `structured` one's
-that names `text`, is refused when the mapping loads.
+that names `text`, is refused when the mapping loads. A live operation's `result` may
+also be `feed`: its one text, read as a `text` call's is, holds an RSS 2.0 or Atom feed
+whose entries are the result ([live operations](mcp-source-worker.md#live-operations)).
 
 ## Version 2
 
@@ -320,8 +322,8 @@ run of a live operation fills its parameters into the call's `{"$param": name}`
 placeholders, and calls the tool only while the upstream advertises it read-only under
 the definition the operation pins: otherwise the `live_ops` word fails
 `reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
-operation names one (a `text` result names none), under the mapping's `limits` and
-`denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
+operation names one (a `text` or `feed` result names none), under the mapping's `limits`
+and `denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
 the turn's share, as each call of a live reader is. A service runs a mapped profile's
 live operations through the profile's own reader class, over its HTTP requests or its
 server's tools: on a recorded epoch with no wait, and against the upstream at the pace
