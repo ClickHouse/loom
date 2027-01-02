@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, request_work
+from server.core import ch_params, label_scope, request_work
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
@@ -168,22 +168,19 @@ async def cued_in_namespace(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live refs that can mark, into the code namespaces
-    `readable` (the trunks the caller may read, bound before the limit), of memories
-    inside the read scope `scope` whose head the request's labels do not hide (`_shown`):
-    of the memories under `keys`, when given. In key order; with `keys`, in key order
-    within each slice of them, the first slices first. A full read means there may be
-    more. No trunk reads nothing."""
+    `readable` (the trunks the caller may read, bound before the limit, in as many
+    parameters as the list takes), of memories inside the read scope `scope` whose head
+    the request's labels do not hide (`_shown`): of the memories under `keys`, when given.
+    In key order; with `keys`, in key order within each slice of them, the first slices
+    first. A full read means there may be more. With no readable trunk it returns [] and
+    sends no statement."""
     if not readable:
         return []
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "readable": sorted(set(readable)),
-        "lim": int(limit),
-    }
+    in_readable, bound = ch_params.one_of("code_namespace", sorted(set(readable)), "readable")
+    params: dict[str, Any] = {**bound, "org": org, "ns": ns, "lim": int(limit)}
     where = (
         f"org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL AND {_CUED}"
-        " AND code_namespace IN {readable:Array(String)}"
+        f" AND {in_readable}"
     )
     where += scope_and(scope, params)  # a ref carries its memory's user and session
     if keys:
@@ -207,37 +204,41 @@ async def code_namespaces_of(
     *,
     scope: ReadFilters,
     readable: Sequence[str],
+    folded: Mapping[str, str],
     unread_tags: Sequence[str],
     limit: int = 20,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The code namespaces the refs of the namespace's memories inside the read scope
-    `scope`, whose head the request's labels do not hide (`_shown`), name, first `limit`
-    by name: each trunk among `readable` (those the caller may read) and each `repo:` tag
-    (a repository not indexed when the ref was written) but those in `unread_tags` (the
-    tags of repositories indexed here whose trunk the caller may not read), both bound
-    before the limit. Read without FINAL: a repository whose refs were all tombstoned
-    since may be among them."""
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": ns,
-        "readable": sorted(set(readable)),
-        "unread": sorted(set(unread_tags)),
-        "lim": int(limit),
-    }
+    """The repositories the refs of the namespace's memories inside the read scope
+    `scope`, whose head the request's labels do not hide (`_shown`), name, one per
+    repository and first `limit` by name: each trunk among `readable` (those the caller
+    may read), and each `repo:` tag (a repository not indexed when the ref was written)
+    but those in `unread_tags` (the tags of repositories indexed here whose trunk the
+    caller may not read). A tag in `folded` (tag -> trunk, for the repositories the
+    caller may read) names its trunk, so a repository takes one place whether its refs
+    are stored under its trunk, its tag or both. All of it is bound before the limit, each
+    list in as many parameters as it takes. Read without FINAL: a repository whose refs
+    were all tombstoned since may be among them."""
+    tags = sorted(folded)
+    in_readable, bound = ch_params.one_of("code_namespace", sorted(set(readable)), "readable")
+    not_unread, unread = ch_params.none_of("code_namespace", sorted(set(unread_tags)), "unread")
+    fold_from, from_params = ch_params.array_unfolded(tags, "fold_tag")
+    fold_to, to_params = ch_params.array_unfolded([folded[t] for t in tags], "fold_trunk")
+    params: dict[str, Any] = bound | unread | from_params | to_params
+    params |= {"org": org, "ns": ns, "lim": int(limit)}
     where = (
         "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL "
-        "AND (code_namespace IN {readable:Array(String)} OR (startsWith(code_namespace, "
-        "'repo:') AND code_namespace NOT IN {unread:Array(String)}))"
+        f"AND ({in_readable} OR (startsWith(code_namespace, 'repo:') AND {not_unread}))"
     )
     where += scope_and(scope, params)
     shown, settings = await _shown(org, ns, where, params)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT code_namespace FROM {TABLE} WHERE {where}{shown} "
-        f"ORDER BY code_namespace LIMIT {{lim:UInt32}}{settings}",
+        f"SELECT DISTINCT transform(code_namespace, {fold_from}, {fold_to}, code_namespace) "
+        f"AS repository FROM {TABLE} WHERE {where}{shown} "
+        f"ORDER BY repository LIMIT {{lim:UInt32}}{settings}",
         params=params,
     )
-    return [str(r["code_namespace"]) for r in rows]
+    return [str(r["repository"]) for r in rows]
 
 
 async def has_cued_refs(

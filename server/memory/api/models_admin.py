@@ -350,7 +350,8 @@ class MemoryHealthStaleness(BaseModel):
     event_flagged_rows: list[EventStaleSample] = Field(default_factory=list)
     # Whether out-of-date checks run for each repository the caller may read that the
     # namespace's memories it reads name, and for the request's X-Loom-Repo repository; at
-    # most 20: the X-Loom-Repo one, then the others by the name of their code namespace.
+    # most 20, one each: the X-Loom-Repo one, then the others by the name of their code
+    # namespace. A repository whose remote gives no id is listed with `repo_tag` ''.
     event_coverage: list[EventCoverage] = Field(default_factory=list)
     # Memories that rest on a memory that changed after they were written or last
     # confirmed, one count a memory and edge, inside the caller's read scope; null when

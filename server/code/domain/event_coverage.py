@@ -41,7 +41,8 @@ class EventCoverage(BaseModel):
     # The repository: `github.com/o/r`, the host kept for any other forge; '' when only
     # its tag is known.
     repo: str
-    # The `repo:<10 hex>` tag the coding plugins put on the repository's memories.
+    # The `repo:<10 hex>` tag the coding plugins put on the repository's memories; '' for
+    # a repository whose remote gives no id.
     repo_tag: str
     # `on`: merged and closed PRs and issues are checked; `partial`: merged PRs only;
     # `off`: nothing is checked.

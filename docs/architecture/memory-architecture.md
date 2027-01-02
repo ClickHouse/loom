@@ -2857,14 +2857,18 @@ can mark (no repository indexed, PR history or the link worker off), validate na
 check in `skipped` with the coverage cause and keeps the report complete, since the
 check does not apply there; a failed read of the cause is a skipped rule and makes the
 report incomplete. Each read keeps only the refs of repositories the caller may read,
-before any item is read. A read of a namespace's refs binds those repositories in its
-statement, before its bound: the trunks of the org's repositories the caller may read
-(the slot's trunk alone), and, for the repositories the coverage lists, also each `repo:`
-tag but those of repositories indexed here whose trunk the caller may not read. So a ref
-into a repository the caller cannot read neither counts toward the 10,000-ref bound,
-which would make `memory.health`'s count a lower bound and drop an instruction plan's
-whole out-of-date check, nor takes one of the coverage list's 20 places, which go to the
-repositories first by the name of their trunk or tag.
+before any item is read. A request checks the caller's reach on the org's repositories
+once for all of its reads of a namespace's refs (`event_ref_reads.trunk_reach`): one check
+per repository, its entries grouped by `repo` as written, one whose remote gives no id
+included, at most 16 at once. A read of a namespace's refs binds those repositories in
+its statement, before its bound: the trunks the caller may read (the slot's trunk
+alone), and, for the repositories the coverage lists, also each `repo:` tag but those of
+repositories indexed here whose trunk the caller may not read, the tag of one the caller
+reads read as its trunk. So a ref into a repository the caller cannot read neither counts
+toward the 10,000-ref bound, which would make `memory.health`'s count a lower bound and
+drop an instruction plan's whole out-of-date check, nor takes one of the coverage list's
+20 places, which go one to a repository, first by the name of its trunk or tag. A
+repository whose remote gives no id is listed with the tag ''.
 
 A read of a namespace's refs counts only the refs of memories the caller reads: those
 inside the request's read scope whose head the request's label condition admits

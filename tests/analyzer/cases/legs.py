@@ -2028,9 +2028,15 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         ch=ch,
     )
-    unread = ["repo:0123456789"]
+    unread, folded = ["repo:0123456789"], {"repo:abcdef0123": "code-a"}
     await event_refs.code_namespaces_of(
-        ORG, NS, scope=WHOLE_NAMESPACE, readable=["code-a"], unread_tags=unread, ch=ch
+        ORG,
+        NS,
+        scope=WHOLE_NAMESPACE,
+        readable=["code-a"],
+        folded=folded,
+        unread_tags=unread,
+        ch=ch,
     )
     repos = ["code-a", "repo:0123456789"]
     await event_refs.has_cued_refs(ORG, NS, repos, scope=WHOLE_NAMESPACE, ch=ch)
@@ -2049,7 +2055,7 @@ async def _event_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
         await event_refs.cued_in_namespace(ORG, NS, scope=own, readable=["code-a"], limit=5, ch=ch)
         await event_refs.has_cued_refs(ORG, NS, repos, scope=own, ch=ch)
         await event_refs.code_namespaces_of(
-            ORG, NS, scope=own, readable=["code-a"], unread_tags=unread, ch=ch
+            ORG, NS, scope=own, readable=["code-a"], folded=folded, unread_tags=unread, ch=ch
         )
         await code_links.heads_by_identity(ORG, [memory], scope=own, ch=ch)
         await code_links.served_heads(ORG, [memory[:5]], scope=own, ch=ch)

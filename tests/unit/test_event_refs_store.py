@@ -28,9 +28,9 @@ pytestmark = [
 
 ID = {name: f"00000000-0000-0000-0000-00000000000{n}" for n, name in enumerate("abcdef", 1)}
 TAG = "repo:2b362b4d78"
-# The trunks the caller reads, which a namespace read binds; no tag is unread.
+# The trunks the caller reads, which a namespace read binds; no tag is unread or folded.
 TRUNKS = ["code-g", "code-w"]
-READS = {"readable": TRUNKS, "unread_tags": []}
+READS = {"readable": TRUNKS, "folded": {}, "unread_tags": []}
 STOP = "SYSTEM STOP MERGES loom.memory_event_refs"
 
 
@@ -360,6 +360,7 @@ async def test_the_repository_read_takes_its_places_by_name_from_what_the_caller
             "n",
             scope=WHOLE_NAMESPACE,
             readable=readable,
+            folded={},
             unread_tags=unread_tags,
             limit=limit,
             ch=ch,
@@ -371,6 +372,43 @@ async def test_the_repository_read_takes_its_places_by_name_from_what_the_caller
     assert await named(["code-w"], [unread], limit=2) == ["code-w", TAG]
     assert await named([], [unread]) == [TAG]
     assert await named([], [unread, TAG]) == []
+
+
+async def test_a_repository_takes_one_place_under_its_trunk_and_its_tag() -> None:
+    """Fails when a repository whose refs are stored under its trunk and under its
+    `repo:` tag takes two places of the repository read: a tag in `folded` names its
+    trunk, so of two places the second goes to the next repository by name. It answers
+    alike, and the namespace's refs read too, with lists longer than one form field,
+    each bound in as many parameters as it takes."""
+    last = "repo:ffffffffff"  # a repository not indexed here, its tag sorting last
+    ch = _refs_ch(*ROWS, _ref("e", "20", 1, cns=last))
+
+    async def named(client: Any = ch, **reads: Any) -> list[str]:
+        return await store.code_namespaces_of(
+            "o", "n", scope=WHOLE_NAMESPACE, **(READS | reads), limit=2, ch=client
+        )
+
+    assert await named() == ["code-w", TAG]
+    assert await named(folded={TAG: "code-w"}) == ["code-w", last]
+    many = [f"code-x{n:05d}" for n in range(6000)]
+    wide = {
+        "readable": [*many, *TRUNKS],
+        "folded": {f"repo:f{n:09x}": cns for n, cns in enumerate(many)} | {TAG: "code-w"},
+        "unread_tags": [f"repo:0{n:09x}" for n in range(6000)],
+    }
+    assert await named(**wide) == ["code-w", last]
+    refs = await store.cued_in_namespace(
+        "o", "n", scope=WHOLE_NAMESPACE, readable=wide["readable"], ch=ch
+    )
+    assert _got(refs) == [("k-a", "code-w", "12", 2), ("k-c", "code-w", "12", 1)]
+    recording = _Recording()
+    await named(recording, **wide)
+    await store.cued_in_namespace(
+        "o", "n", scope=WHOLE_NAMESPACE, readable=wide["readable"], ch=recording
+    )
+    (_, repos), (_, cued) = recording.reads
+    assert {"readable_1", "unread_1", "fold_tag_1", "fold_trunk_1"} <= repos.keys()
+    assert "readable_1" in cued
 
 
 async def test_the_cued_ref_check_honours_only_kept_wording() -> None:

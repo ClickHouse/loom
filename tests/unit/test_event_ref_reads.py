@@ -235,21 +235,39 @@ class Refs:
         *,
         scope: Any,
         readable: Sequence[str],
+        folded: dict[str, str],
         unread_tags: Sequence[str],
         limit: int,
     ) -> list[str]:
-        def kept(cns: str) -> bool:
+        def repository(cns: str) -> str | None:
             if cns.startswith("repo:"):
-                return cns not in unread_tags
-            return cns in readable
+                return None if cns in unread_tags else folded.get(cns, cns)
+            return cns if cns in readable else None
 
-        return sorted(cns for cns in self.named if kept(cns))[:limit]
+        named = {name for cns in self.named if (name := repository(cns)) is not None}
+        return sorted(named)[:limit]
 
     async def heads_by_identity(
         self, org: str, memories: list[tuple], *, scope: Any
     ) -> list[dict[str, Any]]:
         self.pages.append(len(memories))
         return [h for h in self.heads if link_store.stored_at(h) in memories]
+
+
+async def _marked(**kw: Any) -> tuple[list[reads.Marked], bool]:
+    """`marked_memories` of namespace `personal`, over the trunks the caller may read."""
+    reach = await reads.trunk_reach("o")
+    return await reads.marked_memories("o", "personal", readable=reach.readable, **kw)
+
+
+async def _coverage(**kw: Any) -> list[tuple[str, Any]]:
+    """The coverage list of namespace `personal`, over the caller's reach."""
+    return await reads._coverage_tags("o", "personal", await reads.trunk_reach("o"), **kw)
+
+
+async def _skip_cause() -> str:
+    """Validate's skip cause for namespace `personal`, over the caller's reach."""
+    return await reads.event_stale_skip_cause("o", "personal", await reads.trunk_reach("o"))
 
 
 # --- marked_memories ---------------------------------------------------------------------
@@ -264,7 +282,7 @@ async def test_unreadable_repositories_are_dropped_before_any_item_read(
     mirror = Mirror(monkeypatch, {"code-widgets": {1: _merged()}, "code-secret": {2: _merged()}})
     _grants(monkeypatch, {"code-secret": False})
 
-    marked, more = await reads.marked_memories("o", "personal")
+    marked, more = await _marked()
 
     assert [(m.head["mid"], m.flag.ref, m.flag.state) for m in marked] == [
         (mine["mid"], "#1", "merged")
@@ -288,9 +306,9 @@ async def test_kept_memories_do_not_crowd_the_limit(monkeypatch: pytest.MonkeyPa
     def own(head: Any) -> bool:
         return head["actor"] == "human:ana"
 
-    first, more = await reads.marked_memories("o", "personal", limit=1, where=own)
+    first, more = await _marked(limit=1, where=own)
     assert [m.head["mid"] for m in first] == [marked_a["mid"]] and more is True
-    every, more = await reads.marked_memories("o", "personal", limit=5, where=own)
+    every, more = await _marked(limit=5, where=own)
     assert [m.head["mid"] for m in every] == [marked_a["mid"], marked_b["mid"]] and more is False
     assert [m.flag.at for m in every] == [_day(5), _day(4)]
 
@@ -304,7 +322,7 @@ async def test_heads_are_read_a_page_at_a_time_until_the_limit(
     Mirror(monkeypatch, {"code-widgets": {n: _merged(_day(9 - n)) for n in range(1, 6)}})
     monkeypatch.setattr(reads, "_MARKED_PAGE", 2)
 
-    marked, more = await reads.marked_memories("o", "personal", limit=1)
+    marked, more = await _marked(limit=1)
 
     # memories 1 and 2 are gone: their page marks none, the next page finds memory 3
     assert [m.head["mid"] for m in marked] == [heads[2]["mid"]] and more is True
@@ -320,7 +338,7 @@ async def test_a_full_ref_read_makes_the_count_a_lower_bound(
     Mirror(monkeypatch, {"code-widgets": {1: _merged(), 2: _merged()}})
     monkeypatch.setattr(reads, "_NAMESPACE_REFS", 2)
 
-    marked, more = await reads.marked_memories("o", "personal")
+    marked, more = await _marked()
 
     assert len(marked) == 2 and more is True
 
@@ -349,7 +367,7 @@ async def test_a_mark_needs_the_current_text_an_event_after_the_write_and_no_kee
         {"code-widgets": {1: _merged(), 2: merged_before, 3: _open(), 4: [closed_as_duplicate]}},
     )
 
-    marked, _ = await reads.marked_memories("o", "personal")
+    marked, _ = await _marked()
 
     assert marked == []
 
@@ -531,7 +549,7 @@ async def test_a_memory_naming_a_branch_is_marked_once_its_pr_merges(
         MERGED,
     )
     assert phrase(flag) == "branch feat/x merged in PR #41 2026-12-05"
-    (marked,), _ = await reads.marked_memories("o", "personal")
+    (marked,), _ = await _marked()
     assert (marked.head["mid"], marked.flag.ref, marked.flag.pr) == (head["mid"], "feat/x", 41)
     assert mirror.reads == [] and mirror.branch_reads[-1] == ("code-widgets", ["feat/x"])
 
@@ -561,7 +579,7 @@ async def test_branch_read_failure_keeps_number_flags(monkeypatch: pytest.Monkey
     assert [f and (f.ref, f.state) for f in flags] == [("#1", "merged"), None]
     assert any(n.startswith("event_refs: branch_state_unknown") for n in degradations.current())
     assert not any(n.startswith("use_guidance:") for n in degradations.current())
-    marked, _ = await reads.marked_memories("o", "personal")
+    marked, _ = await _marked()
     assert [m.flag.ref for m in marked] == ["#1"]
 
 
@@ -698,7 +716,7 @@ async def test_the_ref_bound_counts_no_ref_of_a_memory_the_labels_hide(
 
     async def more(refs: list[tuple[tuple[str, str], str, str]]) -> bool:
         _labelled_world(monkeypatch, refs, holds=holds)
-        marked, more = await reads.marked_memories("o", "personal")
+        marked, more = await _marked()
         assert marked == []
         return more
 
@@ -726,7 +744,7 @@ async def test_the_coverage_list_names_no_repository_only_a_hidden_memory_names(
         [(HIDDEN, "code-gears", "1"), (SHOWN, "code-widgets", "2")],
         holds=holds,
     )
-    tags = {tag for tag, _ in await reads._coverage_tags("o", "personal")}
+    tags = {tag for tag, _ in await _coverage()}
     assert tags == ({WIDGETS_TAG, GEARS_TAG} if holds else {WIDGETS_TAG})
 
 
@@ -803,7 +821,7 @@ async def test_the_ref_bound_counts_no_ref_into_a_repository_the_caller_cannot_r
     refs = [(SHOWN, "code-secret", "1"), (SHOWN, "code-secret", "3")]
     _labelled_world(monkeypatch, [*refs, (SHOWN_TOO, "code-widgets", "2")], holds=True)
 
-    marked, more = await reads.marked_memories("o", "personal")
+    marked, more = await _marked()
 
     assert marked == []
     if reads_secret:
@@ -831,7 +849,7 @@ async def test_the_coverage_list_takes_its_places_from_repositories_the_caller_r
 
     async def listed(refs: list[tuple[tuple[str, str], str, str]]) -> list[str]:
         _labelled_world(monkeypatch, refs, holds=True)
-        return [tag for tag, _ in await reads._coverage_tags("o", "personal")]
+        return [tag for tag, _ in await _coverage()]
 
     _grants(monkeypatch, {"code-secret": False})
     assert await listed([(SHOWN_TOO, "code-widgets", "3"), *secret]) == [WIDGETS_TAG]
@@ -840,6 +858,59 @@ async def test_the_coverage_list_takes_its_places_from_repositories_the_caller_r
     assert await listed(secret) == [SECRET_TAG]
     by_name = [(SHOWN_TOO, "code-gears", "2"), (SHOWN, "code-widgets", "1")]
     assert await listed(by_name) == [GEARS_TAG]
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+async def test_a_repository_named_by_its_trunk_and_its_tag_takes_one_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the widgets repository, named by the refs of its trunk and by its tag,
+    takes two of the coverage list's places: with two, the repository not indexed here
+    whose tag sorts after the widgets tag would be left out."""
+    monkeypatch.setattr(reads, "_COVERAGE_REPOS", 2)
+    _grants(monkeypatch, {})
+    last = "repo:ffffffffff"
+    refs = [(SHOWN, "code-widgets", "1"), (SHOWN, WIDGETS_TAG, "1"), (SHOWN, last, "2")]
+    _labelled_world(monkeypatch, refs, holds=True)
+    assert [tag for tag, _ in await _coverage()] == [WIDGETS_TAG, last]
+    # the header's repository keeps its one place, first
+    assert [tag for tag, _ in await _coverage(repo_tag=WIDGETS_TAG)] == [WIDGETS_TAG, last]
+
+
+# --- repositories with no id -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_repository_with_no_id_has_its_refs_read_and_its_coverage_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two repositories whose remotes give no id, which share the tag '',
+    count as one, so the refs into the second one's trunk go unread (memory.health's
+    count, validate's check and the instruction plan's check miss its memories), or when
+    the coverage list leaves either out for having no tag. Each has its refs read, and
+    is listed under its name with the tag ''."""
+    set_registry_repos(
+        [
+            repo_entry("git@host:widgets.git", "code-a", "widgets"),
+            repo_entry("git@host:gears.git", "code-b", "gears"),
+        ],
+        frozenset(),
+    )
+    first, second = _head(1), _head(2)
+    Refs(
+        monkeypatch,
+        [_ref(first, "1", cns="code-a"), _ref(second, "2", cns="code-b")],
+        [first, second],
+        named=["code-a", "code-b"],
+    )
+    mirror = Mirror(monkeypatch)  # no item is mirrored: nothing marks
+    _grants(monkeypatch, {})
+
+    assert await _marked() == ([], False)
+    assert sorted(mirror.reads) == [("code-a", [1]), ("code-b", [2])]
+    coverage, _ = await _health_coverage()
+    assert [(c["repo"], c["repo_tag"]) for c in coverage] == [("widgets", ""), ("gears", "")]
 
 
 # --- memory.get --------------------------------------------------------------------------
@@ -1050,10 +1121,10 @@ async def test_skip_cause_ignores_unreadable_entry(monkeypatch: pytest.MonkeyPat
     a caller who may not read it gets no answer that names its state."""
     Refs(monkeypatch, [], [], named=["code-secret"])
     _grants(monkeypatch, {"code-secret": False})
-    assert await reads.event_stale_skip_cause("o", "personal") == ""
+    assert await _skip_cause() == ""
 
     _grants(monkeypatch, {})
-    assert await reads.event_stale_skip_cause("o", "personal") == "forge_unsupported"
+    assert await _skip_cause() == "forge_unsupported"
 
 
 @pytest.mark.asyncio
@@ -1061,10 +1132,10 @@ async def test_coverage_of_a_repository_not_indexed_here_shows_only_its_tag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     Refs(monkeypatch, [], [], named=[UNINDEXED_TAG, "code-widgets"])
-    tags = await reads._coverage_tags("o", "personal")
+    tags = await _coverage()
     assert [(tag, cfg.namespace if cfg else None) for tag, cfg in tags] == [
         (WIDGETS_TAG, "code-widgets"),
         (UNINDEXED_TAG, None),
     ]
     # the widgets coverage is on: nothing to skip
-    assert await reads.event_stale_skip_cause("o", "personal") == ""
+    assert await _skip_cause() == ""

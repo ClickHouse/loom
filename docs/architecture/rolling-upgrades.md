@@ -40785,23 +40785,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule.
 
 1497. **A namespace's event refs read binds the repositories the caller may read before
-      its bound** (no migration, no setting, no wire field; `event_refs.cued_in_namespace`,
-      `event_refs.code_namespaces_of`, `event_ref_reads.marked_memories`,
+      its bound** (no migration, no setting, no wire field;
+      `event_refs.cued_in_namespace`, `event_refs.code_namespaces_of`,
+      `event_ref_reads.trunk_reach`, `event_ref_reads.marked_memories`,
       `event_ref_reads._coverage_tags`). N's read of a namespace's refs for
       `memory.health`'s `staleness.event_*`, `namespace.validate`'s `event_stale` and its
       skip cause, the startup slot and an instruction plan's out-of-date check takes only
       refs into the trunks the caller may read, and its read of the repositories the
       coverage lists also only the `repo:` tags of repositories not indexed here or
-      readable, both before their limits, and takes those repositories by name. N-1 leaves
-      the refs into repositories the caller may not read out after its 10,000-ref bound
-      and its 20 coverage places, in no order. So while both serve, N-1 can answer
-      `event_flagged_lower_bound: true`, refuse a plan's whole out-of-date check as over
-      10,000 references, count fewer out-of-date memories, or list fewer or other
-      repositories than N for the same call. A call is answered by the build of the
-      replica it reaches, both read the same rows and nothing is stored, so a rollback
-      needs no step. `tests/unit/test_event_ref_reads.py` and
-      `tests/unit/test_event_refs_store.py` check N's side; the mixed-version gate does
-      not check this rule.
+      readable, both before their limits. It takes those repositories by name, one place
+      each, a tag of a readable one read as its trunk, and lists each repository whose
+      remote gives no id with the tag ''. N-1 leaves the refs into repositories the caller
+      may not read out after its 10,000-ref bound and its 20 coverage places, in no order,
+      and lists no repository whose remote gives no id. N checks the caller's reach on
+      every repository of the org once a request, before any read: it raises
+      `RegistryUnread` before reading a ref, so right after an N replica starts a plan's
+      out-of-date check answers `out_of_date_unread` even for a namespace whose memories
+      name no PR, and it notes `identity: code_links_unverified` when a grant on any of
+      the org's trunks cannot be read, where N-1 checks only the repositories the refs it
+      read name. So while both serve, N-1 can answer `event_flagged_lower_bound: true`,
+      refuse a plan's whole out-of-date check as over 10,000 references, count fewer
+      out-of-date memories, or list fewer or other repositories than N for the same call,
+      and N can refuse a plan's check or note an unverified grant where N-1 does not. A
+      call is answered by the build of the replica it reaches, both read the same rows and
+      nothing is stored, so a rollback needs no step. `tests/unit/test_event_ref_reads.py`
+      and `tests/unit/test_event_refs_store.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

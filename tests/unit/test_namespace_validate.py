@@ -26,6 +26,7 @@ from tests.unit.event_ref_fakes import marked, repo_entry
 
 _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_links`
 _SKIP_CAUSE = event_ref_reads.event_stale_skip_cause  # the real one, before `_no_event_refs`
+_TRUNK_REACH = event_ref_reads.trunk_reach  # the real one, before `_no_event_refs`
 # the checks read from the code links or the event refs rather than with SQL of their own
 _CODE_LINK_CHECKS = ("code_links_stale", "code_rename_edits", "event_stale")
 # the checks read from the namespace's vocabulary, which a report scoped to keys leaves out
@@ -83,12 +84,16 @@ def _no_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_event_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """`event_stale` runs and finds nothing, whatever repositories are configured."""
 
-    async def skip_cause(org: str, ns: str) -> str:
+    async def trunk_reach(org: str) -> event_ref_reads.TrunkReach:
+        return event_ref_reads.TrunkReach({}, {}, frozenset())
+
+    async def skip_cause(org: str, ns: str, reach: Any) -> str:
         return ""
 
     async def marked_memories(org: str, ns: str, **kw: Any) -> tuple[list[Any], bool]:
         return [], False
 
+    monkeypatch.setattr(event_ref_reads, "trunk_reach", trunk_reach)
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", skip_cause)
     monkeypatch.setattr(event_ref_reads, "marked_memories", marked_memories)
 
@@ -982,18 +987,23 @@ async def test_event_stale_counts_out_of_date_memories_and_samples_them(
         "by": "human:ana",
     }
     assert len(stale.samples) == 2
-    assert asked == [{"keys": ["project/status/1"], "limit": nv._EVENT_STALE_COUNTED}]
+    # `_no_event_refs`' reach: no trunk is readable
+    assert asked == [
+        {"readable": frozenset(), "keys": ["project/status/1"], "limit": nv._EVENT_STALE_COUNTED}
+    ]
     assert out.warnings == 3 and "event_stale" in out.coverage.rules_run
 
 
 @pytest.fixture
 def _skip_cause(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real skip cause, over a namespace whose memories name no repository."""
+    """The real skip cause and reach check, over a namespace whose memories name no
+    repository."""
     from server.memory.store import event_refs
 
     async def code_namespaces_of(org: str, ns: str, *, scope: Any, **kw: Any) -> list[str]:
         return []
 
+    monkeypatch.setattr(event_ref_reads, "trunk_reach", _TRUNK_REACH)
     monkeypatch.setattr(event_ref_reads, "event_stale_skip_cause", _SKIP_CAUSE)
     monkeypatch.setattr(event_refs, "code_namespaces_of", code_namespaces_of)
     monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
