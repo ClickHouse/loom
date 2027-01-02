@@ -234,6 +234,7 @@ const attentionProviders = [instructionsOfferProvider, captureReviewItems];
 
 async function main() {
   const payload = await readStdinJson();
+  if (hookClient() === "cursor" && (!payload.cwd || !payload.session_id)) return scheduleExit(0);
   // A resume, fork or clear can change context while the session id survives.
   if (payload.session_id) removeFile(sessionStatePath("prompt-focus", payload.session_id));
   // First, for the headers helper waiting on it (for its code scope or its
@@ -635,11 +636,14 @@ async function main() {
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
-    recordingLine: conversationTools
-      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
-          own: nsState?.own === true,
-        })
-      : recordingStopLine(nsState, scope.namespace),
+    recordingLine:
+      client === "cursor"
+        ? ""
+        : conversationTools
+          ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
+              own: nsState?.own === true,
+            })
+          : recordingStopLine(nsState, scope.namespace),
     ownEntry: Boolean(endpoint),
     attention: attention.section,
     tokenBudget,

@@ -66,7 +66,8 @@ _OPENCODE_PLUGIN = "opencode/plugin.mjs"
 # A path into an installed bundle; the group is the bundle version.
 _IN_BUNDLE = r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
 _OURS = re.compile(
-    _IN_BUNDLE + r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
+    _IN_BUNDLE + r"(?:hooks/loom-(?:code-shunt|session-start|working-memory|session-brief)\.mjs"
+    r"|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
 )
 # Cursor's capture wrapper in an installed bundle: of Loom's entries, transcript capture's.
 _CAPTURE = re.compile(_IN_BUNDLE + re.escape(_WRAPPER))
@@ -280,8 +281,8 @@ def _entries(client: str, node: str, bundle: Path) -> dict[str, list[dict[str, A
     the hook reads the client after an event word only."""
     pre, end = _EVENTS[client]
 
-    def run(event: str) -> str:
-        return f"{_sq(node)} {_sq(str(bundle / _SHUNT))} {event} {client}"
+    def run(event: str, script: str = _SHUNT) -> str:
+        return f"{_sq(node)} {_sq(str(bundle / script))} {event} {client}"
 
     if client == "cursor":
         return {
@@ -292,7 +293,22 @@ def _entries(client: str, node: str, bundle: Path) -> dict[str, list[dict[str, A
                     "timeout": HOOK_TIMEOUT_S,
                 }
             ],
-            end: [{"command": run("SessionEnd"), "timeout": HOOK_TIMEOUT_S}],
+            "sessionStart": [
+                {
+                    "command": run("SessionStart", "hooks/loom-session-start.mjs"),
+                    "timeout": HOOK_TIMEOUT_S,
+                }
+            ],
+            "stop": [
+                {"command": run("Stop", "hooks/loom-working-memory.mjs"), "timeout": HOOK_TIMEOUT_S}
+            ],
+            end: [
+                {"command": run("SessionEnd"), "timeout": HOOK_TIMEOUT_S},
+                {
+                    "command": run("SessionEnd", "hooks/loom-session-brief.mjs"),
+                    "timeout": HOOK_TIMEOUT_S,
+                },
+            ],
         }
     if client == "copilot":
         # `|| true`: Copilot CLI denies the call on any non-zero exit, a Node that cannot
@@ -866,6 +882,9 @@ def _report(
     # `--remove` reads `--name` alone: the entry it deletes.
     named = [] if name == "loom" else option("--name", name)
     remove = printed_command(["loom", "install", "--remove", "--client", client], named)
+    if client == "cursor":
+        print("  sessionStart loads context, stop writes a note, sessionEnd saves a brief.")
+        print("  Turn off writes with LOOM_WORKING_MEMORY=off and LOOM_SESSION_BRIEF=off.")
     for line in (
         f"runs {runs}",
         checked_clause(client),

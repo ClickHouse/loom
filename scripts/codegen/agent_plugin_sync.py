@@ -57,6 +57,11 @@ COMMAND = "python scripts/codegen/agent_plugin_sync.py"
 BUNDLE_ENTRIES: tuple[str, ...] = (
     "hooks/loom-code-shunt.mjs",
     "hooks/loom-code-events-flush.mjs",
+    # Cursor runs the same session hooks as the plugins. The brief starts its flusher.
+    "hooks/loom-session-start.mjs",
+    "hooks/loom-working-memory.mjs",
+    "hooks/loom-session-brief.mjs",
+    "hooks/loom-flush.mjs",
     "opencode/plugin.mjs",
     # Started, not imported: lib/loom-client.mjs runs it to renew an agent's token.
     "bin/loom-agent-token.mjs",

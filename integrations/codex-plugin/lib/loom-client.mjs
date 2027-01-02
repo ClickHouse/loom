@@ -2012,6 +2012,14 @@ export function normalizePayload(raw) {
     const n = names.find((k) => p[k] !== undefined && p[k] !== null);
     if (n !== undefined) out[key] = p[n];
   }
+  if (hookClient() === "cursor") {
+    // User hooks run in ~/.cursor. The checkout comes from the event, never process.cwd().
+    delete out.user_email;
+    const root = Array.isArray(p.workspace_roots) && p.workspace_roots[0];
+    if (!out.cwd && typeof root === "string") out.cwd = root;
+    if (!out.session_id && typeof p.conversation_id === "string") out.session_id = p.conversation_id;
+    if (out.hook_event_name === "sessionStart") out.source = "startup";
+  }
   return out;
 }
 

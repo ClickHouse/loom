@@ -35,6 +35,8 @@
 // queue id of a deferred reply and, for a save, what the save kept.
 
 import crypto from "node:crypto";
+import { cursorWindow } from "./cursor-transcript.mjs";
+import { hookClient } from "./hook-client.mjs";
 import fs from "node:fs";
 
 import { envNumber, git, planeEnabled, resolveScope, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
@@ -203,6 +205,7 @@ function memoryWindowSince(transcript, sid, from, view) {
  *  {objs | rows, next}. A transcript cursor is a byte offset; a window larger
  *  than WINDOW_HEAD + WINDOW_TAIL keeps its head and its tail. */
 function briefWindowSince(transcript, sid, from) {
+  if (hookClient() === "cursor") return cursorWindow(transcript, from);
   const size = transcript ? fileSize(transcript) : 0;
   if (size) {
     const start = from <= size ? from : 0;
@@ -503,6 +506,7 @@ export async function briefHandOff(trigger, payload, opts) {
   const sid = String(payload.session_id || "");
   const timeoutMs = opts.timeoutMs ?? BRIEF_TIMEOUT_MS;
   if (!sid || opts.view.off) return handOffResult("nothing", null);
+  if (hookClient() === "cursor" && !payload.cwd) return handOffResult("nothing", null);
   const lease = await handOffLease("brief", sid, trigger, opts, timeoutMs);
   if (!lease.ok) return handOffResult("busy", null, { busySince: lease.busySince });
   // The flusher releases the lease once it started; a return or throw before that releases it here.
