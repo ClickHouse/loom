@@ -1213,7 +1213,9 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     applies_when: Annotated[AppliesWhen, CONTENT] = Field(default_factory=list)
-    readers: Annotated[list[str], BeforeValidator(normalize_readers)] = Field(default_factory=list)
+    readers: Annotated[list[str], Field(fail_fast=True), BeforeValidator(normalize_readers)] = (
+        Field(default_factory=list)
+    )
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
     # the removal entries of the namespaces its readers lose. A restore stores a row with

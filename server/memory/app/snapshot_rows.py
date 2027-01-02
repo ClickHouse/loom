@@ -1063,6 +1063,15 @@ async def refuse_forgotten(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> Non
         raise refused.forgotten()
 
 
+async def require_restore_support(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Check every retained row before a restore creates the target or writes a batch."""
+    from server.memory.app.memory_readers import gate_readers
+    from server.memory.store.inserts import require_cue_support
+
+    await gate_readers(rows)
+    await require_cue_support(rows)
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]], *, ch: Any
 ) -> tuple[bool, list[Mapping[str, Any]]]:
@@ -1086,9 +1095,8 @@ async def insert_version_rows(
     recording a failure for repair when it fails or the batch is not confirmed in."""
     from server.memory.app import blacklist_guard
     from server.memory.app.embed_queue import queue_written
-    from server.memory.app.memory_readers import gate_readers
 
-    await gate_readers(rows)
+    await require_restore_support(rows)
     policy = await blacklist_guard.enforce_named(rows)
     step = _batch_rows()
     publish_now = True

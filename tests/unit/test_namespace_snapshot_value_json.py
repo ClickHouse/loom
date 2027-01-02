@@ -730,3 +730,27 @@ def test_cues_travel_through_snapshot_restore_and_instance_merge() -> None:
     )
     assert restored["applies_when"] == _bulk_entry(memory)["applies_when"] == row["applies_when"]
     assert restored["readers"] == _bulk_entry(memory)["readers"] == row["readers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["applies_when", "readers"])
+async def test_restore_refuses_an_unsupported_row_before_creating_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.core import instances
+    from server.core.errors import OverloadedError
+
+    ch = _wire(monkeypatch, [_ch_row("plain_string", raw_json_column=False)])
+    payload = await ns.handle_namespace_snapshot(_snapshot_input())
+    setattr(payload.memories[0], field, ["on-call"])
+    restore = NamespaceRestoreInput(
+        org="clickhouse", target_namespace="ops-alerts-copy", payload=payload
+    )
+    monkeypatch.setattr(instances, "fleet_at_cached", AsyncMock(return_value=False))
+    ch.inserts.clear()
+    with pytest.raises(OverloadedError) as refused:
+        await ns.handle_namespace_restore(restore)
+    assert refused.value.status_code == 503
+    assert ch.inserts == []

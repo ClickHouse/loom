@@ -304,6 +304,7 @@ async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _
     # Each built row matches the planned row at the same position.
     plan_of = {memory_snapshot.row_key(r): p for r, p in zip(built, planned, strict=True)}
     rows, protected = await memory_snapshot.without_protected(built, ch=get_client())
+    await memory_snapshot.require_restore_support(rows)
     await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
