@@ -41,6 +41,13 @@
 **Different:** a lesson that names a function or file is linked to it, follows renames, and is flagged when that code changes.
 **Install:** `curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh` · or ask your coding agent: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md"
 
+An agent that answers from a CRM or a database uses the same server: what it can run against ClickHouse, Postgres or PromQL is limited to operations an admin approved, with typed parameters, and a ClickHouse or Postgres call runs as that source's configured database user, not as the person asking. Registering those sources is still experimental, ad hoc SQL stays off until an admin turns it on, per-caller credentials exist only for mapped HTTP and MCP sources, document search cites the passage, and the team's vocabulary is an ontology file.
+[Analytics agents](./docs/use-cases/analytics-agents.md) ·
+[Live queries](./docs/features/live-queries.md) ·
+[Document search](./docs/use-cases/document-search.md) ·
+[Team vocabulary](./docs/features/team-vocabulary.md) ·
+[Ontology files](./docs/features/ontology-files.md)
+
 **Let your coding agent install it.** Ask it: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md". It checks for a running Loom, installs, connects itself and saves a test memory.
 
 ClickHouse Loom is an open-source, self-hosted context plane for coding agents: persistent, symbol-linked memory with automatic stale-memory detection tied to AST and code changes, plus a code index, document search, decision records, and run history on one server. Run it locally with no Docker via [Loom Lite](./docs/architecture/loom-lite.md) (embedded chDB and embedded Keeper), or self-host for a team on Docker or Kubernetes. A lesson that names a function or file is linked to that code.
