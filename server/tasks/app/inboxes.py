@@ -3,9 +3,18 @@ that may post, and the owner's policy rows."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
+from server.auth import authz
+from server.auth.context import current_auth
+from server.auth.directory import repositories_read_once
+from server.code.domain.index.repos import derived_once
+from server.core import request_work
 from server.core.datetimes import utc_now as _now
+from server.operations.base import Role
 from server.tasks.api.models_task import (
     InboxListInput,
     InboxListOutput,
@@ -32,16 +41,24 @@ from server.tasks.app.common import (
     _policy_payload,
     _require_admin_side,
 )
-from server.tasks.app.trust import (
-    _poster_may_post,
-)
 from server.tasks.domain.questions import (
     QUESTION_INBOX_PREFIX,
     default_inbox,
     reserved_for_questions,
 )
 from server.tasks.store import repo as repo
-from server.tasks.store.rows import InboxRow, PolicyRow
+from server.tasks.store.rows import GrantSubjectRow, InboxRow, PolicyRow, ServiceAccountRow
+
+# How far back the poster picker reads the ledger for who called in the namespaces it
+# names that the caller reads, and when: a month is one or two of its monthly partitions.
+# not a setting: the wire contract of `inbox.principals` (its `last_seen` field says 30 days)
+LAST_SEEN_LOOKBACK_DAYS = 30
+
+# The gate checks `_admitted` makes before it yields the event loop: a check costs some
+# tens of microseconds of CPU and issues no statement, so an org of thousands of
+# namespaces would otherwise hold the loop for the whole of them.
+# not a setting: it bounds how long the event loop is held, never what is answered.
+_CHECKS_AT_ONCE = 200
 
 
 async def fetch_inbox(org: str, inbox: str) -> dict[str, Any] | None:
@@ -127,19 +144,56 @@ async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutpu
 
 async def handle_inbox_list(input: InboxListInput) -> InboxListOutput:
     if input.mine_everywhere:
-        rows = await repo.list_inboxes(input.org, limit=input.limit)
-        subject = _caller_subject(input.org)
-        # The inboxes the caller may post to; a filter never marks the answer unverified.
-        keep = []
-        for r in rows:
-            if r["owner_namespace"] == input.namespace or await _poster_may_post(
-                r, subject, input.agent, hides_answer=False
-            ):
-                keep.append(r)
-        rows = keep
+        rows = await _postable_inboxes(input)
     else:
         rows = await repo.list_inboxes(input.org, namespace=input.namespace, limit=input.limit)
     return InboxListOutput(inboxes=[_inbox_payload(r) for r in rows])
+
+
+async def _postable_inboxes(input: InboxListInput) -> list[InboxRow]:
+    """The first `limit` inboxes of the org by name that `namespace` owns or the caller may
+    post to, bound in the statement before its limit: an owner namespace the gate admits
+    the caller to at writer, each asked once, or a posters list that names the caller's
+    subject, or its agent label with no subject to check (`trust._poster_may_post`). Every
+    inbox with auth off. A refusal never marks the answer unverified. The admissions a
+    platform grant makes in the checks are held (`request_work.platform_access_held`), and
+    the call keeps the `namespace.platform_access` row of the owner namespace of each
+    inbox it lists alone."""
+    auth = current_auth()
+    if auth is None:
+        return await repo.list_inboxes(input.org, limit=input.limit)
+    gate = authz.CachedGate(auth, input.org, hides_answer=False)
+    owners = await repo.inbox_owner_namespaces(input.org)
+    with request_work.platform_access_held() as platform:
+        writable = await _admitted(gate, owners, Role.WRITER)
+    subject = _caller_subject(input.org)
+    rows = await repo.list_inboxes(
+        input.org,
+        owners=sorted(writable | {input.namespace}),
+        poster=subject or ("" if input.agent == "-" else input.agent),
+        limit=input.limit,
+    )
+    listed = {r["owner_namespace"] for r in rows}
+    for org, namespace in sorted(platform):
+        if namespace in listed:
+            request_work.note_platform_access(org, namespace)
+    return rows
+
+
+async def _admitted(gate: authz.CachedGate, names: Iterable[str], role: Role) -> set[str]:
+    """Those of `names` the gate admits at `role`, each asked once. The gate takes grants
+    from the cached maps, and the repository registry and the configured code entries are
+    read once for them all, so the number of names adds no statement; the loop yields
+    every `_CHECKS_AT_ONCE` checks."""
+    ordered = sorted(set(names))
+    admitted: set[str] = set()
+    with repositories_read_once(ordered), derived_once():
+        for at, namespace in enumerate(ordered):
+            if at and at % _CHECKS_AT_ONCE == 0:
+                await asyncio.sleep(0)
+            if await gate.admits(namespace, role):
+                admitted.add(namespace)
+    return admitted
 
 
 def _principal_kind(subject: str) -> str:
@@ -150,27 +204,51 @@ def _principal_kind(subject: str) -> str:
     return "human"
 
 
-async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipalsOutput:
-    """Admin side. The poster picker's source: every identity the org already
-    knows — service accounts, grant holders (people under their login email,
-    bots under ``sa:`` subjects) and subjects seen in the ledger — with what
-    they hold and when they were last seen. Nobody is typed in by hand."""
+def _claimed(sa: ServiceAccountRow) -> dict[str, set[str]]:
+    """Each name a service account's claim holds, with its roles there: its per-namespace
+    map where it has one (its `roles` are then that map's values), else its `roles` on each
+    of its `namespaces`. `*` reads through its creator's grants and names no namespace."""
+    ns_roles = _loads(sa.get("ns_roles"), {})
+    flat = set() if ns_roles else {str(r) for r in sa.get("roles") or []}
+    claimed = {str(ns): set(flat) for ns in sa.get("namespaces") or []}
+    for ns, role in ns_roles.items():
+        claimed.setdefault(str(ns), set()).add(str(role))
+    return claimed
 
-    # An inbox being registered has no row yet: the picker then reads the
-    # directory against the caller's own namespace (the transport already
-    # authorized the caller as its admin) with nothing listed. An inbox whose owner
-    # namespace the caller cannot read answers the same way, so the name confirms nothing.
-    inbox = await repo.fetch_inbox_row(input.org, input.inbox)
-    if inbox is not None and not await _in_scope(input.org, inbox["owner_namespace"], write=False):
-        inbox = None
-    if inbox is None:
-        owner_ns = input.namespace
-        listed: set[str] = set()
-    else:
-        owner_ns = inbox["owner_namespace"]
-        listed = set(inbox.get("posters") or [])
-    await _require_admin_side(input.org, owner_ns)
 
+async def _readable_named(
+    org: str, owner_ns: str, accounts: list[ServiceAccountRow], grants: list[GrantSubjectRow]
+) -> set[str]:
+    """The namespaces the org's grants and service accounts' claims name, and `owner_ns`,
+    that the caller may read (`_admitted`); every one with auth off. One whose reach cannot
+    be read is left out, and `degraded` carries `identity: principals_unverified`, which
+    names no namespace. The picker is admin-only and a platform grant admits at writer at
+    most, so no check here is a platform grant's admission."""
+    named = {owner_ns, *(str(g["namespace"]) for g in grants)}
+    for sa in accounts:
+        named.update(_claimed(sa))
+    named.discard("*")
+    auth = current_auth()
+    if auth is None:
+        return named
+    gate = authz.CachedGate(auth, org, unverified="principals_unverified")
+    return await _admitted(gate, named, Role.VIEWER)
+
+
+def _principal_book(
+    accounts: list[ServiceAccountRow],
+    grants: list[GrantSubjectRow],
+    readable: set[str],
+    seen: dict[str, datetime],
+    *,
+    owner_ns: str,
+    listed: set[str],
+) -> dict[str, dict[str, Any]]:
+    """The principals the caller is shown, by subject: each holder of a grant on a
+    `readable` namespace, each of the inbox's `listed` posters, each subject `seen` calling
+    in one, and each service account whose claim names one or is `*` under a creator such a
+    grant shows. What each holds is kept to those namespaces, `last_seen` is its newest call
+    `seen` there, and `can_already_post` is a writer or admin role on `owner_ns`."""
     book: dict[str, dict[str, Any]] = {}
 
     def entry(subject: str) -> dict[str, Any]:
@@ -187,37 +265,75 @@ async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipal
             },
         )
 
-    for sa in await repo.list_service_accounts(input.org):
-        subject = str(sa.get("sa_subject") or "")
-        if not subject:
+    for g in grants:
+        if g["namespace"] not in readable:
             continue
-        e = entry(subject)
-        e["label"] = str(sa.get("name") or subject)
-        e["kind"] = "service_account"
-        ns_roles = _loads(sa.get("ns_roles"), {})
-        for ns in list(sa.get("namespaces") or []) + list(ns_roles.keys()):
-            e["namespaces"].add(str(ns))
-        for r in list(sa.get("roles") or []) + list(ns_roles.values()):
-            e["roles"].add(str(r))
-        role_here = ns_roles.get(owner_ns) or (
-            next(iter(sa.get("roles") or []), "")
-            if owner_ns in (sa.get("namespaces") or [])
-            else ""
-        )
-        if role_here in ("writer", "admin"):
-            e["can_already_post"] = True
-    for g in await repo.list_grant_subjects(input.org):
-        subject = str(g["subject"])
-        e = entry(subject)
+        e = entry(str(g["subject"]))
         e["namespaces"].add(str(g["namespace"]))
         e["roles"].add(str(g["role"]))
         if g["namespace"] == owner_ns and g["role"] in ("writer", "admin"):
             e["can_already_post"] = True
-    for subject, seen in (await repo.subjects_last_seen(input.org)).items():
-        if subject and subject != "*":
-            entry(subject)["last_seen"] = seen
+    # Lowercased, as the gate reads a subject's grants; a creator whose grant is under
+    # another spelling of the same person leaves the bot out.
+    granted = {subject.lower() for subject in book}
     for subject in listed:  # a listed poster the directory has forgotten still shows
         entry(subject)
+    for subject in seen:  # a person who reaches a namespace through a group holds no grant
+        entry(subject)
+    for sa in accounts:
+        subject = str(sa.get("sa_subject") or "")
+        creator = str(sa.get("created_by") or "").lower()
+        shown = {
+            ns: roles
+            for ns, roles in _claimed(sa).items()
+            if ns in readable or (ns == "*" and creator in granted)
+        }
+        if not subject or not (shown or subject in book):
+            continue
+        e = entry(subject)
+        e["label"] = str(sa.get("name") or subject)
+        e["kind"] = "service_account"
+        for ns, roles in shown.items():
+            e["namespaces"].add(ns)
+            e["roles"].update(roles)
+        if shown.get(owner_ns, set()) & {"writer", "admin"}:
+            e["can_already_post"] = True
+    for subject, e in book.items():
+        e["last_seen"] = seen.get(subject)
+    return book
+
+
+async def handle_inbox_principals(input: InboxPrincipalsInput) -> InboxPrincipalsOutput:
+    """Admin side. The poster picker's source: the identities on the namespaces a grant, a
+    service account's claim or the inbox names that the caller reads — grant holders
+    (people under their login email, bots under ``sa:`` subjects), service accounts and the
+    subjects the ledger saw calling there — and the inbox's listed posters, with what they
+    hold there and when they last called there. Nobody is typed in by hand. Any person
+    administers a namespace of their own, so a namespace the caller cannot read, a
+    principal known only through one and a call made in one are never named."""
+
+    # An inbox being registered has no row yet: the picker then reads the
+    # directory against the caller's own namespace (the transport already
+    # authorized the caller as its admin) with nothing listed. An inbox whose owner
+    # namespace the caller cannot read answers the same way, so the name confirms nothing.
+    inbox = await repo.fetch_inbox_row(input.org, input.inbox)
+    if inbox is not None and not await _in_scope(input.org, inbox["owner_namespace"], write=False):
+        inbox = None
+    if inbox is None:
+        owner_ns = input.namespace
+        listed: set[str] = set()
+    else:
+        owner_ns = inbox["owner_namespace"]
+        listed = set(inbox.get("posters") or [])
+    await _require_admin_side(input.org, owner_ns)
+
+    accounts = await repo.list_service_accounts(input.org)
+    grants = await repo.list_grant_subjects(input.org)
+    readable = await _readable_named(input.org, owner_ns, accounts, grants)
+    seen = await repo.subjects_seen(
+        input.org, sorted(readable), lookback_days=LAST_SEEN_LOOKBACK_DAYS
+    )
+    book = _principal_book(accounts, grants, readable, seen, owner_ns=owner_ns, listed=listed)
 
     q = input.query.strip().lower()
     rows = [
