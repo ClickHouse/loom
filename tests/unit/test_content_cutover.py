@@ -703,11 +703,15 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a step after `_holds` makes the holds' keys again, each make a transaction
-    under the org's content key lock. Hold 1 keeps source keys, hold 2 a document, and hold
-    3 names nothing on the namespace, as a document-only hold does in a mirror: the
-    originals need its key too, so the one make is of every active hold, before any shard is
-    read."""
+    under the org's content key lock, or when a kept source key is wrapped before its
+    hold's key is made, where the wrap writes nothing. Hold 1 keeps a source key, hold 2 a
+    document, and hold 3 names nothing on the namespace, as a document-only hold does in a
+    mirror: the originals need its key too, so the one make is of every active hold, with
+    the wraps in its transaction, before the read of what lacks a `held_keys` row."""
     calls: list[tuple[Any, ...]] = []
+    source = uuid.UUID(int=1)
+    made: set[int] = set()
+    wrapped: list[tuple[int, uuid.UUID, int]] = []
     holds = content_holds.Holds(
         "team", (1, 2, 3), ShardHolds(tags=(("source:s", 1),), docs=((b"a" * 16, 2),))
     )
@@ -726,24 +730,30 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
         calls.append(("lacking",))
         return []
 
-    async def kept(*_a: Any) -> list[Any]:
+    async def source_keys_read(*_a: Any) -> list[tuple[uuid.UUID, int, int]]:
         calls.append(("source_keys",))
-        return []
+        return [(source, 1, 1)]
 
     async def insert(*_a: Any) -> None:
         return None
 
     async def make(_conn: Any, org: str, refs: Any) -> None:
         calls.append(("make", sorted(refs)))
+        made.update(n for _, n in refs)
 
+    # A wrap and an unwrap join their hold's key, as `_REWRAP` and `_UNWRAPPED` do.
     async def rewrap(_conn: Any, org: str, kept: Any) -> int:
-        return 0
+        calls.append(("rewrap", sorted(kept)))
+        for _, hold, _, source_id, key_no in kept:
+            if hold in made:
+                wrapped.append((hold, source_id, key_no))
+        return len(wrapped)
 
     async def unwrapped(_conn: Any, org: str, owner: str, numbers: Any) -> dict[int, HoldKey]:
-        return {n: HoldKey(bytes(32)) for n in numbers}
+        return {n: HoldKey(bytes(32)) for n in numbers if n in made}
 
-    async def kept_keys(*_a: Any) -> list[Any]:
-        return []
+    async def kept_keys(*_a: Any) -> list[tuple[int, uuid.UUID, int]]:
+        return wrapped
 
     async def writer_keys(_conn: Any, org: str, addresses: Any, **_kw: Any) -> dict[Any, Any]:
         return {a: (0, SourceKey(bytes(32))) for a in addresses}
@@ -753,7 +763,7 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     monkeypatch.setattr(content_holds, "read", read)
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(shard_holds, "lacking", lacking)
-    monkeypatch.setattr(shard_holds, "source_keys", kept)
+    monkeypatch.setattr(shard_holds, "source_keys", source_keys_read)
     monkeypatch.setattr(shard_writes, "insert", insert)
     monkeypatch.setattr(hold_keys, "make", make)
     monkeypatch.setattr(hold_keys, "rewrap", rewrap)
@@ -766,12 +776,14 @@ async def test_the_copy_makes_the_keys_of_a_held_namespaces_holds_once(
     _, held = await content_cutover._original_keys(entry, read_holds)
     await content_cutover._verify_holds(entry, read_holds)
     assert calls == [
-        ("make", [("team", 1), ("team", 2), ("team", 3)]),
-        ("lacking",),
         ("source_keys",),
+        ("make", [("team", 1), ("team", 2), ("team", 3)]),
+        ("rewrap", [("team", 1, entry.namespace, source, 1)]),
+        ("lacking",),
         ("lacking",),
         ("source_keys",),
     ]
+    assert wrapped == [(1, source, 1)]
     assert [n for n, _ in held] == [1, 2, 3]
 
 

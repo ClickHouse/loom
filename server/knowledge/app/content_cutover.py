@@ -25,9 +25,9 @@ For a namespace it:
    (`vector_training.cover`), recomputes the trained centres, then rebuilds the bitmaps
    with their counts;
 5. recounts `term_df` and writes its rollup;
-6. makes the key of each hold active on main, once; writes the `held_keys` row of each
-   copied version a document target names and wraps each source key a source or repository
-   target keeps under its hold's key (`content_holds`); copies every original main's catalog
+6. makes the key of each hold active on main, once, and wraps each source key a source or
+   repository target keeps under its hold's key; writes the `held_keys` row of each copied
+   version a document target names (`content_holds`); copies every original main's catalog
    holds of the namespace into `document_blobs`, sealed under the namespace's source-0
    sealing subkey, or, for one no stored version or head names while a hold is active, once
    under each active hold's key with that hold's number; and carries each `waiting` row of a
@@ -819,19 +819,19 @@ async def _document_keys(
 
 async def _holds(c: ch.ContentShardClient, entry: Entry) -> content_holds.Holds:
     """Make the key of each hold active on main where it has none, once, for these writes,
-    `_originals` and `_verify_holds`; then write the `held_keys` row of each copied version
-    a document target names, and wrap each source key a source or repository target keeps
-    under its hold's key. The holds read."""
+    `_originals` and `_verify_holds`, and in the same transaction wrap each source key a
+    source or repository target keeps under its hold's key; then write the `held_keys` row
+    of each copied version a document target names. The holds read."""
     holds = await content_holds.read(entry)
     if not holds.numbers:
         return holds
-    async with pg.transaction() as conn:
-        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
-    lacking = await content_holds.lacking_rows(entry, holds)
-    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     kept = await content_holds.kept_source_keys(entry, holds)
     async with pg.transaction() as conn:
+        await hold_keys.make(conn, entry.org, [(holds.owner, n) for n in holds.numbers])
+        # A wrap joins its hold's key: made first, or it writes nothing.
         await hold_keys.rewrap(conn, entry.org, kept)
+    lacking = await content_holds.lacking_rows(entry, holds)
+    await shard_writes.insert(c, "held_keys", [r for rows in lacking.values() for r in rows])
     return holds
 
 

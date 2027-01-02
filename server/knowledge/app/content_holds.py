@@ -191,10 +191,9 @@ async def write_held_keys(entry: Entry, holds: Holds, held: Sequence[leases.RowL
 async def lacking_rows(entry: Entry, holds: Holds) -> dict[tuple[str, int], list[dict[str, Any]]]:
     """The `held_keys` row of each version a document target of `holds` names that lacks
     one, by (source_uri, content_version), each read on the shard that holds its document's
-    bucket: the version's document key re-wrapped under the hold's key. Its caller makes the
-    holds' keys first (`write_held_keys`, the cutover's `_holds`): a hold with no key gets
-    no row, as a hold released since the read gets none. A version whose source key no hold
-    keeps gets no row either."""
+    bucket: the version's document key re-wrapped under the hold's key. A caller makes the
+    holds' keys before it calls this: a hold with no key gets no row, as one released since
+    the read gets none. A version whose source key no hold keeps gets no row either."""
     if not holds.shard.doc_holds:
         return {}
     by_shard: dict[int, set[bytes]] = {}

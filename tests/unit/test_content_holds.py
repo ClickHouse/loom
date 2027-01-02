@@ -750,10 +750,11 @@ def _lacking(doc_key: bytes, hold_no: int = 2) -> shard_store.Lacking:
 @pytest.fixture
 def shard(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """One shard of `TEAM`'s writer buckets, the step's statements on it recorded."""
-    s: dict[str, Any] = {"calls": [], "found": None}
+    s: dict[str, Any] = {"calls": [], "found": None, "transactions": 0}
 
     @contextlib.asynccontextmanager
     async def transaction() -> AsyncIterator[str]:
+        s["transactions"] += 1
         yield "conn"
 
     async def writer_client(shard_id: int) -> str:
@@ -819,6 +820,17 @@ async def test_a_step_writes_the_held_keys_rows_through_the_writer_and_reads_the
     with pytest.raises(BackendUnavailableError):
         await content_holds.write_held_keys(TEAM, holds, held)  # type: ignore[arg-type]
     assert [c[0] for c in shard["calls"]] == ["make", "lacking", "write"]
+
+
+async def test_a_step_with_no_document_target_makes_no_key_and_opens_no_transaction(
+    shard: dict[str, Any],
+) -> None:
+    """Fails when a namespace whose holds keep only source keys opens a Postgres transaction
+    for the document holds' keys: it has no `held_keys` row to write, and the key
+    transaction makes its holds' keys."""
+    holds = content_holds.Holds("team", (1,), ShardHolds(tags=(("source:s", 1),)))
+    assert await content_holds.write_held_keys(TEAM, holds, []) == 0
+    assert shard["calls"] == [] and shard["transactions"] == 0
 
 
 async def test_a_split_namespaces_kept_keys_are_read_on_the_shard_of_each_document(
