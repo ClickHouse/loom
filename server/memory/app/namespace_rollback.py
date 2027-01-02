@@ -63,7 +63,7 @@ from server.memory.app import graph_write_marks, labels, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
-from server.memory.domain.expire_reasons import is_sweep_tombstone
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, is_sweep_tombstone
 from server.memory.domain.labels import label_ids
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
@@ -257,12 +257,15 @@ async def change_rows(
     sees change (`label_terms`, `store.LabelTerms`), so the bound, `protected` and the plan
     are those keys'. With `page`, the pass's read (`roll_back_apart`): the keys whose head
     the caller does not read, of that range, in key order. The read runs as private work
-    (`_unseen`): it passes over the rows the caller does not read."""
+    (`_unseen`): it passes over the rows the caller does not read. Of either kind of name
+    it is a decision read (`decision_reads`): it names the version each key goes back to."""
     guarded = bool(await protection_gate.of(org, namespace, ch=ch))
     terms = await label_terms(org, namespace) if await leaves_out(org, namespace) else None
     if terms is not None and page is not None:
         terms = terms.others()
-    with _history_reads(), _unseen() if terms else contextlib.nullcontext():
+    # It decides which version is put back: the one an `anonymize` expiry wrote, where a
+    # short read would name a version a read of the past withholds.
+    with _history_reads(), decision_reads(), _unseen() if terms else contextlib.nullcontext():
         rows = await store.rollback_change_rows(
             org,
             namespace,
@@ -427,7 +430,9 @@ async def note_seen(
     wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in plan.seen}
     rows: list[store.MemoryRow] = []
     labels: list[dict[str, Any]] = []
-    with _history_reads(), _unseen():
+    # The labels read are the ones the request's audit rows are kept under: a decision read,
+    # as a short answer would leave a label off them.
+    with _history_reads(), decision_reads(), _unseen():
         if past:
             labels = await store.rollback_incoming_labels(
                 org,
@@ -607,18 +612,20 @@ async def apply_rollback(
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one protected since stays
-    (`protection_gate.rejudged`), and in a name the caller reads whole, one deleted since is
-    not removed again but is reinstated, unless the deletion refuses the text. `checked` is
-    what `refuse_before_writes` answered for a check of this plan beside the others of one
-    rollback, so a refusal comes before any of them writes. A rollback always lands on its
-    key's head, a deleted one included. A version put back in the derived shadow over a
-    deleted head, a head of another id, or a live head under a label that leaves out an
-    entry, a removal or an item of the head's (`labels.landings_wider`, as private work), has
-    its id's links to the turns stored there retired before its batch is written, where a
-    retirement that fails stops the rollback with the batch unwritten, and again once the
-    batch's write was sent (`labels.links_retired`): a capture stored those turns beside a
-    later version, under the label that version carried. A batch whose write lands nothing
-    gives back the links of each head it would have written over (`_links_kept`).
+    (`protection_gate.rejudged`), one whose head an `anonymize` expiry wrote since is left
+    as that head (`_anonymized_since`, counted in `Applied.reinstate_moved`), and in a name
+    the caller reads whole, one deleted since is not removed again but is reinstated,
+    unless the deletion refuses the text. `checked` is what `refuse_before_writes` answered
+    for a check of this plan beside the others of one rollback, so a refusal comes before
+    any of them writes. A rollback otherwise lands on its key's head, a deleted one
+    included. A version put back in the derived shadow over a deleted head, a head of another
+    id, or a live head under a label that leaves out an entry, a removal or an item of the
+    head's (`labels.landings_wider`, as private work), has its id's links to the turns stored
+    there retired before its batch is written, where a retirement that fails stops the
+    rollback with the batch unwritten, and again once the batch's write was sent
+    (`labels.links_retired`): a capture stored those turns beside a later version, under the
+    label that version carried. A batch whose write lands nothing gives back the links of
+    each head it would have written over (`_links_kept`).
 
     In the pass (`apart`, the keys the caller is not told of, `roll_back_apart`), and in
     the call of a name whose rows the caller may not read whole (`leaves_out`), each move is
@@ -979,7 +986,8 @@ async def _remove(
 class Applied:
     """The keys a rollback reinstated and removed so far, those of each part of the plan it
     left because they turned protected since, the keys to reinstate it left because
-    their head was written since the plan (`reinstate_moved`, with an exact apply), and,
+    their head was written since the plan (`reinstate_moved`: with an exact apply, and a
+    head an `anonymize` expiry wrote with any, `_anonymized_since`), and,
     of a pass (`roll_back_apart`), those a check left as they were (`left`). With
     `labels`, also the label entry of each row written, left or kept protected and of
     each head it was written over or left on, once each (`audit_label.label_of`): those
@@ -1163,10 +1171,11 @@ async def _unmoved_reinstated(
 ) -> tuple[list[tuple[store.MemoryRow, store.MemoryRow]], int]:
     """`_reinstated` as the suite hold, the checks before any write and the apply read it:
     the historical rows whose key has a head now, each with that head, in the order of
-    `actions`, which a refusal lists its rows in, and with `exact` without a key whose head
-    is no longer the one the plan read (`_planned`), which the apply leaves; and how many
-    such keys it left out. The version read answers in its own order. A key erased since
-    the plan has no head."""
+    `actions`, which a refusal lists its rows in, without a key whose head an `anonymize`
+    expiry wrote since the plan (`_anonymized_since`), and with `exact` without a key whose
+    head is no longer the one the plan read (`_planned`), which the apply leaves; and how
+    many such keys it left out. The version read answers in its own order. A key erased
+    since the plan has no head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     unmoved = _planned(org, namespace, actions, exact=exact)
     pairs = [
@@ -1175,12 +1184,21 @@ async def _unmoved_reinstated(
         if head is not None
     ]
     found = sorted(
-        ((h, head) for h, head in pairs if unmoved(head)),
+        ((h, head) for h, head in pairs if unmoved(head) and not _anonymized_since(h, head)),
         key=lambda pair: place[
             pair[0].agent, pair[0].user_id, pair[0].session_id, pair[0].memory_key
         ],
     )
     return found, len(pairs) - len(found)
+
+
+def _anonymized_since(historical: store.MemoryRow, head: store.MemoryRow) -> bool:
+    """Whether `head` is a version above `historical` that carries an `anonymize` expiry's
+    marker: the plan names that version as its key's version then
+    (`store.rollback_change_rows`), so an expiry wrote it after the plan read the key. The
+    apply leaves the key, in a name the caller reads whole too, and the rollback sent again
+    plans it by that head."""
+    return head.version > historical.version and head.redaction_reason.startswith(ANONYMIZED_REASON)
 
 
 def _reinstate_event(historical: store.MemoryRow, head: store.MemoryRow) -> EventType:

@@ -120,10 +120,17 @@ BASELINE = {
     "server/core/schema/migrate.py": 6,
     "server/core/schema/table_rebuild.py": 3,
     "server/embedding/_cache.py": 1,
+    # _encoder keeps TokenEncoderUnavailable's text, Loom-written: the outbound check's
+    # refusal or the load error's kind (`caller_text`), and the fix.
+    "server/embedding/_provider.py": 1,
     # RouteFailure.why in a job lane's ProviderUnavailableError, as embedding_route_verify's.
     "server/embedding/routed.py": 1,
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
+    # mask_postings' LateStep: the failed daily step's own error under the type its two
+    # passes test for. Its text goes where that error's does: their log and the pass's
+    # failure note, bounded as any pass's, which `workers.status` shows a platform admin.
+    "server/erasure/app/content_masking.py": 1,
     "server/erasure/app/handlers.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/workers/recovery.py": 1,
@@ -164,7 +171,8 @@ BASELINE = {
     "server/insights/app/admin_routes.py": 2,
     # check_authorized's refusal: Loom-written, quoting the caller's own org and namespace.
     "server/insights/app/ops.py": 1,
-    "server/insights/app/provider_validation.py": 3,
+    # One is TokenEncoderUnavailable's Loom-written text (`_provider._encoder`).
+    "server/insights/app/provider_validation.py": 4,
     "server/insights/store/deploy_delta.py": 1,
     # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
     # check: the text goes nowhere.

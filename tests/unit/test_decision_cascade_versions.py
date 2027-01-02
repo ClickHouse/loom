@@ -9,22 +9,24 @@ review names stays, the purge waits while the mutation tables are behind while t
 still moves off what goes, and the purge lag counts that wait from the removed document's
 removal, the writes run past the protection rule, a decision that goes whole notes the
 versions its remaining sources could have stated again purged once its delete took it out
-of every read, a busy lease or a head moved since the read leaves the key, an edge the
-whole decision's release turns live unmarks its versions under the lease, or under the one
-a privacy keep holds through its act, before the version gate the whole decision is judged
-as before, a decision a person keeps by its row in the derived shadow takes the plan's
-steps that leave the row, under the decision's lease, a plan that takes the version the
-row beside the head states takes that row, in either stage form, and a privacy plan holds
-its purge and edges until nothing is left under the key's other name, whether or not a row
-there was read. Where that name holds a row no verdict judged, or a served row stating a
-text the plan keeps, only the texts the plan takes leave its history, in either stage
-form, from the versions it scrubs and after a strip that emptied a version on a pass
-behind; a row that states such a text is taken whether its versions state it now or only
-the scrubbed ones did, a live row no verdict judges is tombstoned before its redaction,
-a head the redaction refuses ends the wait with a failure noted, and a version not yet in
-ClickHouse's history holds it on every pass. A row a person keeps there keeps its own
-text in either form, and a delete under it takes the decision's other texts from its
-history before the purge of the namespace's name."""
+of every read, a plan under a pin after a person's restore keeps a newly kept edge for the
+restore, and one after a document's restore keeps none for a restore, a busy lease or a
+head moved since the read leaves the key, an edge the whole decision's release turns live
+unmarks its versions under the lease, or under the one a privacy keep holds through its
+act, before the version gate the whole decision is judged as before, a decision a person
+keeps by its row in the derived shadow takes the plan's steps that leave the row, under
+the decision's lease, a plan that takes the version the row beside the head states takes
+that row, in either stage form, and a privacy plan holds its purge and edges until nothing
+is left under the key's other name, whether or not a row there was read. Where that name
+holds a row no verdict judged, or a served row stating a text the plan keeps, only the
+texts the plan takes leave its history, in either stage form, from the versions it scrubs
+and after a strip that emptied a version on a pass behind; a row that states such a text
+is taken whether its versions state it now or only the scrubbed ones did, a live row no
+verdict judges is tombstoned before its redaction, a head the redaction refuses ends the
+wait with a failure noted, and a version not yet in ClickHouse's history holds it on every
+pass. A row a person keeps there keeps its own text in either form, and a delete under it
+takes the decision's other texts from its history before the purge of the namespace's
+name."""
 
 from __future__ import annotations
 
@@ -894,6 +896,92 @@ async def test_a_restore_holds_while_one_of_its_documents_is_back(
     assert world.named("unmark") == [["m.md"]] and world.named("drop_edges") == []
 
 
+async def test_a_restore_holds_after_a_pin_and_a_privacy_removal_of_a_document_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decision above, restored while a.md is gone and m.md back, is pinned; m.md is
+    then removed for privacy, and the plan keeps both edges. Once an earlier row's
+    document is removed for privacy too, the decision is judged whole, and it is unpinned.
+    Fails when the plan keeps m.md's edge for the pin while a.md's keeps the restore: a
+    pass that reads m.md's edge first finds nothing frozen, and R9 purges the decision a
+    person restored."""
+    frozen = {"verified_by": "", "verified_sha256": "", "content_sha256": "sha"}
+    pinned = _head(pinned=True, value="Decided.", **frozen)
+    own = [
+        _edge("m.md", "restates", ("v1",)),
+        _edge("a.md", "states", ("v1",), state="kept", cause="deleted", kept_by="restored"),
+    ]
+    world = _World(monkeypatch, pinned, [_version("v1", 1, "active", (1,))])
+    world.stored = own
+    gone = {"a.md": "deleted", "m.md": "retention"}
+    batch = _batch(pinned, own, gone=gone)
+    keep = Verdict("keep", "retention", "pinned")
+    removed = dc._privately_removed(batch, KEY, keep)
+    assert await acts.act_versions(batch, KEY, keep, "pinned", T0, removed=removed) == Verdict(
+        "none"
+    )
+    written = {uri: kw for uris, kw in world.named("edge_write") for uri in uris}
+    stored = [
+        dataclasses.replace(e, state="kept", cause=gone[e.source_uri], kept_by=w["kept_by"])
+        if (w := written.get(e.source_uri))
+        else e
+        for e in own
+    ]
+    earlier = _edge("old.md", "states", (), memory_id="m-old", cause="retention")
+    unpinned = _head(pinned=False, value="Decided.", version=10, **frozen)
+    batch = _batch(unpinned, [*stored, earlier], gone=gone)
+    assert not acts.by_version(batch, KEY)
+    verdict, _frozen = acts.verdict_of(batch, KEY, {KEY: "worker:knowledge-source-sync"}, set(), T0)
+    assert verdict == Verdict("keep", "retention", "restored")
+    assert {e.kept_by for e in stored} == {"restored"}
+
+
+async def test_a_pin_after_a_document_restore_keeps_no_edge_for_a_restore(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision mined from a.md and m.md, both deleted, so the cascade retired it (R10),
+    every own edge `retired`. `knowledge.restore` of m.md brought the row back and turned
+    m.md's edge live; a.md's stays `retired`. The row is pinned, m.md is then removed for
+    privacy, and the plan keeps both edges for the pin. Once an earlier row's document is
+    removed for privacy too, the decision is judged whole, and it is unpinned: no person
+    restored it and no one stands behind it, so R9 purges it. Fails when the plan writes
+    a.md's `retired` edge `kept` for a restore no one made, which R8 then keeps the row
+    by."""
+    frozen = {"verified_by": "", "verified_sha256": "", "content_sha256": "sha"}
+    pinned = _head(pinned=True, value="Decided.", **frozen)
+    own = [
+        _edge("m.md", "restates", ("v1",)),
+        _edge("a.md", "states", ("v1",), state="retired", cause="deleted"),
+    ]
+    world = _World(monkeypatch, pinned, [_version("v1", 1, "active", (1,))])
+    world.stored = own
+    gone = {"a.md": "deleted", "m.md": "retention"}
+    batch = _batch(pinned, own, gone=gone)
+    authors = {KEY: "worker:knowledge-source-sync"}
+    keep, _frozen = acts.verdict_of(batch, KEY, authors, set(), T0)
+    assert keep == Verdict("keep", "retention", "pinned")
+    removed = dc._privately_removed(batch, KEY, keep)
+    assert await acts.act_versions(batch, KEY, keep, "pinned", T0, removed=removed) == Verdict(
+        "none"
+    )
+    written = {uri: kw for uris, kw in world.named("edge_write") for uri in uris}
+    assert {uri: kw["kept_by"] for uri, kw in written.items()} == {
+        "a.md": "pinned",
+        "m.md": "pinned",
+    }
+    stored = [
+        dataclasses.replace(e, state="kept", cause=gone[e.source_uri], kept_by=w["kept_by"])
+        for e in own
+        if (w := written.get(e.source_uri))
+    ]
+    earlier = _edge("old.md", "states", (), memory_id="m-old", cause="retention")
+    unpinned = _head(pinned=False, value="Decided.", version=10, **frozen)
+    batch = _batch(unpinned, [*stored, earlier], gone=gone)
+    assert not acts.by_version(batch, KEY)
+    verdict, _frozen = acts.verdict_of(batch, KEY, authors, set(), T0)
+    assert verdict == Verdict("delete", "retention")
+
+
 async def test_an_edge_turned_live_unmarks_the_versions_it_supports(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1543,7 +1631,7 @@ async def test_an_act_on_the_namespace_s_row_alone_is_served_to_its_plain_reader
     purges = _deleting(monkeypatch, [shadow])
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
-    assert shadow.redacted == [] and purges == [([MKEY], False)]
+    assert shadow.redacted == [] and purges == [([MKEY], [KEY])]
     (deleted,) = batch.subjects
     assert deleted["action"] == "deleted" and batch.acted_there == set()
     assert await served_plain(monkeypatch, "decision.cascade", "acme", NS, deleted)
@@ -1889,11 +1977,11 @@ def _deleting(
     nothing once the namespace's head is tombstoned, since the tombstone of the delete's
     first phase closes the active record it reads; the decision's records (`held`) and its
     memory versions under the namespace's name (`history`) stay until the purge. Answers
-    each purge's keys and whether it takes the other name."""
+    each purge's keys and those of them whose row there stays."""
     purges: list[Any] = []
 
     async def purge_decisions(org: str, keys: Any, **kw: Any) -> int:
-        purges.append((list(keys), kw["other_name"]))
+        purges.append((list(keys), list(kw["kept_there"])))
         return len(keys)
 
     async def versions(org: str, ns: str, keys: Any, **kw: Any) -> Any:
@@ -1934,13 +2022,14 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     build revised there from v1 to v2. A privacy removal took a.md and m.md, the sources of
     both versions, so no version stays and the decision is deleted whole: the namespace's
     head is tombstoned, which closes the decision's active record, and its name purged
-    alone, under the pinned row. Before that purge the row's history there loses v1's text
-    as decided, as proposed and as it read before its record changed, read from the records
-    and memory versions the purge deletes, and keeps v2's, its own, in either form; while
-    that redaction's mutation runs past its call, the purge waits and the key stays marked,
-    and the next pass, which finds those versions redacted, purges it. Fails when the texts
-    are read from the active records, which the tombstone closed, and the delete leaves v1's
-    text in the history the pinned row's `memory.history` serves."""
+    alone, under the pinned row; the purge writes only a restore to the key's `deleted`
+    edges, and no one restored this row. Before that purge the row's history there loses
+    v1's text as decided, as proposed and as it read before its record changed, read from
+    the records and memory versions the purge deletes, and keeps v2's, its own, in either
+    form; while that redaction's mutation runs past its call, the purge waits and the key
+    stays marked, and the next pass, which finds those versions redacted, purges it. Fails
+    when the texts are read from the active records, which the tombstone closed, and the
+    delete leaves v1's text in the history the pinned row's `memory.history` serves."""
     head = _row(NS)
     world = _World(monkeypatch, head, STATED)
     await _open_gates(monkeypatch)
@@ -1966,7 +2055,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
         assert shadow.redacted == [[2, 3, 4]] and batch.counts["other_name_refused"] == 0
         assert world.named("purge_versions") == []
         if lands:
-            assert shadow.left() == [5, 9] and purges == [([MKEY], False)]
+            assert shadow.left() == [5, 9] and purges == [([MKEY], [KEY])]
             (subject,) = batch.subjects
             assert subject["action"] == "deleted" and res.left == 0
             stored = audit_label.stored_subject("acme", NS, subject)
@@ -1977,7 +2066,7 @@ async def test_a_delete_under_a_row_a_person_keeps_beside_takes_the_decision_s_t
     for v in (2, 3, 4):
         shadow.history[v][1] = True  # the mutation finished
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
-    assert shadow.redacted == [[2, 3, 4]] and purges == [([MKEY], False)]
+    assert shadow.redacted == [[2, 3, 4]] and purges == [([MKEY], [KEY])]
 
 
 async def test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_beside(
@@ -2006,7 +2095,7 @@ async def test_a_delete_after_a_strip_keeps_the_words_of_a_row_a_person_keeps_be
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
     assert shadow.redacted == [[3]] and shadow.left() == [5, 9]
-    assert purges == [([MKEY], False)] and batch.counts["other_name_refused"] == 0
+    assert purges == [([MKEY], [KEY])] and batch.counts["other_name_refused"] == 0
 
 
 async def test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_namespace(
@@ -2027,7 +2116,7 @@ async def test_a_delete_whose_redaction_there_meets_a_live_head_purges_the_names
     batch = await shadow.batch(head, gone=("a.md", "m.md"))
     assert await acts.act_deletes(batch, [(KEY, WHOLE)], T0) == []
     assert shadow.redacted == [[3, 10]] and shadow.left() == [9, 10]
-    assert purges == [([MKEY], False)] and batch.counts["other_name_refused"] == 1
+    assert purges == [([MKEY], [KEY])] and batch.counts["other_name_refused"] == 1
     assert shadow.failures == ["redact_other_name:HEAD_REFUSED"] and len(shadow.logged) == 1
 
 

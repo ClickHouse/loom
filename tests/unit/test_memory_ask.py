@@ -1240,7 +1240,21 @@ async def test_a_contradicted_verdict_marks_the_cited_memory(ask_env, monkeypatc
     monkeypatch.setattr(ac, "check", fake_check)
     recorded: list[tuple] = []
 
-    async def fake_record(org, ns_keys, *, event_type, agent="", label=None, ch=None):
+    async def fake_record(
+        org,
+        ns_keys,
+        *,
+        event_type,
+        scope,
+        read_agent,
+        user_id,
+        session_id,
+        session_ids,
+        run_id,
+        agent="",
+        label=None,
+        ch=None,
+    ):
         recorded.append((org, ns_keys, event_type, agent))
         return 1
 
@@ -1269,7 +1283,21 @@ async def test_an_entailed_verdict_marks_nothing(ask_env, monkeypatch) -> None:
     monkeypatch.setattr(ac, "check", fake_check)
     recorded: list[str] = []
 
-    async def fake_record(org, ns_keys, *, event_type, agent="", label=None, ch=None):
+    async def fake_record(
+        org,
+        ns_keys,
+        *,
+        event_type,
+        scope,
+        read_agent,
+        user_id,
+        session_id,
+        session_ids,
+        run_id,
+        agent="",
+        label=None,
+        ch=None,
+    ):
         recorded.append(event_type)
         return 1
 

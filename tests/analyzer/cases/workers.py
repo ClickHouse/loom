@@ -76,6 +76,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
             for stop in bounds[1:]
         ),
         sw.HIGH_WITH_EMBEDDING_SQL,
+        *(  # a page of the keys whose live `high` head has a live embedding row
+            sweep_sql.high_with_embedding_keys_sql(
+                org=ORG if scoped else None, namespace=NS if scoped else None, after=after
+            )
+            for after in bounds[:2]
+        ),
         reinforcement_lookup_sql(),
         folds_by_memory_sql(),
         REGISTRY_CLASS_SQL,
@@ -158,6 +164,10 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await status_store.last_passes("embedding_worker", "deploy:workers:", this_host=True, ch=ch)
     # What one worker's passes of 28 days counted: its own range of the sort key.
     await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
+    # The integrity census's newest row and its age, from which a pass reads a count.
+    from server.observability import integrity_census
+
+    await integrity_census.stored_reading("high_with_embedding", ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -293,6 +303,9 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                     kwargs[pname] = c["operator"]
                 elif pname == "hidden":
                     kwargs[pname] = hidden
+                elif pname == "collections":
+                    # A signed-in summary always names the collections it reads.
+                    kwargs[pname] = [(ORG, "col-x")] if c["scoped"] else None
                 continue
             value: Any
             if pname == "group_by":
@@ -301,6 +314,8 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 value = ORG
             elif pname in ("namespace", "ns"):
                 value = NS
+            elif pname == "served":
+                value = [(ORG, "")]
             elif p.annotation in ("int", int):
                 value = 10
             elif p.annotation in ("float", float):
@@ -914,6 +929,14 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         keeping=["cd" * 32],
         ch=ch,
     )
+    await D.versions_stating(
+        ORG,
+        (shadow_of(NS), *D.EXTRACTOR, "decision:a"),
+        [],
+        keeping=["cd" * 32],
+        written_by=["worker:knowledge-source-sync"],
+        ch=ch,
+    )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)
     await D.record_ids(ORG, NS, ["note:b"], identity=_PERSON, derived=True, ch=ch)
@@ -921,8 +944,10 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["note:b"], {}, ["rec-2"], identity=_PERSON, derived=True, kept=kept, ch=ch
     )
     for identity in (_PERSON, D.SHARED):
-        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, ch=ch)
-    await D.delete_key_derived(ORG, NS, ["note:c"], [(*_PERSON, "note:b")], ch=ch)
+        await D.delete_derived(ORG, NS, ["note:b"], identity=identity, kept=(), side_kept=(), ch=ch)
+    await D.delete_key_derived(
+        ORG, NS, ["note:c"], [(*_PERSON, "note:b")], cited=["note:b", "note:c"], ch=ch
+    )
     await D.residue(ORG, NS, ["note:b"], {}, identity=D.SHARED, ch=ch)
 
 

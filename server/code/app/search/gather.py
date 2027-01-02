@@ -219,6 +219,8 @@ async def _gather_legs(
                     long_report=long_report,
                     run=run_lexical,
                     work=work,
+                    java_methods=st.java_methods,
+                    script_definitions=st.script_definitions,
                     path_prefix=path_prefix,
                     scope=scope if constrained else None,
                     leg_ms=leg_ms,

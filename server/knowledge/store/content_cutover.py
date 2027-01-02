@@ -1,18 +1,21 @@
 """The statements of the content tier's cutover copy (server/knowledge/app/content_cutover.py,
-docs/architecture/content-shards.md#the-cutover-copy): what it reads of main's documents
-and sources, the counts of main's chunks and vectors its verify expects, and the counts and
-checksums its verify reads off a shard. Its progress rows and the sync state it copies are
-`pg_cursors`'. Only under the Postgres authority, and only the cutover calls it.
+docs/architecture/content-shards.md#the-cutover-copy): what it reads of main's documents,
+sources, per-document tables, originals and erasure waits, the counts its verify expects of
+them, and the counts and checksums its verify reads off a shard; then step 9's drops of
+what the cell kept of the migrated namespaces. Its progress rows and the sync state it
+copies are `pg_cursors`'. Only under the Postgres authority, and only the cutover calls it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import base64
+import time
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 from uuid import UUID
 
-from server.core import ch, pg, pg_cursors
+from server.core import ch, content_keys, pg, pg_cursors
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.content_cutover import (
     CHECKED_STATES,
@@ -21,13 +24,20 @@ from server.knowledge.domain.content_cutover import (
     Sources,
 )
 from server.knowledge.domain.hidden_text import ChunkMark
-from server.knowledge.domain.sealed_documents import CONTENT_BYTES
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_sql
+from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
+from server.knowledge.store import pg_datasets
 from server.knowledge.store.pg_documents import decode_row
 
 # The cutover's progress: a namespace's position under this consumer reads `DONE` once its
 # copy verified (`pg_cursors.copy_position`).
 CONSUMER: Final = "content_cutover"
+# The run's own records: when steps 1-7 ended for every org (an ISO time), each shard's
+# verified backup (`DONE` under the shard's number) and step 9's end (`DONE`).
+COPIED: Final = "content_cutover.copied"
+BACKED_UP: Final = "content_cutover.backed_up"
+FINISHED: Final = "content_cutover.finished"
 
 # The namespaces of an org the cutover places beside those its sync state names: the
 # registered ones, and any a document head names.
@@ -36,6 +46,18 @@ SELECT namespace FROM loom.namespaces WHERE org = $1
 UNION SELECT DISTINCT namespace FROM loom.knowledge_heads WHERE org = $1
 ORDER BY 1
 """
+# The (org, namespace) pairs of main's document heads for the statements that read every
+# org's: a skip scan, one primary key probe a pair, not a read of every head.
+_HEAD_NAMESPACES = """
+heads (org, namespace) AS (
+    (SELECT org, namespace FROM loom.knowledge_heads ORDER BY org, namespace LIMIT 1)
+    UNION ALL
+    SELECT n.org, n.namespace FROM heads p CROSS JOIN LATERAL (
+        SELECT h.org, h.namespace FROM loom.knowledge_heads h
+        WHERE (h.org, h.namespace) > (p.org, p.namespace)
+        ORDER BY h.org, h.namespace LIMIT 1
+    ) n
+)"""
 # A page of a namespace's document heads in address order, deleted ones included: each with
 # its row less its text's size, the version whose chunks it serves where its commit recorded
 # them for its revision (`serving.serves`), and whether a delivery of its version is owed.
@@ -161,6 +183,56 @@ async def set_done(org: str, namespace: str) -> None:
     """Record the namespace's copy as verified."""
     async with pg.transaction() as conn:
         await pg_cursors.set_record(conn, CONSUMER, pg_cursors.DONE, org=org, namespace=namespace)
+
+
+async def record(name: str, key: str = "") -> str:
+    """The position of the run's record `name`, under `key` where it keeps one a key: a
+    shard's number for `BACKED_UP`, kept in the `namespace` column of its `loom.cursors`
+    row, which keys a consumer's positions."""
+    async with pg.connection() as conn:
+        return await pg_cursors.copy_position(conn, name, namespace=key)
+
+
+async def set_record(name: str, position: str, key: str = "") -> None:
+    async with pg.transaction() as conn:
+        await pg_cursors.set_record(conn, name, position, namespace=key)
+
+
+async def verified(org: str) -> set[str]:
+    """The namespaces of `org` whose copy verified."""
+    rows = await pg.fetch(
+        "SELECT namespace FROM loom.cursors WHERE org = $1 AND consumer = $2 AND scope = '' "
+        "AND value = $3",
+        org,
+        CONSUMER,
+        pg_cursors.DONE,
+    )
+    return {str(r["namespace"]) for r in rows}
+
+
+# The namespaces a document head or a member of a source's sync state names, whose rows
+# step 9 drops, with no verified copy. A member is written with its head (`pg_cursors.put`),
+# so the sync heads with a member name them; a head alone, which a namespace on its shard
+# from the start keeps (`shard_sync`), names none.
+_UNVERIFIED = f"""
+WITH RECURSIVE {_HEAD_NAMESPACES}
+SELECT d.org, d.namespace FROM (
+    SELECT org, namespace FROM heads
+    UNION SELECT s.org, s.namespace FROM loom.cursors s WHERE s.consumer = $1
+        AND EXISTS (SELECT 1 FROM loom.cursor_entries e WHERE e.org = s.org
+            AND e.consumer = s.consumer AND e.namespace = s.namespace AND e.scope = s.scope)
+) d
+WHERE NOT EXISTS (SELECT 1 FROM loom.cursors c WHERE c.org = d.org AND c.consumer = $2
+    AND c.namespace = d.namespace AND c.scope = '' AND c.value = $3)
+ORDER BY 1, 2
+"""
+
+
+async def unverified() -> list[tuple[str, str]]:
+    """Each (org, namespace) that a document head or a sync member of main names and whose
+    copy has not verified, in name order."""
+    rows = await pg.fetch(_UNVERIFIED, SYNC_STATE_CONSUMER, CONSUMER, pg_cursors.DONE)
+    return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
 class PageHead(NamedTuple):
@@ -325,10 +397,13 @@ async def tally_embedded(
     return {(str(r["source_uri"]), int(r["doc_version"])): int(r["n"]) for r in rows}
 
 
-async def counts(c: ch.ContentShardClient, org_id: int, ns_id: int) -> dict[str, Any]:
+async def counts(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, tables: Sequence[str] = ()
+) -> dict[str, Any]:
     """What the verify compares of one namespace on its shard: its heads by state, the
     checksum of its live and deleted heads, its documents, its segments, its `vectors` and
-    `vector_codes` rows by model, and its `sync_entries` rows."""
+    `vector_codes` rows by model, its `sync_entries` rows, its rows of each per-document
+    table of `tables`, its originals with their bytes, and its waits not done."""
     key = {"org_id": org_id, "ns_id": ns_id}
     heads = await c.query_all(HEAD_SUMS, key)
     by_model = {
@@ -341,28 +416,509 @@ async def counts(c: ch.ContentShardClient, org_id: int, ns_id: int) -> dict[str,
     }
     documents = await c.query_one(_DOCUMENTS, key)
     checked = [r for r in heads if str(r["state"]) in CHECKED_STATES]
+    carried = {
+        t: int((await c.query_one(_ROWS, {**key, "table": t}) or {"n": 0})["n"]) for t in tables
+    }
+    originals = await c.query_one(_ORIGINALS, key) or {"n": 0, "bytes": 0}
+    waits = await c.query_one(_WAITS, key) or {"n": 0}
     return {
         "heads": {str(r["state"]): int(r["n"]) for r in heads},
         "checksum": sum(int(r["checksum"]) for r in checked) % 2**64,
         "documents": int((documents or {"n": 0})["n"]),
         **rows,
         **by_model,
+        "carried": carried,
+        "originals": (int(originals["n"]), int(originals["bytes"])),
+        "hold_waits": int(waits["n"]),
     }
 
 
+# -- the per-document tables, originals, holds and waits (steps 2 and 6) ------------------
+
+_ORGS = f"""
+WITH RECURSIVE {_HEAD_NAMESPACES}
+SELECT org FROM loom.namespaces
+UNION SELECT org FROM heads
+UNION SELECT org FROM loom.cursors WHERE consumer = $1
+ORDER BY 1
+"""
+# Each cell table's engine and sort key, and the types of its columns.
+_TABLE_KEYS = (
+    "/* cutover:main_keys */ SELECT name, engine, sorting_key FROM system.tables "
+    "WHERE database = currentDatabase() AND name IN {names:Array(String)}"
+)
+_COLUMN_TYPES = (
+    "/* cutover:main_keys */ SELECT table, name, type FROM system.columns "
+    "WHERE database = currentDatabase() AND table IN {names:Array(String)}"
+)
+# The originals main's stored versions and heads name: an upload's file and its extraction
+# artifact.
+_NAMED_ORIGINALS = (
+    "/* cutover:main_originals */ SELECT DISTINCT arrayJoin([blob_path, artifact_sha256]) "
+    "AS sha FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
+)
+_HEAD_ORIGINALS = """
+SELECT DISTINCT unnest(ARRAY[row ->> 'blob_path', row ->> 'artifact_sha256']) AS sha
+FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2
+"""
+# Each original's uploader of the oldest upload record, whom its shard row names (another
+# upload of the same bytes by that user restamps `created_at`).
+_UPLOADERS = """
+SELECT DISTINCT ON (sha256) sha256, user_id FROM loom.document_uploaders
+WHERE org = $1 AND namespace = $2 AND sha256 = ANY($3) ORDER BY sha256, created_at, user_id
+"""
+# The originals of the namespace with their bytes, and of them those no stored version or
+# head names ($3).
+_CATALOG_SUMS = """
+SELECT count(*) AS n, coalesce(sum(size), 0) AS bytes,
+    count(*) FILTER (WHERE NOT sha256 = ANY($3)) AS unnamed,
+    coalesce(sum(size) FILTER (WHERE NOT sha256 = ANY($3)), 0) AS unnamed_bytes
+FROM loom.document_catalog WHERE org = $1 AND namespace = $2
+"""
+# The dataset catalog's authority under Postgres, in its key order past a key: `row` holds
+# every column of `loom.datasets`.
+_PG_DATASETS = """
+SELECT row FROM loom.knowledge_datasets
+WHERE org = $1 AND namespace = $2 AND (source_uri, doc_version, dataset_id) > ($3, $4, $5)
+ORDER BY source_uri, doc_version, dataset_id LIMIT $6
+"""
+# Of the catalog keys asked for, each (source_uri, doc_version, dataset_id), those
+# Postgres holds.
+_PG_DATASET_KEYS = """
+SELECT source_uri, doc_version, dataset_id FROM loom.knowledge_datasets
+WHERE org = $1 AND namespace = $2 AND (source_uri, doc_version, dataset_id) IN (
+    SELECT * FROM unnest($3::text[], $4::bigint[], $5::text[]))
+"""
+_PG_DATASET_COUNT = "SELECT count(*) FROM loom.knowledge_datasets WHERE org = $1 AND namespace = $2"
+# ClickHouse's catalog rows of the keys asked for, each key's newest.
+_CH_DATASETS = (
+    "/* cutover:main_rows */ SELECT * FROM loom.datasets FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND (source_uri, doc_version, dataset_id) IN {keys:Array(Tuple(String, UInt64, String))}"
+)
+# The erasures waiting on a hold for a document of the namespace, whole rows.
+_WAITING = (
+    "/* cutover:main_waits */ SELECT * FROM loom.erasure_hold_waits FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
+    "ORDER BY erasure_id, source_uri"
+)
+_WAITING_COUNT = (
+    "/* cutover:main_waits */ SELECT sum(length(arrayDistinct(hold_ids))) AS n "
+    "FROM loom.erasure_hold_waits FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting'"
+)
+# not a setting: waits written back `done` in one insert
+_WRITE_BATCH: Final = 1_000
+# Every version of the documents asked for on a shard, with the key it is sealed under.
+_VERSION_KEYS = (
+    "/* content:cutover_keys */ SELECT hex(doc_key) AS doc_key_hex, content_version, "
+    "revision, source_id, key_no, base64Encode(wrapped_key) AS wrapped_key_base64 FROM heads "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND doc_key IN {doc_keys:Array(FixedString(16))} "
+    "LIMIT 1 BY doc_key, content_version"
+)
+_ORIGINALS = (
+    "/* content:cutover_verify */ SELECT uniqExact(sha256, hold_no) AS n, "
+    "sumIf(size, part = 0) AS bytes FROM document_blobs "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+)
+_WAITS = (
+    "/* content:cutover_verify */ SELECT count() AS n FROM hold_waits "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND done = 0"
+)
+_WAIT_KEYS = (
+    "/* content:cutover_waits */ SELECT DISTINCT hold, toString(erasure) AS erasure, "
+    "hex(doc_key) AS doc_key_hex FROM hold_waits "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
+)
+
+
+async def migrated_orgs() -> list[str]:
+    """The orgs with a namespace whose copy verified, in name order: those step 9 reads
+    after the Postgres document tables are dropped."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT org FROM loom.cursors WHERE consumer = $1 AND value = $2 ORDER BY 1",
+        CONSUMER,
+        pg_cursors.DONE,
+    )
+    return [str(r["org"]) for r in rows]
+
+
+async def orgs() -> list[str]:
+    """The orgs whose documents the cutover copies: those with a registered namespace, a
+    document head or a source's sync state, in name order."""
+    return [str(r["org"]) for r in await pg.fetch(_ORGS, SYNC_STATE_CONSUMER)]
+
+
+class CellTable(NamedTuple):
+    """A cell table as the copy pages it: its name, whether its engine keeps a key's
+    newest row (read `FINAL`), and its sort key's columns after `org`, with the type a
+    parameter binds each as."""
+
+    name: str
+    final: bool
+    key: tuple[tuple[str, str], ...]
+
+
+def _param_type(column_type: str) -> str:
+    """The type a parameter binds a key column's value as: an enum's and a low-cardinality
+    column's as their text, which ClickHouse compares in the column's own order."""
+    if column_type.startswith(("Enum8(", "Enum16(")):
+        return "String"
+    if column_type.startswith("LowCardinality("):
+        return column_type.removeprefix("LowCardinality(").removesuffix(")")
+    return column_type
+
+
+async def cell_tables(names: Sequence[str]) -> dict[str, CellTable]:
+    """The cell tables `names` as the copy pages them (`CellTable`)."""
+    client = ch.get_client()
+    params = {"names": sorted(names)}
+    types: dict[tuple[str, str], str] = {
+        (str(r["table"]), str(r["name"])): str(r["type"])
+        for r in await client.query_all(_COLUMN_TYPES, params)
+    }
+    out = {}
+    for r in await client.query_all(_TABLE_KEYS, params):
+        name = str(r["name"])
+        columns = [c.strip() for c in str(r["sorting_key"]).split(",")]
+        key = tuple((c, _param_type(types[(name, c)])) for c in columns if c != "org")
+        out[name] = CellTable(name, str(r["engine"]).startswith("Replacing"), key)
+    return out
+
+
+def _after(table: CellTable, after: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The predicate of the rows past `after` in `table`'s key order, as ORs of the key's
+    prefixes, which ClickHouse prunes by the key, and its parameters."""
+    terms = []
+    same: list[str] = []
+    params: dict[str, Any] = {}
+    for i, (column, param_type) in enumerate(table.key):
+        bound = f"{{k{i}:{param_type}}}"
+        terms.append("(" + " AND ".join([*same, f"{column} > {bound}"]) + ")")
+        same.append(f"{column} = {bound}")
+        value = after[column]
+        params[f"k{i}"] = str(value) if isinstance(value, UUID) else value
+    return "(" + " OR ".join(terms) + ")", params
+
+
+async def rows_page(
+    org: str,
+    namespace: str,
+    table: CellTable,
+    after: Mapping[str, Any] | None,
+    limit: int,
+    *,
+    columns: str = "*",
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's rows of `table` past the row `after` in its key
+    order, each a key's newest where its engine keeps one, and every row that ties the last
+    one's key, which the next page would skip; from the first with no `after`. Each row
+    holds `columns`, which name the key's."""
+    where = "org = {org:String} AND namespace = {ns:String}"
+    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    if after is not None:
+        past, bound = _after(table, after)
+        where += f" AND {past}"
+        params |= bound
+    final = " FINAL" if table.final else ""
+    order = ", ".join(c for c, _ in table.key)
+    sql = (
+        f"/* cutover:main_rows */ SELECT {columns} FROM loom.{table.name}{final} WHERE {where} "
+        f"ORDER BY {order} LIMIT {{limit:UInt32}} WITH TIES"
+    )
+    return list(await ch.get_client().query_all(sql, params))
+
+
+async def row_count(org: str, namespace: str, table: CellTable) -> int:
+    """The namespace's rows of `table`, each key's newest alone where its engine keeps one:
+    what the verify expects, counted apart from the copy's reads."""
+    final = " FINAL" if table.final else ""
+    sql = (
+        f"/* cutover:main_tally */ SELECT count() AS n FROM loom.{table.name}{final} "
+        "WHERE org = {org:String} AND namespace = {ns:String}"
+    )
+    row = await ch.get_client().query_one(sql, {"org": org, "ns": namespace})
+    return int((row or {"n": 0})["n"])
+
+
+class VersionKey(NamedTuple):
+    """A version on a shard: its revision, and the source key its document key is wrapped
+    under with the wrap."""
+
+    content_version: int
+    revision: int
+    source_id: UUID
+    key_no: int
+    wrapped_key: bytes
+
+
+async def version_keys(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, doc_keys: Sequence[bytes]
+) -> dict[bytes, list[VersionKey]]:
+    """Every version the shard behind `c` holds of the documents `doc_keys`, by document."""
+    out: dict[bytes, list[VersionKey]] = {}
+    if not doc_keys:
+        return out
+    params = {"org_id": org_id, "ns_id": ns_id, "doc_keys": sorted(set(doc_keys))}
+    for r in await c.query_all(_VERSION_KEYS, params):
+        out.setdefault(bytes.fromhex(str(r["doc_key_hex"])), []).append(
+            VersionKey(
+                int(r["content_version"]),
+                int(r["revision"]),
+                UUID(str(r["source_id"])),
+                int(r["key_no"]),
+                base64.b64decode(str(r["wrapped_key_base64"])),
+            )
+        )
+    return out
+
+
+async def named_originals(org: str, namespace: str) -> set[str]:
+    """The originals a version main keeps of the namespace names, or a head of it."""
+    rows = await ch.get_client().query_all(_NAMED_ORIGINALS, {"org": org, "ns": namespace})
+    named = {str(r["sha"]) for r in rows}
+    named |= {str(r["sha"]) for r in await pg.fetch(_HEAD_ORIGINALS, org, namespace) if r["sha"]}
+    return named - {""}
+
+
+async def uploaders(org: str, namespace: str, shas: Sequence[str]) -> dict[str, str]:
+    """The uploader of the oldest upload record of each original of `shas` that main records
+    one of, by sha."""
+    rows = await pg.fetch(_UPLOADERS, org, namespace, list(shas))
+    return {str(r["sha256"]): str(r["user_id"]) for r in rows}
+
+
+async def catalog_sums(
+    org: str, namespace: str, named: Collection[str]
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The originals main's catalog holds of the namespace with their bytes, and those of
+    them that no stored version or head names (not in `named`) with theirs."""
+    row = await pg.fetchrow(_CATALOG_SUMS, org, namespace, sorted(named))
+    if row is None:
+        return (0, 0), (0, 0)
+    return (int(row["n"]), int(row["bytes"])), (int(row["unnamed"]), int(row["unnamed_bytes"]))
+
+
+def _dataset_key(row: Mapping[str, Any]) -> tuple[str, int, str]:
+    return str(row["source_uri"]), int(row["doc_version"]), str(row["dataset_id"])
+
+
+async def _pg_dataset_keys(
+    org: str, namespace: str, keys: Sequence[tuple[str, int, str]]
+) -> set[tuple[str, int, str]]:
+    """Of `keys`, the catalog keys Postgres holds; none it cannot store."""
+    asked = [k for k in keys if not pg.unstorable([k[0], k[2]])]
+    if not asked:
+        return set()
+    uris, versions, ids = (list(c) for c in zip(*asked, strict=True))
+    rows = await pg.fetch(_PG_DATASET_KEYS, org, namespace, uris, versions, ids)
+    return {_dataset_key(r) for r in rows}
+
+
+async def pg_datasets_page(
+    org: str, namespace: str, after: tuple[str, int, str], limit: int
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's catalog rows Postgres holds past the key `after`,
+    (source_uri, doc_version, dataset_id), in key order; each replaced by ClickHouse's row
+    of its key where that one's version is newer, as `datasets.at_version` reads them."""
+    found = await pg.fetch(_PG_DATASETS, org, namespace, *after, limit)
+    rows = [pg_datasets.decode_row(r["row"]) for r in found]
+    if not rows:
+        return []
+    params = {"org": org, "ns": namespace, "keys": [_dataset_key(r) for r in rows]}
+    newer = {_dataset_key(r): r for r in await ch.get_client().query_all(_CH_DATASETS, params)}
+    out = []
+    for r in rows:
+        projected = newer.get(_dataset_key(r))
+        if projected is not None and int(projected["version"]) > int(r["version"]):
+            out.append(dict(projected))
+        else:
+            out.append(r)
+    return out
+
+
+async def clickhouse_only_datasets(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """Of `rows`, catalog rows of `loom.datasets`, those whose key Postgres does not hold:
+    rows a build wrote before Postgres held the catalog, or that Postgres cannot store."""
+    held = await _pg_dataset_keys(org, namespace, [_dataset_key(r) for r in rows])
+    return [r for r in rows if _dataset_key(r) not in held]
+
+
+async def dataset_count(org: str, namespace: str, table: CellTable, limit: int) -> int:
+    """The namespace's catalog rows as `datasets.at_version` reads them: Postgres's, and
+    those only ClickHouse holds (`table`, `loom.datasets`), its keys read a page of `limit`
+    at a time: what the verify expects, counted apart from the copy's reads."""
+    n = int(await pg.fetchval(_PG_DATASET_COUNT, org, namespace) or 0)
+    key = ", ".join(c for c, _ in table.key)
+    after = None
+    while True:
+        page = await rows_page(org, namespace, table, after, limit, columns=key)
+        n += len(await clickhouse_only_datasets(org, namespace, page))
+        if len(page) < limit:
+            return n
+        after = page[-1]
+
+
+async def waiting(org: str, namespace: str) -> list[dict[str, Any]]:
+    """The rows of main's erasures waiting on a hold for a document of the namespace."""
+    return list(await ch.get_client().query_all(_WAITING, {"org": org, "ns": namespace}))
+
+
+async def write_done(rows: Sequence[Mapping[str, Any]]) -> None:
+    """Each of `rows`, main's waiting rows, written again `done`: their shard rows carry
+    them. A new version above the stored one, as the release leg writes it."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    done = [
+        {
+            **r,
+            "state": "done",
+            "finished_at": now,
+            "version": max(time.time_ns(), int(r["version"]) + 1),
+        }
+        for r in rows
+    ]
+    for i in range(0, len(done), _WRITE_BATCH):
+        await ch.get_client().insert("erasure_hold_waits", done[i : i + _WRITE_BATCH])
+
+
+async def waiting_count(org: str, namespace: str) -> int:
+    """How many (hold, erasure, document) waits main holds of the namespace: what the verify
+    expects, counted apart from `waiting`."""
+    row = await ch.get_client().query_one(_WAITING_COUNT, {"org": org, "ns": namespace})
+    return int((row or {}).get("n") or 0)
+
+
+async def wait_keys(
+    c: ch.ContentShardClient, org_id: int, ns_id: int
+) -> set[tuple[int, str, bytes]]:
+    """The (hold, erasure, doc_key) of each wait the shard behind `c` holds of a namespace,
+    done or not."""
+    rows = await c.query_all(_WAIT_KEYS, {"org_id": org_id, "ns_id": ns_id})
+    return {(int(r["hold"]), str(r["erasure"]), bytes.fromhex(str(r["doc_key_hex"]))) for r in rows}
+
+
+# -- step 9: what the cell keeps of migrated namespaces goes ------------------------------
+
+# The Postgres tables content shards replace under the Postgres authority (v6 §10.3):
+# dropped once every shard holds a verified backup.
+DROPPED_PG: Final = (
+    "knowledge_heads",
+    "knowledge_deliveries",
+    "knowledge_published",
+    "erased_documents",
+    "knowledge_datasets",
+    "cursor_entries",
+)
+# A document's content key is its address's (`sealed_documents.name_key_id`): the keys of the
+# org's heads and deliveries, which hold the only rows sealed under them.
+_DOCUMENT_KEYS = f"""
+DELETE FROM loom.content_keys k USING (
+    SELECT namespace, source_uri FROM loom.knowledge_heads WHERE org = $1
+    UNION SELECT namespace, source_uri FROM loom.knowledge_deliveries WHERE org = $1
+) d WHERE k.org = $1 AND k.namespace = d.namespace
+    AND k.key_id = {name_key_id_sql("d.source_uri")}
+"""
+# The cell tables with a `vector_class` column: they keep the documents class's rows beside
+# the other classes'.
+_CLASS_TABLES = (
+    "/* cutover:cell_classes */ SELECT table FROM system.columns "
+    "WHERE database = currentDatabase() AND name = 'vector_class' "
+    "AND table IN {names:Array(String)}"
+)
+
+
+async def heads_dropped() -> bool:
+    """Whether step 9 dropped the Postgres document tables already."""
+    return await pg.fetchval("SELECT to_regclass('loom.knowledge_heads') IS NULL") is True
+
+
+async def drop_document_keys(org: str) -> None:
+    """Delete `org`'s document content keys, under its content key lock, and mark it owed a
+    retirement of its wrap, so no copy of them opens once it runs."""
+    async with pg.transaction() as conn:
+        await content_keys.lock_for_keys(conn, [org])
+        await conn.execute(_DOCUMENT_KEYS, org)
+        await content_keys.mark_deleted(conn, org)
+
+
+async def drop_pg_tables() -> None:
+    """Drop the Postgres tables content shards replace."""
+    names = ", ".join(f"loom.{t}" for t in DROPPED_PG)
+    await pg.execute(f"DROP TABLE IF EXISTS {names}")
+
+
+async def class_tables(names: Sequence[str]) -> list[str]:
+    """Of the cell tables `names`, `loom.<table>`, those with a `vector_class` column."""
+    bare = sorted(n.removeprefix("loom.") for n in names)
+    rows = await ch.get_client().query_all(_CLASS_TABLES, {"names": bare})
+    return sorted(f"loom.{r['table']}" for r in rows)
+
+
+async def delete_documents_class(table: str, org: str, namespaces: Sequence[str]) -> None:
+    """Delete the documents class's rows of `org`'s `namespaces` from the cell table `table`,
+    `loom.<table>`."""
+    await ch.get_client().execute(
+        f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} "
+        "AND vector_class = 'documents'",
+        params={"org": org, "ns": sorted(namespaces)},
+    )
+
+
+async def truncate(table: str) -> None:
+    """Empty the cell table `table`, `loom.<table>`, past the server's table-size limit."""
+    await ch.get_client().execute(
+        f"TRUNCATE TABLE IF EXISTS {table} SYNC SETTINGS max_table_size_to_drop = 0"
+    )
+
+
 __all__ = [
+    "BACKED_UP",
     "CONSUMER",
+    "COPIED",
+    "DROPPED_PG",
+    "FINISHED",
     "HEAD_SUMS",
+    "CellTable",
     "PageHead",
+    "VersionKey",
+    "catalog_sums",
+    "cell_tables",
     "chunks",
+    "class_tables",
+    "clickhouse_only_datasets",
     "counts",
+    "dataset_count",
+    "delete_documents_class",
     "done",
+    "drop_document_keys",
+    "drop_pg_tables",
     "head_count",
     "head_page",
+    "heads_dropped",
+    "migrated_orgs",
+    "named_originals",
     "namespaces",
+    "orgs",
+    "pg_datasets_page",
+    "record",
+    "row_count",
+    "rows_page",
     "set_done",
+    "set_record",
     "sources",
     "tally_embedded",
     "tally_versions",
+    "truncate",
+    "unverified",
+    "uploaders",
     "vectors",
+    "verified",
+    "version_keys",
+    "wait_keys",
+    "waiting",
+    "waiting_count",
+    "write_done",
 ]

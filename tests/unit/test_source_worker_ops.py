@@ -275,7 +275,7 @@ class _World:
 
     # No document is stored unless the test has a `library`.
     async def count_assigned_copies(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+        self, org: str, namespace: str, source_id: str, *, besides: str = "", labels: Any = None
     ) -> int:
         return 0
 
@@ -2378,8 +2378,9 @@ class _Library:
     # -- the sources store's reads of the documents ------------------------------------
 
     async def count_assigned_copies(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
+        self, org: str, namespace: str, source_id: str, *, besides: str = "", labels: Any = None
     ) -> int:
+        # No copy here carries a removal entry: a caller's scope leaves none out.
         return sum(uri != besides for uri in self.copies(source_id))
 
     def _partition(self, uri: str) -> str:
@@ -3319,6 +3320,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
             "reason": "revoked",
             "mechanism": "revocation",
             "profile_digest": DIGEST,
+            "label_hmacs": [],
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
@@ -3615,6 +3617,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
         "mechanism": "feed",
         "profile_digest": DIGEST,
         "address_hmacs": [address_hmac(ORG, HOME, uri)],
+        "label_hmacs": [],
     }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (

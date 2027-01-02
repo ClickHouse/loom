@@ -1491,6 +1491,7 @@ const dryRun = (over: Partial<ConsolidateAnswer> = {}): ConsolidateAnswer => ({
   losing_reach_count: 1,
   offers: [],
   preview_sha256: "a".repeat(64),
+  counts_withheld: false,
   ...over,
 });
 
@@ -1732,6 +1733,97 @@ describe("Health → Sources → Duplicates", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Grant" }));
     expect(await within(dialog).findByText(/^Grant person:cy reader on col-company/)).toBeTruthy();
     expect(within(dialog).queryByText(unverified)).toBeNull();
+  });
+
+  it("shows no count and offers no confirm when the admin's labels may hide a copy", async () => {
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [
+          retiringRow({
+            items: null,
+            shared: null,
+            only_here: null,
+            only_here_named_truncated: null,
+            labelled_rows: null,
+            labelled_rows_truncated: null,
+            outcome: null,
+          }),
+        ],
+        offers: [offer({ opens: [{ namespace: "col-eng", name: "notes", items: null }] })],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "col-team/wiki: counts withheld; retired, or kept as you chose for items only it holds.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).queryByText(/read per item/)).toBeNull();
+    expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("gives the steps that finish it by hand when a registration is read per item", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        read_per_item: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+      }),
+    );
+    expect(await within(dialog).findByText(/no signed-in admin can consolidate it here/)).toBeTruthy();
+    const steps = within(dialog).getByText(/To finish by hand/);
+    expect(steps.textContent).toContain("knowledge.source.update with add_items");
+    expect(steps.textContent).toContain("remove the duplicate with its documents (knowledge.source.remove)");
+    expect(steps.textContent).toContain("knowledge.source.update with duplicate_reason");
+    expect(steps.textContent).toContain("grant the readers listed above who lose reach first");
+    expect(steps.textContent).toContain("to a survivor that reads an item list");
+    expect(steps.textContent).toContain("served to nobody and listed label_item_gone");
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("says to retry when the dry run could not read the admin's labels", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_scope_unread (LabelStateUnavailable)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "Loom couldn't read your labels, so it shows no counts and you can't consolidate yet. Reopen this dialog to retry.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("names the bound when the org holds more removal entries than the server reads", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+        degraded: ["knowledge.source.consolidate: label_removals_past_bound (LOOM_LABEL_REMOVALS_MAX)"],
+      }),
+    );
+    expect(
+      await within(dialog).findByText(
+        "The organization holds more label removal entries than LOOM_LABEL_REMOVALS_MAX, so Loom shows no counts and no one can consolidate these registrations until it holds fewer entries, or an operator raises LOOM_LABEL_REMOVALS_MAX above them.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).queryByText(/Reopen this dialog to retry/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("counts everyone apart from the people it names", async () => {

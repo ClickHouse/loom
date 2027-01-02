@@ -394,6 +394,71 @@ def test_an_mcp_code_search_receipts_only_the_places_it_sent(
     assert {(r[0], r[2]) for r in _receipts(written)} == {(CODE_UNIT, "u0"), (MEMORY, "k0")}
 
 
+@pytest.mark.parametrize("reply_chars", [None, 1800])
+def test_coding_behavior_search_receipts_only_the_source_it_sends(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], reply_chars: int | None
+) -> None:
+    from server.code.app.search_cursor import ServedPool
+    from server.observability import invocation
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from tests.unit.mcp_probe import serve_probe
+    from tests.unit.test_read_receipts import _receipts_wrapper
+
+    op = OPERATIONS_BY_NAME["code.search"]
+    probe = serve_probe(monkeypatch)
+    body = "def dispatch():\n" + "    if empty(): return None\n" * 16
+    units = [_code_unit(unit_id=f"u{i}", path=f"m{i}.py", body=body, lessons=[]) for i in range(4)]
+    seen = []
+
+    async def _search(request: CodeSearchInput) -> CodeSearchOutput:
+        seen.append((request.bodies, request.token_budget, request.annotate))
+        result = CodeSearchOutput(results=units, route="hybrid", next_cursor="next", has_more=True)
+        result._pool = ServedPool(
+            org="acme", ns="n", pool_id="p", params="q", indexed_commit="", at=[0, 1, 2, 3]
+        )
+        return result
+
+    monkeypatch.setattr(_receipts_wrapper(op.handler), "__wrapped__", _search)
+    args: dict[str, Any] = {
+        "namespace": " n ",
+        "query": "How does dispatch() handle an empty queue?",
+    }
+    params = {"name": op.mcp_tool_name, "arguments": args}
+    if reply_chars:
+        args["reply_chars"] = reply_chars
+
+    async def _go() -> dict[str, Any]:
+        with invocation.mcp_call(
+            params, {"x-loom-caller-type": "plugin"}, op.name, toolset="coding"
+        ):
+            out = await mcp_call._call_tool(
+                1,
+                params,
+                auth=probe["tokens"]["alice"],
+                toolset="coding",
+                client_name="codex",
+                mcp_session_id="conn-9",
+            )
+        await after_write.drain()
+        return out
+
+    out = asyncio.run(_go())
+    assert out["result"]["isError"] is False, out
+    sent = out["result"]["structuredContent"]
+    assert seen == [("auto", 2400, True)]
+    if reply_chars:
+        assert "cut" in sent and 0 < len(sent["results"]) < len(units)
+        follow = sent["cut"]["next"]["arguments"]
+        assert follow["cursor"] and follow["bodies"] == "auto" and follow["token_budget"] == 2400
+    else:
+        assert sent["next_cursor"] == "next" and len(sent["results"]) == len(units)
+    assert all(row["body"] == body for row in sent["results"])
+    assert [r[2] for r in _receipts(written) if r[0] == CODE_UNIT] == [
+        f"u{i}" for i in range(len(sent["results"]))
+    ]
+
+
 def test_an_mcp_code_search_cut_twice_receipts_the_units_its_ledger_row_counts(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:

@@ -11,6 +11,7 @@ from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
+from server.code.app.search.java_overloads import prefer_literal_overload
 from server.code.app.search.preview import _MAX_FILES, set_preview_intent
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
@@ -76,12 +77,17 @@ class _OrderOptions(TypedDict):
     exclude_unit_ids: list[str] | None
 
 
-class _PageOptions(TypedDict):
-    """Options for both ranked results and the page served when no units matched."""
+class _PageLimits(TypedDict):
+    """Early routes and hybrid search must serve the same size and body mode."""
 
     top_k: int
     token_budget: int
     bodies: str
+
+
+class _PageOptions(_PageLimits):
+    """Options for both ranked results and the page served when no units matched."""
+
     track_path: str
     embedder: Any
 
@@ -177,6 +183,7 @@ async def search(
     defaults = legs in (None, "hybrid") and rerank_endpoint in ("", "none")
     questions = unmodified and defaults and not custom
     probe = by_score and not page_offset and query == as_sent
+    limits = _PageLimits(top_k=top_k, token_budget=token_budget, bodies=bodies)
     st = await _route_before_legs(
         repo,
         org,
@@ -193,9 +200,7 @@ async def search(
         pattern_max_files=pattern_max_files,
         abstain_threshold=abstain_threshold,
         exclude_unit_ids=exclude_unit_ids,
-        top_k=top_k,
-        token_budget=token_budget,
-        bodies=bodies,
+        **limits,
     )
     if st is None:
         return result
@@ -225,13 +230,7 @@ async def search(
         preview_request=(asked, report) if preview and top_k > _MAX_FILES else None,
     )
     fused, fusion_kind = _fuse(st)
-    page = _PageOptions(
-        top_k=top_k,
-        token_budget=token_budget,
-        bodies=bodies,
-        track_path=track_path,
-        embedder=embedder,
-    )
+    page = _PageOptions(**limits, track_path=track_path, embedder=embedder)
     if not fused:
         await _serve_unfused(repo, org, ns, st, abstain_threshold=abstain_threshold, **page)
         return result
@@ -254,6 +253,9 @@ async def search(
             min_fan_in=min_fan_in,
             exclude_unit_ids=exclude_unit_ids,
         )
+        question = asked if questions and query == as_sent else ""
+        if question and bodies in ("auto", "none"):
+            prefer_literal_overload(st, fused, question)
         ranked = await _rank_units(
             repo,
             org,
@@ -271,7 +273,6 @@ async def search(
             preview=preview and not track_path,
             allow_source_pick=allow_source_pick and unmodified,
         )
-        question = asked if questions and query == as_sent else ""
         ranked = await _order_window(
             repo,
             org,
@@ -287,7 +288,10 @@ async def search(
         if preview:
             head = ranked[0] if questions and probe and ranked else None
             set_preview_intent(st, asked, report, extra_terms, kind_prior, connectivity, head)
-        section_tokens = await _serve_page(repo, org, ns, st, ranked, **page, question=question)
+        defer_body = risk_prefetch is not None
+        section_tokens = await _serve_page(
+            repo, org, ns, st, ranked, **page, question=question, defer_body=defer_body
+        )
         # A later page needs the picked order but discards the first page's explanation.
         if not page_offset:
             await _cause_stage(as_sent, ranked, st, omit=omit_pick_cause)

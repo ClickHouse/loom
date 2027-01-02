@@ -1115,16 +1115,24 @@ async def writer_versions(
     namespace: str,
     writers: Iterable[tuple[str, str, str, str]],
     *,
+    every_name: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str, str, str], list[Version]]:
     """Each `(agent, user_id, session_id, memory_key)` of `writers` -> every version of the
     key that writer holds, with its content hash and actor, in no order, bound a slice at a
     time; a slice holding more than `_KEY_VERSIONS_MAX` versions raises. A version read
-    twice is listed twice."""
+    twice is listed twice. `every_name`: a person erasure's read, of every version under
+    both names of `namespace` (`naming.key_names`) whatever its caller reads, so it redacts
+    a version a labelled write stored in the derived shadow too; else the versions the
+    request's scope serves."""
     params: dict[str, Any] = {"org": org, "ids": sorted(set(writers))}
-    sql = await label_scope.filled(
-        _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
-    )
+    if every_name:
+        every = label_scope.every_row(*naming.key_names(namespace))
+        sql = label_scope.fill(_WRITER_VERSIONS, every, params, table="loom.memory_versions")
+    else:
+        sql = await label_scope.filled(
+            _WRITER_VERSIONS, params, org=org, targets=[namespace], table="loom.memory_versions"
+        )
     rows = await query_all_sliced(
         ch or _default_client(), sql, params, "ids", ceiling=_KEY_VERSIONS_MAX
     )

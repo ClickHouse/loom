@@ -195,19 +195,22 @@ def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fake(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        # One event type in two orgs: the answer sums them.
+    async def lists(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        # Two orgs whose rows carry no label: both lists are served.
+        return [{"org": "dev", "labels": ""}, {"org": "acme", "labels": ""}]
+
+    async def fake(since: int, served: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        assert sorted(served) == [("acme", ""), ("dev", "")]
         return [
             {
-                "org": org,
                 "event_type": "memory.set",
-                "cnt": cnt,
-                "first_ts": datetime(2026, 5, 17, 12, first, tzinfo=UTC),
-                "last_ts": datetime(2026, 5, 17, 12, last, tzinfo=UTC),
+                "cnt": 42,
+                "first_ts": datetime(2026, 5, 17, 12, 0, tzinfo=UTC),
+                "last_ts": datetime(2026, 5, 17, 12, 5, tzinfo=UTC),
             }
-            for org, cnt, first, last in (("dev", 40, 1, 5), ("acme", 2, 0, 3))
         ]
 
+    monkeypatch.setattr(admin_repo, "audit_label_lists", lists)
     monkeypatch.setattr(admin_repo, "audit_summary", fake)
     r = client.post("/v1/admin/audit.summary", json={})
     assert r.status_code == 200, r.text

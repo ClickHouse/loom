@@ -62,6 +62,11 @@ class InsightsQueryInput(ReplyChars, PerItemInput, AudienceInput):
 class AnalysisColumn(BaseModel):
     name: str
     type: str
+    # The column counts rows or distinct values (`count`, `countDistinct` or `uniqExact`
+    # outermost, or a comparison's count), so a cut set after FROM or of a comparison can
+    # only lower it; a sum, an average, a minimum, a maximum or any other value is no
+    # count.
+    counts: bool = False
 
 
 class DocSetCut(BaseModel):
@@ -88,12 +93,17 @@ class DocSetReport(BaseModel):
     truncated: bool = False
     # Why it holds fewer; null when it holds every match.
     cut: DocSetCut | None = None
+    # A categorisation tests the set and reads another after FROM: while it is
+    # `truncated`, a document it lost is counted under a later label, so no count is a
+    # lower bound.
+    tested: bool = False
     # How long the set took to resolve, in milliseconds.
     resolve_ms: int = 0
 
 
 class InsightsQueryOutput(SparseEnvelope, AudienceEcho):
-    # The statement's result columns, each with its ClickHouse type.
+    # The statement's result columns, each with its ClickHouse type and whether it counts
+    # (`counts`).
     columns: list[AnalysisColumn] = Field(default_factory=list)
     # One list per row, in `columns` order, read from ClickHouse's copy, which can trail
     # a commit under the Postgres memory authority; dates, UUIDs and decimals as strings.

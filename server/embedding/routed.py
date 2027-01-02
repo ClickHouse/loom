@@ -19,6 +19,7 @@ while (`embedding_route.query_late`).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -28,6 +29,7 @@ from typing import ClassVar, Protocol
 from server.clients import embedding_route as transport
 from server.core.errors import ProviderUnavailableError
 from server.core.hosts import Admission
+from server.core.token_counter import estimated_tokens
 from server.llm import customer, embedding_route
 from server.llm.embedding_route import Choice
 from server.settings import settings
@@ -121,7 +123,8 @@ async def send(
     most = transport.route_inputs(embedder.dim)
     if request_inputs:
         most = min(most, request_inputs)
-    batches = _batches(embedder, texts, most, limit, request_tokens)
+    # Exact counts of a batch would hold the event loop.
+    batches = await asyncio.to_thread(_batches, embedder, texts, most, limit, request_tokens)
     got: list[list[float]] = []
     try:
         for batch in batches:
@@ -231,11 +234,11 @@ async def _post(embedder: Routable, choice: Choice, texts: list[str]) -> list[li
         ),
         texts,
     )
-    from server.embedding._provider import count_tokens
     from server.observability.cost_accumulator import report_embed
 
-    # The org's own compute: its tokens are counted, at no cost to the deployment.
-    counted = tokens or sum(map(count_tokens, texts))
+    # The org's own compute: its tokens are counted, at no cost to the deployment, and
+    # estimated where the route states none.
+    counted = tokens or sum(map(estimated_tokens, texts))
     report_embed(embedder.model_name, counted, estimated=not tokens, org_compute=True)
     return vectors
 

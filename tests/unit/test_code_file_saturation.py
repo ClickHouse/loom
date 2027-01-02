@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import (
+    _calls_initialism,
     _order_window,
     _same_path_in_window,
     _saturate_files,
@@ -141,6 +142,30 @@ def test_unmatched_identifier_or_plain_word_keeps_saturation() -> None:
         )
         == ""
     )
+
+
+def test_calls_with_leading_initials_can_name_a_type_or_a_method() -> None:
+    head = [_u("transport.py", 0.04, symbol="transport::HTTPClient::TLSVersion")]
+    head[0].kind = "function"
+    for query in (
+        "I use HTTPClient(). What happens on retry?",
+        "What does client.TLSVersion() return?",
+    ):
+        assert _calls_initialism(query, head)
+    for query in (
+        "How does HTTPClient behave?",
+        "Which HTTPClient (sync or async) is used?",
+        "How many HTTPClient(s) are active?",
+        "TLSVersion(es)",
+        "TLSVersions()",
+        "TLSVersion",
+        "HTTPCLIENT()",
+    ):
+        assert not _calls_initialism(query, head)
+    head[0].symbol = "HTTPClient::TLSVersion"
+    assert _calls_initialism("What does HTTPClient() do?", head)
+    head[0].kind = "comment_block"
+    assert not _calls_initialism("What does HTTPClient() do?", head)
 
 
 class _Repo:
@@ -413,6 +438,45 @@ def test_a_resolved_type_beyond_a_short_page_keeps_the_same_cursor_order(monkeyp
         assert related.await_args is not None
         assert related.await_args.args[1] == page
         related.reset_mock()
+
+
+def test_a_named_owner_keeps_its_other_methods_across_pages(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0, symbol="pack::XMLReader::Read"),
+        _n("a2", 0.95, symbol="pack::XMLReader::Next"),
+        _n("b1", 0.85),
+    ]
+    page[0].kind = "function"
+    for k in (1, 2, 3):
+        ids, st = _window(
+            monkeypatch, page, "", top_k=k, query="I use XMLReader(). What does Read return?"
+        )
+        assert ids == ["a1", "a2", "b1"]
+        assert [u.unit_id for u in st.result.pool] == ids
+        assert st.saturation_explain == "saturation=skipped(named_symbol)"
+
+
+def test_a_later_owner_keeps_the_same_order_when_a_cursor_retries(monkeypatch: Any) -> None:
+    page = [
+        _n("a1", 1.0, symbol="pack::Client::Read"),
+        _n("a2", 0.95, symbol="pack::Client::Write"),
+        _n("a3", 0.90, symbol="pack::XMLReader::Read"),
+        _n("b1", 0.85, symbol="pack::Client::Retry"),
+    ]
+    for unit in page:
+        unit.kind = "function"
+    for plain in (True, False):
+        for k in (2, 4):
+            ids, st = _window(
+                monkeypatch,
+                page,
+                "",
+                top_k=k,
+                plain=plain,
+                query="I use XMLReader(). What does Read return?",
+            )
+            assert ids == ["a1", "a2", "a3", "b1"]
+            assert [u.unit_id for u in st.result.pool] == ids
 
 
 def test_a_match_without_a_resolved_definition_cannot_disable_file_decay(monkeypatch: Any) -> None:

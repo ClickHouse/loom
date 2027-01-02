@@ -129,6 +129,7 @@ from server.transport.mcp_config import (
     _ok,
 )
 from server.transport.mcp_defaults import (
+    behavior_search_budget,
     coerce_read_arguments,
     coerce_search_arguments,
     mcp_argument_defaults,
@@ -1597,6 +1598,11 @@ def _validated_input(
     ):
         input_obj.example_context_lines = 0
     if isinstance(input_obj, CodeSearchInput) and search_reply_is_places(arguments):
+        if (budget := behavior_search_budget(input_obj, toolset)) is not None:
+            input_obj.bodies = "auto"
+            input_obj.token_budget = budget
+            return input_obj
+
         from server.transport.code_lean import _places_budget
         from server.transport.code_place_source import public_spelling
 

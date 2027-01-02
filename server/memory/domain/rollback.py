@@ -3,14 +3,18 @@
 Pure planning over two views of the same keys:
 
 * the head each key has NOW (loom.memory FINAL), and
-* the highest version each key had AT OR BEFORE the target instant
-  (loom.memory_versions, `version <= version_at`).
+* the version each key had AT the target instant (loom.memory_versions): its
+  highest version AT OR BEFORE it (`version <= version_at`), or, where an
+  `anonymize` expiry wrote a version of the key after that one, the newest
+  version that carries the expiry's marker, the marker a read as of the
+  instant answers for the key.
 
 `version` on loom.memory is a wall-clock epoch-ns stamp taken at write
 time (`memory_repo.next_version`), so "the head as of T" is exactly "the
 largest version ≤ T_ns", where T_ns is the last nanosecond of T's microsecond
 (`server.core.past_time.record_bound_ns`). That is head-state rollback: each key returns to
-the row it had at T. It is not exact-state rollback — derived aggregates
+the row it had at T, or to the version an `anonymize` expiry wrote of it
+since. It is not exact-state rollback — derived aggregates
 and embeddings are regenerated from the reinstated heads by
 the existing workers, not restored byte-for-byte. The planner never sees
 ClickHouse; the handler feeds it join rows and applies the plan.
@@ -24,8 +28,9 @@ from typing import Any
 
 @dataclass(frozen=True)
 class RollbackAction:
-    """One key's move. `action` is `reinstate` (re-insert the version the
-    key had at T as the new head) or `remove` (tombstone the live head under its
+    """One key's move. `action` is `reinstate` (re-insert the key's version
+    at T as the new head: the one it had then, or the one an `anonymize` expiry
+    wrote of it since) or `remove` (tombstone the live head under its
     own label: the key did not exist at T as the caller reads it, or its version
     then is a delete the caller reads under a head it does not)."""
 
@@ -105,7 +110,10 @@ def plan_rollback(
     Each row carries the identity tuple + memory_key and:
       version_now      head version now, 0 when the key has no head row
       tombstoned_now   1 when that head is a tombstone
-      version_at       highest version ≤ T, 0 when the key did not exist at T
+      version_at       the key's version at T: its highest version ≤ T, or the newest
+                       version above it that carries an `anonymize` expiry's marker;
+                       0 when the key did not exist at T, or was a delete at T under
+                       such a version, which is of a life begun since
       protected_now    1 when only a person may change that head: the key stays
       protected        how many keys that differ are, on every row
       tombstoned_then  1 when the version then is a tombstone

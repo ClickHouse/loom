@@ -3,9 +3,12 @@ made reads its own scope through the sql_v1_* views its grant names and
 nothing else (no other tenant's rows, no base table, no scope table, no view
 it was not granted), never a `high` or redacted value, a rejected or deleted
 memory or a deleted turn, and an erased user's rows leave every view with the
-tables erasure deletes from. The runs view serves a run's identity, status,
-times and grade and no text of it. The views are read in-process; the erasure
-runs on the server. Skips without LOOM_CH_HOST."""
+tables erasure deletes from. The history serves no value of a key at or below
+the version an `anonymize` expiry wrote. No memory view lists a row that
+carries a label removal, and a version served without its value is served
+without the tags about its text. The runs view serves a run's identity,
+status, times and grade and no text of it. The views are read in-process; the
+erasure runs on the server. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,10 +30,13 @@ from server.code.app.index import repo_registry
 from server.core import pg, pg_code_repos, pg_registry
 from server.core.ch import CHClient, get_client
 from server.core.ch_names import database
+from server.core.label_scope import Removal
 from server.insights.app import sql_access
 from server.insights.domain import sql_surface as surface
 from server.insights.domain.sql_surface import EARLIER_VIEWS, VIEWS, Scope
 from server.insights.store import sql_access as store
+from server.memory.app import expiry
+from server.memory.domain.record_kinds import SET_ASIDE_NOTE, with_set_aside
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env, unique_org
 
@@ -330,6 +337,127 @@ async def test_a_sql_user_reads_its_own_scope_and_nothing_else(
     finally:
         for user in (user_a, user_b, user_n, user_all):
             await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_the_history_withholds_a_key_up_to_the_version_an_expiry_anonymized(ch: Any) -> None:
+    """The history view serves no value and no hash of the version an `anonymize` expiry
+    wrote or of any version of its key below it, each `redacted`, under a filter on one of
+    them too. It serves the version written after the expiry and a key no expiry reached.
+    The expiry's version holds the value, the time and the reason the sweep plans for it
+    (`expiry.plan`)."""
+    raw = ch_client_from_env()
+    org = unique_org("sqlexp")
+    due = SimpleNamespace(on_expire="anonymize", expire_reason="retention")
+    shell = expiry.plan(due, now=_T, cfg=expiry.ExpiryConfig())
+
+    def version(key: str, number: int, value: str, at: Any = None, reason: str = "") -> list[Any]:
+        """A version of `key`, redacted at `at` under `reason` when given."""
+        row = [org, "ns", "a", "alice", "-", key, "fact", value, number]
+        return [*row, "", "active", None, at, reason]
+
+    raw.insert(
+        "loom.memory",
+        [
+            version("kept", 1, "kept text"),
+            version("lapsed", 1, "first text"),
+            version("lapsed", 2, "second text"),
+            version("lapsed", 3, shell["value"], shell["redacted_at"], shell["redaction_reason"]),
+            version("lapsed", 4, "written again"),
+        ],
+        column_names=[*_MEMORY, "redaction_reason"],
+    )
+    user = f"it_sql_exp_{uuid.uuid4().hex[:8]}"
+    try:
+        granted = await sql_access.grant(user, Scope(org, ("ns",)), login_check=_login_check, ch=ch)
+        assert granted.password
+        reader = _as(user, granted.password)
+        history = "SELECT memory_key, version, value, value_withheld, content_sha256 IS NULL "
+        history += "FROM loom.sql_v1_memory_history"
+        assert _rows(reader, history) == [
+            ("kept", 1, "kept text", "", 0),
+            ("lapsed", 1, None, "redacted", 1),
+            ("lapsed", 2, None, "redacted", 1),
+            ("lapsed", 3, None, "redacted", 1),
+            ("lapsed", 4, "written again", "", 0),
+        ]
+        # A filter on one version below the expiry's sees the expiry above it.
+        first = history + " WHERE memory_key = 'lapsed' AND version = 1"
+        assert _rows(reader, first) == [("lapsed", 1, None, "redacted", 1)]
+        # The current view serves the version written after the expiry.
+        current = "SELECT memory_key, version, value FROM loom.sql_v1_memories"
+        assert _rows(reader, current) == [("kept", 1, "kept text"), ("lapsed", 4, "written again")]
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_no_memory_view_lists_a_row_that_carries_a_label_removal(ch: Any) -> None:
+    """A memory whose current version carries a label removal is in neither memory view, a
+    key whose newest version carries one shows no version in the history, under a filter
+    on an older version too, and an older version that carries one is left out alone. A
+    caller's filter that raises on a row a view leaves out never reads that row. A version
+    served without its value is served without its set-aside note and without a label tag,
+    one a caller spelled in capitals or after a space too, and one served with its value
+    keeps them. The views read ClickHouse's rows under either authority."""
+    raw = ch_client_from_env()
+    org = unique_org("sqlrem")
+    removed = [Removal("ns", "source", 1, "everyone").entry]
+    aside = with_set_aside(["deploy"], "scope", "not this quarter", _T.date())
+    no_note = [t for t in aside if not t.startswith(SET_ASIDE_NOTE)]
+    spelled = [*aside, "Sensitivity:High", " Attribute:Health"]
+
+    def version(key: str, number: int, *, drawn: bool = False, **kw: Any) -> list[Any]:
+        """A version of `key`, with the removal when `drawn`."""
+        label = {"sensitivity": "", "tags": [], **kw}
+        row = [org, "ns", "a", "alice", "-", key, "fact", f"{key} v{number}", number]
+        row += [label["sensitivity"], "active", None, None]
+        return [*row, removed if drawn else [], label["tags"]]
+
+    raw.insert(
+        "loom.memory",
+        [
+            version("open", 1),
+            version("drawn", 1, drawn=True),
+            version("closed", 1),
+            version("closed", 2, drawn=True),
+            version("reopened", 1, drawn=True),
+            version("reopened", 2),
+            version("aside", 1, tags=aside),
+            version("aside-secret", 1, tags=spelled, sensitivity="high"),
+        ],
+        column_names=[*_MEMORY, "reach_removed", "tags"],
+    )
+    user = f"it_sql_rem_{uuid.uuid4().hex[:8]}"
+    try:
+        granted = await sql_access.grant(user, Scope(org, ("ns",)), login_check=_login_check, ch=ch)
+        assert granted.password
+        reader = _as(user, granted.password)
+        listed = [("open", 1, "open v1"), ("reopened", 2, "reopened v2")]
+        plain = "WHERE NOT startsWith(memory_key, 'aside')"
+        for view in ("sql_v1_memories", "sql_v1_memory_history"):
+            versions = f"SELECT memory_key, version, value FROM loom.{view} {plain}"
+            assert _rows(reader, versions) == listed, view
+        # A filter on the older version runs on the view's rows: the key's newest version
+        # carries the removal, so the history lists none of its versions.
+        older = "SELECT count() FROM loom.sql_v1_memory_history "
+        older += "WHERE memory_key = 'closed' AND version = 1"
+        assert _rows(reader, older) == [(0,)]
+        # A caller's filter that raises on a row runs on the view's rows only: it never
+        # reads a row the view leaves out, and each view lists four rows it passes.
+        left_out = "memory_key IN ('drawn', 'closed') OR (memory_key = 'reopened' AND version = 1)"
+        for view in ("sql_v1_memories", "sql_v1_memory_history"):
+            probe = f"SELECT count() FROM loom.{view} WHERE NOT throwIf({left_out})"
+            assert _rows(reader, probe) == [(4,)], view
+        for view in ("sql_v1_memories", "sql_v1_memory_history"):
+            tags = f"SELECT memory_key, value_withheld, tags FROM loom.{view} "
+            tags += "WHERE startsWith(memory_key, 'aside')"
+            assert _rows(reader, tags) == [
+                ("aside", "", aside),
+                ("aside-secret", "sensitive", no_note),
+            ], view
+    finally:
+        await sql_access.revoke(user, ch=ch)
         raw.close()
 
 

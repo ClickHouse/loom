@@ -148,7 +148,9 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "remove",
         help="Retire a source: its row goes inactive and its credential is cleared. The "
         "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live. "
+        "for an assigned source the answer's documents_pending counts those still live, "
+        "or is null with documents_withheld where your labels may hide a document of the "
+        "namespace. "
         "Removing a rolling Drive source deletes every copy it wrote for good, whatever "
         "--delete-documents says (knowledge.source.remove).",
     )
@@ -2457,8 +2459,10 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """One line for each listed source whose last full sync pass held a retirement: how many
     of its copies the listing no longer named, whether the last turn's time ended before
     it checked them (`cut_reason` `absence_check`), and the command that accepts the loss,
-    with the options the run was given. An answer without the fields, an older server's,
-    names none."""
+    with the options the run was given. A source assigned with namespace access whose
+    counts the answer withholds (`counts_withheld`) gets a line that says so and names the
+    command instead: its 0 is no count, and it may hold a retirement. An answer without
+    the fields, an older server's, names none."""
     from server.knowledge.domain.sources import CUT_ABSENCE_CHECK
 
     session = session_words(args)
@@ -2467,13 +2471,24 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         sync = source.get("sync") if isinstance(source, dict) else None
         if not isinstance(sync, dict):
             continue
-        held = sync.get("absent_held")
-        if type(held) is not int or held <= 0:
-            continue
         name = str(source.get("name") or "")
         words = ["loom", "knowledge", "source", "sync-now"]
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         accept = printed_command([*words, "--accept-absent"], session)
+        if (
+            source.get("managed_by")
+            and source.get("access") == "namespace"
+            and source.get("counts_withheld") is True
+        ):
+            lines.append(
+                f"COUNTS WITHHELD {_one_line(name)}: your labels may hide a document of the "
+                "namespace, or could not be read, so its sync counts are not shown, nor "
+                f"whether it holds a retirement. If it does, accept the loss: {accept}"
+            )
+            continue
+        held = sync.get("absent_held")
+        if type(held) is not int or held <= 0:
+            continue
         cut = (
             " The last turn ran out of time before it checked them, so an acceptance it "
             "started with retired nothing."
@@ -4188,7 +4203,7 @@ def _warning_lines(out: Mapping[str, Any]) -> list[str]:
 _COPIES = {
     "kept": "Stored copies are kept.",
     "retiring": "Its stored copies will be removed.",
-    "none": "Nothing is stored for this source.",
+    "none": "No copy you can read is stored for this source.",
     "withheld_after_acl_bound": (
         "Its copies are withheld once its last listing is older than the permission bound."
     ),

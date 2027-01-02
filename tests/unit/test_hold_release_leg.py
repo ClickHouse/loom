@@ -1054,7 +1054,11 @@ def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
     """Fails when a mirror's deferral of cause `credential_revoked` is judged with no row,
     which removes the copy of a worker source that read its upstream again since, and of
     a Slack source whose token clock stopped, which its own evaluator keeps; or when a
-    record of another cause there is judged by the namespace's row."""
+    record of another cause there is judged by the namespace's row. The Slack source is a
+    member-access one, handed over naming the mirror, whose token clock its namespace's
+    row still holds."""
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+
     again = DEFERRED_AT + timedelta(hours=1)
     worker = {"credential_mode": "worker", "worker_subject": "agent:w"}
     leg.sources["drive"] = KnowledgeSource(
@@ -1064,12 +1068,13 @@ def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
         kind,
         "s-1",
         created_at=DEFERRED_AT - timedelta(days=30),
-        **({} if kind == "slack" else worker),
+        **({"access": MIRRORED_ACCESS} if kind == "slack" else worker),
     )
     detail = {"status": "ok", "verified_at": again.isoformat()} if kind == "gdrive" else {}
 
     async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
         assert ns == NS
+        assert kind != "slack" or sources == {"drive": "s-1"}  # the namespace's row, by name
         return {n: {"state_value": "", "detail": json.dumps(detail)} for n in sources}
 
     monkeypatch.setattr(hold_release.sources_store, "read_states", states)
@@ -1116,6 +1121,91 @@ def test_a_released_slack_channel_change_is_removed_unless_the_channel_was_read_
         assert [c["uris"] for c in leg.privacy] == [[SLACK_URI]] and result.released == 1
     else:
         assert leg.privacy == [] and SLACK_URI in leg.heads and result.cancelled == 1
+
+
+@pytest.mark.parametrize(
+    ("rule", "controls_read", "named", "state"),
+    [
+        ("leaves_it_out", True, True, "removed"),
+        ("keeps_its_channel", True, True, "cancelled"),
+        ("keeps_its_channel_name", True, True, "cancelled"),
+        ("misses_its_channel_name", True, True, "removed"),
+        # No channel map in the source's own state: no name is known, so none is judged.
+        ("keeps_its_channel_name", True, False, "deferred"),
+        ("leaves_it_out", False, True, "deferred"),  # the rule unread: kept deferred
+    ],
+)
+def test_a_mirrors_bot_thread_deferral_is_judged_by_its_registry_row_s_rule(
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    rule: str,
+    controls_read: bool,
+    named: bool,
+    state: str,
+) -> None:
+    """Fails when a member-access chat source's deferred bot-thread removal, recorded in
+    the mirror that holds its copies, is judged with no row (no evaluator answers, so the
+    copy stays deferred though the rule still leaves it out), or when its channel names
+    are read from the namespace's row, which holds none for such a source, so a copy the
+    rule keeps by its channel's name is removed for privacy. Judged by the row of the
+    namespace the mirror serves, with the names of the source's own state under the
+    mirror and its id, the copy goes while the rule leaves it out, is cancelled once the
+    rule keeps its channel by id or by name, and stays deferred while the rule, or a
+    channel map its prefixes need, cannot be read."""
+    from server.knowledge.domain import slack as slack_domain
+    from server.knowledge.domain.source_controls import BotThreads, Controls, ControlsUnreadable
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+
+    rules = {
+        "leaves_it_out": BotThreads(True),
+        "keeps_its_channel": BotThreads(True, keep_channels=("C0123ABCD",)),
+        "keeps_its_channel_name": BotThreads(True, keep_channel_prefixes=("alerts-",)),
+        "misses_its_channel_name": BotThreads(True, keep_channel_prefixes=("ops-",)),
+    }
+
+    async def controls_of(src: KnowledgeSource) -> Controls:
+        assert src.namespace == NS
+        if not controls_read:
+            raise ControlsUnreadable("down")
+        return Controls(src.source_id, bot_threads=rules[rule])
+
+    async def fleet(migration: int) -> bool:
+        return True
+
+    # The source's own state is under the mirror and its id; the namespace's row holds
+    # only its request, status and times.
+    entries = {"C0123ABCD": {"name": "alerts-db-1", "status": "ok"}}
+    stored = {
+        (MIRROR, "s-1"): {"slack_channels": entries} if named else {"full_at": "x"},
+        (NS, "eng-slack"): {"last_status": "ok"},
+    }
+    asked: list[tuple[str, dict[str, str]]] = []
+
+    async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        asked.append((ns, dict(sources)))
+        return {
+            k: {"state_value": "", "detail": json.dumps(stored[(ns, k)])}
+            for k in sources
+            if (ns, k) in stored
+        }
+
+    monkeypatch.setattr(slack_release.source_controls, "controls_of", controls_of)
+    monkeypatch.setattr(slack_release, "fleet_at_cached", fleet)
+    monkeypatch.setattr(slack_release.sources_store, "read_states", states)
+    leg.sources["eng-slack"] = KnowledgeSource(
+        ORG, NS, "eng-slack", "slack", "s-1", access=MIRRORED_ACCESS
+    )
+    leg.owners[MIRROR] = NS
+    uri = f"{SLACK_URI}#{'0' * 8}-0000-4000-8000-{'0' * 12}"
+    mark = slack_domain.BOT_THREAD_MARK
+    leg.add(record(uri, "excluded_author", source="eng-slack", rule_id=mark), ns=MIRROR)
+    leg.head(uri, "eng-slack")
+    run_ns(leg, ns=MIRROR)
+    assert leg.state(uri, ns=MIRROR) == state
+    assert [c["uris"] for c in leg.privacy] == ([[uri]] if state == "removed" else [])
+    assert MIRROR not in leg.source_namespaces
+    prefixed = controls_read and rules[rule].keep_channel_prefixes
+    assert set(map(str, asked)) == ({str((MIRROR, {"s-1": "s-1"}))} if prefixed else set())
 
 
 @pytest.mark.parametrize("cleared", [False, True], ids=["reaction-set", "reaction-cleared"])
