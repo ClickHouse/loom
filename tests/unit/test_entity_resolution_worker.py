@@ -26,7 +26,8 @@ import pytest
 from server.core import governance_journal
 from server.core.ch import sequential_reads_var
 from server.core.governance_journal import GovernanceBypass
-from server.knowledge.app import entity_link_reads
+from server.knowledge.app import copy_freshness, entity_link_reads
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain.addresses import key
 from server.memory.app import entity_suggest_pass as sp
 from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, pair_ends
@@ -142,8 +143,12 @@ class World:
             org: str, ns: str, pairs: Sequence[tuple[Sequence[int], Sequence[int]]], **kw: Any
         ) -> list[int]:
             by_key = {key(org, a): a for ends in self.co for a in ends}
+            # a mention paired with itself: whether a live link names it
+            named = {key(org, a) for n, a, _ in self.mentions if n == ns}
             return [
-                self.co.get(frozenset({by_key.get(lk[0], ""), by_key.get(rk[0], "")}), 0)
+                int(lk[0] in named)
+                if list(lk) == list(rk)
+                else self.co.get(frozenset({by_key.get(lk[0], ""), by_key.get(rk[0], "")}), 0)
                 for lk, rk in pairs
             ]
 
@@ -243,6 +248,26 @@ class World:
                 if not r.decision_id and r.state == "dropped" and r.version < cut
             ][:limit]
 
+        async def open_after(
+            org: str, ns: str, after: tuple[str, str, str], n: int, **kw: Any
+        ) -> list[PairRow]:
+            rows = self.rows(ns)
+            held = {(r.kind, *r.ends) for r in rows if r.in_force}
+            return sorted(
+                (
+                    r
+                    for r in rows
+                    if not r.decision_id
+                    and r.state == "open"
+                    and (r.kind, *r.ends) not in held
+                    and (r.kind, *r.ends) > after
+                ),
+                key=lambda r: (r.kind, *r.ends),
+            )[:n]
+
+        async def nothing_withheld(org: str, nss: Sequence[str], **kw: Any) -> Withheld:
+            return Withheld()
+
         async def delete_suggestions(org: str, ns: str, cuts: Sequence[PairCut], **kw: Any) -> None:
             gone = {(c.kind, c.left, c.right): c.version for c in cuts}
             self.versions = [
@@ -275,6 +300,8 @@ class World:
             (pairs_store, "oldest_open", oldest_open),
             (pairs_store, "expired_dropped", expired_dropped),
             (pairs_store, "delete_suggestions", delete_suggestions),
+            (pairs_store, "open_after", open_after),
+            (copy_freshness, "withheld", nothing_withheld),
         ]:
             monkeypatch.setattr(module, name, fake)
 
@@ -1102,6 +1129,8 @@ async def test_a_window_of_changed_records_takes_a_few_statements_per_kind(
     monkeypatch.setattr(pairs_store, "insert", none)
     monkeypatch.setattr(pairs_store, "open_total", lambda *a, **k: _zero_int())
     monkeypatch.setattr(pairs_store, "expired_dropped", none)
+    monkeypatch.setattr(pairs_store, "open_after", none)
+    monkeypatch.setattr(copy_freshness, "withheld", lambda *a, **k: _nothing_withheld())
 
     await sp.namespace_pass(ch, ORG, "eng")  # type: ignore[arg-type]
 
@@ -1205,6 +1234,10 @@ async def _zero() -> pairs_store.Watermark:
 
 async def _zero_int() -> int:
     return 0
+
+
+async def _nothing_withheld() -> Withheld:
+    return Withheld()
 
 
 async def test_a_retracted_alias_names_no_end_of_a_pair() -> None:

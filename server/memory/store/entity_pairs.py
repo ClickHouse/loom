@@ -8,7 +8,8 @@ one of its decisions. A read of known pairs takes the sort key by both ends. A r
 either end is two branches under `UNION ALL`, the left end on the sort key and the right
 on `idx_right`: an `OR` across the two columns would use neither and read the whole kind.
 Every read takes FINAL. The pass's watermark is one `loom.code_index_state` row per
-namespace (`STATE_KEY`). The builders take the time and version from their caller.
+namespace (`STATE_KEY`), which also holds where its check of the open suggestions stands.
+The builders take the time and version from their caller.
 """
 
 from __future__ import annotations
@@ -245,6 +246,15 @@ SUGGESTIONS_NAMING: Final = _naming_address(
 )
 
 
+# A page of the namespace's open suggestions no decision in force holds, in key order past
+# the pair `({ak}, {al}, {ar})`: what the pass checks again of its counts and mentions.
+OPEN_AFTER: Final = (
+    f"SELECT {_PAIR_NAMES} FROM "
+    + _open_rows(
+        " AND (kind, left_address, right_address) > ({ak:String}, {al:String}, {ar:String})", ""
+    )
+    + " ORDER BY kind, left_address, right_address LIMIT {n:UInt32}"
+)
 # Each kind's open suggestions no decision in force holds, and when its oldest opened.
 OPEN_BY_KIND: Final = (
     f"SELECT kind, count() AS n, min(opened_at) AS oldest FROM {_open_rows('', '')} "
@@ -326,11 +336,13 @@ READ_WATERMARK: Final = (
 
 class Watermark(NamedTuple):
     """Where a namespace's pass has read to: the `(version, address)` of the last mention
-    address and the `(version, kind, key)` of the last record it read; zeros before its
-    first pass."""
+    address and the `(version, kind, key)` of the last record it read, zeros before its
+    first pass; and the `(kind, left, right)` of the last open suggestion it checked
+    again, empty before its first check and after a check reached the last."""
 
     links: tuple[int, str] = (0, "")
     records: tuple[int, str, str] = (0, "", "")
+    recheck: tuple[str, str, str] = ("", "", "")
 
 
 def pair_row(
@@ -850,6 +862,24 @@ async def open_suggestion_forms(
     return out
 
 
+async def open_after(
+    org: str,
+    namespace: str,
+    after: tuple[str, str, str],
+    n: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[PairRow]:
+    """At most `n` of the namespace's open suggestions no decision in force holds, in key
+    order past the `(kind, left, right)` position `after`."""
+    kind, left, right = after
+    rows = await (ch or _default_client()).query_all(
+        OPEN_AFTER,
+        params={"org": org, "ns": namespace, "ak": kind, "al": left, "ar": right, "n": n},
+    )
+    return [_row(r) for r in rows]
+
+
 async def open_total(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The namespace's open suggestions."""
     row = await (ch or _default_client()).query_one(
@@ -924,7 +954,7 @@ async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None)
 
 async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = None) -> Watermark:
     """The namespace's pass watermark; zeros before its first pass or for a row this
-    build cannot read."""
+    build cannot read, and an empty check position for a row that holds none."""
     row = await (ch or _default_client()).query_one(
         READ_WATERMARK, params={"org": org, "ns": namespace, "key": STATE_KEY}
     )
@@ -932,7 +962,10 @@ async def read_watermark(org: str, namespace: str, *, ch: _CHClient | None = Non
         doc = json.loads(str(row["detail"])) if row else {}
         v, address = doc.get("links", Watermark().links)
         rv, kind, key = doc.get("records", Watermark().records)
-        return Watermark((int(v), str(address)), (int(rv), str(kind), str(key)))
+        ck, cl, cr = doc.get("recheck", Watermark().recheck)
+        return Watermark(
+            (int(v), str(address)), (int(rv), str(kind), str(key)), (str(ck), str(cl), str(cr))
+        )
     except (ValueError, TypeError, AttributeError):
         return Watermark()
 
@@ -941,7 +974,9 @@ async def write_watermark(
     org: str, namespace: str, w: Watermark, *, ch: _CHClient | None = None
 ) -> None:
     """A new version of the namespace's watermark row."""
-    detail = json.dumps({"links": w.links, "records": w.records}, separators=(",", ":"))
+    detail = json.dumps(
+        {"links": w.links, "records": w.records, "recheck": w.recheck}, separators=(",", ":")
+    )
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [

@@ -389,8 +389,10 @@ class Owned:
     """What one owner's write does: its link, alias and facet diffs, its counts, its
     record as read (None: none, or not read), how many of its wanted links it keeps, the
     keys of its link inserts that rewrite a live link (a new payload) rather than add one,
-    its facet rows as read, tombstones too, and for a lineage plan the keys of the
-    write's asserters it holds, live or tombstoned, that the write does not keep."""
+    its facet rows as read, tombstones too, for a lineage plan the keys of the write's
+    asserters it holds, live or tombstoned, that the write does not keep, and the live
+    links of its held asserters written under other label columns than its head's, which
+    the write stores again with the head's (`held`)."""
 
     entry: Entry
     links: LinkDiff
@@ -402,12 +404,14 @@ class Owned:
     facets: FacetDiff = FacetDiff()
     facets_live: Mapping[FacetKey, LiveFacet] = field(default_factory=dict)
     dropped: frozenset[OwnedKey] = frozenset()
+    held: tuple[LiveRow, ...] = ()
 
     @property
     def writes(self) -> bool:
         return bool(
             self.links.inserts
             or self.links.tombstones
+            or self.held
             or self.aliases.inserts
             or self.aliases.tombstones
             or self.facets.writes
@@ -600,7 +604,12 @@ async def plan(
     and so does one written under other label columns than the owner head's
     (`_relabelled`) for the links and facet values, which carry them; with `relabel`, a
     write that keeps no record does so for an owner whose live links of `asserters`
-    carry other label columns than its own (`_links_relabelled`). An owner with no
+    carry other label columns than its own (`_links_relabelled`). A live link of a held
+    asserter (`Entry.held`) written under other label columns than the owner head's is
+    written again as stored with the head's, at a new version and counted nowhere, since
+    no equal statement of it writes anything: so a derive that relabels its owner, or the
+    next one after a build that left it so, leaves no link of the owner on old label
+    columns. An owner with no
     stored row takes its record's (`_headed`). With `retract` a live row of a retired
     relation is tombstoned too. Only decision lineage passes `lineage`, which lets its
     assertions state the decision relations. It writes nothing: a preview runs it alone."""
@@ -633,7 +642,7 @@ async def plan(
         # diffed nor tombstoned, and counted against the item's cap as the others are
         holds = tuple(e.held)
         held = {
-            k
+            k: r
             for k, r in owned.items()
             if holds and k not in kept and not r.removed and owns(r.asserter, holds)
         }
@@ -720,6 +729,7 @@ async def plan(
                 facets=facet,
                 facets_live=held_facets,
                 dropped=dropped,
+                held=tuple(r for r in held.values() if other_label(r, e.item)),
             )
         )
     return Plan(org, namespace, tuple(planned), now, now_ns)
@@ -735,15 +745,26 @@ def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, 
     label = {} if e.headless else e.item.label_columns()
     return (
         [
-            store.link_row(
-                e.item,
-                w.assertion,
-                e.writer,
-                asserted_at=w.asserted_at,
-                version=w.version,
-                ends=w.ends,
-            )
-            for w in o.links.inserts
+            *(
+                store.link_row(
+                    e.item,
+                    w.assertion,
+                    e.writer,
+                    asserted_at=w.asserted_at,
+                    version=w.version,
+                    ends=w.ends,
+                )
+                for w in o.links.inserts
+            ),
+            # a held asserter's links as stored, under the label columns they now take
+            *(
+                {
+                    **store.owned_row(p.org, p.namespace, e.item.owner_uri, r),
+                    **label,
+                    "version": passing(p.now_ns, r.version),
+                }
+                for r in o.held
+            ),
         ],
         [
             {**store.owned_row(p.org, p.namespace, e.item.owner_uri, t), **label}

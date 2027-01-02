@@ -1,9 +1,10 @@
 """The entity suggestion pass stores one row per pair for every admin of a namespace, so
 it reads the mentions and co-mentions of the items every reader of the namespace reads:
 those stored under the namespace's own name that carry no label set and no removal
-entry. A removal in force now can lapse later, so an item that carries one feeds no pair
-even while every reader reads it. The statements run on clickhouse-local over the
-production link tables; the pass runs over them with its other stores in memory."""
+entry, less the copies a read of the namespace withholds now. A removal in force now can
+lapse later, so an item that carries one feeds no pair even while every reader reads it.
+The statements run on clickhouse-local over the production link tables; the pass runs
+over them with its other stores in memory."""
 
 from __future__ import annotations
 
@@ -12,8 +13,9 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import entity_link_reads
+from server.knowledge.app import copy_freshness, entity_link_reads
 from server.knowledge.domain.addresses import key
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.memory.app import entity_suggest_pass as sp
 from tests.unit import clickhouse_local, item_link_rows
 from tests.unit.item_link_rows import ORG, insert
@@ -36,8 +38,8 @@ def _mentions(owner: str, *to: str, **kw: Any) -> list[dict[str, Any]]:
     return [item_link_rows.link(owner, t, ns=kw.pop("ns", "eng"), **kw) for t in to]
 
 
-async def _links(tmp_path: Path, rows: list[dict[str, Any]]) -> Any:
-    ch = item_link_rows.kept(tmp_path)
+async def _links(tmp_path: Path, rows: list[dict[str, Any]], *setup: str) -> Any:
+    ch = item_link_rows.kept(tmp_path, *setup)
     await insert(ch, "loom.item_links", rows)
     return ch
 
@@ -115,3 +117,103 @@ async def test_a_pass_opens_no_suggestion_from_a_mention_only_a_hidden_item_hold
 
     opened = {ends: row.co_mentions for ends, row in world.suggestions().items()}
     assert opened == {(BILLING, NAMED): 1}
+
+
+SOURCE_ID = "0f0e0d0c-0b0a-4908-8706-050403020100"
+COPY = assigned_uri(SOURCE_ID, "page-1")
+NATIVE = "kb://wiki/native.md"
+WITHHELD_NAME = "entity:service/ledger api"
+# A worker's source past its bound, and a native source withheld: no reader is served
+# their copies now.
+HELD = copy_freshness.Withheld(
+    pairs=frozenset({("eng", SOURCE_ID)}), org=ORG, tagged=frozenset({("eng", "source:wiki")})
+)
+
+
+async def _withholding(tmp_path: Path) -> Any:
+    """A plain item, a worker's copy and a native source's document, each mentioning both
+    ends; the two copies also mention a name no other item does."""
+    ch = await _links(
+        tmp_path,
+        [
+            *_mentions("kb://docs/plain.md", BILLING, NAMED),
+            *_mentions(COPY, BILLING, NAMED, WITHHELD_NAME),
+            *_mentions(NATIVE, BILLING, NAMED, WITHHELD_NAME),
+        ],
+        clickhouse_local.ddl("documents"),
+    )
+    document = {"org": ORG, "namespace": "eng", "content": "", "version": 1}
+    await insert(
+        ch,
+        "loom.documents",
+        [
+            {**document, "source_uri": NATIVE, "tags": ["source:wiki"]},
+            {**document, "source_uri": "kb://docs/plain.md", "tags": ["source:docs"]},
+        ],
+    )
+    return ch
+
+
+async def test_the_link_reads_leave_out_the_copies_a_read_of_the_namespace_withholds(
+    tmp_path: Path,
+) -> None:
+    ch = await _withholding(tmp_path)
+    forms = await entity_link_reads.mention_forms_since(
+        ORG, "eng", (0, ""), upto=UPTO, limit=100, exclude=HELD.sql, ch=ch
+    )
+    assert [f.address for f in forms] == [BILLING, NAMED]
+    counts = await entity_link_reads.co_mentions_many(
+        ORG, "eng", [([key(ORG, BILLING)], [key(ORG, NAMED)])], exclude=HELD.sql, ch=ch
+    )
+    assert counts == [1]
+    # with nothing withheld, the statements are those of a namespace with no withhold
+    forms = await entity_link_reads.mention_forms_since(
+        ORG, "eng", (0, ""), upto=UPTO, limit=100, ch=ch
+    )
+    assert [f.address for f in forms] == [BILLING, NAMED, WITHHELD_NAME]
+
+
+# Fails when the pass opens a suggestion from a name only withheld copies mention, or
+# counts them in a pair's co-mentions: no reader of the namespace is served them now.
+async def test_a_pass_reads_no_mention_of_a_copy_withheld_from_every_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(monkeypatch)
+    world.records += [_record("billing", "Billing API"), _record("ledger", "Ledger API")]
+    monkeypatch.setattr(entity_link_reads, "mention_forms_since", FORMS)
+    monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
+    asked: list[list[str]] = []
+
+    async def withheld(org: str, namespaces: list[str], **_: Any) -> copy_freshness.Withheld:
+        asked.append(list(namespaces))
+        return HELD
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    ch = await _withholding(tmp_path)
+
+    await sp.namespace_pass(ch, ORG, "eng")
+
+    opened = {ends: row.co_mentions for ends, row in world.suggestions().items()}
+    assert opened == {(BILLING, NAMED): 1}
+    assert asked == [["eng"]]
+
+
+# Fails when a pass that could not learn what a read of the namespace withholds plans its
+# window: it would read every copy, or move its watermark past mentions it left out.
+async def test_a_pass_that_cannot_read_the_withhold_state_plans_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(monkeypatch)
+    world.records += [_record("billing", "Billing API"), _record("ledger", "Ledger API")]
+    monkeypatch.setattr(entity_link_reads, "mention_forms_since", FORMS)
+    monkeypatch.setattr(entity_link_reads, "co_mentions_many", CO_MENTIONS)
+
+    async def unread(org: str, namespaces: list[str], **_: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld(unread=frozenset(namespaces))
+
+    monkeypatch.setattr(copy_freshness, "withheld", unread)
+    ch = await _withholding(tmp_path)
+
+    with pytest.raises(copy_freshness.StampsUnread):
+        await sp.namespace_pass(ch, ORG, "eng")
+    assert world.versions == [] and world.marks_written == []
