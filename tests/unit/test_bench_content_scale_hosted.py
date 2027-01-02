@@ -56,6 +56,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import signal
 import sys
 import threading
@@ -217,10 +218,11 @@ def test_a_run_is_refused_until_its_drop_its_price_its_corpus_and_its_model_are_
     for checks in ([], failed):
         unchecked = _file(tmp_path, "unchecked.json", {"spec": spec, "generator_check": checks})
         assert hosted.refusal(_args(*grown, "--rig", unchecked)) is None
+    # A rig output that names no spec raises, naming the file, which `run` refuses on.
     no_spec = _file(tmp_path, "no_spec.json", {"generator_check": checked})
-    assert hosted.refusal(_args(*grown, "--rig", no_spec)) == (
-        f"{no_spec} names no generator spec: --rig takes the rig's output"
-    )
+    why = f"^{re.escape(no_spec)} names no generator spec: --rig takes the rig's output$"
+    with pytest.raises(ValueError, match=why):
+        hosted.refusal(_args(*grown, "--rig", no_spec))
     # It runs the growth leg alone, whatever its check: no gate keeps a generator's filtered
     # or latency cells apart from the real corpus's.
     for extra in ([], ["--leg", "filtered"], ["--leg", "latency"]):
