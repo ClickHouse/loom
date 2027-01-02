@@ -161,6 +161,8 @@ def grant_list(
             base.append(keep)
     if principal not in base:
         base.append(principal)
+    if len(base) > MAX_READERS:
+        raise ValueError(f"readers holds at most {MAX_READERS} ids")
     return base
 
 

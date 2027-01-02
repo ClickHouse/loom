@@ -106,11 +106,14 @@ async def _change(input: Any, *, grant: bool) -> Any:
         if not can_change(readers_of(row), principals, row.user_id):
             continue
         current = readers_of(row)
-        nxt = (
-            grant_list(current, principal, row.user_id, kept_caller(principals))
-            if grant
-            else revoke_list(current, principal)
-        )
+        try:
+            nxt = (
+                grant_list(current, principal, row.user_id, kept_caller(principals))
+                if grant
+                else revoke_list(current, principal)
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc), field="readers") from exc
         if nxt is None or nxt == current:
             continue
         changed.append((row, nxt))

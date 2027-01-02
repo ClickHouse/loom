@@ -10,6 +10,7 @@ from server.auth.jwt import AuthInfo
 from server.memory.api.ops_bulk import memory_bulk_set
 from server.memory.api.ops_crud import memory_pin, memory_set
 from server.memory.domain.memory_readers import (
+    MAX_READERS,
     blocks,
     caller_principals,
     can_change,
@@ -62,6 +63,13 @@ def test_grant_on_a_shared_row_keeps_the_caller() -> None:
     assert kept_caller(["agent:clinic", "clinic"]) == "agent:clinic"
     assert kept_caller(["alice"]) == "alice"
     assert grant_list([], "dr_rao", "-", keep="alice") == ["alice", "dr_rao"]
+
+
+def test_grant_refuses_a_list_past_the_cap() -> None:
+    full = [f"r{i}" for i in range(MAX_READERS)]
+    with pytest.raises(ValueError, match="at most"):
+        grant_list(full, "extra", full[0])
+    assert grant_list(full, full[0], full[0]) == full
 
 
 def test_can_change_an_open_row_only_as_its_user() -> None:
