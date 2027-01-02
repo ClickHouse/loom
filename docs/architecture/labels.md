@@ -672,15 +672,24 @@ admin's org-wide view (`org_view.org_wide_view`), a speaker erasure's included;
 `namespace.list`, `admin.users` and the unread sources an erasure's status names
 (`context.listing_hidden_from`); `namespace.list_mine`, a member's own grant or request
 included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such a
-namespace; and `namespace.browse`, before its page's `LIMIT`. Each one the gate would
-refuse at the label step alone is noted as withheld with reason `labelled_namespace`.
-`namespace.join`, which the gate does not check, answers such a namespace in the words of
-one that does not exist, to a member too, as `namespace.list_mine` does not list it.
+namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
+diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
+`/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
+`vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
+and the repositories of `workers.status` before its cap; `workers.status` serves the
+text of a worker's pass to no caller it leaves a namespace out for. In another org than
+its token's, a platform admin holds a namespace a label names only through a platform
+grant there, so it reads no figure of a labelled namespace there without one on each.
+Each one the gate would refuse at the label step alone is noted as withheld with reason
+`labelled_namespace`. `namespace.join`, which the gate does not check, answers such a
+namespace in the words of one that does not exist, to a member too, as
+`namespace.list_mine` does not list it.
 Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
 name. Each of these reads the org's label state and is refused 503 when it cannot be
-read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+read, never answered as if no namespace had a label; `workers.status` leaves its
+repositories out instead and answers the rest. Where `namespace_labels.admits`
 admits a labelled namespace, the stored answer of the join or of an org admin's erasure
 records the caller's read, at viewer, of each namespace the label names; an erasure of a
 namespace that is not a collection records the namespace itself instead where it is
@@ -6496,7 +6505,10 @@ namespace, so a copy that carries a label column, which a reader that does not h
 entry is not served, is listed by its address alone, with no title and no upstream id, as
 a mirrored copy is. A claim names no upstream id for such an entry, so an assigned
 source's worker fetches and uploads that document each turn and is answered `unchanged`
-([document sources](document-sources.md#a-sources-exclusion-list)).
+([document sources](document-sources.md#a-sources-exclusion-list)). The call's audit row
+keys the entries it lists, never a later part's address it was sent, and counts the
+copies it retired in `retired`, which a reader is served only where its labels hide none
+of them ([counts over every document](#counts-over-every-document)).
 
 A `document` rule of a source whose copies live in its namespace
 (`knowledge.source.set_rules`) resolves its address under the caller's label scope, its
@@ -7370,6 +7382,36 @@ that lapses later is hidden in place from those rows and the audit row alike. It
 stay those of the rows it wrote, so the removals a peer carries never decide whether its
 writer is served it.
 
+The rows Loom writes one per document it removes, defers, purges or rewrites
+(`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`), or whose waiting
+erasure it finishes once a legal hold is released (`erasure.hold_wait.finished`), name the
+document by `address_hmac` alone and store no `row_labels`: their writers read no label of
+the copy, which can be a source's copy stored under its upload's label with a removal. The
+audit readers serve such a row only to a caller whose label scope leaves no row of the
+namespace it is filed under out (`LabelScope.leaves_out`, `audit_label.whole_namespaces`),
+one scope a namespace, of the namespace it derives from. So no row of one document filed
+under a shadow is served: a scope of its target keeps the shadow's rows by label set, and
+which sets the shadow holds is a fact of its rows. The scope decides for every such row of
+the namespace, never the row: nothing in it tells whether its document is one the scope
+leaves out. A read of one namespace (`audit.list` with `namespace`, a snapshot's audit
+tail) leaves them out in its statement before any row is read, decided from a scope taken
+unnoted (`label_scope.unnoted_scope`) and noted only with the rows of one document the
+page serves, and `audit.list` then answers `documents_withheld: true` when its filters
+admit such a row; `audit.mirror_purges` reads only the mirrors whose scope leaves no row
+out, and says so when it left one out; the readers across namespaces (`audit.list` without
+one, the compliance pack's audit section, an `erasure.export` audit section) leave them
+out row by row and say nothing, and the answer takes the scope that let one in again, so
+what it admitted is noted for the run's record. The document check by day reads no hash
+for such a caller, so it matches no row, and answers `documents_withheld: true` when its
+filters admit an event it matches by hash (`knowledge.delete`, `knowledge.source.exclude`
+or a row of one document: a move, a restore or a person's delete names its document by
+`source_uri` alone, which it does not match); `/v1/admin/audit.summary`, the last activity
+of `admin.users` and the evidence pack's `grants` file count none of them for such a
+caller (below), and the compliance pack's size estimate counts none of them for any
+caller, as it counts no labelled row. A scope whose removals are unread (`summary_unread`:
+more than `label_removals_max`, or a failed read) leaves rows of every namespace out, so
+while it holds no reader is served these rows.
+
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
 ([per-item decisions](decision-lineage.md#per-item-decisions)), while the
@@ -7527,12 +7569,12 @@ that failed while the filter took a scope still marks a snapshot's per-item entr
 uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
-A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`), the restore
-records the `below_precision` gap of a document read or search at a past time counts, the
-rows `/v1/admin/audit.summary` counts for each event type with their first and last
-times, and the last activity `admin.users` and an evidence pack's `grants` file answer
-for each account, with the evidence of a person that a `human:` row gives
+A count of audit rows counts only those its caller would be served: the proposal decisions
+of `curator.status` (its `proposals` counts and `overridden_30d`), the restore records the
+`below_precision` gap of a document read or search at a past time counts, the rows
+`/v1/admin/audit.summary` counts for each event type with their first and last times, and
+the last activity `admin.users` and an evidence pack's `grants` file answer for each
+account, with the evidence of a person that a `human:` row gives
 (`admin_users._activity`). The statement reads each row's labels as the server judges them
 (`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
 each distinct label once, as it judges a row that carries it for `audit.list`
@@ -7548,22 +7590,27 @@ default label the request does not hold and of a collection it cannot read, and 
 row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
 `erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
 the label lists first, then counts or dates, in a second statement, only the rows whose
-list is served. Both bound the same unit, the label lists of that first read, at 50,000:
-the summary's pairs of an org and a label list in its window, and the last activity's
-lists of the actors it answers for, a page's in `admin.users` and the org's in the
-evidence pack. Each bound counts every list of the rows read, served or not, so a read
-passes it or not whatever labels the caller is served, and a row of a namespace the caller
-does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`,
-`admin.users` answers no last activity and no count of active users and names
-`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
-`last_active` null with `last_active_withheld` true. A label state that cannot be read
-answers the summary's 503, and withholds the listing's and the pack's last activity the
-same way. The retirements that gap counts beside the restore records
-(`loom.chunk_supersessions`, which holds no label column) are read under the names the
-request reads, its target and the shadows it may read, and count the same way: one counts
-only when the first chunk of the ingestion it retired passes the request's label
-condition, in the statement, as the document reads judge that ingestion, and one whose
-chunks are gone or stamped by an erasure counts for no caller.
+list is served. The summary and the last activity read a row of one document, which
+carries no label (above), by the namespace it is filed under in place of its labels
+(`audit_label.COUNTED_KEY_SQL`), and count it only where the caller's scope of that
+namespace leaves no row out (`audit_label.served_keys`, `audit_label.whole_namespaces`).
+Both bound the same unit, the label lists and namespaces of rows of one document of that
+first read, at 50,000: the summary's pairs of an org and a label list or namespace in its
+window, and the last activity's label lists and namespaces of the actors it answers for, a
+page's in `admin.users` and the org's in the evidence pack. Each bound counts every list
+and namespace of the rows read, served or not, so a read passes it or not whatever the
+caller is served, and a row of a namespace the caller does not read counts toward no
+bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+answers no last activity and no count of active users and names `identity:
+last_active_unread` in `degraded`, and the evidence pack writes each grant's `last_active`
+null with `last_active_withheld` true. A label state that cannot be read answers the
+summary's 503, and withholds the listing's and the pack's last activity the same way. The
+retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which
+holds no label column) are read under the names the request reads, its target and the
+shadows it may read, and count the same way: one counts only when the first chunk of the
+ingestion it retired passes the request's label condition, in the statement, as the
+document reads judge that ingestion, and one whose chunks are gone or stamped by an
+erasure counts for no caller.
 
 ### Legal hold counts
 
@@ -7671,8 +7718,18 @@ caller counts every row. Where the caller's label scope cannot be read,
   every copy), `oldest_seen` and `beyond_api_window`, inspect's `retirements`, its mining
   counts and its mining view's spend and `discovering` are left out. An assigned source
   whose copies live in the namespace gets no mining counts, spend, `discovering` or
-  `retirements` either. The mining of a source whose copies live in a mirror is read as
-  before: its own access decides it. The shared source's `status`, `health`, pause,
+  `retirements` either. A source whose copies live in a mirror, mirrored or observed,
+  shows no caller its mining counts, spend or `discovering`, a namespace admin included,
+  and none of them is read, as its turn counts go to no caller: each copy is read by the
+  people its own list admits, and the worker counts every copy once
+  (`sources._mining_uncounted`). Its entry is not marked `counts_withheld`, which speaks
+  of the caller's labels, and a read's coverage lists it with no `mining_queued`
+  (`coverage_sources._recount`). A read's coverage lists the `mining_queued` of a shared
+  or namespace-assigned source only to a caller whose label scope keeps every row of the
+  namespace (`coverage_sources._queued_shown`, `served_counts.counted_namespaces`): the
+  scope is read once over the namespaces asked whenever one holds such a source, whether
+  or not a count is held, and a scope that cannot be read lists none, noted
+  `label_scope_unread`. The shared source's `status`, `health`, pause,
   revocation and the times it was asked for and synced go to every reader of the
   namespace: they tell whether a turn failed, not what it counted. `knowledge.catalog`
   reads the label scope once for each namespace with a source whose copies live in the
@@ -7736,12 +7793,34 @@ caller counts every row. Where the caller's label scope cannot be read,
   names a namespace, which would let a reader confirm a guess. A request with no caller,
   whose scope reads no removal, names them as a principal that holds none reads them
   (`namespace_labels.principal_scope`), so its row names what a caller's row names. Only
-  these three ops read that scope (`counts_whole`'s `records_entries`): a source read,
-  which asks `counts_whole` too, reads nothing more for a request with no caller. The list
+  these three ops and a source's exclusion read that scope (`counts_whole`'s
+  `records_entries`, `served_counts.keep_entries`): a source read, which asks
+  `counts_whole` too, reads nothing more for a request with no caller. The list
   is null where the label state could not be read, where its removals went unread or past
   `label_removals_max`, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are
   computed when the op builds its audit row (`served_counts.labels`), so a source read
   computes none.
+- A source's exclusion (`knowledge.source.exclude`) counts in `retired` the copies it
+  retired, an email thread's other parts among them. Those are the copies its caller's
+  label scope keeps, so a copy another reader is not served can be among them. For a
+  source whose copies live in the namespace, the row's other fields are the list's
+  entries, which every reader of the namespace is shown (`knowledge.source.inspect`), and
+  what the caller sent: `add` counts the entries the call listed and `address_hmacs` holds
+  their keyed hashes, an email thread's at its first part's address whichever of its parts
+  were named, so no hash names a later part the caller named; `remove` counts the
+  addresses sent to let back in, and `released_hmacs` keys those the list held. So the row
+  goes to every reader and a document check keeps its verdict. The op keeps the label
+  state of the scope it read the copies with, and a request with no caller that of a
+  principal that holds none, as above (`served_counts.keep_entries`), and the row names
+  the lapsed removal entries of the namespace the count was taken under (`label_hmacs`).
+  The readers cut `retired` as they cut the counts above. A mirrored source's list is
+  shown to no reader, so its row holds none of `add`, `remove`, `retired`, `label_hmacs`
+  and the hash lists, and `excluded` is 0, as list answers it. An earlier build wrote such
+  a row with them; one that lists an address (`add` 1 or more), answers `excluded` 0 and
+  names no `label_hmacs` is that, since a namespace source's row answers every entry it
+  lists. Every reader reads it without those fields, and a document check matches none of
+  it (`served_counts.mirrored_exclusion`). An earlier row that only let entries back in
+  keeps them: it reads like a namespace source's row that emptied its list.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served

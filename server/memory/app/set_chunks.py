@@ -126,8 +126,9 @@ async def _key_chunks(
     """The key's live memory.set chunks that belong to `user_id`: a primary-key
     read under FINAL so a chunk already tombstoned by an earlier write is not
     tombstoned twice. Every user holding the key shares its chunk session, so
-    the read keeps to the writer's own chunks and those stamped '-' (no user;
-    they may be the writer's) — never another user's. `tombstoned` reads the
+    the read keeps to the chunks stored with `user_id`, compared as the caller
+    gives it, and those stored with '-', which the read of any user's row of
+    the key takes too; never another named user's. `tombstoned` reads the
     retired ones instead."""
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
@@ -147,7 +148,7 @@ async def _key_chunks(
             "ns": namespace,
             "sid": set_chunk_session_id(memory_key),
             "key": memory_key,
-            "uid": user_id or "-",
+            "uid": user_id,
         },
     )
     return rows
@@ -218,7 +219,8 @@ def _chunk_state_row(
             "line_start": int(r.get("line_start") or 0),
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
-            "user_id": str(r.get("user_id") or "-"),
+            # as stored, an empty user included: the `high` checks compare it with the head's
+            "user_id": "-" if r.get("user_id") is None else str(r["user_id"]),
             "import_user_id": str(r.get("import_user_id") or ""),
             "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
@@ -591,7 +593,11 @@ async def write_set_chunks(
     # A newer write may have made the key 'high' (or unsearchable) or deleted it while
     # these chunks were embedding. It inserts its row before tombstoning the key's
     # chunks, so either its tombstone saw these or this strong read sees its row. A
+    # 'high' row this writer holds at the key under another session retires them too,
+    # whenever it was written: its write retired the key's chunks of every session. A
     # failed read is treated as "not served": the chunks are retired either way.
+    # The heads are read once a long write, after the insert, where the read also sees a
+    # 'high' write that landed meanwhile: one before the embed would add a read to each.
     served = False
     try:
         served = await _head_still_embedded(input, ch=ch)
@@ -617,28 +623,35 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve: read whatever the
-    caller's label scope leaves out, since the write may have gone above a head its caller
-    cannot read."""
+    """The key's live head, read strongly, is a row search may serve, and its writer (the
+    write's agent and user) holds no live `high` head of the key under another session
+    (`holds_high_head`): a `high` write retires the key's chunks whatever session wrote
+    them, and a chunk kept beside such a head is one the sensitivity invariant counts
+    (`integrity.HIGH_WITH_CHUNK_SQL`). Both are read whatever the caller's label scope
+    leaves out, since the write may have gone above a head its caller cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=getattr(input, "agent", "") or "",
+        user_id=str(getattr(input, "user_id", "") or "-"),
+        session_id=str(getattr(input, "session_id", "") or "-"),
+    )
     head = await memory_repo.get_by_key_for_write(
-        memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=getattr(input, "agent", "") or "",
-            user_id=str(getattr(input, "user_id", "") or "-"),
-            session_id=str(getattr(input, "session_id", "") or "-"),
-        ),
+        identity,
         input.memory_key,
         fresh=True,
         strong=True,
         scope=WHOLE_NAMESPACE,
         ch=ch,
     )
-    return head is not None and is_embedded(head.memory_type, head.sensitivity)
+    if head is None or not is_embedded(head.memory_type, head.sensitivity):
+        return False
+    writer = (identity.namespace, identity.agent, identity.user_id, str(input.memory_key))
+    return not await memory_repo.holds_high_head(input.org, writer, ch=ch)
 
 
 async def write_set_chunks_fail_open(

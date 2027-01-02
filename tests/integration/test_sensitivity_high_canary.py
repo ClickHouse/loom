@@ -417,6 +417,44 @@ def test_one_bulk_batch_with_a_key_twice_keeps_a_vector_only_if_its_last_row_is_
     assert found is not high_last
 
 
+def test_a_long_value_is_cut_into_no_chunk_while_its_writer_holds_the_key_high_elsewhere(
+    control_plane_url: str, token: str
+) -> None:
+    """An agent and user that hold a `high` memory of a key under one session get no chunk
+    for a long plain value they set at the key under another session. Another user of the
+    agent, who holds no `high` memory of the key, gets a long value's chunks there."""
+    key = f"vault_sessions_{uuid.uuid4().hex[:6]}"
+    ident = {"org": ORG, "namespace": NAMESPACE, "agent": "canary", "memory_key": key}
+    holder = {**ident, "user_id": "holder"}
+    secret = f"the {key} vault token is {_CANARY_SECRET}"
+    labelled = {**holder, "session_id": "labelled"}
+    r = _post(control_plane_url, token, "memory.set", {**labelled, "value": secret})
+    assert r.status_code == 200, r.text
+    r = _post(control_plane_url, token, "memory.get", labelled)
+    assert r.status_code == 200 and r.json().get("sensitivity") == "high", r.text[:300]
+
+    # Each long enough to be cut into chunks, and on its own subject: a restatement of
+    # the other would be filed as its duplicate, which is cut into none.
+    rota = " ".join(
+        f"Rota note {i} for {key}: the engineer on call in week {i} hands over on a monday."
+        for i in range(60)
+    )
+    stock = " ".join(
+        f"Stock line {i} for {key}: shelf {i} holds the spare drives counted in audit {i}."
+        for i in range(60)
+    )
+    plain = {"session_id": "plain", "memory_type": "semantic"}
+    r = _post(control_plane_url, token, "memory.set", {**holder, **plain, "value": rota})
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks_written"] == 0, r.text[:300]
+    r = _post(control_plane_url, token, "memory.get", {**holder, "session_id": "plain"})
+    assert r.status_code == 200 and r.json().get("value") == rota, r.text[:300]
+    other = {**ident, "user_id": "other", **plain, "value": stock}
+    r = _post(control_plane_url, token, "memory.set", other)
+    assert r.status_code == 200, r.text
+    assert r.json()["chunks_written"] > 0, r.text[:300]
+
+
 def _live_vectors(ch_client, key: str) -> int:
     return int(
         ch_client.query(

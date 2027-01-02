@@ -1,25 +1,27 @@
 """Whether an op that counts every document of a namespace may answer its counts, what its
 audit row records, and which counts of a label-counted op's audit row a reader is served
 (docs/architecture/labels.md#counts-over-every-document): a source removal's, the previews
-of a retention change and of an exclusion rule, and the governance counts a source read
-answers. Each counts every document it reaches, those its caller is not served included,
-since that is what it deletes; so do the turns of a source whose counts every reader sees
-and the mining worker, which record their counts once for every reader. So the counts go
-to a caller whose label scope keeps every row of the namespace (`counts_whole`) and to no
-other caller in part, decided by the label state alone before any count is read; a
-consolidation's, over several namespaces, to one whose label scope leaves out no copy of
-each (`copies_served`), and a figure beside them per namespace (`copies_served_apart`). A
-pending change is listed to every reader, so only in an org where no reader is hidden a row
-may what a change finds decide whether it waits its hour (`held_back`, `plan_decides`). The
-audit row records the counts whole, whoever sent the op (`answered`, `whole`). Each op
-counts the source's copies in their home alone, never in a derived shadow, so a counted
-copy carries no label set and is hidden from a reader only by a removal entry whose rule
-lapsed: the row records the keyed hash of each lapsed removal entry of the namespace the
-counts were decided under (`labels`), and each reader is served them where its labels hide
-no row they count (`audit_counts_shown`, `served_counts.audit_subject`). The
-`knowledge.delete` row of a retirement page and of a released hold names the lapsed
-entries of its namespace when it is written, whoever writes it (`lapsed_labels`), and is
-judged the same way (`served_counts.listed_served`)."""
+of a retention change and of an exclusion rule, the governance counts a source read answers,
+and the copies a source's exclusion retired. Each but the exclusion counts every document it
+reaches, those its caller is not served included, since that is what it deletes; so do the
+turns of a source whose counts every reader sees and the mining worker, which record their
+counts once for every reader. So the counts go to a caller whose label scope keeps every row
+of the namespace (`counts_whole`) and to no other caller in part, decided by the label state
+alone before any count is read; a consolidation's, over several namespaces, to one whose
+label scope leaves out no copy of each (`copies_served`), and a figure beside them per
+namespace (`copies_served_apart`). A pending change is listed to every reader, so only in an
+org where no reader is hidden a row may what a change finds decide whether it waits its hour
+(`held_back`, `plan_decides`). The audit row records the counts whole, whoever sent the op
+(`answered`, `whole`); an exclusion's row counts the copies its caller's label scope kept, as
+its answer does. Each op counts the source's copies in their home alone, never in a derived
+shadow, so a counted copy carries no label set and is hidden from a reader only by a removal
+entry whose rule lapsed: the row records the keyed hash of each lapsed removal entry of the
+namespace the counts were decided or taken under (`labels`, kept by `counts_whole` or
+`keep_entries`), and each reader is served them where its labels hide no row they count
+(`audit_counts_shown`, `served_counts.audit_subject`). The `knowledge.delete` row of a
+retirement page and of a released hold names the lapsed entries of its namespace when it is
+written, whoever writes it (`lapsed_labels`), and is judged the same way
+(`served_counts.listed_served`)."""
 
 from __future__ import annotations
 
@@ -52,9 +54,9 @@ LABELS_RECORDED_MAX: Final = 1_000
 # The hex characters of a keyed hash a row keeps.
 _HMAC_CHARS: Final = 16
 
-# The org, namespace and label scope this request's counts were decided under
-# (`counts_whole`), whose lapsed removal entries its audit row names (`labels`). Unset, or
-# where the label state cannot vouch for them, None.
+# The org, namespace and label scope this request's counts were decided or taken under
+# (`counts_whole`, `keep_entries`), whose lapsed removal entries its audit row names
+# (`labels`). Unset, or where the label state cannot vouch for them, None.
 _labels: ContextVar[tuple[str, str, LabelScope] | None] = ContextVar(
     "loom_served_counts_labels", default=None
 )
@@ -98,6 +100,39 @@ async def counts_whole(org: str, namespace: str, *, op: str, records_entries: bo
     if not whole:
         request_work.withhold_store_parts()
     return whole
+
+
+async def keep_entries(org: str, namespace: str, scope: LabelScope | None, *, op: str) -> None:
+    """Keep, for the audit row of an op that counts what its caller's label scope of
+    `namespace`, `scope`, let it reach, as a source's exclusion counts the copies it
+    retired under the scope it read them with, the label state that scope was built from
+    (`labels`). A request with no caller has a scope that reads no removal, so for it the
+    scope of a principal that holds no entry is kept (`_entries_scope`), and the row
+    names the lapsed entries a caller's row names, as `counts_whole`'s `records_entries`
+    does; none where that scope could not be read. Reads nothing for a caller."""
+    if auth_context.current_auth() is None:
+        scope = await _entries_scope(org, namespace, op=op)
+    _labels.set(_decided(org, namespace, scope))
+
+
+async def counted_namespaces(org: str, namespaces: Iterable[str], *, op: str) -> frozenset[str]:
+    """Those of `namespaces` whose counts over every document the request's caller is
+    answered, each decided as `counts_whole` decides one (`label_scope.keeps_every_row`),
+    the scope taken once over all of them inside `request_work.uncollected()`: for a figure
+    a read lists beside what it serves and counts apart from the request (a search's
+    coverage `mining_queued`), so it keeps no label state for an audit row and holds back
+    no store figure. A scope that cannot be read keeps none, noted in `degraded`
+    (`label_scope_unread`). A request with no caller keeps every one."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    try:
+        with request_work.uncollected():
+            scope = await label_scope.scope(org, names)
+    except Exception as e:  # noqa: BLE001 — an unread scope withholds the figure, not the read
+        degradations.partial(op, "label_scope_unread", e)
+        return frozenset()
+    return frozenset(n for n in names if label_scope.keeps_every_row(scope, n))
 
 
 async def copies_served(
@@ -278,12 +313,13 @@ async def audit_counts_shown(
 
 def labels() -> list[str] | None:
     """The keyed hash of each removal entry of the namespace whose rule lapsed when this
-    request's counts were decided (`counts_whole`), whoever holds it, sorted
-    (`label_hmac`): what its audit row names them by. None where the label state could not
-    be read, where its removals went unread or past `label_removals_max`, and for more than
-    `LABELS_RECORDED_MAX` entries; also for a request with no caller whose op did not ask
-    `counts_whole` for them (`records_entries`). Only the audit subjects of the ops whose
-    rows record them call it, so a source read that asks `counts_whole` hashes nothing."""
+    request's counts were decided or taken (`counts_whole`, `keep_entries`), whoever holds
+    it, sorted (`label_hmac`): what its audit row names them by. None where the label state
+    could not be read, where its removals went unread or past `label_removals_max`, and for
+    more than `LABELS_RECORDED_MAX` entries; also for a request with no caller whose op
+    asked neither `counts_whole` for them (`records_entries`) nor `keep_entries`. Only the
+    audit subjects of the ops whose rows record them call it, so a source read that asks
+    `counts_whole` hashes nothing."""
     decided = _labels.get()
     if decided is None:
         return None

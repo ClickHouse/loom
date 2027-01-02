@@ -1098,7 +1098,8 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     advisories: list[str] = Field(default_factory=list)
     # Verbatim chunk rows this write added to the chunk plane
     # for a long searchable value (0 for a short value, a non-searchable type,
-    # a merge or a dry run). Chunks are a second way to find the row, not a
+    # a merge, a dry run or a writer whose agent and user hold a `high` memory
+    # of the key). Chunks are a second way to find the row, not a
     # condition of the write: a chunk failure leaves the row in and this 0.
     chunks_written: int = 0
     # Notes on terms this write used that the namespace's vocabulary does not hold as
@@ -1324,7 +1325,9 @@ class MemoryAutoRetirement(BaseModel):
     # When the retirement was recorded.
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
-    # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
+    # `newest_wins_contradiction`, `subject_correction` (a correction of the same subject
+    # below the conflict threshold), `subject_revert` (an undo retired the live row behind
+    # the restored one), `value_update`, `kept_in_review` (its writer kept a
     # session memory that replaces it), `decision_supersedes` (a decision.record named it
     # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
     # expired it: nothing replaced it).

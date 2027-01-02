@@ -20,10 +20,16 @@ by their sources' cards reads the sources once.
 Each source's documents queued for its daily mining budget are counted apart
 (`_queued`): the count reads every mining row of the sources FINAL, many times what the
 states read costs, and what it counts changes only in the decision mining worker's
-passes. No search waits for a count: each lists the one this process holds for the
-namespace when it answers, and a states read counts a namespace again in the background
-once its count is `_RECOUNT_S` old, or when it holds none. Until a first count lands the
-namespace's sources are listed without one.
+passes. Only a source whose counts every reader of its namespace may see is counted: a
+mirrored source's count would cover every copy, each read only by the people its own
+list admits, so it is listed without one. A count still covers every document of its
+source, one the caller's labels hide included, so a request lists it only to a caller
+whose label scope keeps every row of the namespace (`_queued_shown`), as
+`knowledge.source.list` decides a source's mining counts. No search waits for a count:
+each lists the one this process holds for the namespace when it answers, and a states
+read counts a namespace again in the background once its count is `_RECOUNT_S` old, or
+when it holds none. Until a first count lands the namespace's sources are listed without
+one.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed when the request reads its mirror (`ReadPlan.searched_sources`): for
@@ -55,8 +61,10 @@ from server.core.logging_config import log_value, request_id_var
 from server.core.naming import is_reserved_name
 from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
+from server.knowledge.app import served_counts
 from server.knowledge.app.namespace_reads import NamespaceReads
 from server.knowledge.app.sync_health import health_rows
+from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
@@ -96,6 +104,8 @@ class _Listed:
     # Shown to every reader of its namespace; else listed only to a request that
     # searches its mirror.
     shown_to_all: bool
+    # Its counts over every document may be shown (`counts_shown`): its queue is counted.
+    counted: bool
     name: str
     kind: str
     state: SourceState
@@ -204,9 +214,11 @@ async def coverage_sources(
     (`{(mirror, source id): namespace}`): a mirrored source is listed only when it is
     there. Under a source filter (`selection`) only the selected sources are listed: no
     other could serve a hit, so its state does not judge the answer. Never raises: a
-    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`. Each source
-    lists the documents queued for its mining budget as this process last counted them
-    (`_queued_in`)."""
+    failed read answers `SourcesUnread` and is noted `coverage_sources_unread`. A source
+    whose counts every reader may see lists the documents queued for its mining budget as
+    this process last counted them (`_queued_in`), to a caller whose label scope keeps
+    every row of its namespace (`_queued_shown`); a scope that cannot be read lists none
+    and is noted `label_scope_unread`. A source whose copies are in a mirror lists none."""
     asked = _asked(namespaces)
     try:
         found = await _judged(org, asked)
@@ -215,6 +227,7 @@ async def coverage_sources(
     searched = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
     selected = None if selection is None else {s.source_id for s in selection.sources}
     queued = {ns: _queued_in(org, ns) for ns in asked if found[ns]}
+    shown = await _queued_shown(org, asked, found)
     listed = [
         SourceCoverage(
             name=src.name,
@@ -222,7 +235,7 @@ async def coverage_sources(
             state=src.state,
             last_synced_at=src.last_synced_at,
             lag_bound_s=src.lag_bound_s,
-            mining_queued=queued[namespace].get(src.source_id),
+            mining_queued=queued[namespace].get(src.source_id) if namespace in shown else None,
         )
         for namespace in asked
         for src in found[namespace]
@@ -311,6 +324,7 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
             _Listed(
                 source_id=src.source_id,
                 shown_to_all=src.access == NAMESPACE_ACCESS,
+                counted=counts_shown(src),
                 name=src.name,
                 kind=src.kind,
                 state=health.state,
@@ -319,6 +333,21 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
             )
         )
     return {namespace: tuple(listed) for namespace, listed in judged.items()}
+
+
+async def _queued_shown(org: str, asked: list[str], found: _Read) -> frozenset[str]:
+    """Those of `asked` whose sources' queued counts the request's caller is listed: where
+    its label scope keeps every row of the namespace and of its derived shadow
+    (`served_counts.counted_namespaces`), as `knowledge.source.list` decides a source's
+    mining counts, since a count covers every document, one a lapsed removal entry or a
+    label set hides from the caller included. Decided over every namespace asked whenever
+    one holds a source whose queue is counted, whether or not a count is held, so whether
+    the scope is read follows the registered sources of the namespaces asked, before a
+    source filter (`selection`) narrows them, and never what is queued; none otherwise,
+    reading no scope. A scope that cannot be read lists none, noted in `degraded`."""
+    if not any(src.counted for namespace in asked for src in found[namespace]):
+        return frozenset()
+    return await served_counts.counted_namespaces(org, asked, op="knowledge")
 
 
 def _queued_in(org: str, namespace: str) -> Mapping[str, int]:
@@ -330,23 +359,27 @@ def _queued_in(org: str, namespace: str) -> Mapping[str, int]:
 
 
 def _recount(org: str, sources: Sequence[KnowledgeSource]) -> None:
-    """Count again in the background the queued documents of `sources` of each namespace
-    whose count is `_RECOUNT_S` old, or that has none: what one read starts, the next
-    lists."""
+    """Count again in the background the queued documents of the sources of `sources`
+    whose counts every reader of their namespace may see (`counts_shown`), of each
+    namespace whose count is `_RECOUNT_S` old, or that has none: what one read starts, the
+    next lists. A mirrored source is not counted: its count covers every copy, and each
+    copy is read only by the people its own list admits."""
+    shown = [src for src in sources if counts_shown(src)]
     now = time.monotonic()
     due = {
         namespace
-        for namespace in {src.namespace for src in sources}
+        for namespace in {src.namespace for src in shown}
         if (kept := _queued.get((org, namespace))) is None or now - kept.at >= _RECOUNT_S
     }
     if due:
-        counted = [src for src in sources if src.namespace in due]
+        counted = [src for src in shown if src.namespace in due]
         _counting.spawn(_count_queued(org, counted), name=f"{_TAG}.mining_queued")
 
 
 async def _count_queued(org: str, sources: Sequence[KnowledgeSource]) -> None:
-    """Keep the documents of `sources`, every active source of their namespaces, queued
-    for a mining budget, by namespace: one statement for a form field's worth of sources.
+    """Keep the documents of `sources`, every active source of their namespaces whose
+    counts every reader there may see, queued for a mining budget, by namespace: one
+    statement for a form field's worth of sources.
     A count that fails keeps nothing, logged: the count before is listed until it expires,
     and the next states read counts again."""
     began = time.monotonic()

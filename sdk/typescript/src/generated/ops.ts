@@ -16257,7 +16257,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
@@ -16448,7 +16448,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
-  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block (null otherwise), whose counts, spend and discovery state read 0 and… */
   mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;
@@ -20856,6 +20856,7 @@ export interface MemoryAskInput {
   recent_messages?: RecentMessage[];
   observation_date?: string;
   gh_items_fallback?: boolean | null;
+  citations?: "inline" | "none";
   include_per_item?: boolean | "own" | null;
 }
 

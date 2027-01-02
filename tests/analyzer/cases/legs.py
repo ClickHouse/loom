@@ -1089,6 +1089,14 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     with probation.holding_out(True):
         await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
+    # The keyed read of the heads that memory.ask and memory.get run after their chunk
+    # reads over the chunks of a long value: one whose writer holds a live `high` head of
+    # the key is served by neither.
+    long_value = chunk | {"memory_key": "chunk:memory.set:k1:0", "namespace": NS}
+    await M.without_chunks_under_high([long_value], org=ORG, namespace=NS, ch=ch)
+    # The same read with sequential consistency, which a chunk writer runs after its
+    # insert: it keeps the chunks only while its writer holds no `high` head of the key.
+    await M.holds_high_head(ORG, (NS, AGENT, "-", "k1"), ch=ch)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -1196,6 +1204,41 @@ _STUB_KEY = {
 }
 # A stub key from the first statement, so the selection reaches its FINAL read.
 _STUB_ROWS = rows_by_substring({"HAVING argMax(embedding_dim": [_STUB_KEY]})
+
+
+# A long value's chunk and its neighbour, as memory.get's chunk read answers them.
+_LONG_VALUE_CHUNKS = rows_by_substring(
+    {
+        "FROM loom.memory_chunks FINAL": [
+            {
+                "chunk_index": index,
+                "content": f"passage {index}",
+                "parent_memory_key": "k1",
+                "embedding_dim": 8,
+                "source_url": "memory.set:k1",
+                "namespace": NS,
+                "label_set_id": 0,
+                "reach_removed": [],
+                "agent": AGENT,
+                "user_id": "-",
+            }
+            for index in (0, 1)
+        ]
+    }
+)
+
+
+async def _chunk_get(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.get of a long value's chunk id: the chunk and its neighbours, with their
+    writer, then the heads of that writer at the key, then the parent key's classes. The
+    user_id axis bounds the chunk read to one user's rows."""
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+
+    read = MemoryGetInput(org=ORG, namespace=NS, agent=AGENT, memory_key="chunk:memory.set:k1:0")
+    if c["user_id"]:
+        read = read.model_copy(update={"user_id": "u1"})
+    await handlers._get_chunk_with_neighbors(read)
 
 
 async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2357,6 +2400,13 @@ def cases() -> list[Case]:
                 "vector": (False, True),
                 "session": (False, True),
             },
+        ),
+        Case(
+            "memory_get.chunk",
+            "server.memory.app.handlers",
+            _chunk_get,
+            {"user_id": (False, True)},
+            rows=_LONG_VALUE_CHUNKS,
         ),
         Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),

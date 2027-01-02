@@ -352,6 +352,43 @@ def emit_split_cost_events(
         log.warning("cost-event emit failed for %s", operation, exc_info=True)
 
 
+async def write_marked_cost_event_for(
+    *, org: str, namespace: str, operation: str, started: float
+) -> None:
+    """`emit_worker_cost_event_for` for work whose spend goes where a marked request's
+    goes (`events.write_marked_worker_event`): the active accumulator drained into one
+    marked worker row of (org, namespace), when it holds any spend, committed before it
+    returns so the cap's next read counts it. The same spend goes on the cost counters
+    first, as the queue's rows put it there whether or not they land, so a cancel during
+    the insert still counts it. Fail-quiet, with bounded I/O."""
+    import asyncio
+
+    from server.observability import cost_accumulator, metrics
+    from server.observability.events import write_marked_worker_event
+
+    try:
+        acc = cost_accumulator.current()
+        snap = acc.drain() if acc is not None else None
+        if not spent(snap):
+            return
+        event = dataclasses.replace(
+            _worker_event(snap, org=org, namespace=namespace, operation=operation, started=started),
+            mirror_marked=True,
+        )
+        metrics.record_cost(
+            operation,
+            cost_usd=event.upstream_cost_usd,
+            embed_tokens=event.embedding_tokens,
+            llm_input_tokens=event.input_tokens,
+            llm_output_tokens=event.output_tokens,
+        )
+        # not a setting: the same bound as a mirror's own row (`write_private_cost_event_for`).
+        async with asyncio.timeout(5.0):
+            await write_marked_worker_event(event)
+    except Exception:  # fail quiet: a lost cost row must not fail the worker
+        log.warning("marked cost-event write failed for %s", operation, exc_info=True)
+
+
 async def write_private_cost_event_for(
     *, org: str, namespace: str, operation: str, started: float, source_id: str = ""
 ) -> None:

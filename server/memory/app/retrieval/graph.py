@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from server.memory.app import graph_support
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.store.graph_reads import HUB_DEGREE, expansion_hop_sql, triple_match_sql
@@ -76,7 +77,9 @@ async def fetch_graph_neighbors(
     In each namespace the relink pass has gone past, a co-occurrence pair is
     followed only while a live row names both ends in its current value
     (`store.graph_reads.expansion_hop_sql`), so a deleted memory's entities
-    are no neighbours.
+    are no neighbours. With `query_date` the pair is tested as a walk with
+    `as_of` tests it (`store.graph_support`), and the hop binds the prefix
+    an expiry stamps on the version it anonymizes.
 
     Returns [] on any error (graph mode degrades to cosine-only ranking).
     """
@@ -97,9 +100,12 @@ async def fetch_graph_neighbors(
     try:
         # The namespaces whose pairs are tested against the rows that name them.
         tested = [ns for ns in ns_scope if await graph_support.applies(org, ns)]
-        hop_sql = expansion_hop_sql(
-            _not_expired, supported=bool(tested), past=bool((query_date or "").strip())
-        )
+        past = bool((query_date or "").strip())
+        hop_sql = expansion_hop_sql(_not_expired, supported=bool(tested), past=past)
+        # What the support test names beside the hop's own parameters.
+        support: dict[str, Any] = {"tested": tested} if tested else {}
+        if tested and past:
+            support["anonymized"] = ANONYMIZED_REASON
         # Hub pruning: drop seeds whose degree exceeds the threshold.
         if hub_skip_degree > 0:
             degree_rows = await ch.query_all(
@@ -143,7 +149,7 @@ async def fetch_graph_neighbors(
                     "min_co": int(min_co_occur),
                     "lim": int(max_neighbors),
                     "qd": query_date or "",
-                    **({"tested": tested} if tested else {}),
+                    **support,
                 },
             )
             out: list[tuple[str, str, float]] = []

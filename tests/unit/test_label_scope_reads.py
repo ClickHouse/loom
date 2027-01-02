@@ -173,8 +173,8 @@ _ORPHANED = (
     "and its keys read again before the mark, for an admin of the collection, never a value"
 )
 _MOVE = (
-    "a decision's move between the stores of its collection, which copies every version, "
-    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "a decision's move between the stores of its collection, which copies a version, "
+    "record, search document or chunk of its key with its labels, whoever may read them, "
     "and serves none"
 )
 _CUTOVER = (
@@ -756,9 +756,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
-            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
+            "server.memory.store.sensitivity_sweep_sql:under_high_keys_sql",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
@@ -956,6 +956,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
+            "server.memory.store.integrity:high_with_chunk_sql",
             "server.memory.store.integrity:integrity_counts_sql",
             "server.memory.store.key_slices:agent_key_at",
             "server.memory.store.key_slices:agent_keys_through_sql",
@@ -1348,7 +1349,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.document_drafts:_served",
             "server.memory.domain.record_writers:high_writers_sql",
-            "server.memory.store.graph_support:support_sql",
+            "server.memory.store.graph_support:_marked_sql",
+            "server.memory.store.graph_support:_redacted_sql",
+            "server.memory.store.lookups:_high_writers",
+            "server.memory.store.pg_memory:high_writers",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.pg_records:high_writers",
@@ -1596,6 +1600,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_moves:chunk_rows",
             "server.memory.store.decision_moves:embedding_rows",
             "server.memory.store.decision_moves:memory_versions",
+            "server.memory.store.record_rewrites:record_states",
             "server.memory.store.record_rewrites:versions",
             "server.memory.store.records:writer_record_ids",
         ),
@@ -1684,6 +1689,12 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.lookups:holds_high_head": (
+        "a chunk writer's check, after its insert, that its writer holds no live 'high' head "
+        "of the key under any session: the write may have gone above a head its caller cannot "
+        "read, and a chunk kept beside a 'high' head holds its key's text; it answers yes or "
+        "no and serves no row"
+    ),
     "server.memory.store.reads:settling_heads_by_ids": (
         "a change request is settled by its memory's one shared head under the names of the "
         "namespace's key, whoever may read it, so a change is closed for every caller at "

@@ -276,6 +276,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `recent_messages` | `list[_RecentMessage]` | *(computed)* | The turns the question sits in, supplied by the caller and never stored — rendered as a RECENT TURNS block above the evidence so "and what did she say about that?" resolves against the turn above it. |
 | `observation_date` | `str` | `''` | The question's own date (ISO yyyy-mm-dd), as memory.search takes it: "two months ago" resolves against it, for retrieval's date anchors and for the synthesizer's note. |
 | `gh_items_fallback` | `bool \| None` | `None` | Answer from loom's GitHub-items index when retrieval abstains on a question naming a PR/issue number. |
+| `citations` | `Literal['inline', 'none']` | `'inline'` | Where the answer writes citation markers. "inline" (the default) rewrites each marker to [key]. "none" removes markers from the answer; the keys stay in memory_keys. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2428,7 +2429,7 @@ WHAT: Save a standing fact and protect it.
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |
@@ -3302,7 +3303,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `noop` | `bool` | True when this call wrote nothing: a `merge` (the store already held the fact; its row was reinforced instead) or a dry run. |
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the writer should know about the write: a shape of the value to fix on the agent's side (base64, JSON inside a string, an oversized value), `not_searchable: ...` for a type memory.search leaves out (episodic, profile)… |
-| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge, a dry run or a writer whose agent and user hold a `high` memory of the key). |
 | `ontology_notes` | `list[OntologyNote]` | Notes on terms this write used that the namespace's vocabulary does not hold as written. |
 | `private` | `bool` | True when the memory was saved as the person's private note, in `namespace`, their own. |
 | `private_to` | `str` | The team namespace the private note is about; left out when that is the person's own. |

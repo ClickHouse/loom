@@ -434,6 +434,22 @@ judge: such a reader is served its counts only in an org that may hold no labell
 ([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
+A source exclusion's `knowledge.source.exclude` row counts in `retired` the copies the
+call retired, an email thread's other parts among them, which are those its caller's
+labels let it read. For a source whose copies live in the namespace, its other fields are
+the list's entries, which every reader of the namespace is shown, and what the caller
+sent: `add` and `address_hmacs` count and key the entries the call listed, an email thread
+once at its first part's address whichever part was named, and `released_hmacs` keys
+those let back in that the list held. So the row goes to every reader of the namespace
+and a document check keeps its verdict. `label_hmacs` names the lapsed removal entries
+the count was taken under, and `retired` is served or read as null beside
+`counts_withheld: true` exactly as the counts above. A mirrored source's row holds no
+count and no hash, as list and inspect show none of its list, so a document check finds
+no exclusion of a mirrored source's document. A row an earlier build wrote for such a
+source, which lists an address but answers `excluded` 0 and names no `label_hmacs`, is
+read without its counts and hashes and matched by no document check; one that only let
+documents back in cannot be told from a namespace source's and is read as stored.
+
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
 erasure's or a source purge's counts, a legal hold op's or a source op's counts, a
@@ -723,6 +739,16 @@ to no caller. A
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,
 which only such a row names.
+A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`), or
+of a waiting erasure finished once its hold was released (`erasure.hold_wait.finished`),
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
+([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+A read of one namespace leaves those rows out in its statement, decided from the scope
+before any row is read, so its pages read none of them past, and answers
+`documents_withheld: true` when it does and its filters admit such a row; a read across
+the org leaves them out row by row, by the namespace each is filed under, and does not say
+so, which would tell that a namespace the caller is cut from holds such rows.
 The aggregates over the trail count only rows `audit.list` would list to their caller:
 `/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
 last activity `admin.users` and an evidence pack's `grants` file answer for each account
@@ -732,6 +758,8 @@ for no caller, so an account whose only activity is such reads shows no last act
 Neither counts a row of a restricted namespace the caller may not read, of a namespace
 whose default label the request does not hold or of a collection it cannot read, nor an
 erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of one document, which carries no label, unless the caller's label
+scope leaves no row of its namespace out, as `audit.list` lists it.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or

@@ -176,6 +176,7 @@ async def test_run_grade_with_only_sentinels_names_no_target(monkeypatch):
         await h.handle_run_grade(RunGradeInput(**_ID, run_id="-", session_id="-", grade="pass"))
 
 
+@pytest.mark.usefixtures("no_mined_source")
 async def test_cost_summary_reads_the_user_sentinel_as_every_user(monkeypatch):
     from datetime import date
 

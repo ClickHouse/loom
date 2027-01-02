@@ -69,6 +69,7 @@ from server.memory.domain.conflicts import (
     _as_datetime,
     canonical,
     compatible_claims,
+    later_valid_peers,
     merge_or_run_duplicate,
     pair_exempts,
     query_max_distance,
@@ -85,6 +86,16 @@ from server.memory.domain.memory_types import (
 )
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.review_policy import holds_fact
+from server.memory.domain.subject_phrase import (
+    again_value,
+    correction_wording,
+    explicit_correction,
+    named_subject,
+    same_subject,
+    subject_phrase,
+    undo_wording,
+    value_matches,
+)
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
@@ -251,6 +262,30 @@ def _peer_query_distance(threshold: float) -> float:
     if settings.memory_conflict_resolver_enabled:
         threshold = min(threshold, float(settings.memory_conflict_resolver_min_similarity))
     return query_max_distance(threshold)
+
+
+def _subject_reach(threshold: float) -> float:
+    """`_peer_query_distance`, widened to `conflict_subject_floor` when that floor is on.
+
+    The extra reach is only for a same-subject peer. Callers that weigh cosine still
+    cap at `_peer_query_distance`.
+    """
+    reach = _peer_query_distance(threshold)
+    floor = float(settings.conflict_subject_floor)
+    if floor > 0:
+        reach = max(reach, query_max_distance(floor))
+    return reach
+
+
+def _peer_read_limit() -> int:
+    """How many nearest rows a subject-aware peer read keeps before the cosine cap.
+
+    The cosine verdict still weighs `PEER_LIMIT` rows. The wider read exists so a
+    same-subject memory past those ten, and inside the subject floor, is not dropped.
+    """
+    if float(settings.conflict_subject_floor) > 0:
+        return int(settings.memory_conflict_candidates_max)
+    return PEER_LIMIT
 
 
 def resolver_mark(result: Any) -> datetime | None:
@@ -609,6 +644,7 @@ async def _scoped_and_pinned_peers(
     from_heads: bool = False,
     pinned: bool,
     label_set_id: int = 0,
+    limit: int = PEER_LIMIT,
 ) -> list[dict[str, Any]]:
     """The writer's nearest peers in `scope`, its pinned rows past the candidates
     included when `pinned` asks for them, and the pinned ones outside it, the two reads
@@ -629,6 +665,7 @@ async def _scoped_and_pinned_peers(
             from_heads=from_heads,
             pinned=pinned,
             label_set_id=label_set_id,
+            limit=limit,
         ),
         _foreign_pinned_rows(ch, params, scope, write_scope=write_scope, label_set_id=label_set_id),
     )
@@ -669,6 +706,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         undecided=bool(r.get("undecided")),
         scope_tags=tuple(r.get("scope_tags") or ()),
         namespace=str(r.get("namespace") or ""),
+        superseded_by=str(r.get("superseded_by") or ""),
     )
 
 
@@ -726,6 +764,7 @@ async def _read_peers(
     write_scope: tuple[str, ...],
     label_set_id: int = 0,
     inserted: tuple[int, int] | None = None,
+    subject_peers: bool = True,
 ) -> list[dict[str, Any]]:
     """The peers `check_on_commit` reads for a write when its caller passed none: its
     nearest rows inside the writer's `scope`, and for a type not identified by its key
@@ -746,11 +785,12 @@ async def _read_peers(
         "mt": memory_type,
         **_own_keys(memory_key),
         "emb": embedding,
-        "max_dist": _peer_query_distance(threshold),
+        "max_dist": _subject_reach(threshold) if subject_peers else _peer_query_distance(threshold),
         "dim": len(embedding),
     }
     if inserted is not None:
         params["before_s"], params["before_version"] = inserted
+    limit = _peer_read_limit() if subject_peers else PEER_LIMIT
     if memory_type not in KEY_IDENTIFIED_TYPES:
         return await _scoped_and_pinned_peers(
             ch,
@@ -760,6 +800,7 @@ async def _read_peers(
             from_heads=from_heads,
             pinned=True,
             label_set_id=label_set_id,
+            limit=limit,
         )
     if scope is None:
         return []
@@ -770,6 +811,7 @@ async def _read_peers(
         write_scope=write_scope,
         from_heads=from_heads,
         label_set_id=label_set_id,
+        limit=limit,
     )
 
 
@@ -798,6 +840,7 @@ async def check_on_commit(
     inserted: tuple[int, int] | None = None,
     per_item: Rows | None = None,
     unlabelled_verdict: bool = False,
+    subject_peers: bool = True,
 ) -> ConflictResult:
     """Run the 4-step algorithm. A caller that waits raises 409 on verdict=='rejected' and
     applies merge/conflict flags on insert; one judging after its answer flags the row
@@ -896,6 +939,7 @@ async def check_on_commit(
                 write_scope=write_scope,
                 label_set_id=label_set_id,
                 inserted=inserted,
+                subject_peers=subject_peers,
             )
         rows = await without_erased(org, namespace, rows)
         rows = fact_scope.peers_for(rows, write_scope)
@@ -941,12 +985,450 @@ async def check_on_commit(
             write_tags=write_tags,
             undecided=undecided,
         )
-        result = await verdict_on(rows)
+        result, judged, unlabelled = await _judge_rows(
+            rows,
+            plain=plain if carries_removal else None,
+            subject_peers=subject_peers,
+            prefetched=candidate_rows is not None,
+            verdict_on=verdict_on,
+            new_value=new_value,
+            org=org,
+            namespace=namespace,
+            new_valid_at=new_valid_at,
+            threshold=threshold,
+            scope=scope,
+        )
         return dataclasses.replace(
             result,
-            read_ids=frozenset(str(r["memory_id"]) for r in rows),
-            unlabelled=await verdict_on(plain) if carries_removal else None,
+            read_ids=frozenset(str(r["memory_id"]) for r in judged),
+            unlabelled=unlabelled,
         )
+
+
+# Same-subject peers kept beside the cosine set. Enough for one subject's live row
+# and a short history; a larger set would retire rows the writer did not name.
+_SUBJECT_EXTRA_CAP = 8
+
+
+def _dist(row: Mapping[str, Any]) -> float:
+    return float(row.get("dist") or 0)
+
+
+def _in_writer_scope(row: Mapping[str, Any], scope: ReadFilters | None) -> bool:
+    if scope is None:
+        return False
+    return row_in_read_scope(scope, row.get("user_id"), row.get("session_id"))
+
+
+def _subject_row(row: Mapping[str, Any], new_value: str) -> bool:
+    """A peer that states the write's subject, or any subject when an undo names none.
+
+    An undo's subject is what it names (`revert the cache region`), not the words
+    `undo that` in front of `it is osaka again`.
+    """
+    peer = subject_phrase(str(row.get("value") or ""))
+    if not peer:
+        return False
+    if undo_wording(new_value):
+        # An unnamed undo ("undo that, it is osaka again") names no subject, so it
+        # matches none of these rows. The predecessor is found by the value it names.
+        named = named_subject(new_value)
+        return bool(named) and peer == named
+    want = subject_phrase(new_value)
+    return bool(want) and peer == want
+
+
+def _partition_peers(
+    rows: list[dict[str, Any]],
+    new_value: str,
+    threshold: float,
+    scope: ReadFilters | None,
+    *,
+    subject: bool,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(cosine peers, same-subject peers below that reach and inside the subject floor).
+
+    Cosine peers are the nearest `PEER_LIMIT` inside the writer's scope, plus pinned
+    rows outside it, within the conflict threshold (or the resolver floor). A
+    same-subject row further away, down to `conflict_subject_floor`, is kept beside
+    them. Other far neighbors are dropped so they do not mark the write for review.
+    """
+    cosine_max = _peer_query_distance(threshold)
+    ranked = sorted(rows, key=lambda r: (_dist(r), str(r.get("memory_key") or "")))
+    inside = [r for r in ranked if _in_writer_scope(r, scope) and _dist(r) <= cosine_max + 1e-9]
+    outside = [
+        r for r in ranked if not _in_writer_scope(r, scope) and _dist(r) <= cosine_max + 1e-9
+    ]
+    cosine = inside[:PEER_LIMIT] + outside[:PEER_LIMIT]
+    if not subject or float(settings.conflict_subject_floor) <= 0:
+        return cosine, []
+    floor_max = query_max_distance(float(settings.conflict_subject_floor))
+    seen = {str(r.get("memory_id") or "") for r in cosine}
+    extras: list[dict[str, Any]] = []
+    for row in ranked:
+        mid = str(row.get("memory_id") or "")
+        if mid in seen or not _in_writer_scope(row, scope):
+            continue
+        if _dist(row) > floor_max + 1e-9:
+            continue
+        if _subject_row(row, new_value):
+            extras.append(row)
+            seen.add(mid)
+        if len(extras) >= _SUBJECT_EXTRA_CAP:
+            break
+    return cosine, extras
+
+
+def _pick_predecessor(
+    new_value: str, preds: list[ConflictPeer], live: list[ConflictPeer]
+) -> ConflictPeer | None:
+    """The one superseded row an undo names, or None when none or several match."""
+    named = named_subject(new_value)
+    again = again_value(new_value)
+    live_subjects = {subject_phrase(p.value) for p in live}
+    live_subjects.discard("")
+    matches: list[ConflictPeer] = []
+    for pred in preds:
+        subject = subject_phrase(pred.value)
+        if not subject:
+            continue
+        if named:
+            if subject != named:
+                continue
+        elif subject not in live_subjects:
+            continue
+        if not value_matches(again, pred.value):
+            continue
+        matches.append(pred)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+async def _predecessor_of(
+    org: str,
+    namespace: str,
+    new_value: str,
+    live: list[ConflictPeer],
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[ConflictPeer | None, list[ConflictPeer]]:
+    """The superseded row an undo restores, and any live peer to retire with it.
+
+    A named undo (`revert the cache region`) reads the history behind its subject
+    peers. An unnamed one (`undo that, it is osaka again`) reads the superseded row
+    that states that value, then the live row it names, so a nearer neighbor of
+    another subject cannot crowd the real one out of the read.
+    """
+    if not undo_wording(new_value):
+        return None, []
+    if live:
+        found = await _superseded_behind(org, namespace, [p.memory_id for p in live if p.memory_id])
+        wanted = {p.memory_id for p in live if p.memory_id}
+        preds = [
+            _peer_of(r)
+            for r in found
+            if str(r.get("status") or "") == "superseded"
+            and str(r.get("superseded_by") or "") in wanted
+        ]
+        return _pick_predecessor(new_value, preds, live), []
+    again = again_value(new_value)
+    if not again:
+        return None, []
+    found = await _superseded_behind(org, namespace, [], again=again)
+    preds = [
+        _peer_of(r)
+        for r in found
+        if str(r.get("status") or "") == "superseded"
+        and value_matches(again, str(r.get("value") or ""))
+    ]
+    if len(preds) != 1 or not preds[0].superseded_by:
+        return None, []
+    live_peer = await _live_successor(org, namespace, rows, preds[0].superseded_by)
+    if live_peer is None:
+        return None, []
+    return preds[0], [live_peer]
+
+
+async def _live_successor(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]], memory_id: str
+) -> ConflictPeer | None:
+    """The live row at the end of `memory_id`'s supersede chain, at most eight hops.
+
+    The id a predecessor names can itself have been superseded. Restoring behind that
+    dead row would leave the current value beside the restored one. A conflicted row
+    is still live, the same as `_live_peer`.
+    """
+    current = memory_id
+    seen: set[str] = set()
+    for _ in range(8):
+        if not current or current in seen:
+            return None
+        seen.add(current)
+        raw = _raw_by_id(rows, current)
+        if raw is None:
+            try:
+                raw = await _conflicts_repo.memory_head(org, namespace, current)
+            except Exception as e:  # noqa: BLE001 — an unread successor leaves the write stored
+                log.warning("conflict check: superseded successor unread: %s", e)
+                return None
+        if not raw or raw.get("tombstoned_at"):
+            return None
+        status = str(raw.get("status") or "")
+        if status in ("", "active", "conflicted"):
+            return _peer_of(dict(raw))
+        nxt = str(raw.get("superseded_by") or "")
+        if status != "superseded" or not nxt:
+            return None
+        current = nxt
+    return None
+
+
+def _raw_by_id(rows: Sequence[Mapping[str, Any]], memory_id: str) -> dict[str, Any] | None:
+    for row in rows:
+        if str(row.get("memory_id") or "") == memory_id and "dist" in row:
+            return dict(row)
+    return None
+
+
+async def _superseded_behind(
+    org: str, namespace: str, ids: list[str], *, again: str = ""
+) -> list[dict[str, Any]]:
+    """Superseded rows behind `ids`, or, with `again`, those that state that value."""
+    try:
+        if again:
+            return await _conflicts_repo.superseded_matching_value(org, namespace, again)
+        return await _conflicts_repo.superseded_predecessors(org, namespace, ids)
+    except Exception as e:  # noqa: BLE001 — an unread history leaves the write stored
+        log.warning("conflict check: superseded history unread: %s", e)
+        return []
+
+
+def _revert_result(restore: ConflictPeer, live: list[ConflictPeer]) -> ConflictResult:
+    """Restore `restore` and retire the live row it was superseded behind."""
+    behind = restore.superseded_by
+    retire = [p for p in live if p.memory_id == behind] or [
+        p for p in live if same_subject(p.value, restore.value)
+    ]
+    return ConflictResult(
+        verdict="reverts",
+        peers=[restore],
+        refined_peers=retire,
+        existing_memory_id=restore.memory_id,
+        existing_namespace=restore.namespace,
+        restore_peer=restore,
+        review=False,
+    )
+
+
+def _correction_result(
+    result: ConflictResult, targets: list[ConflictPeer], new_valid_at: datetime | None
+) -> ConflictResult:
+    """Supersede `targets` under a correction.
+
+    A later-dated peer stays, and the cosine verdict stands.
+    """
+    from server.memory.app.auto_resolution import SUBJECT_CORRECTION
+
+    later = {p.memory_id for p in later_valid_peers(targets, new_valid_at)}
+    eligible = [p for p in targets if p.memory_id not in later]
+    if not eligible:
+        return result
+    if result.verdict == "refines":
+        have = {p.memory_id for p in result.refined_peers}
+        extra = [p for p in eligible if p.memory_id not in have]
+        if not extra:
+            return result
+        return dataclasses.replace(
+            result,
+            peers=[*result.peers, *extra],
+            refined_peers=[*result.refined_peers, *extra],
+            refine_reason=result.refine_reason or SUBJECT_CORRECTION,
+        )
+    decided = substitution_result(eligible, eligible, new_valid_at=new_valid_at)
+    if decided.verdict != "refines":
+        return result
+    return dataclasses.replace(decided, refine_reason=SUBJECT_CORRECTION, review=False)
+
+
+def _correction_targets(
+    rows: Sequence[dict[str, Any]],
+    new_value: str,
+    threshold: float,
+    scope: ReadFilters | None,
+) -> list[ConflictPeer]:
+    """Same-subject peers a correction supersedes.
+
+    An explicit label (`correction:`, `update:`, `no longer`, `changed to`,
+    `actually`) supersedes anywhere below the conflict threshold. Other correction
+    wording (`is now`) supersedes only below the resolver floor: a pair between
+    that floor and the threshold already has a verdict, and this does not replace it.
+    """
+    if not correction_wording(new_value) or float(settings.conflict_subject_floor) <= 0:
+        return []
+    floor = float(settings.conflict_subject_floor)
+    band = float(settings.memory_conflict_resolver_min_similarity)
+    explicit = explicit_correction(new_value)
+    ranked = sorted(rows, key=lambda r: (_dist(r), str(r.get("memory_key") or "")))
+    targets: list[ConflictPeer] = []
+    for row in ranked:
+        if not _in_writer_scope(row, scope) or not _subject_row(row, new_value):
+            continue
+        peer = _peer_of(row)
+        if peer.pinned or peer.similarity + 1e-9 < floor:
+            continue
+        if peer.similarity >= threshold - 1e-9:
+            continue
+        if explicit or peer.similarity < band - 1e-9:
+            targets.append(peer)
+        if len(targets) >= _SUBJECT_EXTRA_CAP:
+            break
+    return targets
+
+
+async def _overlay_subject(
+    result: ConflictResult,
+    rows: Sequence[dict[str, Any]],
+    *,
+    org: str,
+    namespace: str,
+    new_value: str,
+    new_valid_at: datetime | None,
+    threshold: float,
+    scope: ReadFilters | None,
+) -> ConflictResult:
+    """A same-subject correction or undo the cosine threshold did not retire.
+
+    A pair already at the conflict threshold keeps the verdict `_verdict_on` reached.
+    Below it, correction wording can supersede the older row, and undo wording
+    restores the superseded value.
+    """
+    if result.verdict not in ("clear", "refines"):
+        return result
+    floor = float(settings.conflict_subject_floor)
+    live: list[ConflictPeer] = []
+    for row in rows:
+        if not _in_writer_scope(row, scope) or not _subject_row(row, new_value):
+            continue
+        peer = _peer_of(row)
+        if peer.pinned or peer.similarity + 1e-9 < floor:
+            continue
+        live.append(peer)
+    if result.verdict == "clear":
+        restored, extra = await _predecessor_of(org, namespace, new_value, live, rows)
+        if restored is not None:
+            return _revert_result(restored, [*live, *extra])
+    targets = _correction_targets(rows, new_value, threshold, scope)
+    if targets:
+        return _correction_result(result, targets, new_valid_at)
+    return result
+
+
+def _verdict_rows(
+    rows: list[dict[str, Any]],
+    new_value: str,
+    threshold: float,
+    scope: ReadFilters | None,
+    *,
+    prefetched: bool,
+    subject: bool,
+) -> list[dict[str, Any]]:
+    """Rows `_verdict_on` weighs: the nearest `PEER_LIMIT` inside the cosine radius.
+
+    A row kept only for the subject floor (`subject_reach_only`) stays out, so a
+    widened Postgres prefetch cannot change a merge, a conflict, or a review mark.
+    A caller that passes its own peers still includes one under that radius, which
+    is how a below-threshold peer marks the write for review.
+    """
+    visible = [row for row in rows if not row.get("subject_reach_only")]
+    cosine, _extras = _partition_peers(visible, new_value, threshold, scope, subject=False)
+    if not prefetched or not subject:
+        return cosine
+    cap = _peer_query_distance(threshold)
+    seen = {str(row.get("memory_id") or "") for row in cosine}
+    beyond = [
+        row
+        for row in visible
+        if str(row.get("memory_id") or "") not in seen and _dist(row) > cap + 1e-9
+    ]
+    return [*cosine, *beyond]
+
+
+def _judged_ids(
+    verdict_rows: Sequence[Mapping[str, Any]], extras: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    judged: list[dict[str, Any]] = []
+    for row in (*verdict_rows, *extras):
+        mid = str(row.get("memory_id") or "")
+        if mid in seen:
+            continue
+        seen.add(mid)
+        judged.append(dict(row))
+    return judged
+
+
+async def _judge_rows(
+    rows: list[dict[str, Any]],
+    *,
+    plain: list[dict[str, Any]] | None,
+    subject_peers: bool,
+    prefetched: bool,
+    verdict_on: Any,
+    new_value: str,
+    org: str,
+    namespace: str,
+    new_valid_at: datetime | None,
+    threshold: float,
+    scope: ReadFilters | None,
+) -> tuple[ConflictResult, list[dict[str, Any]], ConflictResult | None]:
+    """The cosine verdict, then a same-subject correction or undo over the rows it kept."""
+    _cosine, extras = _partition_peers(rows, new_value, threshold, scope, subject=subject_peers)
+    verdict_rows = _verdict_rows(
+        rows,
+        new_value,
+        threshold,
+        scope,
+        prefetched=prefetched,
+        subject=subject_peers,
+    )
+    result = await verdict_on(verdict_rows)
+    if subject_peers:
+        result = await _overlay_subject(
+            result,
+            rows,
+            org=org,
+            namespace=namespace,
+            new_value=new_value,
+            new_valid_at=new_valid_at,
+            threshold=threshold,
+            scope=scope,
+        )
+    unlabelled: ConflictResult | None = None
+    if plain is not None:
+        _plain_cosine, plain_extras = _partition_peers(
+            plain, new_value, threshold, scope, subject=subject_peers
+        )
+        plain_verdict = _verdict_rows(
+            plain,
+            new_value,
+            threshold,
+            scope,
+            prefetched=prefetched,
+            subject=subject_peers,
+        )
+        unlabelled = await verdict_on(plain_verdict)
+        if subject_peers:
+            unlabelled = await _overlay_subject(
+                unlabelled,
+                plain,
+                org=org,
+                namespace=namespace,
+                new_value=new_value,
+                new_valid_at=new_valid_at,
+                threshold=threshold,
+                scope=scope,
+            )
+    return result, _judged_ids(verdict_rows, extras), unlabelled
 
 
 async def _verdict_on(
@@ -1374,6 +1856,50 @@ async def apply_refines(
                 intent=intent,
             )
     return n
+
+
+async def apply_revert(
+    *,
+    org: str,
+    namespace: str,
+    restore: ConflictPeer,
+    retire: list[ConflictPeer],
+    ch: Any = None,
+) -> int | None:
+    """Make `restore` active again and supersede `retire` behind it.
+
+    Returns the restored version, or None when the row is no longer superseded
+    behind the live one (the write is then stored on its own).
+    """
+    from server.memory.api.models_crud import MemoryRestoreInput
+    from server.memory.app.auto_resolution import SUBJECT_REVERT
+    from server.memory.app.restore import handle_memory_restore
+
+    successor = restore.superseded_by or (retire[0].memory_id if retire else "")
+    out = await handle_memory_restore(
+        MemoryRestoreInput(
+            org=org,
+            namespace=restore.namespace or namespace,
+            agent=restore.agent or "-",
+            user_id=restore.user_id or "-",
+            session_id=restore.session_id or "-",
+            memory_key=restore.memory_key,
+            if_superseded_by=successor,
+            only_if_superseded=True,
+        )
+    )
+    if not out.restored:
+        return None
+    await apply_refines(
+        org=org,
+        namespace=namespace,
+        new_memory_id=restore.memory_id,
+        new_memory_key=restore.memory_key,
+        refined_peers=[p for p in retire if p.memory_id != restore.memory_id],
+        ch=ch,
+        reason=SUBJECT_REVERT,
+    )
+    return int(out.version or 0)
 
 
 async def _victims_behind(
@@ -1822,6 +2348,7 @@ async def peer_rows(
     from_heads: bool = False,
     label_set_id: int = 0,
     per_item: Rows | None = None,
+    limit: int = PEER_LIMIT,
 ) -> list[dict[str, Any]]:
     """The rows `check_on_commit` would read for this write, fetched by the caller so it
     can pass them back (`candidate_rows`) and add what commits next: the writer's peers
@@ -1850,6 +2377,7 @@ async def peer_rows(
             from_heads=from_heads,
             pinned=memory_type not in KEY_IDENTIFIED_TYPES,
             label_set_id=label_set_id,
+            limit=limit,
         )
 
 
@@ -1885,7 +2413,9 @@ def trim_peers(
         return scope is not None and row_in_read_scope(scope, r.get("user_id"), r.get("session_id"))
 
     rows = sorted(rows, key=lambda r: (float(r["dist"]), str(r.get("memory_key") or "")))
-    near = [r for r in rows if inside(r)][:PEER_LIMIT]
+    # The cosine verdict caps at PEER_LIMIT. With the subject floor on, keep the wider
+    # read so a same-subject row past those ten still reaches the check.
+    near = [r for r in rows if inside(r)][: _peer_read_limit()]
     pinned = [r for r in rows if r.get("pinned")][:PEER_LIMIT]
     return near + [r for r in pinned if not inside(r)]
 
@@ -1930,4 +2460,4 @@ async def peer_distance(org: str, namespace: str, memory_type: str, cfg: Any) ->
     threshold = cfg.threshold
     if threshold is None:
         threshold = await _resolve_threshold(org, namespace, memory_type=memory_type)
-    return _peer_query_distance(float(threshold))
+    return _subject_reach(float(threshold))

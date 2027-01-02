@@ -2824,6 +2824,32 @@ trail outlives the document without keeping what was removed. A sync's retiremen
 document outside a mirror is the exception: its `knowledge.delete` row names the address
 in `source_uri`, as a person's delete does.
 
+A removal, deferral, purge or rewrite row (`knowledge.document.removed`, `.deferred`,
+`.purged`, `.rewritten`), and the row of a waiting erasure finished once its legal hold
+was released (`erasure.hold_wait.finished`), carries no label, though its document can be
+one a reader's labels leave out: a source's copy is stored in its namespace under its
+upload's label, which can carry a removal. So these rows go only to a reader whose label
+scope leaves no row of the namespace out. For any other reader, `audit.list` and its pages
+across the org, the audit tail of `namespace.snapshot` and the audit section of
+`erasure.export` leave them out, `/v1/admin/audit.summary`, the last activity of
+`admin.users` and the evidence pack's `grants` file do not count them, a check by
+`document` matches none of them, and a check by `document_source` and `document_day` reads
+none, so it matches no row at all. An `audit.list` of one namespace whose filters admit
+such a row says when it left them out with `documents_withheld: true`, as does a check by
+day whose filters admit a delete, an exclusion or a row of one document, the rows it
+matches by hash, and `audit.mirror_purges` says so when it left out a mirror's, each
+decided from the caller's scope before any row is read. The dashboard's **Check a
+document** and `loom audit document` then say that some of the namespace's deletion rows
+are not shown rather than that no deletion was recorded, as for a retirement page's row
+left out (below), and the dashboard's Events tab shows the same note above the list. While
+the server cannot read the org's label removals, because the org holds more than
+`label_removals_max` of them or for a poll interval after a failed read, every scope
+leaves rows out: every reader of every namespace, platform admins and
+`audit.mirror_purges` included, is then served none of these rows, and every read of one
+namespace, day check and `audit.mirror_purges` whose filters admit one answers
+`documents_withheld: true`. The compliance pack's size estimate counts none of them for
+any caller.
+
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
 `knowledge.document.purged` row. The document check reads such a row as "Older versions of
@@ -2840,10 +2866,15 @@ each workspace the namespace's Slack sources read) against the rows' address has
 which it computes from the forms it was given, and against the clear addresses of person
 deletes, moves, restores and source retirements. A delete by a person, a move, an
 exclusion from a source and its letting back in, a restore, the delete a released hold
-lets run and an erasure that waited for a hold are found the same way. A retirement page's
-row and a released hold's delete list every document they delete, those a reader's labels
-hide included, so for a caller whose labels may hide a document of the namespace, or could
-not be read, the check leaves them out and answers `documents_withheld: true`, and for any
+lets run and an erasure that waited for a hold are found the same way. An exclusion of a
+mirrored source's document is not found: its list is shown to no reader, as each copy in
+the mirror only to the readers its access admits, so its row holds no hash and its
+retirement writes no `knowledge.delete` row. An earlier build's row of such a call holds
+the hashes: a check matches none that listed a document, and still finds one that only
+let documents back in, which reads like a namespace source's. A retirement page's row and
+a released hold's delete list every document they delete, those a reader's labels hide
+included, so for a caller whose labels may hide a document of the namespace, or could not
+be read, the check leaves them out and answers `documents_withheld: true`, and for any
 other it leaves out a row that names a removal entry the caller does not hold or whose
 list of entries is null. The answer's `document_hmacs` names the keyed hashes the rows
 were matched on, `document_sha256s` the sha256s the rows an earlier build wrote hold, and

@@ -33,6 +33,7 @@ class DeferredSource:
 
     changes: tuple[tuple[CodeUnit, CodeUnit], ...]
     extra_tokens: int
+    prefer_source: bool = False
 
     def apply(self, page: list[CodeUnit]) -> list[CodeUnit] | None:
         # Never move annotations onto another span or install half a group.
@@ -241,6 +242,9 @@ class _SearchState:
     script_definitions: dict[str, dict[str, Any]] = dc_field(default_factory=dict)
     # Keep verified source together when it fits on the first page.
     body_group: tuple[str, ...] = ()
+    # Compare the direct results before and after placing supporting code.
+    # These references live only through the first page.
+    direct_sources: tuple[list[CodeUnit], frozenset[str]] | None = None
     # Physical ranges for the two Go helpers that build a result.
     go_result_windows: dict[str, tuple[int, int]] = dc_field(default_factory=dict)
     # Only retained through first-page serving, to verify a split factory.

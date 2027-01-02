@@ -356,6 +356,7 @@ _COUNTS = {
                 "tombstone_status_drift": 0,
                 "active_past_valid_to": 0,
                 "high_with_embedding": 0,
+                "high_with_chunk": 0,
             }
         ],
     ),

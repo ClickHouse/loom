@@ -63,15 +63,18 @@ leaves a row out for that reason, and a list of namespaces in scope that does, w
 hides the one namespace whose grant was not read or, with the restricted set or the
 repository registry unread, every namespace. The `last_active` of `grants` comes from the
 audit rows the caller is served, read as `admin.users` reads them: outside the namespaces
-a listing of the org leaves out for it and the collections it cannot read, and without an
-erasure row under `-` that names one. Where `admin.users` would withhold it (a label state
+a listing of the org leaves out for it and the collections it cannot read, without an
+erasure row under `-` that names one, and without a row of one document's removal,
+deferral, purge, rewrite or held erasure in a namespace the caller's label scope leaves a
+row of out, which carries no label. Where `admin.users` would withhold it (a label state
 that cannot be read, or the org's audit rows in the namespaces it reads carry more than
-50,000 label lists, served or not), and where those namespaces cannot be told, each row's
-`last_active` is null with `last_active_withheld` true beside it, so no null reads as no
-activity; a row whose last activity was judged carries no such field
-([counts of audit rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). Each
-read of a restricted namespace leaves the `namespace.restricted_access` audit row its op
-leaves when called directly, with `transport` `compliance.pack`.
+50,000 label lists and namespaces of rows of one document, served or not), and where those
+namespaces cannot be told, each row's `last_active` is null with `last_active_withheld`
+true beside it, so no null reads as no activity; a row whose last activity was judged
+carries no such field ([counts of audit
+rows](../../architecture/labels.md#audit-rows-of-labelled-rows)). Each read of a
+restricted namespace leaves the `namespace.restricted_access` audit row its op leaves when
+called directly, with `transport` `compliance.pack`.
 
 | File          | Read, as the caller                                                                                                                                                                                                          | Fields kept                                                                                                                                                                                                                                                                                                                                                                                        |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
