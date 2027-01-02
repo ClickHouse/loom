@@ -21,6 +21,7 @@ import pytest
 
 from server.auth.context import set_current_auth
 from server.core.ch import get_client
+from server.core.token_counter import estimated_tokens
 from server.embedding.embedder import get_embedder
 from server.embedding.fake import FakeNGramEmbedder
 from server.llm.client import LLMResult
@@ -37,7 +38,6 @@ from server.memory.workers import (
 )
 from server.observability import cost_accumulator as costs
 from server.settings import settings
-from server.workers.cost_event import weight
 from tests.integration.test_link_suggestions import CAPTURE_TAGS, _OnlyOrg
 from tests.integration.test_session_receipt import ANA, TEAM, Desk, S
 from tests.integration.test_session_receipt import desk as desk  # the fixture
@@ -74,8 +74,8 @@ class Row(NamedTuple):
 def _bill(usd: float, texts: list[str]) -> Bill:
     tokens = {S: 0, T: 0, "": 0}
     for text in texts:
-        tokens[next((session for session, word in WORDS.items() if word in text), S)] += weight(
-            text
+        tokens[next((session for session, word in WORDS.items() if word in text), S)] += (
+            estimated_tokens(text)
         )
     return Bill(usd, tokens)
 
@@ -118,7 +118,7 @@ def billed(monkeypatch: pytest.MonkeyPatch) -> list[Bill]:
 
         async def bills_embed(self: Any, sent: Any) -> Any:
             vectors = await embed(self, sent)
-            tokens = sum(map(weight, texts_of(sent)))
+            tokens = sum(map(self.count_tokens, texts_of(sent)))
             costs.report_embed(self.model_name, tokens)
             usd = costs.embed_cost_usd(self.model_name, tokens)
             bills.append(_bill(usd, texts_of(sent)))
