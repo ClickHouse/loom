@@ -1383,8 +1383,8 @@ async def test_duplicates_list_the_registrations_a_tenant_has_more_than_one_of(
     """Fails when a tenant one registration reads is listed, or a registration with no
     tenant known, one that reads with a person's credential, or a chat source of a team
     another one reads (each reads the channels it names); when a row of a namespace the
-    scope leaves out or of an inactive namespace is listed; when a row names a
-    registration out of scope instead of counting it; or when its kept reason is lost."""
+    scope leaves out or of an inactive namespace is listed; when a row names or counts a
+    registration out of scope; or when its kept reason is lost."""
     registered += [
         _registration("a", "wiki"),
         _registration("b", "wiki", duplicate_reason="the team's own path"),
@@ -1398,15 +1398,34 @@ async def test_duplicates_list_the_registrations_a_tenant_has_more_than_one_of(
     ]
     world.inactive = {"gone"}
     out = await _list(rows="duplicates")
-    assert [(r.namespace, r.name, r.hidden) for r in out.duplicates] == [
-        ("a", "wiki", 2),
-        ("b", "wiki", 2),
-    ]
+    assert [(r.namespace, r.name) for r in out.duplicates] == [("a", "wiki"), ("b", "wiki")]
     first, second = out.duplicates
     assert [(o.namespace, o.name) for o in first.others] == [("b", "wiki")]
     assert (first.kind, first.tenant, first.access) == ("notion", "notion:ws1", "namespace")
     assert (first.duplicate_reason, second.duplicate_reason) == ("", "the team's own path")
     assert (out.sources, out.live, out.next) == ([], [], None)
+    assert "hidden" not in first.model_dump()
+
+
+async def test_a_duplicate_is_listed_only_through_registrations_the_scope_shows(
+    world: World, registered: list[KnowledgeSource]
+) -> None:
+    """Fails when a registration is listed as a duplicate because of another registration
+    of its tenant in a namespace the scope leaves out or an inactive namespace, or when a
+    page's rows or cursor move with such registrations."""
+    registered += [
+        _registration("a", "wiki"),
+        _registration("hidden", "wiki"),
+        _registration("gone", "wiki"),
+        _registration("b", "board", tenant="notion:ws2"),
+        _registration("c", "board", tenant="notion:ws2"),
+    ]
+    world.inactive = {"gone"}
+    shown = await _list(rows="duplicates", page_size=1)
+    del registered[1:3]
+    alone = await _list(rows="duplicates", page_size=1)
+    assert [(r.namespace, r.name) for r in shown.duplicates] == [("b", "board")]
+    assert shown.model_dump() == alone.model_dump()
 
 
 async def test_duplicate_pages_follow_their_cursor(

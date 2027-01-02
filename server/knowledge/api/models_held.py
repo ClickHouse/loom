@@ -72,7 +72,8 @@ class KnowledgeSourceHeldOutput(AudienceEcho):
     items: list[HeldItemOut] = Field(
         default_factory=list,
         description="A list's held items of the documents' live revisions, at most 200. A "
-        "page that read its share of rows may hold fewer, or none, with a `next_cursor`.",
+        "page that read its share of rows first may hold fewer, or none, with a "
+        "`next_cursor`, and `degraded` then says `knowledge.source.held: list_capped`.",
     )
     next_cursor: str = Field(
         default="", description="Send as `cursor` for the next page; '' on the last."

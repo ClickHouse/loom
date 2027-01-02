@@ -27,12 +27,10 @@ export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes
 /** The duplicate registrations' columns, in order; the last holds Consolidate…. */
 export const DUPLICATE_COLUMNS = ["Namespace", "Name", "Kind", "Read", "Also registered", "Kept because", ""] as const;
 
-/** The other registrations of a duplicate's tenant: those the caller sees by path, then how
- *  many more are in namespaces it does not read. */
-export function othersWords(others: { namespace: string; name: string }[], hidden: number): string {
-  const named = others.map((o) => `${o.namespace}/${o.name}`);
-  if (hidden) named.push(`${fmtInt(hidden)} more in namespaces you do not read`);
-  return named.join(", ");
+/** The other registrations of a duplicate's tenant in the namespaces the caller reads, by
+ *  path. */
+export function othersWords(others: { namespace: string; name: string }[]): string {
+  return others.map((o) => `${o.namespace}/${o.name}`).join(", ");
 }
 
 /** How current a source's copies are, as a read's coverage and the catalogue card judge it;

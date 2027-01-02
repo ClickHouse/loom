@@ -203,8 +203,10 @@ class OrgDuplicateOther(KnowledgeSourceRegistration):
 
 
 class OrgDuplicateRow(BaseModel):
-    """A registration of an upstream tenant that another active registration of the org
-    also reads, each holding its own credential and storing its own copies."""
+    """A registration of an upstream tenant that another registration also reads.
+
+    Both stand in active namespaces you read, each holding its own credential and storing
+    its own copies."""
 
     # The namespace the source is registered in.
     namespace: str
@@ -221,11 +223,10 @@ class OrgDuplicateRow(BaseModel):
     # Why an administrator keeps it beside the others (knowledge.source.update's
     # `duplicate_reason`, or a consolidation's `keep_reason`); '' for none.
     duplicate_reason: str = ""
-    # The other registrations of its tenant in the namespaces you read, by namespace and
-    # name, each with its reason.
+    # The other registrations of its tenant in the active namespaces you read, by
+    # namespace and name, each with its reason. A registration in a namespace you do not
+    # read is neither named nor counted, and makes no row a duplicate.
     others: list[OrgDuplicateOther] = Field(default_factory=list)
-    # The other registrations of its tenant in namespaces you do not read.
-    hidden: int = Field(default=0, ge=0)
 
 
 class SourceListOrgOutput(Envelope):

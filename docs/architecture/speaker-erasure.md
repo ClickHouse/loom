@@ -1588,15 +1588,19 @@ caller no longer reads, or never did, is left out of the list, its text unread, 
 added it. So is a row carrying a removal the caller's label scope does not hold, by the
 removals the record kept, a row deleted since included (`speaker_added._shown`), and a
 row a read withholds from the caller now, a copy or a row its label scope leaves out: a
-key sent now would answer `missing`, so the list names it no more than a read would. The
-listing reads one page of 500 recorded rows: a page the caller is shown none of lists none
-and still names the next, so the list never ends early and no call reads more than a
-page's heads. A call with `preview_id` that adds rows reads the same page once more before
-it records one, for its cursor and the field classes
+key sent now would answer `missing`, so the list names it no more than a read would. A
+page is the next 500 recorded rows the caller is shown (`speaker_added._listed_page`): the
+listing reads the record 501 rows at a time on past the rows `_shown` leaves out, judging
+each by its namespace and recorded removals alone, until a shown row follows the page or
+the record ends. So a row the caller is not shown fills no page, ends none and places no
+cursor, `added_next` is set only when a shown row follows, and no call reads more than a
+page's heads. A row withheld by its head is judged once its head is read, after the page
+is cut, so it is left out of its page. A call with `preview_id` that adds rows reads the
+same page once more before it records one, for its cursor and the field classes
 ([field classes](sharing.md#field-classes)). The cursor in `added_next` holds the last row
-read, sealed for its purpose under the signing root (`secrets_at_rest.seal_handle`), so it
-names no row to whoever holds it, and opens only for the preview it was issued for. The
-hash still covers every recorded row. A namespace whose grant could not be read is read as
+of the page, sealed for its purpose under the signing root
+(`secrets_at_rest.seal_handle`), so it names no row to whoever holds it, and opens only
+for the preview it was issued for. The hash still covers every recorded row. A namespace whose grant could not be read is read as
 one the caller does not read: its keys answer `missing` and its rows are left out, and the
 answer's `degraded` notes say rows went unchecked, the request counted as the server's
 failure. A memory id sent with no namespace whose holder's grant could not be read answers

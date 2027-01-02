@@ -1477,7 +1477,6 @@ const duplicate = (over: Partial<OrgDuplicateRow> = {}): OrgDuplicateRow => ({
   access: "namespace",
   duplicate_reason: "",
   others: [{ namespace: "col-team", name: "wiki", duplicate_reason: "" }],
-  hidden: 1,
   ...over,
 });
 
@@ -1562,7 +1561,6 @@ describe("Health → Sources → Duplicates", () => {
             duplicate({
               namespace: "col-team",
               others: [],
-              hidden: 0,
               duplicate_reason: "segmentation",
             }),
           ],
@@ -1572,14 +1570,7 @@ describe("Health → Sources → Duplicates", () => {
     const table = await screen.findByRole("table", { name: "Duplicates" });
     expect(headers(table)).toEqual([...DUPLICATE_COLUMNS]);
     const row = within(table).getByText("col-company").closest("tr") as HTMLElement;
-    expect(cells(row).slice(0, 6)).toEqual([
-      "col-company",
-      "wiki",
-      "Notion",
-      "Collection-wide",
-      "col-team/wiki, 1 more in namespaces you do not read",
-      "—",
-    ]);
+    expect(cells(row).slice(0, 6)).toEqual(["col-company", "wiki", "Notion", "Collection-wide", "col-team/wiki", "—"]);
     expect(within(row).getByRole("button", { name: "Consolidate…" })).toBeTruthy();
     const kept = within(table).getByText("segmentation").closest("tr") as HTMLElement;
     expect(within(kept).queryByRole("button", { name: "Consolidate…" })).toBeNull();
@@ -1637,7 +1628,7 @@ describe("Health → Sources → Duplicates", () => {
     answer(
       () => page(),
       undefined,
-      () => page({ duplicates: [duplicate({ others, hidden: 0 })] }),
+      () => page({ duplicates: [duplicate({ others })] }),
     );
     vi.mocked(consolidateSources).mockResolvedValue(dryRun({ losing_reach: [], losing_reach_count: 0 }));
     render(<HealthSources />);

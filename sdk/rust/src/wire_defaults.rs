@@ -15529,9 +15529,6 @@ fn default_org_duplicate_other_duplicate_reason() -> String {
 fn default_org_duplicate_row_others() -> Vec<OrgDuplicateOther> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_org_duplicate_row_hidden() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
 fn default_source_list_org_output_duplicates() -> Vec<OrgDuplicateRow> {
     serde_json::from_str("[]").expect("schema default")
 }

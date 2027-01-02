@@ -15199,7 +15199,7 @@ export interface HeldItemOut {
 
 export interface KnowledgeSourceHeldOutput {
   audience?: string | null;
-  /** A list's held items of the documents' live revisions, at most 200. A page that read its share of rows may hold fewer, or none, with a `next_cursor`. */
+  /** A list's held items of the documents' live revisions, at most 200. A page that read its share of rows first may hold fewer, or none, with a `next_cursor`, and… */
   items?: HeldItemOut[];
   /** Send as `cursor` for the next page; '' on the last. */
   next_cursor?: string;
@@ -16742,7 +16742,6 @@ export interface OrgDuplicateRow {
   access: "namespace" | "mirrored" | "observed";
   duplicate_reason?: string;
   others?: OrgDuplicateOther[];
-  hidden?: number;
 }
 
 export interface OrgDuplicateOther {
