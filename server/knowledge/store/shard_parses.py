@@ -65,13 +65,12 @@ async def _scope(org: str, namespaces: Sequence[str]) -> _Scope:
     return _Scope(label_scope.read_names(scope), admits, params)
 
 
-def _one(source_uri: str, params: dict[str, Any]) -> tuple[str, str]:
-    """The key term and the head term that narrow a report to the document at `source_uri`;
-    '' for all."""
+def _one(source_uri: str, params: dict[str, Any]) -> str:
+    """The head term that narrows a report to the document at `source_uri`; '' for all."""
     if not source_uri:
-        return "", ""
+        return ""
     params["uri"] = source_uri
-    return shard_tables.addressed(params, [source_uri]), " AND h.source_uri = {uri:String}"
+    return " AND h.source_uri = {uri:String}"
 
 
 async def _records(
@@ -87,7 +86,8 @@ async def _records(
     """The records current for the live documents the scope admits (or the one at
     `source_uri`), that `where` keeps, with `columns` beside the address."""
     bound = {**scope.params, **(params or {})}
-    keys, head = _one(source_uri, bound)
+    head = _one(source_uri, bound)
+    keys = shard_tables.addressed(bound, [source_uri]) if source_uri else ""
     return await shard_tables.joined(
         org,
         scope.names,
@@ -104,7 +104,7 @@ async def _records(
 async def _heads(org: str, scope: _Scope, *, source_uri: str = "") -> list[LiveHead]:
     """The live documents the scope admits (or the one at `source_uri`)."""
     params = dict(scope.params)
-    _, head = _one(source_uri, params)
+    head = _one(source_uri, params)
     return await shard_tables.live_heads(
         org,
         scope.names,

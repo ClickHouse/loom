@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import bm25
-from server.knowledge.app import field_masking, hit_documents
+from server.knowledge.app import content_hit_documents, field_masking
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_batch
 from server.knowledge.domain import content_postings as postings
@@ -350,25 +350,26 @@ def test_no_op_worker_boot_step_or_cli_command_reaches_the_twins() -> None:
     named: dict[str, set[str]] = {}
     for path in (ROOT / "server").rglob("*.py"):
         where = str(path.relative_to(ROOT))
-        text = path.read_text()
-        for name in _imported_twins(ast.parse(text)):
+        tree = ast.parse(path.read_text())
+        for name in _imported_twins(tree):
             importers.setdefault(name, set()).add(where)
-        words = {n.id for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Name)}
-        words |= {n.attr for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Attribute)}
-        words |= {
-            n.name
-            for n in ast.walk(ast.parse(text))
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
-        }
+        words = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name):
+                words.add(n.id)
+            elif isinstance(n, ast.Attribute):
+                words.add(n.attr)
+            elif isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef):
+                words.add(n.name)
         for name in _NAMES:
             if name in words:
                 named.setdefault(name, set()).add(where)
     outside = {name: found - twin_files for name, found in importers.items() if found - twin_files}
-    assert outside == {"shard_tables": {"server/knowledge/app/hit_documents.py"}}
+    assert outside == {"shard_tables": {"server/knowledge/app/content_hit_documents.py"}}
     assert named == {
         "content_collect": {"server/memory/app/stack_knowledge.py"},
         "content_source_states": {
-            "server/knowledge/app/hit_documents.py",
+            "server/knowledge/app/content_hit_documents.py",
             "server/memory/app/stack_knowledge.py",
         },
     }
@@ -426,7 +427,7 @@ async def test_the_marked_stack_read_searches_the_plans_mirrors_by_the_vector_le
 
     monkeypatch.setattr(stack_knowledge.content_search, "search", search)
     monkeypatch.setattr(field_masking, "mask_texts", mask_texts)
-    monkeypatch.setattr(hit_documents, "content_source_states", source_states)
+    monkeypatch.setattr(content_hit_documents, "content_source_states", source_states)
     got, coverage = await stack_knowledge.content_collect(
         "acme", "docs", "agent-1", "the plan", 2, plan, frozenset()
     )

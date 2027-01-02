@@ -30,7 +30,7 @@ from server.knowledge.app.synced_from import Hit
 from server.knowledge.domain import media, rolling, source_fields
 from server.knowledge.domain.discussion import discussion_kind, link_source_of
 from server.knowledge.domain.sources import json_object
-from server.knowledge.store import documents, shard_tables
+from server.knowledge.store import documents
 from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
 
@@ -197,43 +197,9 @@ async def source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], 
         return unread
 
 
-async def content_source_states(org: str, hits: Sequence[Hit]) -> dict[tuple[str, str], str]:
-    """`source_states` of hits of content namespaces: each copy's writer and metadata read
-    off its live head on its shard (`shard_tables.live_heads`, one read by key over every
-    copy's namespace) in place of main's document row, the copies a read leaves out left
-    unread as `page_rows` leaves them. No path calls it until the content tier's cutover
-    routes the stack's read to the shards."""
-    unread = await synced_from.source_states(org, hits, {})
-    if not unread:
-        return unread
-    try:
-        kept = sorted(set(await copy_freshness.kept_at(org, list(unread))))
-        heads = await shard_tables.live_heads(
-            org,
-            sorted({namespace for namespace, _ in kept}),
-            where=" AND (h.namespace, h.source_uri) IN {kept:Array(Tuple(String, String))}",
-            addresses=[uri for _, uri in kept],
-            params={"kept": kept},
-            sealed=True,
-        )
-        found: dict[tuple[str, str], Any] = {
-            (h.entry.namespace, str(h.head["source_uri"])): {
-                "actor": h.head["actor"],
-                "metadata": h.sealed.get("metadata") or "{}",
-            }
-            for h in heads
-        }
-        return await synced_from.source_states(org, hits, found)
-    except Exception as e:  # noqa: BLE001 — the passage is the answer; its source reads unknown
-        degradations.partial("knowledge", "synced_at_unread", e)
-        log.warning("source state unread: %s", type(e).__name__)
-        return unread
-
-
 __all__ = [
     "RowRolling",
     "any_rolling",
-    "content_source_states",
     "fill",
     "page_rows",
     "rolling_rows",

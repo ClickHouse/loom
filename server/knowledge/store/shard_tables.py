@@ -189,7 +189,11 @@ def joined_sql(
     key columns of its own version's newest landed head row, which serves that version
     (`KEPT_STATES`) and holds a key: a row of any other version is not returned. `tail`
     orders and cuts the rows. The heads read are those of the documents the rows `where`
-    keeps name."""
+    keeps name.
+
+    The fragments differ in what they may name: `where` names `table`'s own columns
+    unqualified, and also narrows, without `FINAL`, the documents whose heads are read;
+    `head_where` names `h.` columns; `matched` and `tail` name `t.` and `h.` columns."""
     rows = f"org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{where}{{owned}}"
     docs = f" AND (ns_id, doc_key) IN (SELECT ns_id, doc_key FROM {table} WHERE {rows})"
     cols = "".join(f", t.{c} AS {c}" for c in columns)

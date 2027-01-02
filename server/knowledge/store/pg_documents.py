@@ -1561,8 +1561,8 @@ class FirstHeads:
 
 async def first_heads(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> FirstHeads:
     """Give each live source of `rows`, ClickHouse's newest rows of sources of one
-    namespace with no head, a head at its row, as `follow_clickhouse` points one: sealed
-    under the source's key, its commit time the row's version, no chunks recorded and no
+    namespace with no head, a head at its row, as `follow_clickhouse` points one: without
+    its text (`slim_head`), its commit time the row's version, no chunks recorded and no
     delivery, since ClickHouse serves the row already, in one statement. A source with a
     head keeps it, one whose keys or revision Postgres cannot store stays headless, and one
     whose `doc_id` the erasure evidence names is left. Waits for the namespace's lock
@@ -1596,8 +1596,6 @@ async def first_heads(org: str, namespace: str, rows: Sequence[Mapping[str, Any]
             )
         }
         uris = sorted(u for u, row in by_uri.items() if str(row.get("doc_id") or "") not in erased)
-        refs = {u: source_key_ref(org, namespace, u) for u in uris}
-        keys = await content_keys.keys_for(conn, refs.values())
         heads = [by_uri[u] for u in uris]
         made = frozenset(
             str(r["source_uri"])
@@ -1609,7 +1607,7 @@ async def first_heads(org: str, namespace: str, rows: Sequence[Mapping[str, Any]
                 [int(row["version"]) for row in heads],
                 [int(row.get("revision") or 0) for row in heads],
                 [str(row.get("user_id") or "-") for row in heads],
-                [slim_head(seal_document(by_uri[u], keys[refs[u]])) for u in uris],
+                [slim_head(row) for row in heads],
                 [bound_time(int(row["version"])) for row in heads],
             )
         )

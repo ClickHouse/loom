@@ -282,8 +282,8 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
 
 
 # The addresses step 0 reads a page, about 10^4 reads of a 10^8-document namespace: the
-# Postgres lookup takes them as one array, and the rows of those with no head are read in
-# lists that fit a field (`ch_params.chunks`).
+# Postgres lookup takes them as one array. The rows of those with no head are read apart,
+# a page of the copy's at a time (`headless_rows`).
 HEADLESS_PAGE: Final = 10_000  # not a setting: bounded by the lookup, not by the copy
 # A page of the live documents main keeps of a namespace in ClickHouse past an address, in
 # address order; `_HEADED` names those of them with a head in Postgres.
@@ -308,11 +308,11 @@ _DOCUMENT_ROWS = (
 
 async def headless_page(
     org: str, namespace: str, after: str, limit: int = HEADLESS_PAGE
-) -> tuple[list[dict[str, Any]], str]:
-    """The live documents main keeps in ClickHouse among the namespace's first `limit` past
-    address `after` that have no head in Postgres, each its newest row as a writer builds
-    it, and the last address the page read ('' once none is left). An address Postgres
-    cannot store has no head, so it is not looked up."""
+) -> tuple[list[str], str]:
+    """The addresses of the live documents main keeps in ClickHouse among the namespace's
+    first `limit` past address `after` that have no head in Postgres, and the last address
+    the page read ('' once none is left). An address Postgres cannot store has no head, so
+    it is not looked up."""
     found = await ch.get_client().query_all(
         _LIVE_ADDRESSES, {"org": org, "ns": namespace, "after": after, "limit": limit}
     )
@@ -321,8 +321,14 @@ async def headless_page(
     headed: set[str] = set()
     if storable:
         headed = {str(r["source_uri"]) for r in await pg.fetch(_HEADED, org, namespace, storable)}
+    return [u for u in uris if u not in headed], (uris[-1] if len(uris) == limit else "")
+
+
+async def headless_rows(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
+    """The newest live row main keeps in ClickHouse of each document at `uris`, as a writer
+    builds it, read in lists that fit a field (`ch_params.chunks`)."""
     rows = []
-    for part in ch_params.chunks([u for u in uris if u not in headed]):
+    for part in ch_params.chunks(uris):
         read = await ch.get_client().query_all(
             _DOCUMENT_ROWS, {"org": org, "ns": namespace, "uris": part}
         )
@@ -330,7 +336,7 @@ async def headless_page(
             row = dict(r)
             row["doc_id"] = str(row["doc_id"])
             rows.append(row)
-    return rows, (uris[-1] if len(uris) == limit else "")
+    return rows
 
 
 async def head_count(org: str, namespace: str) -> int:
@@ -965,6 +971,7 @@ __all__ = [
     "head_count",
     "head_page",
     "headless_page",
+    "headless_rows",
     "heads_dropped",
     "migrated_orgs",
     "named_originals",

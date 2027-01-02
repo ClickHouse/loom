@@ -12,6 +12,7 @@ from server.core.read_envelope import LegCoverage
 from server.embedding.bound import fit_search_query
 from server.embedding.embedder import Embedder
 from server.knowledge.app import (
+    content_hit_documents,
     content_search,
     field_masking,
     hit_documents,
@@ -188,8 +189,9 @@ async def content_collect(
     of them. The search judges each mirrored copy by the plan as it reads it
     (`access_scope.shown_sources`), so no proof is kept to check again, and, as a content
     search counts none, nothing counts the copies of the sources the plan leaves out. Each
-    copy's source state is read off its head (`hit_documents.content_source_states`). No
-    path calls it until the content tier's cutover routes the stack's read here."""
+    copy's source state is read off its head
+    (`content_hit_documents.content_source_states`). No path calls it until the content
+    tier's cutover routes the stack's read here."""
     if plan.org != org:
         raise ValueError("document read scope changed")
     mirrors = sorted({mirror for mirror, _ in plan.sources}) if plan.marked else []
@@ -216,7 +218,7 @@ async def content_collect(
         org,
         await served_hits(first, ordinary, lambda hit: hit.tags, agent, top_k, keep=not_noise()),
     )
-    states = await hit_documents.content_source_states(org, selected)
+    states = await content_hit_documents.content_source_states(org, selected)
     return StackKnowledge(selected, selected, None, source_states=states), coverage
 
 

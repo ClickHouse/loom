@@ -272,7 +272,9 @@ async def postings(org: str, namespace: str | None, *, model: str) -> list[dict[
     none is written a vector); state `complete`, since a batch writes a version's postings
     with its chunks, and no check or reset, which a shard never runs. An access list's
     namespace is counted as any other, since a shard keeps its postings, where main's
-    report counts none of its chunks. No row for a namespace that holds neither."""
+    report counts none of its chunks. No row for a namespace that holds neither. A namespace
+    left out (restoring, or one an erasure is dropping) refuses the report of it alone, and
+    the org's report answers without it."""
     entries = await content_directory.org_entries(org, None if namespace is None else [namespace])
     served = [
         (e.ns_id, e.models[0])
@@ -280,7 +282,8 @@ async def postings(org: str, namespace: str | None, *, model: str) -> list[dict[
         if e.models and (parse_prefix_label(e.models[0]) or (0, ""))[1] == model
     ]
     names = [e.namespace for e in entries]
-    answer = await read(org, names, f"{REPORT} {REPORT_SQL}", {"served": served})
+    needed = () if namespace is None else None
+    answer = await read(org, names, f"{REPORT} {REPORT_SQL}", {"served": served}, needed=needed)
     found = {n: [0, 0] for n in answer.entries}
     by_id = {e.ns_id: n for n, e in answer.entries.items()}
     for r in answer.all_rows():

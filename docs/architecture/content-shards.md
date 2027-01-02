@@ -1791,7 +1791,8 @@ reads, `shard_parses` those of `document_parses` and `shard_links` those of
   edges are passed over, as a whole-org search passes over its passages.
 - The term statistics count the chunks `term_df` counts (below), not every live chunk with
   text as main's do, and the postings report counts an access list's namespace, whose
-  postings a shard keeps, where main's counts none of its chunks.
+  postings a shard keeps, where main's counts none of its chunks. The org's report passes
+  over a namespace it leaves out, which refuses only a report of that namespace alone.
 
 `server/knowledge/store/shard_terms.py` answers `knowledge.app.bm25`'s corpus size, average
 length and document frequencies, `chunk_terms.ranked` with its keys, and
@@ -1815,8 +1816,8 @@ model (`prefix:<dims>:<model>`).
 its sources' copies are in (`ReadPlan.sources`) by the vector leg alone, as `content_ranked`
 reads the namespace, and the search judges each mirrored copy by the plan as it reads it
 (`access_scope.shown_sources`), so no proof is kept to check again. It chooses passages as
-`collect` does, and reads each copy's source state off its live head
-(`hit_documents.content_source_states`, one read by key) in place of main's document row.
+`collect` does, and reads each copy's source state off its live head in place of main's
+document row (`content_hit_documents.content_source_states`, one read by key).
 
 A decided assistant rule whose document has no head in Postgres, which main's served check
 finds in `loom.documents` (`pg_learnings.rule_promoted`), gets a head before its namespace
@@ -1832,15 +1833,17 @@ that holds the copies and drops what the cell kept of them ([the run](#the-cutov
 path calls either yet. For a namespace it:
 
 0. gives each live document main keeps in ClickHouse with no head in Postgres a head at its
-   newest row (`pg_documents.first_heads`, one statement a page), reading the namespace's
-   live addresses `content_cutover.HEADLESS_PAGE` (10^4) at a time, before the placement, so
-   a 10^8-document namespace takes about 10^4 reads. Main's reads serve such a document from
-   ClickHouse, as the served check of a decided assistant rule whose document has none does
-   (`pg_learnings.rule_promoted`); step 2 copies only documents with a head and the run
-   drops main's rows, so without one it would be served nowhere. A document whose address,
-   keys or revision Postgres cannot store stays headless and is not copied, one whose
-   `doc_id` the erasure evidence names is left, and a head a writer committed first is kept.
-   It waits for the namespace's lock within `pg.bound_lock_waits` and stops the run past it;
+   newest row (`pg_documents.first_heads`), reading the namespace's live addresses
+   `content_cutover.HEADLESS_PAGE` (10^4) at a time, before the placement, so a
+   10^8-document namespace takes about 10^4 reads, and the rows of those with no head a page
+   of `content_cutover_page_documents` at a time, one statement each, as the copy reads
+   texts. Main's reads serve such a document from ClickHouse, as the served check of a
+   decided assistant rule whose document has none does (`pg_learnings.rule_promoted`); step
+   2 copies only documents with a head and the run drops main's rows, so without one it
+   would be served nowhere. A document whose address, keys or revision Postgres cannot store
+   stays headless and is not copied, one whose `doc_id` the erasure evidence names is left,
+   and a head a writer committed first is kept. It waits for the namespace's lock within
+   `pg.bound_lock_waits` and stops the run past it;
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
    sets a row a stopped copy made to that model alone when it names anything else (another

@@ -6,17 +6,18 @@ finds the twin's answer equal to main's for the same call. The maps of a source'
 transcripts, the parse records, the edges, the corpus statistics, the lexical ranking, the
 postings report and a worker copy's source state answer as main's, and a deleted
 document's rows are in none of the reads that serve live documents alone; a read by target
-answers while a namespace its caller does not read restores. A decided rule whose document
-has no head in Postgres is given one before the copy, so its shard check answers as main's
-headless fallback does, and step 0 leaves headless what Postgres cannot hold or an erasure
-names without stopping the copy."""
+answers while a namespace its caller does not read restores, and so does the org's postings
+report while any namespace restores. A decided rule whose document has no head in Postgres
+is given one before the copy, so its shard check answers as main's headless fallback does,
+and step 0 leaves headless what Postgres cannot hold or an erasure names without stopping
+the copy, reading the rows of those with no head a page of the copy's at a time."""
 
 from __future__ import annotations
 
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,7 +28,7 @@ from server.core import ch, content_directory, pg, request_work
 from server.core.errors import NamespaceRestoring
 from server.core.vectors.prefix import parse_prefix_label, project
 from server.embedding import content as content_embedding
-from server.knowledge.app import bm25, content_cutover, hit_documents
+from server.knowledge.app import bm25, content_cutover, content_hit_documents, hit_documents
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import document_links as link_rules
 from server.knowledge.domain.access_groups import principals
@@ -501,9 +502,9 @@ async def test_the_corpus_statistics_and_the_lexical_leg_answer_as_mains(
     assert _counts(report[model]) == [(TERMS, 4, 4)]
     # Of the whole org, `TERMS` alone: main's report counts the chunks `_populate` never
     # retired in `NS`, and none of an access list's namespace, whose postings a shard keeps.
-    found = _counts(await shard_terms.postings(org, None, model=model))
-    assert [c for c in found if c[0] == TERMS] == [c for c in _counts(whole) if c[0] == TERMS]
-    assert {c[0] for c in found} == {NS, TERMS, f.mirror}
+    found_whole = _counts(await shard_terms.postings(org, None, model=model))
+    assert [c for c in found_whole if c[0] == TERMS] == [c for c in _counts(whole) if c[0] == TERMS]
+    assert {c[0] for c in found_whole} == {NS, TERMS, f.mirror}
     assert await shard_terms.corpus_stats(org, [TERMS]) == (n, pytest.approx(avgdl, rel=1e-6))
     assert await shard_terms.dfs(org, [TERMS], tokens) == dfs
     found_avgdl, idfs = await shard_terms.lexical_stats(org, [TERMS], tokens[:2])
@@ -515,6 +516,12 @@ async def test_the_corpus_statistics_and_the_lexical_leg_answer_as_mains(
     assert sorted((c.source_uri, c.chunk_idx, c.lexical) for c in found) == main
     # `doc://gone` of `_populate` is deleted: its words rank nothing.
     assert await shard_terms.ranked(org, [NS], ["removed"], idfs=[1.0], avgdl=3.0, window=10) == []
+    # A namespace restoring leaves the org's report, which answers, and refuses its own.
+    await _set_state(org, f.mirror, "restoring")
+    whole_now = _counts(await shard_terms.postings(org, None, model=model))
+    assert whole_now == [c for c in found_whole if c[0] != f.mirror]
+    with pytest.raises(NamespaceRestoring):
+        await shard_terms.postings(org, f.mirror, model=model)
 
 
 def _counts(report: list[dict[str, Any]]) -> list[tuple[str, int, int]]:
@@ -541,16 +548,17 @@ async def test_a_worker_copys_source_state_is_read_off_its_head(shards: Shards) 
     assert main[NS, uri] != ""
     assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
     with cut._person(org):
-        assert await hit_documents.content_source_states(org, [hit]) == main
+        assert await content_hit_documents.content_source_states(org, [hit]) == main
 
 
 async def test_step_0_leaves_what_postgres_cannot_hold_or_an_erasure_names(
-    shards: Shards,
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Headless documents main keeps in ClickHouse: one is given a head; one whose address
     or writer holds a NUL, one whose revision passes a Postgres integer and one whose
     `doc_id` the erasure evidence names stay headless; a head a writer committed first is
-    kept; and the org's copy goes on."""
+    kept; the rows of those with no head are read a page of the copy's at a time; and the
+    org's copy goes on."""
     org = unique_org("twin-step0")
     f = await cut._populate(org)
     erased = uuid.uuid4()
@@ -565,23 +573,38 @@ async def test_step_0_leaves_what_postgres_cannot_hold_or_an_erasure_names(
         NS,
         str(erased),
     )
-    rows, after = await cutover_store.headless_page(org, NS, "h://")
+    uris, after = await cutover_store.headless_page(org, NS, "h://")
     assert after == ""
-    assert sorted(r["source_uri"] for r in rows) == [
-        "h://big",
-        "h://gone",
-        "h://nul\x00",
-        "h://plain",
-        "h://who",
-    ]
+    assert uris == ["h://big", "h://gone", "h://nul\x00", "h://plain", "h://who"]
+    rows = await cutover_store.headless_rows(org, NS, uris)
+    assert sorted(r["source_uri"] for r in rows) == uris
     made = pg_documents.FirstHeads(frozenset({"h://plain"}), unstorable=3, erased=1)
     assert await pg_documents.first_heads(org, NS, rows) == made
     assert await pg_documents.first_heads(org, NS, rows) == pg_documents.FirstHeads(
         unstorable=3, erased=1, headed=1
     )
+    [head] = await pg.fetch(
+        "SELECT row FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+        "AND source_uri = 'h://plain'",
+        org,
+        NS,
+    )
+    # The head keeps the text's size alone.
+    assert "content" not in head["row"] and head["row"]["content_bytes"] == len("plain\n")
     # A page shorter than asked for is the last; a full one names its last address.
     assert (await cutover_store.headless_page(org, NS, "h://", 1))[1] == "h://big"
+    read: list[int] = []
+    rows_of = cutover_store.headless_rows
+
+    async def counted(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
+        read.append(len(uris))
+        return await rows_of(org, namespace, uris)
+
+    monkeypatch.setattr(cutover_store, "headless_rows", counted)
+    monkeypatch.setattr(settings, "content_cutover_page_documents", 3)
     assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    # The four left headless, read three and one.
+    assert read == [3, 1]
     heads = await pg.fetch(
         "SELECT source_uri FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
         "AND source_uri LIKE 'h://%'",
