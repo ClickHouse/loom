@@ -1,9 +1,10 @@
 """The content cutover's key-paged reads of main's tables
 (docs/architecture/content-shards.md#the-cutover-copy): each FINAL page reads under the
 settings that keep its cost to its own rows. On clickhouse-local over the real tables, with
-merges stopped so a namespace's rows stay in parts whose key ranges interleave, step 0's
-pages and the copy's pages read each key once, its newest row, in key order, as they do
-without those settings; step 0's rows carry the text's size, not the text."""
+merges stopped so a namespace's rows stay in parts whose key ranges interleave, each of more
+than a block and many granules, step 0's pages and the copy's pages read each key once, its
+newest row, in key order, as they do without those settings, whose plan splits the parts
+into layers; step 0's rows carry the text's size and no text."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import pytest
 
 from server.core import pg
 from server.knowledge.app import content_cutover
-from server.knowledge.domain.document_heads import slim_head
+from server.knowledge.domain.document_heads import TEXT_FIELDS, slim_head
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.store import content_cutover as store
 from server.knowledge.store import pg_documents
@@ -27,11 +28,23 @@ ORG, NS = "o", "n"
 ENTRY = SimpleNamespace(org=ORG, namespace=NS)
 # Namespaces beside NS in key order, and another org's NS.
 AROUND = ((ORG, "m"), (ORG, "o"), ("p", NS))
+# NS's rows go in PARTS inserts, number `n`'s in insert `n % PARTS`, so the parts' key
+# ranges interleave. Each part holds more rows than a block of `store.PAGED_FINAL` and many
+# granules, so without the settings FINAL splits the parts into layers; parts of a granule
+# each it splits into none, and the pages would read one plan either way (`_layered`).
+PARTS = 3
 
 
 def _insert(table: str, columns: str, rows: Sequence[str]) -> str:
     """One insert, so one part while merges are stopped."""
     return f"INSERT INTO loom.{table} ({columns}) VALUES " + ", ".join(rows)
+
+
+def _numbered(table: str, columns: str, values: str, count: int, part: int | None) -> str:
+    """One insert, so one part while merges are stopped, of a row of `values` for each
+    `number` below `count`, or for those in `part` alone (`PARTS`)."""
+    where = "" if part is None else f" WHERE number % {PARTS} = {part}"
+    return f"INSERT INTO loom.{table} ({columns}) SELECT {values} FROM numbers({count}){where}"
 
 
 def _documents(rows: Sequence[tuple[str, str, str, int, bool]]) -> str:
@@ -44,20 +57,36 @@ def _documents(rows: Sequence[tuple[str, str, str, int, bool]]) -> str:
     return _insert("documents", columns, values)
 
 
-# Twelve documents of NS in three parts whose addresses interleave, beside the same
-# addresses in the namespaces around it; then a part with a newer live version of d01, a
-# newer deleted version of d05, and a live version of d07 over its deleted one.
-ADDRESSES = [f"d{i:02d}" for i in range(12)]
+ADDRESSES = [f"d{i:05d}" for i in range(4501)]
+
+
+def _numbered_documents(o: str, n: str, part: int | None = None) -> str:
+    """A document at each address of `ADDRESSES` in `o`'s namespace `n`, d00007 deleted,
+    those in `part` alone when given (`_numbered`)."""
+    values = (
+        f"'{o}', '{n}', concat('d', leftPad(toString(number), 5, '0')), 'x', 1, "
+        "if(number = 7, now(), NULL)"
+    )
+    columns = "org, namespace, source_uri, content, version, superseded_at"
+    return _numbered("documents", columns, values, len(ADDRESSES), part)
+
+
+# The documents of NS in three parts whose addresses interleave, beside the same addresses
+# in the namespaces around it; then a part with a newer live version of d00001, a newer
+# deleted version of d00005, and a live version of d00007 over its deleted one.
 DOCUMENTS = (
     "USE loom",
     ddl("documents"),
     "SYSTEM STOP MERGES loom.documents",
-    *(_documents([(ORG, NS, u, 1, u == "d07") for u in ADDRESSES[k::3]]) for k in range(3)),
-    _documents([(o, n, u, 1, False) for o, n in AROUND for u in ADDRESSES]),
-    _documents([(ORG, NS, "d01", 2, False), (ORG, NS, "d05", 2, True), (ORG, NS, "d07", 2, False)]),
+    *(_numbered_documents(ORG, NS, k) for k in range(PARTS)),
+    *(_numbered_documents(o, n) for o, n in AROUND),
+    _documents(
+        [(ORG, NS, "d00001", 2, False), (ORG, NS, "d00005", 2, True), (ORG, NS, "d00007", 2, False)]
+    ),
 )
-LIVE = [u for u in ADDRESSES if u != "d05"]
-HEADED = {"d02", "d09"}
+LIVE = [u for u in ADDRESSES if u != "d00005"]
+# d00999 ends step 0's first page of 999.
+HEADED = {"d00002", "d00999"}
 
 
 def _turns(rows: Sequence[tuple[str, str, str, int, int, str]]) -> str:
@@ -68,16 +97,26 @@ def _turns(rows: Sequence[tuple[str, str, str, int, int, str]]) -> str:
     )
 
 
-# Nine turns of NS at revision 1 in three parts whose addresses interleave, beside the same
-# keys around it; then a part with a newer version of t01's and a second revision of t04.
-TURN_ADDRESSES = [f"t{i:02d}" for i in range(9)]
+TURN_ADDRESSES = [f"t{i:05d}" for i in range(4500)]
+
+
+def _numbered_turns(o: str, n: str, part: int | None = None) -> str:
+    """A turn at revision 1 at each address of `TURN_ADDRESSES` in `o`'s namespace `n`,
+    those in `part` alone when given (`_numbered`)."""
+    values = f"'{o}', '{n}', concat('t', leftPad(toString(number), 5, '0')), 1, 1, 'first'"
+    columns = "org, namespace, source_uri, revision, version, topic"
+    return _numbered("discussion_turns", columns, values, len(TURN_ADDRESSES), part)
+
+
+# The turns of NS in three parts whose addresses interleave, beside the same keys around
+# it; then a part with a newer version of t00001's and a second revision of t00004.
 TURNS = (
     "USE loom",
     ddl("discussion_turns"),
     "SYSTEM STOP MERGES loom.discussion_turns",
-    *(_turns([(ORG, NS, u, 1, 1, "first") for u in TURN_ADDRESSES[k::3]]) for k in range(3)),
-    _turns([(o, n, u, 1, 1, "around") for o, n in AROUND for u in TURN_ADDRESSES]),
-    _turns([(ORG, NS, "t01", 1, 2, "newer"), (ORG, NS, "t04", 2, 1, "second")]),
+    *(_numbered_turns(ORG, NS, k) for k in range(PARTS)),
+    *(_numbered_turns(o, n) for o, n in AROUND),
+    _turns([(ORG, NS, "t00001", 1, 2, "newer"), (ORG, NS, "t00004", 2, 1, "second")]),
 )
 
 
@@ -107,6 +146,14 @@ def _parts(setup: Sequence[str], table: str) -> int:
         f"SELECT uniqExact(_part) AS n FROM loom.{table} WHERE org = '{ORG}' AND namespace = '{NS}'"
     )
     return int(run(list(setup), sql)[0]["n"])
+
+
+def _layered(setup: Sequence[str], sql: str, params: dict[str, Any]) -> bool:
+    """Whether ClickHouse's plan of the FINAL read `sql` splits the parts into layers, each
+    filtered to its key range (`FilterSortedStreamByRange`): what the page settings turn
+    off."""
+    plan = run(list(setup), f"EXPLAIN PIPELINE {sql}", params)
+    return any("FilterSortedStreamByRange" in r["explain"] for r in plan)
 
 
 class _Sent:
@@ -170,14 +217,37 @@ async def _step_0_pages(namespace: str, limit: int) -> list[tuple[list[str], str
 
 
 @needs_clickhouse
+async def test_without_the_page_settings_final_splits_the_parts_into_layers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Over `DOCUMENTS` and `TURNS` the plans of step 0's page and the copy's page differ
+    with the page settings and without them, so the tests that compare their pages
+    compare two plans."""
+    local = LocalCH(*TURNS)
+    monkeypatch.setattr(store.ch, "get_client", lambda: local)
+    turns = (await store.cell_tables(["discussion_turns"]))["discussion_turns"]
+    sent = _Sent()
+    monkeypatch.setattr(store.ch, "get_client", lambda: sent)
+    await store.rows_page(ORG, NS, turns, None, 999)
+    [copy] = sent.sql
+    reads = (
+        (DOCUMENTS, store._LIVE_ADDRESSES, {"org": ORG, "ns": NS, "after": "", "limit": 999}),
+        (TURNS, copy, {"org": ORG, "ns": NS, "limit": 999}),
+    )
+    for setup, sql, params in reads:
+        assert _layered(setup, sql.removesuffix(store.PAGED_FINAL), params)
+        assert not _layered(setup, sql, params)
+
+
+@needs_clickhouse
 @pytest.mark.parametrize(
     ("limit", "lasts"),
     [
-        (4, ["d03", "d08", ""]),
+        (999, ["d00999", "d01998", "d02997", "d03996", ""]),
         # A namespace smaller than a page.
-        (20, [""]),
+        (10_000, [""]),
         # A namespace of whole pages: the last full page names its last address.
-        (11, ["d11", ""]),
+        (2250, ["d02250", "d04500", ""]),
     ],
 )
 async def test_step_0_pages_a_namespace_over_interleaved_parts_as_one_read_would(
@@ -223,7 +293,7 @@ async def _copied(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("limit", [2, 3, 20])
+@pytest.mark.parametrize("limit", [999, 4096])
 async def test_the_copy_pages_a_replacing_table_over_interleaved_parts_as_one_read_would(
     monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
@@ -233,9 +303,9 @@ async def test_the_copy_pages_a_replacing_table_over_interleaved_parts_as_one_re
     pages = await _copied(monkeypatch, TURNS, "discussion_turns", limit)
     rows = [r for page in pages for r in page]
     keys = [(r["source_uri"], r["revision"]) for r in rows]
-    assert keys == sorted([(u, 1) for u in TURN_ADDRESSES] + [("t04", 2)])
+    assert keys == sorted([(u, 1) for u in TURN_ADDRESSES] + [("t00004", 2)])
     topics = {(r["source_uri"], r["revision"]): r["topic"] for r in rows}
-    assert topics[("t01", 1)] == "newer" and topics[("t04", 2)] == "second"
+    assert topics[("t00001", 1)] == "newer" and topics[("t00004", 2)] == "second"
     assert {r["namespace"] for r in rows} == {NS}
     monkeypatch.setattr(store, "PAGED_FINAL", "")
     assert await _copied(monkeypatch, TURNS, "discussion_turns", limit) == pages
@@ -260,19 +330,20 @@ async def test_the_copy_keeps_every_row_that_ties_a_pages_last_key(
 async def test_step_0s_rows_carry_the_texts_size_and_not_the_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A first head keeps the text's UTF-8 bytes alone, and step 0 reads them from the
-    size stream, not the text."""
+    """A first head keeps the text's UTF-8 bytes and no text column, and step 0 reads the
+    size from the size stream and reads no text column."""
     setup = (
         "USE loom",
         ddl("documents"),
-        "INSERT INTO loom.documents (org, namespace, source_uri, content, version) VALUES "
-        f"('{ORG}', '{NS}', 'big', repeat('é', 100000), 1), ('{ORG}', '{NS}', 'small', 'plain', 1)",
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, description, version) "
+        f"VALUES ('{ORG}', '{NS}', 'big', repeat('é', 100000), repeat('d', 100000), 1), "
+        f"('{ORG}', '{NS}', 'small', 'plain', '', 1)",
     )
     local = LocalCH(*setup)
     monkeypatch.setattr(store.ch, "get_client", lambda: local)
     rows = {r["source_uri"]: r for r in await store.headless_rows(ORG, NS, ["big", "small"])}
     assert {u: r[CONTENT_BYTES] for u, r in rows.items()} == {"big": 200_000, "small": 5}
-    assert not any("content" in r for r in rows.values())
+    assert not any(set(r) & set(TEXT_FIELDS) for r in rows.values())
     head = slim_head(pg_documents.encode_row(rows["big"]))
     assert head[CONTENT_BYTES] == 200_000
     params = {"org": ORG, "ns": NS, "uris": ["big"]}

@@ -85,8 +85,9 @@ TEXT_KEYS = (*TEXT_FIELDS, SEALED, LISTED)
 
 def slim_head(row: Mapping[str, Any]) -> dict[str, Any]:
     """A stored row (`pg_documents.encode_row`'s, plain or sealed) as its head keeps it:
-    without its text, with the text's size (`CONTENT_BYTES`), which a sealed row already
-    holds and a plain one is measured for as `text_bytes` measures it."""
+    without its text, with the text's size (`CONTENT_BYTES`). A row that already carries
+    the size (a sealed row, or one step 0 of the content cutover read) keeps it; any other
+    row is measured with `text_bytes`."""
     size = row[CONTENT_BYTES] if CONTENT_BYTES in row else text_bytes(row.get("content"))
     out = {c: v for c, v in row.items() if c not in TEXT_KEYS}
     out[CONTENT_BYTES] = size

@@ -271,7 +271,8 @@ async def adopt_headless(org: str, namespace: str) -> int:
     """Step 0: a head for each live document main keeps of the namespace in ClickHouse with
     none in Postgres (`pg_documents.first_heads`), its addresses read a page of
     `store.HEADLESS_PAGE` at a time and the rows of those with no head a page of
-    `content_cutover_page_documents`, as the copy reads texts. How many it gave one."""
+    `content_cutover_page_documents` at a time, each with its text's size and no text. How
+    many it gave one."""
     made = unstorable = erased = headed = 0
     after = ""
     while True:

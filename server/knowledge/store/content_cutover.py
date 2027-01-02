@@ -23,6 +23,7 @@ from server.knowledge.domain.content_cutover import (
     OldVersion,
     Sources,
 )
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id_sql
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
@@ -285,9 +286,10 @@ async def head_page(org: str, namespace: str, after: str, limit: int) -> list[Pa
 # Postgres lookup takes them as one array. The rows of those with no head are read apart,
 # a page of the copy's at a time (`headless_rows`).
 HEADLESS_PAGE: Final = 10_000  # not a setting: bounded by the lookup, not by the copy
-# A key-paged FINAL read selects every mark from its cursor to the namespace's end. Under
-# these settings a page costs about a block of each part, however many marks remain, so a
-# namespace's pass grows with its size, not with its square
+# A key-paged FINAL read selects every mark from its cursor to the end of the namespace, or
+# of the org where the table's key does not lead with the namespace. Under these settings a
+# page of a table whose key leads with the namespace costs about a block of each part,
+# however many marks remain, so a namespace's pass grows with its size, not with its square
 # (docs/architecture/content-shards.md#the-cutover-copy).
 PAGED_FINAL: Final = (
     " SETTINGS "
@@ -309,18 +311,19 @@ _HEADED = (
     "SELECT source_uri FROM loom.knowledge_heads "
     "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])"
 )
-# The newest rows of the sources asked for, as a writer builds them, the enums as text and
-# the text's size in place of the text, which a first head does not keep (`slim_head`).
-# `content.size` reads the size stream: under FINAL `length(content)` reads the text.
+# The newest rows of the sources asked for, as a first head keeps them (`slim_head`): every
+# column but the text columns, the enums as text, and the text's size. `content.size` reads
+# the size stream: under FINAL `length(content)` reads the text.
 _ENUMS = ("blob_content_type", "source_class", "format")
-_HEADLESS_COLUMNS = {
-    **{c: f"toString({c}) AS {c}" for c in _ENUMS},
-    "content": f"content.size AS {CONTENT_BYTES}",
-}
 _DOCUMENT_ROWS = (
     "/* cutover:main_headless */ SELECT "
-    + ", ".join(_HEADLESS_COLUMNS.get(c, c) for c in DOCUMENT_COLUMNS)
-    + " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    + ", ".join(
+        f"toString({c}) AS {c}" if c in _ENUMS else c
+        for c in DOCUMENT_COLUMNS
+        if c not in TEXT_FIELDS
+    )
+    + f", content.size AS {CONTENT_BYTES} FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
 )
 
@@ -344,9 +347,9 @@ async def headless_page(
 
 
 async def headless_rows(org: str, namespace: str, uris: Sequence[str]) -> list[dict[str, Any]]:
-    """The newest live row main keeps in ClickHouse of each document at `uris`, as a writer
-    builds it but with its text's UTF-8 bytes (`CONTENT_BYTES`) in place of its text, read
-    in lists that fit a field (`ch_params.chunks`)."""
+    """The newest live row main keeps in ClickHouse of each document at `uris`, as a first
+    head keeps it: no text column, and its text's UTF-8 bytes (`CONTENT_BYTES`), read in
+    lists that fit a field (`ch_params.chunks`)."""
     rows = []
     for part in ch_params.chunks(uris):
         read = await ch.get_client().query_all(
