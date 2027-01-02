@@ -41000,7 +41000,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mode_views.py` checks N's side; the mixed-version gate does not
       check this rule.
 
-1501. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
+1503. **`tracker.similar` on a binding on Loom's store fills its answer with the items the
       binding serves the caller** (no migration, no setting, no stored form, no wire field;
       `loom_reads.similar_scope`, `loom_reads._item_prefixes`, `loom_reads._read_on`). N
       searches nothing for a binding with no container, and searches a restricted read
