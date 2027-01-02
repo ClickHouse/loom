@@ -37,8 +37,8 @@ only the Postgres authority has, and ClickHouse-only and Loom Lite never import 
   version stays. A document an active legal hold names is skipped, with a `hold_waits` row
   per hold of the scope `label_reached` that names those versions. Their originals stay, as
   the user step's do: a shard deletes an original only with its namespace's drop.
-- The speaker step (`content_speaker`) ends through the same writers the versions of a
-  document it rewrote or whose head is gone (`end_versions`).
+- The speaker step (`content_speaker`) ends through the same writers the versions that held
+  the person's words (`end_versions`).
 - The release leg (`finish_waits`) runs a wait once no active hold names its document, by
   the scope its row names: the user step for a user's, and for a namespace's, a list's or a
   label reach's, whose waits the cutover carries from the cell or a label reach step
@@ -241,8 +241,8 @@ async def _submit_batches(entry: Entry, ends: Sequence[cb.Entry]) -> None:
 
 async def end_versions(entry: Entry, ends: Sequence[tuple[str, int]]) -> None:
     """An `erased` head, through the writer, on each `(source_uri, content_version)` of
-    `ends`: the speaker step's end of the versions of a document it rewrote or whose head is
-    gone (`content_speaker`). Checked against the placement the step read first."""
+    `ends`: the speaker step's end of the versions that held the person's words
+    (`content_speaker`). Checked against the placement the step read first."""
     if not ends:
         return
     await _check_still_placed(entry)
