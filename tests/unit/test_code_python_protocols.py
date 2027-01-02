@@ -277,6 +277,27 @@ async def test_other_methods_can_replace_a_constructor_helper(replacement: str) 
     assert not st.body_group
 
 
+@pytest.mark.parametrize("source", ["safe", "replaces", "absent", "external", "descriptor"])
+async def test_check_helpers_outside_the_receiver(source: str) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = "    def __init__(self, data): self.data = data; self.setup()\n"
+    if source in {"external", "descriptor"}:
+        value = "outside" if source == "external" else "make_descriptor()"
+        cls.body += f"    setup = {value}\n"
+        cls.end_line += 1
+    else:
+        cls.body = cls.body.replace("class Bag:", "class Bag(Parent):")
+        body = "self.position = self.data.count" if source == "replaces" else "self.items = []"
+        base, helper = _type("Parent", 1, ("setup", f"(self): {body}"))
+        rows.append(base)
+        if source != "absent":
+            rows.append(helper)
+    st = _named()
+    await _order(st, rows, _MEMBER)
+    assert bool(st.body_group) == (source == "safe")
+
+
 async def test_numeric_index_does_not_reserve_an_unrelated_method() -> None:
     st = _named()
     rows = _rows()
@@ -304,15 +325,30 @@ async def test_numeric_index_does_not_reserve_an_unrelated_method() -> None:
     assert st.direct_sources and rows[0].unit_id in st.direct_sources[1]
 
 
-async def test_a_larger_card_cannot_displace_the_named_call() -> None:
+@pytest.mark.parametrize(
+    ("question", "named", "cap"),
+    [
+        (_BINARY, "position", 354),
+        (_BINARY + " Does combine accept lists?", "combine", 351),
+    ],
+)
+async def test_a_larger_card_cannot_displace_the_named_call(
+    question: str, named: str, cap: int
+) -> None:
     rows = _rows(True)
-    rows.insert(4, rows.pop(1))
+    if named == "position":
+        rows.insert(4, rows.pop(1))
+    else:
+        rows[1], rows[6] = rows[6], rows[1]
+        rows[2], rows[8] = rows[8], rows[2]
     for i, u in enumerate(rows, 1):
         u.vector_rank = i
-        u.score = (1.0 if i <= 5 else 0.1) / i
+        u.score = (1.0 if i <= 5 or named == "combine" else 0.1) / i
     st = _named()
-    ranked = await _order(st, rows, _BINARY)
-    assert [u.unit_id for u in ranked[:5]] == [u.unit_id for u in rows[:5]]
+    ranked = await _order(st, rows, question)
+    if named == "position":
+        assert [u.unit_id for u in ranked[:5]] == [u.unit_id for u in rows[:5]]
+    assert ranked[4].unit_id == f"Bag.{named}"
     await _serve_page(
         cast(Any, Mock(spec_set=[])),
         "o",
@@ -321,14 +357,26 @@ async def test_a_larger_card_cannot_displace_the_named_call() -> None:
         ranked,
         top_k=5,
         bodies="auto",
-        token_budget=354,
+        token_budget=cap,
         track_path="",
         embedder=None,
-        question=_BINARY,
+        question=question,
     )
-    assert st.result.tokens_returned <= 354
-    assert st.result.units[4].unit_id == "Bag.position"
-    assert st.result.units[4].body == rows[4].body
+    assert st.result.tokens_returned <= cap
+    assert st.result.units[4].unit_id == f"Bag.{named}"
+    assert st.result.units[4].body == ranked[4].body
+
+
+async def test_a_keyword_argument_does_not_pin_an_unrelated_function() -> None:
+    rows = _rows(True)
+    rows[4].symbol = "util::key"
+    st = _named()
+    question = _BINARY.replace("Bag([3, 4])", "Bag([3, 4], key=identity)")
+    ranked = await place_python_protocols(
+        cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, question, []
+    )
+    assert ranked[2].unit_id == "Bag.combine"
+    assert st.direct_sources and rows[4].unit_id not in st.direct_sources[1]
 
 
 @pytest.mark.parametrize(

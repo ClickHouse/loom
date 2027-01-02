@@ -303,46 +303,50 @@ def _bases(cls: ast.ClassDef, units: list[CodeUnit], before: int) -> bool:
     return not unresolved
 
 
-def _consistent(
-    cls: ast.ClassDef,
-    start: int,
-    outline: CodeUnit,
-    units: list[CodeUnit],
-    checked: set[str],
-    names: set[str],
-) -> bool:
-    def header(symbol: str, line: int) -> str:
-        return next(
-            (
-                _outline_source(u).partition("\n")[0].strip()
-                for u in units
-                if u.symbol == symbol and u.start_line == line
-            ),
-            "",
-        )
+class _Owner(NamedTuple):
+    cls: ast.ClassDef
+    first: int
+    last: int
 
-    declarations = {cls.name: {start: header(outline.symbol, start)}}
-    if not _bases(cls, units, start):
-        # A local base cannot supply the allocator or initializer when
-        # the subclass defines and verifies both. It can still intercept reads.
-        if (
-            len(cls.bases) != 1
-            or not isinstance(cls.bases[0], ast.Name)
-            or cls.bases[0].id == cls.name
-            or not {"__init__", "__new__"} <= checked
-        ):
-            return False
-        scope = outline.symbol.rpartition("::")[0] + "::" + cls.bases[0].id
-        parts = [u for u in units if unnumbered(u.symbol) == scope]
-        if not parts or any(u.symbol != scope or u.end_line >= start for u in parts):
-            return False
-        info = _outline(parts[0], parts[1:])
-        if not info:
-            return False
-        parent, line, _ = info
-        if not _bases(parent, units, line) or _LOOKUP & binding_counts(ast.walk(parent)).keys():
-            return False
-        declarations[parent.name] = {line: header(scope, line)}
+
+def _owners(
+    owner: _Owner, symbol: str, units: list[CodeUnit], checked: set[str]
+) -> dict[str, _Owner]:
+    cls, start, _ = owner
+    if _bases(cls, units, start):
+        return {symbol: owner}
+    # A local base cannot supply the allocator or initializer when
+    # the subclass defines and verifies both. It can still intercept reads.
+    if (
+        len(cls.bases) != 1
+        or not isinstance(cls.bases[0], ast.Name)
+        or cls.bases[0].id == cls.name
+        or cls.keywords
+        or not {"__init__", "__new__"} <= checked
+    ):
+        return {}
+    scope = symbol.rpartition("::")[0] + "::" + cls.bases[0].id
+    parts = [u for u in units if unnumbered(u.symbol) == scope]
+    if not parts or any(u.symbol != scope or u.end_line >= start for u in parts):
+        return {}
+    info = _outline(parts[0], parts[1:])
+    if not info:
+        return {}
+    parent, line, _ = info
+    if not _bases(parent, units, line) or _LOOKUP & binding_counts(ast.walk(parent)).keys():
+        return {}
+    return {symbol: owner, scope: _Owner(*info)}
+
+
+def _consistent(owners: dict[str, _Owner], units: list[CodeUnit], names: set[str]) -> bool:
+    declarations = {
+        owner.cls.name: {
+            u.start_line: _outline_source(u).partition("\n")[0].strip()
+            for u in units
+            if u.symbol == symbol and u.start_line == owner.first
+        }
+        for symbol, owner in owners.items()
+    }
     for u in units:
         # A list of cross references in the module docstring is prose.
         if (
@@ -360,7 +364,7 @@ def _consistent(
     return True
 
 
-def _dependencies(fn: _Function, owner: str) -> set[str] | None:
+def _dependencies(fn: _Function, owners: set[str]) -> set[str] | None:
     """An indirect operation can call another method and change the receiver."""
     receiver = (fn.args.posonlyargs or fn.args.args)[0].arg
     reads = set()
@@ -368,7 +372,7 @@ def _dependencies(fn: _Function, owner: str) -> set[str] | None:
     for node, parent in parents.items():
         if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
             continue
-        if node.id in {owner, "super"}:
+        if node.id in owners or node.id == "super":
             return None
         if node.id != receiver:
             continue
@@ -392,25 +396,42 @@ def _dependencies(fn: _Function, owner: str) -> set[str] | None:
     return reads
 
 
+def _bindings(cls: ast.ClassDef) -> dict[str, str | None]:
+    """Resolve simple method aliases. An unverified class binding can be a descriptor."""
+    counts = binding_counts(ast.walk(cls))
+    targets: dict[str, str | None] = dict.fromkeys(counts)
+    for stmt in cls.body:
+        match stmt:
+            case ast.FunctionDef(name=key) if counts[key] == 1:
+                targets[key] = key
+            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Name(id=value)) if (
+                counts[key] == 1
+            ):
+                targets[key] = targets.get(value)
+            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Constant()) if counts[key] == 1:
+                targets[key] = ""
+    return targets
+
+
 def _helpers(
     ranked: list[CodeUnit],
     hidden: list[CodeUnit],
-    cls: ast.ClassDef,
+    owners: dict[str, _Owner],
     methods: dict[str, int],
     indices: tuple[int, ...],
     names: set[str],
     needed: dict[str, int | None],
 ) -> bool:
-    # Resolve simple class aliases, including methods read into a local
-    # before the call. Bound the work even with recursive helpers.
-    local: dict[str, str] = {}
-    for stmt in cls.body:
-        match stmt:
-            case ast.FunctionDef(name=key) | ast.AsyncFunctionDef(name=key):
-                local[key] = key
-            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Name(id=value)) if value in local:
-                local[key] = local[value]
-    counts = binding_counts(ast.walk(cls))
+    # Resolve each read against the subclass first, including reads by
+    # inherited helpers. A missing inherited body cannot be verified locally.
+    root = next(iter(owners))
+    members = {scope: methods if scope == root else _methods(ranked, scope) for scope in owners}
+    bindings = {
+        key: (scope, target)
+        for scope in reversed(owners)
+        for key, target in _bindings(owners[scope].cls).items()
+    }
+    classes = {owner.cls.name for owner in owners.values()}
     pending = set(indices)
     used: set[str] = set()
     chain = []
@@ -426,19 +447,34 @@ def _helpers(
         if not isinstance(fn, ast.FunctionDef):
             return False
         chain.append(fn)
-        reads = _dependencies(fn, cls.name)
+        reads = _dependencies(fn, classes)
         if reads is None:
             return False
-        for key in reads & local.keys():
-            target = local[key]
-            used.update((key, target))
-            if counts[key] != 1 or counts[target] != 1 or target in names | {"__new__", "__init__"}:
+        for key in reads & bindings.keys():
+            scope, target = bindings[key]
+            if target is None:
                 return False
-            if target not in methods:
+            used.add(key)
+            if not target:
+                continue
+            if bindings[target][0] != scope or target in names | {"__new__", "__init__"}:
+                return False
+            used.add(target)
+            if target not in members[scope]:
+                if scope != root:
+                    return False
                 needed[target] = None
                 continue
-            if methods[target] not in seen:
-                pending.add(methods[target])
+            helper = members[scope][target]
+            if (
+                not owners[scope].first
+                < ranked[helper].start_line
+                <= ranked[helper].end_line
+                <= owners[scope].last
+            ):
+                return False
+            if helper not in seen:
+                pending.add(helper)
     # A helper can be replaced through its alias before a later call.
     protected = names | _LOOKUP | used
     if any(writes_attribute(ast.walk(fn), protected) for fn in chain):
@@ -502,14 +538,13 @@ def _members(
     indices = (methods[usage.method], methods[target])
     if any(index >= _POOL_KEEP or ranked[index].via != "both" for index in indices):
         return ()
-    if not _helpers(ranked, hidden, cls, methods, indices, names, needed) or any(
-        not start < ranked[i].start_line <= ranked[i].end_line <= end
-        for i in needed.values()
-        if i is not None
-    ):
-        return ()
     units = [u for u in (*ranked, *hidden) if u.path == outline.path]
-    if not _consistent(cls, start, outline, units, checked, names):
+    owners = _owners(_Owner(*info), outline.symbol, units, checked)
+    if (
+        not owners
+        or not _helpers(ranked, hidden, owners, methods, indices, names, needed)
+        or not _consistent(owners, units, names)
+    ):
         return ()
     return indices
 
@@ -661,16 +696,24 @@ async def place_python_protocols(
             or (st.result.budget is not None and not st.result.budget.left_ms())
         ):
             return ranked
-    names = set(re.findall(r"\b\w+\b", usage.subject))
-    named = tuple(
+    mentions = set(re.findall(r"\b\w+\b", usage.subject))
+    reserved = tuple(
         i
         for i, u in enumerate(ranked[:_POOL_KEEP])
-        if i == idx or bare_name(unnumbered(u.symbol)) in names
+        if (i not in selected or i < _FIRST_PAGE)
+        and (i == idx or bare_name(unnumbered(u.symbol)) in mentions)
     )
-    reserved = tuple(i for i in named if i not in selected or i < _FIRST_PAGE)
+    # A keyword argument retains its slot without asking for the body of
+    # an unrelated function of that name.
+    names = set(re.findall(r"\b\w+\b(?!\s*=(?!=))", usage.subject))
+    named = tuple(
+        i
+        for i in (*reserved, *selected)
+        if i == idx or bare_name(unnumbered(ranked[i].symbol)) in names
+    )
     # A larger preceding card could push an affordable named body off
     # the end of a short page even if its position stayed the same.
-    fixed = max(i + 1 for i in (idx, selected[0]) if i < _FIRST_PAGE)
+    fixed = max(i + 1 for i in (*named, selected[0]) if i < _FIRST_PAGE)
     placed = _place(
         st,
         ranked,
