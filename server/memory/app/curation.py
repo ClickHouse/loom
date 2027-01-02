@@ -1205,17 +1205,19 @@ async def _per_item_events(
     input: MemoryTimelineInput, timeline: Callable[..., Awaitable[list[dict[str, Any]]]]
 ) -> _PerItemEvents:
     """The per-item decisions a timeline folds in, for a request that serves per-item
-    content: of the first `leg_size(top_k)` matching decisions of the namespace's mirror in
-    the timeline's order, read with the same filters and no total, those the list of the
-    item each governs from admits the caller to, checked at once
-    (`decision_mirror.read_leg`). The read never cuts the namespace's events, so a caller
-    admitted to none answers as for a namespace without them. An admitted decision past
-    the read is not served, though it might place among `top_k`, and the refused ones
-    take places in the read: whether such a decision is served tells a caller admitted to
-    it how many refused decisions match ahead of it, up to the read's size. Nothing for a
-    namespace with no live mirror read through its items, and for a caller whose read plan
-    binds no source, which reads none of the mirror. A failed read serves none, noted
-    `item_decisions_dropped`, so the namespace's own events are served alone."""
+    content: of the first `decision_mirror.MIRROR_FETCH_MAX` matching decisions of the
+    namespace's mirror in the timeline's order, read with the same filters and no total,
+    those the list of the item each governs from admits the caller to, checked at once
+    (`decision_mirror.read_leg`). The read takes every matching decision up to that many,
+    whatever `top_k`, since the answer counts them in `total_matching`: so neither the
+    events served nor the count depends on a decision the caller is refused, and the read
+    never cuts the namespace's events, so a caller admitted to none answers as for a
+    namespace without them. An admitted decision past the read, in a mirror where more
+    decisions than that match, is neither served nor counted; a narrower `since` or
+    `until` reaches it. Nothing for a namespace with no live mirror read through its
+    items, and for a caller whose read plan binds no source, which reads none of the
+    mirror. A failed read serves none, noted `item_decisions_dropped`, so the namespace's
+    own events are served alone."""
     if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
         return _PerItemEvents()
     try:
@@ -1237,8 +1239,14 @@ async def _admitted_events(
     async def read(n: int) -> list[dict[str, Any]]:
         return await timeline(namespace=mirror, top_k=n, memory_type="decision", total=False)
 
+    # Every matching decision up to the cap, whatever `top_k`: `leg_size` of the cap is it.
     leg = await decision_mirror.read_leg(
-        input.org, input.namespace, mirror, int(input.top_k), read, _event_memory_key
+        input.org,
+        input.namespace,
+        mirror,
+        decision_mirror.MIRROR_FETCH_MAX,
+        read,
+        _event_memory_key,
     )
     return _PerItemEvents(mirror, [r for r in leg.rows if _event_memory_key(r) in leg.admitted])
 

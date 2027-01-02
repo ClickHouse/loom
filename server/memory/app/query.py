@@ -1071,8 +1071,8 @@ def _row_ref(row: Any) -> tuple[str, str]:
 async def _list_page(input: MemoryListInput, rows: list[Any], leg: _Leg | None) -> _ListPage:
     """The page of the namespace's `limit + 1` rows `rows`, with the per-item decisions of
     `leg` folded in by the list's order (`decision_mirror.fold`) when it read some, the
-    mirror read on past a leg of refused decisions the page took whole
-    (`decision_mirror.reads_on`)."""
+    mirror read on past a full leg the page reached past or that it ends the list short of
+    (`decision_mirror.reads_on`), so no refused decision changes the page."""
     if leg is None or not leg.folds:
         return _ListPage(rows[: input.limit], len(rows) > input.limit, min(len(rows), input.limit))
     mirror_leg = leg.mirror
@@ -1097,7 +1097,6 @@ def _fold(
     return decision_mirror.fold(
         rows,
         mirror_leg.rows,
-        mirror_leg.full,
         lambda r: str(r.memory_key) in mirror_leg.admitted,
         input.limit,
         lambda r: r.created_at,
@@ -1154,13 +1153,15 @@ async def _per_item_leg(
     input: MemoryListInput, mode: _PerItemMode | None, filters: Mapping[str, Any], start: int
 ) -> _Leg | None:
     """The leg of a recency list of the present (`mode`) over its namespace's per-item
-    decisions: at most `leg_size(limit)` of them, read with the list's `filters` from the
-    position `start` and admitted in one check (`decision_mirror.read_leg`). Under a scope
-    that counts, the decisions of the leg the caller is admitted to are counted as left
-    out (`per_item_scope.note_left_out`), so a caller admitted to none answers as for a
-    namespace without them. None for a list of no mode, and for one that does not fold
-    in a namespace with no live mirror read through its items. A list that folds none in
-    never fails on the leg: a failed read leaves its count unstated
+    decisions, read with the list's `filters` from the position `start` and admitted in
+    one check (`decision_mirror.read_leg`): at most `leg_size(limit)` of them for a list
+    that folds, every matching one up to `decision_mirror.MIRROR_FETCH_MAX` for one that
+    counts. Under a scope that counts, the decisions of the leg the caller is admitted to
+    are counted as left out (`per_item_scope.note_left_out`), so the count depends on no
+    decision the caller is refused below that many, and a caller admitted to none
+    answers as for a namespace without them. None for a list of no mode, and for one that
+    does not fold in a namespace with no live mirror read through its items. A list that
+    folds none in never fails on the leg: a failed read leaves its count unstated
     (`per_item_scope.note_uncounted`), as does a copy its check could not confirm now
     (`decision_mirror.read_leg`)."""
     if mode is None:
@@ -1220,11 +1221,13 @@ async def _read_leg(
     def key_of(row: Any) -> str:
         return str(row.memory_key)
 
+    # A list that counts reads every matching decision up to the cap, whatever its limit
+    # (`leg_size` of the cap is it), so no refused decision takes an admitted one's place.
     leg = await decision_mirror.read_leg(
         input.org,
         input.namespace,
         mirror,
-        input.limit,
+        input.limit if folds else decision_mirror.MIRROR_FETCH_MAX,
         partial(read, 0),
         key_of,
         counting=not folds,

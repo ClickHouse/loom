@@ -554,9 +554,10 @@ class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):
     # The namespace's own rows that match, in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
     # Total matches before top_k truncation, so callers can detect "there's more". It adds
-    # the per-item decisions you read among the first twice top_k (1,000 at most) matching
-    # decisions of the namespace's per-item sources; a decision past them is neither served
-    # nor counted, and a narrower since or until reaches it.
+    # the per-item decisions you read among the first 1,000 matching decisions of the
+    # namespace's per-item sources, whatever top_k, so those you cannot read change neither
+    # it nor the events served; a decision past them is neither served nor counted, and a
+    # narrower since or until reaches it.
     total_matching: int = 0
     # The `entity` asked, when the namespace's identity widened it to more stored names
     # or a person hides it (then no event matches it); omitted otherwise.

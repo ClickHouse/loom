@@ -2816,19 +2816,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
   collection's row first on a tie, before the limit. Only decisions are read, so no other
-  row of the mirror takes a place. A read of them that came back full and holds one the
-  caller is admitted to bounds the page: no collection row older than the last one read
-  is served, so the page can be short with `truncated` set, and the next page continues
-  both reads, from `offset` plus `rows_read` and the answer's `next_mirror_cursor`. A read
-  of refused decisions alone sets no bound and no `truncated`, and a refused decision left
-  unread sets no `truncated` either, so a caller admitted to none gets, at every `limit`,
-  the page of a collection without them. A page that takes every decision of such a full
-  read, or that would end the list short of it, reads on past it before it is served, so
-  an admitted decision behind it places on this page or sets `truncated` for a later one,
-  three times as many again each time and at
-  least 64, under the same plan (`decision_mirror.reads_on`, `read_on`), until a read
-  holds an admitted decision, the decisions end or the page has read 1,000 of them, which
-  takes three reads on at most. The position counts the
+  row of the mirror takes a place. A refused decision takes no place on the page and sets
+  no `truncated`, read or left unread. A page that reaches past a read that came back
+  full, taking every decision of it and then a collection row or ending short of its
+  `limit`, or that would end the list short of it, reads on past it before it is served,
+  so an admitted decision behind it places on this page or sets `truncated` for a later
+  one, three times as many again each time and at least 64, under the same plan
+  (`decision_mirror.reads_on`, `read_on`), until the page no longer reaches past the read,
+  the decisions end or the page has read 1,000 of them, which takes three reads on at
+  most. Below that, the page's entries and its `truncated` are those of a mirror without
+  the refused decisions, so a caller admitted to none gets, at every `limit`, the page of
+  a collection without them, and the next page continues both reads, from `offset` plus
+  `rows_read` and the answer's `next_mirror_cursor`. The position counts the
   mirror rows read, refused ones included, so it travels sealed
   (`secrets_at_rest.seal_handle`, at a fixed width) under a MAC bound to the caller and
   every field of the request that chooses rows: no answer states how many decisions the
@@ -2837,7 +2836,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   offset pager without `mirror_cursor` folds none, so its offsets keep meaning the
   collection's rows, and its answer names `mirror_cursor` in `applied` (reason
   `per_item_not_folded`) in a collection with a mirror. A list without `include_per_item`
-  reads the same bounded leg and counts the admitted rows in `applied` as left out. A
+  reads every matching decision from the same position up to 1,000, whatever its
+  `limit`, in one statement and one admission check, and counts the admitted ones in
+  `applied` as left out, so no refused decision takes an admitted one's place in the
+  count; an admitted decision past that read is not counted. A
   row whose item's copy is past its source's recheck age, with no live answer from that
   source, is neither admitted nor refused, so the entry then names no count
   (`left_out: null`), as after a failed read. The two reads run side by side. The
@@ -2846,31 +2848,26 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   have none and every list asks; a mirror this process registers drops the entry.
   Admission still binds only the live mirror the request's plan reads afresh, as for
   precedents and search.
-- **The bound a full read sets.** Admission is decided per item after the read, so the
-  bounded read holds refused decisions too, and only an admitted one turns a full read
-  into a bound. Two trade-offs follow from keeping each page's reads bounded. A caller
-  admitted to a decision among a full read learns from the short page that at least
-  twice the page's `limit` of per-item decisions match its filters ahead of the
-  collection's next row, and by varying `limit` how many refused ones match ahead of the
-  one it reads, up to 1,000; no key or text of them. And a full read of refused ones
-  sets no bound, so a page that took all of it, or that would end the list short of it,
-  reads on, at least quadrupling the read, to find whether an admitted decision places on
-  the page or follows it: at most 1,000 decisions a
-  page, read in three reads on at most, each a mirror read, a records read and one
-  admission check, whose count no answer states. An admitted decision behind more
-  refused ones than that comes on a later page after collection rows older than it, or
-  on none once the collection's rows end first; a narrower filter reaches it. Removing
-  that would take reading the mirror on until the page fills, a scan of every refused
-  decision for each page, or an admission decided in the statement, which no predicate
-  over the stored row can make. A caller whose plan binds no source reads no leg.
-  `memory.timeline` has no pages, so it takes no bound: it merges the admitted rows of
-  the first twice its `top_k` (1,000 at most) matching mirror decisions, read with no
-  total, into the collection's events and adds them to `total_matching`, and never
-  leaves a collection event out for them, so a caller admitted to none answers as for a
-  collection without them. An admitted decision past that read is not served, and a
-  narrower `since` or `until` reaches it; whether it is served tells a caller admitted
-  to it how many refused decisions match ahead of it, up to the read's size, as a
-  list's bound does.
+- **Reading on past a full read.** Admission is decided per item after the read, so the
+  bounded read holds refused decisions too, and a page cut where a full read ended would
+  be short by the refused decisions it read: by varying `limit` a caller admitted to one
+  of them could tell how many refused ones match ahead of it. So a page never stops at
+  the read's end: one that would reach past it reads on, at least quadrupling the read,
+  until the page no longer does: at most 1,000 decisions a page, read in three reads on
+  at most, each a mirror read, a records read and one admission check, whose count no
+  answer states. The trade-off of keeping each page's reads bounded is at that cap: an
+  admitted decision behind more refused ones than that comes on a later page after
+  collection rows older than it, or on none once the collection's rows end first; a
+  narrower filter reaches it. Removing that would take a scan of every refused decision
+  for each page, or an admission decided in the statement, which no predicate over the
+  stored row can make. A caller whose plan binds no source reads no leg.
+  `memory.timeline` has no pages: it reads the first 1,000 matching mirror decisions in
+  its order, whatever its `top_k`, with no total, merges the admitted ones into the
+  collection's events and adds them to `total_matching`, and never leaves a collection
+  event out for them, so neither its events nor its count depends on a refused decision
+  below that many, and a caller admitted to none answers as for a collection without
+  them. An admitted decision past that read is neither served nor counted, and a
+  narrower `since` or `until` reaches it.
 - **Links.** `knowledge.get`'s `decided_in` ends that name a mirror decision are shown
   under the collection at its address there (`decision:<collection>/<key>`) with
   `access: per_item`, never the mirror's; a walk reads the decision's own links at its
