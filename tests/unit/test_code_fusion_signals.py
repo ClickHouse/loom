@@ -347,6 +347,65 @@ def test_a_question_about_an_omitted_option_keeps_its_default(query: str) -> Non
     assert _first_script_hit([table, guard], query).body == table.body
 
 
+def test_a_follow_up_can_supply_another_option_outside_the_object() -> None:
+    table, guard = _script_chunks(
+        "export const config = { limit: 1, fast: false, truncate: false };\n"
+        "function validate(t) { if (t.limit && t.fast && t.truncate) throw Error(); }\n"
+    )
+    table.score, guard.score = 0.030, 0.026
+    query = "What does api.read({limit: 3, fast: true}) return? What if I also "
+    assert _first_script_hit([table, guard], query + "set truncate: true?").body == guard.body
+    assert _first_script_hit([table, guard], query + "omit truncate?").body == table.body
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "default: true, limit: 3",
+        "limit: 3, defaults: false",
+        '"default": true, limit: 3',
+        'limit: 3, mode: "default"',
+        "mode: 'defaults', limit: 3",
+        "mode: 'default', limit: 3, fast: true",
+    ],
+)
+def test_default_in_an_option_key_or_value_does_not_request_the_table(options: str) -> None:
+    table, guard = _script_chunks(
+        "export const config = { limit: 1, default: false, defaults: true, mode: 'auto' };\n"
+        "function validate(t) {\n"
+        "    if (t.limit && (t.default || t.defaults || t.mode)) throw Error();\n}\n"
+    )
+    table.score, guard.score = 0.030, 0.026
+    query = f"What does api.read({{{options}}}) return?"
+    assert _first_script_hit([table, guard], query).body == guard.body
+    explicit = f"What default applies if I pass {{{options}}}?"
+    assert _first_script_hit([table, guard], explicit).body == table.body
+
+
+def test_only_the_requested_member_can_displace_its_option_table() -> None:
+    table, reader, writer, helper = _script_chunks(
+        "export const config = {\n    limit: 1, fast: false, mode: 'auto',\n"
+        "    read(opts) {\n        if (opts.limit) return opts.fast;\n    },\n"
+        "    write(opts) { if (opts.limit && opts.fast) throw Error(); }\n};\n"
+        "function validate(opts) { if (opts.limit && opts.fast) throw Error(); }\n"
+    )
+    table.score, reader.score, writer.score, helper.score = 0.030, 0.026, 0.026, 0.026
+    units = [table, reader, writer, helper]
+    query = "What does config.read({limit: 3, fast: true}) return?"
+    assert _first_script_hit(units, query).body == reader.body
+    for other in (
+        "What does config contain for {limit: 3, fast: true}?",
+        "What does config.read({limit: 3, fast: true}) return if I omit mode?",
+        "What does config.read({limit: 3, fast: true}) default to?",
+        "What does config contain after config.read({limit: 3, fast: true})?",
+        "What does config.send({limit: 3, fast: true}) return?",
+        "What does other.config.read({limit: 3, fast: true}) return?",
+    ):
+        assert _first_script_hit(units, other).body == table.body
+    reader.score = 0.010
+    assert _first_script_hit(units, query).body == table.body
+
+
 @pytest.mark.parametrize(
     ("query", "helper_name", "guard"),
     [

@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
 from server.code.app.search.script_evidence import (
+    _CALL,
     _LOOKUP,
     _MAX_BODY,
     _MAX_READS,
@@ -29,7 +30,10 @@ from server.code.domain.index.question_kind import asks_about_behavior
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit
 
-_OPTION_KEY = re.compile(r"[,{]\s*([a-z]\w*)\s*:")
+_OPTION_KEY = re.compile(
+    r"""([,{])\s*(['"]?)([a-z]\w*)\2\s*:\s*"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)?"""
+)
 _RECEIVER_FIELD = re.compile(r"(?<![.\w$])([a-zA-Z_$][\w$]*)\.([a-z]\w*)")
 _MEMBER_READ = re.compile(r"\.([a-z]\w*)")
 _MEMBER_WRITE = re.compile(
@@ -44,13 +48,29 @@ _OPTIONS_TABLE = re.compile(
 )
 
 
+def _option_names(text: str) -> set[str]:
+    return {match[3] for match in _OPTION_KEY.finditer(text)}
+
+
 def _table_fields(unit: CodeUnit) -> set[str]:
     # An outline can omit lines from the original declaration. Its
     # documentation and string literals can also contain example keys.
     if unit.elided or not 0 < len(unit.body) <= _MAX_BODY:
         return set()
     code = _NON_CODE.sub(" ", unit.body)
-    return set(_OPTION_KEY.findall(code)) if _OPTIONS_TABLE.match(code) else set()
+    return _option_names(code) if _OPTIONS_TABLE.match(code) else set()
+
+
+def _table_scope(lead: CodeUnit, unit: CodeUnit, mentioned: Counter[str], request: str) -> bool:
+    owner, _, method = unit.symbol.rpartition("::")
+    table = bare_name(lead.symbol)
+    if table not in mentioned:
+        return owner == lead.symbol.rpartition("::")[0]
+    # Naming the table preserves its declaration unless the question calls its own method.
+    if owner != lead.symbol or mentioned[table] != 1 or request.count("(") != 1:
+        return False
+    call = _CALL.search(request)
+    return bool(call and call[1] == table and call[2] == method and "{" in call[3])
 
 
 def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
@@ -120,19 +140,19 @@ def prefer_option_checks(
     from server.code.app.answer_excerpts import called_names
     from server.code.app.search.function_question import asks_for_behavior_source
 
-    if (
-        len(query) > 2048
-        or not query.rstrip().endswith("?")
-        or "}" not in query
-        or re.search(r"\bdefaults?\b", query, re.I)
-    ):
+    if len(query) > 2048 or not query.rstrip().endswith("?") or "}" not in query:
         return
-    names = set(_OPTION_KEY.findall(query))
+    names = _option_names(query)
     if not 1 <= len(names) <= 8 or not asks_for_behavior_source(query):
         return
-    mentioned = set(re.findall(r"[a-zA-Z_$][\w$]*", query))
-    supplied = set(re.findall(r"\b([a-z]\w*)\s*:", query))
-    targets = called_names(query) or mentioned - supplied
+    # A key or a quoted value can itself say "default".
+    request = _OPTION_KEY.sub(r"\1", query)
+    if re.search(r"\bdefaults?\b", request, re.I):
+        return
+    mentioned = Counter(re.findall(r"[a-zA-Z_$][\w$]*", request))
+    # A follow-up can set another field outside the object literal.
+    supplied = names.union(re.findall(r"\b([a-z]\w*)\s*:", request))
+    targets = called_names(request) or mentioned.keys() - supplied
     choices: dict[str, list[int]] = {}
     tables: dict[str, set[str]] = {}
     reads = 0
@@ -152,13 +172,10 @@ def prefer_option_checks(
             if lead.path not in tables:
                 fields = _table_fields(lead)
                 # The declaration can be the only evidence for an omitted field.
-                requested = bare_name(lead.symbol) in mentioned or (fields - supplied) & mentioned
+                requested = (fields - supplied) & mentioned.keys()
                 tables[lead.path] = set() if requested else names.intersection(fields)
             shared = tables[lead.path]
-            if (
-                len(shared) < 2
-                or lead.symbol.rpartition("::")[0] != unit.symbol.rpartition("::")[0]
-            ):
+            if len(shared) < 2 or not _table_scope(lead, unit, mentioned, request):
                 continue
         elif (
             lead.kind == "function"
