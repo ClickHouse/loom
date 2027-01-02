@@ -434,6 +434,22 @@ judge: such a reader is served its counts only in an org that may hold no labell
 ([labels](../../architecture/labels.md#counts-over-every-document)). A
 `namespace.snapshot`'s audit tail leaves these counts out for every caller.
 
+A source exclusion's `knowledge.source.exclude` row counts in `retired` the copies the
+call retired, an email thread's other parts among them, which are those its caller's
+labels let it read. For a source whose copies live in the namespace, its other fields are
+the list's entries, which every reader of the namespace is shown, and what the caller
+sent: `add` and `address_hmacs` count and key the entries the call listed, an email thread
+once at its first part's address whichever part was named, and `released_hmacs` keys
+those let back in that the list held. So the row goes to every reader of the namespace
+and a document check keeps its verdict. `label_hmacs` names the lapsed removal entries
+the count was taken under, and `retired` is served or read as null beside
+`counts_withheld: true` exactly as the counts above. A mirrored source's row holds no
+count and no hash, as list and inspect show none of its list, so a document check finds
+no exclusion of a mirrored source's document. A row an earlier build wrote for such a
+source, which lists an address but answers `excluded` 0 and names no `label_hmacs`, is
+read without its counts and hashes and matched by no document check; one that only let
+documents back in cannot be told from a namespace source's and is read as stored.
+
 `audit.list` answers `row_hash` only beside the subject it covers. A row whose returned
 subject leaves a name, a count or an error's text out (a cut failure reason, an
 erasure's or a source purge's counts, a legal hold op's or a source op's counts, a
@@ -718,11 +734,28 @@ governs from the item the row names by a keyed hash of its address
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). An
 access row of such a call the item's list refuses or that fails before the list admits its
 caller, or of a repeat answered from a stored answer that served a mirrored item, is listed
-to no caller. A
+to no caller. The access rows of a read by id of a labelled row carry its label, and the
+call's row in the request ledger, filed under the same namespace, carries the same entry
+in its `row_labels` column: the readers of who called, which op and when
+(`agents.connected`, `namespace.summary`, `namespace.audit`, `cost.summary`,
+`session.receipt`, `erasure.export` and the rest) count and list it only for a caller who
+is served the access row, and no reader hands out the column
+([ledger rows of labelled calls](../../architecture/labels.md#ledger-rows-of-labelled-calls)).
+A
 `decision.review` row of a per-item decision that names no such item, as a build that
 wrote none stored it, is listed to no caller, and no count that judges audit rows by their
 labels includes it: it names the `review_rule` that let its reviewer review the decision,
 which only such a row names.
+A row of one document's removal, deferral, purge or rewrite (`knowledge.document.*`), or
+of a waiting erasure finished once its hold was released (`erasure.hold_wait.finished`),
+carries no label, though the document can be a copy the caller's labels leave out, so the
+same readers list it only to a caller whose label scope leaves no row of its namespace out
+([checking whether a document was deleted](../memory/retention-and-erasure.md#checking-whether-a-document-was-deleted)).
+A read of one namespace leaves those rows out in its statement, decided from the scope
+before any row is read, so its pages read none of them past, and answers
+`documents_withheld: true` when it does and its filters admit such a row; a read across
+the org leaves them out row by row, by the namespace each is filed under, and does not say
+so, which would tell that a namespace the caller is cut from holds such rows.
 The aggregates over the trail count only rows `audit.list` would list to their caller:
 `/v1/admin/audit.summary`'s counts by event type and their first and last times, and the
 last activity `admin.users` and an evidence pack's `grants` file answer for each account
@@ -732,6 +765,8 @@ for no caller, so an account whose only activity is such reads shows no last act
 Neither counts a row of a restricted namespace the caller may not read, of a namespace
 whose default label the request does not hold or of a collection it cannot read, nor an
 erasure row under `-` that names one, as an org-wide `audit.list` lists none of them.
+Neither counts a row of one document, which carries no label, unless the caller's label
+scope leaves no row of its namespace out, as `audit.list` lists it.
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or
@@ -1113,11 +1148,14 @@ All settings are in the [configuration reference](../../reference/configuration.
   fail-open writes whose insert raised since it started, its `memory.set` receipts that were
   not acknowledged, and its `memory.set.verdict` rows whose peers could not be read, in
   total and by event type: `GET /v1/health?include=events` reports them under `events.audit`
-  (`dropped`, `by_event_type`), and the `loom.audit.dropped` counter carries the same
-  numbers by `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While
-  the count is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
-  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
-  banner and `loom doctor --client` show it ([problem
+  (`dropped`, `by_event_type`) to a platform admin's token and, with auth off, to every
+  caller, since the count grows with every org's writes while ClickHouse refuses them, and
+  to anyone else `failures_seen`, true once the process lost a row; the
+  `loom.audit.dropped` counter carries the same numbers by `event_type`
+  ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count is above 0 the
+  process lists the problem `audit_writes_dropped` (`warn`) in the `problems` of
+  `/v1/health`, with the total and up to five event types for the callers shown the counts,
+  so the dashboard banner and `loom doctor --client` show it ([problem
   codes](../../operations/monitoring.md#v1health)). The count is the answering process's
   own, starts at 0 on a restart and names no org, namespace or actor. The verifier cannot
   report a row that was not inserted: no hash and no sealed count disagrees. The count is an

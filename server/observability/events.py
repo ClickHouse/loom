@@ -147,6 +147,9 @@ class AgentEvent:
     # `cost.summary` joins the row's compute by. '' for a row of no call, such as a worker
     # pass's outside a source turn, which the column stores as the zero UUID.
     call_tag: str = ""
+    # The labels of the row the call acts on, when the row is filed under that row's
+    # namespace, which the call reached through it (`event_source.ROW_LABELS`); ''.
+    row_labels: str = ""
 
     def to_row(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -188,6 +191,7 @@ class AgentEvent:
             "audience": self.audience,
             "unpriced_calls": min(self.unpriced_calls, _UINT16_MAX),
             "cost_by_model": _cost_entries(self.cost_by_model, self.upstream_cost_usd),
+            "row_labels": self.row_labels,
             "consumer": self.consumer,
             "traffic_class": self.traffic_class,
             # Which build wrote the row (the /v1/health field);
@@ -452,6 +456,26 @@ async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
         "loom.agent_events_private",
         [for_this_cell(event).to_row()],
         settings=dedup_settings(token, batched_insert_settings()),
+        required_columns=frozenset({"mirror_marked"}),
+    )
+
+
+async def write_marked_worker_event(event: AgentEvent) -> None:
+    """Commit a marked worker row, visible on return: a decision mining run of a source
+    whose counts no caller is shown (`source_names.spend_marked`), whose spend goes where a
+    marked request's goes. Like every marked row it lands in loom.agent_events_private,
+    which the queue never writes; an unmarked, request or reserved namespace's event is
+    refused (ValueError). Raises what the insert raises."""
+    from server.core.naming import is_reserved_name
+
+    if event.kind != "worker" or event.mirror_marked is not True:
+        raise ValueError("marked worker events require a marked worker row")
+    if is_reserved_name(event.namespace):
+        raise ValueError("a reserved namespace's event is not written here")
+    await get_client().insert(
+        "loom.agent_events_private",
+        [for_this_cell(event).to_row()],
+        settings=batched_insert_settings(),
         required_columns=frozenset({"mirror_marked"}),
     )
 

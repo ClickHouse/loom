@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs Serena, CodeGraph and other code graph tools
 
-_Updated December 30, 2026. ClickHouse makes ClickHouse Loom. Serena and CodeGraph facts are from their READMEs, read on that date. The other tools are compared on the two pages linked below, from their own docs._
+_Updated January 1, 2027. ClickHouse makes ClickHouse Loom. Serena and CodeGraph facts are from their READMEs, read on that date. The other tools are compared on the two pages linked below, from their own docs._
 
 ClickHouse Loom is the index to run when several coding agents share one server and a lesson that names a function or file has to come back flagged when that code changes. Serena and CodeGraph answer a different checkout.
 
@@ -40,7 +40,7 @@ ClickHouse Loom fits when several people, or several agents, must see the same c
 
 ## When ClickHouse Loom does not fit
 
-Do not pick ClickHouse Loom to index uncommitted edits. CodeGraph watches that checkout. Do not pick it when the agent only needs a language server against the open project and a shared server is unwanted. Serena is that process. One person who still wants ClickHouse Loom's index, without Docker, runs [Loom Lite](../use-cases/loom-lite.md) once the package is published. Until then, run the [full server](../getting-started/quickstart.md). Lite still indexes the mirror, not the uncommitted checkout.
+Do not pick ClickHouse Loom to index uncommitted edits. CodeGraph watches that checkout. Do not pick it when the agent only needs a language server against the open project and a shared server is unwanted. Serena is that process. One person who still wants ClickHouse Loom's index, without Docker, runs Loom Lite with `loom lite` (package command `clickhouse-loom-lite`). The engine is chDB and starts its own Keeper ([Loom Lite](../use-cases/loom-lite.md)). Lite still indexes the mirror, not the uncommitted checkout.
 
 <script type="application/ld+json">
 {

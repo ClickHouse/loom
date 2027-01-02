@@ -1,7 +1,9 @@
 """`facts.list`, `facts.related` and a labeled walk serve a relation only while a live
 row's current value states it, against ClickHouse. Each test writes in its own org and
 reads what the handlers return; the relink pass is reported as having gone past every
-namespace unless a test says otherwise.
+namespace unless a test says otherwise. One case reads pairs at a past time, by a walk
+and by a search's expansion, which leave out the versions an expiry anonymized as a
+relation read does.
 
 The statements a relation read sends once the pass has gone past its namespace, and
 the rows a list by subject reads, hold on every supported ClickHouse release: CI runs
@@ -155,7 +157,8 @@ async def _related(org: str, entity: str = "alice", **args: Any) -> set[str]:
 
 
 async def _walked(org: str, seed: str = "alice", **args: Any) -> set[str]:
-    """The entities a labeled `facts.traverse` from `seed` reaches, read anew."""
+    """The entities a `facts.traverse` from `seed` reaches, read anew: labeled unless
+    `args` say otherwise."""
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts
 
@@ -531,6 +534,67 @@ async def test_a_relation_of_versions_an_expiry_anonymized_is_not_served_at_a_pa
     assert await _until(then, lambda got: mentors in got) == {mentors}
     assert await _related(org, as_of=yesterday) == {"dana"}
     assert await _walked(org, as_of=yesterday) == {"dana"}
+
+
+async def _expanded(ch: Any, org: str, date: str) -> set[str]:
+    """The entities a graph-mode search expands `alice` to at the query's `date`."""
+    from server.memory.app.retrieval import fetch_graph_neighbors
+
+    found = await fetch_graph_neighbors(
+        ch, org=org, namespace=NS, seed_entities=["alice"], query_date=date
+    )
+    return set(found)
+
+
+async def test_a_pair_of_versions_an_expiry_anonymized_is_followed_at_no_past_time(org, ch) -> None:
+    # Fails when a walk over pairs with `as_of`, or a search's expansion at that date,
+    # follows a pair only versions at or below the key's newest version an expiry
+    # anonymized named, or does not follow one a later version of the key names: the row
+    # is live again and `memory.history` lists the earlier versions without their text.
+    from server.memory.api.models_crud import MemoryTouchInput
+    from server.memory.app.handlers import handle_memory_touch
+
+    now = naive_utc_now().replace(microsecond=0)
+    began, during, ends = (now + timedelta(days=d) for d in (-30, -20, 1))
+    date = during.date().isoformat()
+
+    async def then() -> set[str]:
+        return await _walked(org, labeled=False, as_of=during)
+
+    # The pair's observation has a recorded end, so a read at a past time asks for a row
+    # that named the pair at any of its values and was not withdrawn. The key's row is
+    # never withdrawn here.
+    await _set(
+        org,
+        "team",
+        "Alice pairs with Bob on reviews",
+        entities=["alice", "bob"],
+        valid_at=began,
+        valid_to=ends,
+    )
+    assert await _until(then, lambda got: "bob" in got) == {"bob"}
+    assert await _expanded(ch, org, date) == {"bob"}
+
+    touched = await handle_memory_touch(
+        MemoryTouchInput(
+            org=org,
+            namespace=NS,
+            agent="bot",
+            memory_key="team",
+            ttl_seconds=1,
+            on_expire="anonymize",
+            expire_reason="retention",
+        )
+    )
+    assert touched.touched
+    assert await _until(lambda: _anonymized_by_an_expiry(org, ch, "team"), bool)
+    # Every version that named the pair is at or below the anonymized one.
+    assert await then() == set()
+    assert await _expanded(ch, org, date) == set()
+
+    await _set(org, "team", "Alice shares a rota with Dana", entities=["alice", "dana"])
+    assert await _until(then, lambda got: "dana" in got) == {"dana"}
+    assert await _expanded(ch, org, date) == {"dana"}
 
 
 async def test_a_deleted_source_is_reported_deleted_where_the_rule_does_not_yet_apply(

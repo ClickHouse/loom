@@ -226,6 +226,11 @@ has an entry in `governance_journal.REMOVAL_PATHS`:
   every shell stamped since the lap its restored status row names
   ([lifecycle](memory-architecture.md#lifecycle)).
 
+A path has one class. Where a replace or housekeeping path holds a delete that stands on
+the other's ground, its reason names that delete and the ground: `store.derived` is a
+replace path, and its reason names the lineage edges whose removal an erasure's record
+covers.
+
 A replace or housekeeping path runs inside `not_journalled(path)`, around its delete calls
 or the worker pass that makes them, and an erasure saga's steps run inside
 `journalled_by("erasure.request")`, as do the runners and the index rebuild that finish an

@@ -29,6 +29,10 @@ from server.operations.registry import ALL_OPERATIONS
 from tests.fixtures.ledger_rows import event_row, insert_sql, n1_event_row
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
+# No decision mining row books to a source (`test_cost_summary_mining_withheld.py`).
+pytestmark = pytest.mark.usefixtures("no_mined_source")
+
+
 FROM = date(2026, 9, 1)
 TO = date(2026, 9, 14)
 real_sql = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -157,7 +161,8 @@ def test_the_statement_groups_by_the_folded_id(dim: str, include_cache: bool) ->
     order = "turn_key = '' DESC, calls > 0 DESC, start_ms DESC"
     assert f"GROUP BY turn_key ORDER BY {order} LIMIT 5000" in sql
     assert "WHERE org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" in sql
-    assert "AND mirror_marked = 0 AND namespace = {ns:String} GROUP BY" in sql
+    served = cost_store.EVENTS_SERVED
+    assert f"AND mirror_marked = 0 AND namespace = {{ns:String}}{served} GROUP BY" in sql
     assert (cost_store.CACHE_SELECT in sql) is include_cache
     assert sent == {**params, "read_ops": list(cost_store.READ_OPS)}
 
@@ -169,7 +174,8 @@ def test_a_marked_reader_reads_marked_rows_and_no_other_dimension_is_grouped() -
             "", {}, dim="session_id", include_cache=False, include_marked=True, ch=ch
         )
     )
-    assert "BETWEEN {from_d:Date} AND {to_d:Date} GROUP BY turn_key" in ch.calls[0][0]
+    served = cost_store.EVENTS_SERVED
+    assert f"BETWEEN {{from_d:Date}} AND {{to_d:Date}}{served} GROUP BY turn_key" in ch.calls[0][0]
     with pytest.raises(AssertionError):
         asyncio.run(
             cost_store.turn_rows(

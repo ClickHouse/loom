@@ -867,7 +867,10 @@ no secret:
   `datetime` or `json`), `item` (the columns that hold a row's `id`, `title`, `url`,
   `status`, `updated_at` and `placement`), `max_rows` (1 to 1,000, default 100) and
   `max_result_bytes` (1,024 to 4,000,000, default 1,048,576, and at most
-  `read_limits.content_bytes`). A `POST` needs `read_post`.
+  `read_limits.content_bytes`). A `POST` needs `read_post`. Besides a read mapping's
+  results, an operation's `result` may be `feed`, which reads the answer as an RSS 2.0
+  or Atom feed and answers one row per entry
+  ([read a feed](../docs/guides/live-mapped-operations.md#read-a-feed)).
 
 A service record is an operator's record owned by `service`, bound to the live
 profile's digest, with its generation equal to the secret's version:
@@ -923,11 +926,11 @@ organizations approved.
 their digests go into the routes file: a worker build that knows no `live_ops`
 refuses to start on a configuration that holds it, and a worker whose configuration
 does not turn it on answers the route `404`, which Loom reads as `denied`. Mount a
-profile with a `credential` block or `service_headers` only once every replica runs a
-build that reads it: an earlier build refuses to start on it. Add `live_ops` to Loom's
-routes file only once every Loom server runs a build that reads it: an earlier build
-refuses to load a routes file that holds the key. Before rolling a Loom server back to
-such a build, remove the key.
+profile with a `credential` block, `service_headers` or a `feed` operation only once
+every replica runs a build that reads it: an earlier build refuses to start on it. Add
+`live_ops` to Loom's routes file only once every Loom server runs a build that reads
+it: an earlier build refuses to load a routes file that holds the key. Before rolling a
+Loom server back to such a build, remove the key.
 
 **The grant.** It is signed by the issuer key of a read grant, for the same audience
 and at most 30 seconds. Its `grant` holds `version` (1), `request_id`, `operation`

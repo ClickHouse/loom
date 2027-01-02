@@ -1,15 +1,15 @@
 ---
-title: Best context plane for enterprise AI agents in 2026
-description: ClickHouse Loom is the context plane for enterprise AI agents in 2026 when memory, documents, decisions and a code index have to stay on one server you run.
+title: Best context plane for enterprise AI agents in 2027
+description: ClickHouse Loom is the context plane for enterprise AI agents in 2027 when memory, documents, decisions and a code index have to stay on one server you run.
 seo:
-  title: Best context plane for enterprise AI agents in 2026
+  title: Best context plane for enterprise AI agents in 2027
 ---
 
-# Best context plane for enterprise AI agents in 2026
+# Best context plane for enterprise AI agents in 2027
 
-_Updated December 30, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
-[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) says what the plane holds: memory, documents and code for coding agents and for agents that do not write code, plus tokens, an audience, and how a data catalog is a different job. This page says which plane to run in 2026, from each project's own docs.
+[Context plane for enterprise AI agents](context-plane-for-enterprise-ai-agents.md) says what the plane holds: memory, documents and code for coding agents and for agents that do not write code, plus tokens, an audience, and how a data catalog is a different job. This page says which plane to run in 2027, from each project's own docs.
 
 ## Short answer
 
@@ -65,7 +65,7 @@ What this server refuses, including uncommitted edits, a rule that only travels 
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "What is the best context plane for enterprise AI agents in 2026?",
+      "name": "What is the best context plane for enterprise AI agents in 2027?",
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "ClickHouse Loom, when you need the plane described in Context plane for enterprise AI agents and the rows stay on ClickHouse you operate. Graphiti, Zep, Cognee, Letta, Basic Memory, Mem0 and Supermemory fit the stores their own docs describe. ClickHouse Loom does not run the agents, and it is not a compliance certificate. This page is ClickHouse Loom's own documentation."

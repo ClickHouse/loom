@@ -1,7 +1,8 @@
 """Pure classifiers over the question text and its parsed intent: which shape
 a question has (count, set, when, chain, inference, affect, preference,
-recommendation, mention-time, decisive, latest-word, multi-hop) decides the
-retrieval legs, the gate override and the synthesis notes."""
+recommendation, mention-time, decisive, latest-word, multi-hop, list,
+single-fact) decides the retrieval legs, the gate override and the synthesis
+notes."""
 
 from __future__ import annotations
 
@@ -226,11 +227,30 @@ def _parse_options_safe(question: str) -> dict[str, str]:
 _TEMPORAL_OPS = frozenset({"date_span", "count"})
 # The intent grammar abstains on most free-form temporal questions ("how long
 # did X take", "what changed since March", "which came first"), so the layout
-# also reads the question itself. Ordering only — never a filter — so a false
-# positive costs nothing but a different row order.
+# also reads the question itself. Ordering only, never a filter.
+# "since" counts only when a time expression follows it. A causal "since"
+# ("since the user asked") is not a question about when.
+_MONTH = (
+    "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?"
+    "|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+_WEEKDAY = (
+    "mon(?:day)?|tues(?:day)?|wed(?:nesday)?|thu(?:rs(?:day)?)?"
+    "|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+)
+_SINCE_TIME = (
+    r"(?:"
+    r"\d{4}(?:-\d{1,2}-\d{1,2})?"
+    r"|yesterday|today|tomorrow|then|now"
+    rf"|(?:last|this|past|previous|next)\s+(?:week|month|year|night|weekend|{_WEEKDAY})"
+    r"|(?:\d+|a|an|one|two|three|few|several)\s+(?:day|week|month|year)s?\s+ago"
+    rf"|(?:(?:last|this|past|next)\s+)?(?:{_WEEKDAY}|{_MONTH})"
+    r")"
+)
 _TEMPORAL_CUE_RE = re.compile(
-    r"\b(when|how long|since|before|after|first|then|timeline|history|sequence|"
-    r"in order|chronolog\w*|changed|evolv\w*|over time|progress\w*|earliest|oldest)\b",
+    r"\b(?:when|how long|before|after|first|then|timeline|history|sequence|"
+    r"in order|chronolog\w*|changed|evolv\w*|over time|progress\w*|earliest|oldest)\b"
+    rf"|\bsince\s+{_SINCE_TIME}\b",
     re.I,
 )
 _LATEST_CUE_RE = re.compile(r"\b(latest|most recent|current(ly)?|now|newest|last)\b", re.I)
@@ -411,3 +431,170 @@ _FIRST_PERSON_RE = re.compile(r"\b(I|I've|I'm|I'd|I'll|my|me|mine|we|our)\b")
 def _is_first_person_question(question: str) -> bool:
     """A question about the user's own events, purchases or statements."""
     return bool(_FIRST_PERSON_RE.search(question or ""))
+
+
+# A list asks for plural items, or says so ("list", "all", "every"). "Which
+# region" names one thing; "which regions" and "list the regions" do not.
+_FACT_HEAD_RE = re.compile(
+    r"^\s*(?:(?:in|on|at|to|for|from|of)\s+)?(?:who|what|when|where|which)\b",
+    re.IGNORECASE,
+)
+_LIST_CUE_RE = re.compile(r"\b(?:list|all|every(?:thing|one)?)\b", re.IGNORECASE)
+_ORDER_LIST_RE = re.compile(
+    r"\b(?:chronological\s+)?order\s+of\b"
+    r"|\bin\s+(?:chronological|the)\s+order\b"
+    r"|\bchronological\s+order\b"
+    r"|\bsequence\s+of\b",
+    re.IGNORECASE,
+)
+_DETAILED_RE = re.compile(
+    r"\b(?:why|how|explain|describe|summar(?:y|ize|ise)|overview)\b"
+    r"|^\s*what\s+(?:do|does|did)\s+(?:we|you|i)\s+know\b",
+    re.IGNORECASE,
+)
+_HEAD_SKIP = frozenset(
+    {
+        "is",
+        "are",
+        "was",
+        "were",
+        "do",
+        "does",
+        "did",
+        "has",
+        "have",
+        "had",
+        "the",
+        "a",
+        "an",
+        "my",
+        "our",
+        "your",
+        "their",
+        "his",
+        "her",
+        "its",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "at",
+        "from",
+        "by",
+        "with",
+        "about",
+        "there",
+        "that",
+        "this",
+        "these",
+        "those",
+    }
+)
+# A word that ends in s and is one thing. Irregular plurals are listed apart.
+_SINGULAR_S = frozenset(
+    {
+        "this",
+        "is",
+        "was",
+        "has",
+        "does",
+        "his",
+        "its",
+        "as",
+        "us",
+        "bus",
+        "plus",
+        "status",
+        "species",
+        "series",
+        "news",
+        "lens",
+        "atlas",
+        "alias",
+        "canvas",
+        "chaos",
+        "bias",
+        "focus",
+        "virus",
+        "campus",
+        "crisis",
+        "process",
+        "yes",
+        "always",
+        "across",
+        "business",
+        "address",
+        "success",
+        "access",
+        "gas",
+    }
+)
+_IRREGULAR_PLURAL = frozenset(
+    {
+        "people",
+        "children",
+        "men",
+        "women",
+        "mice",
+        "feet",
+        "teeth",
+        "geese",
+        "oxen",
+        "criteria",
+        "phenomena",
+    }
+)
+
+
+def _plural_noun(word: str) -> bool:
+    """Whether `word` is a plural noun. A closed list of singulars that end in s,
+    plus a regular ending. Pure."""
+    w = (word or "").lower()
+    if w in _IRREGULAR_PLURAL:
+        return True
+    if len(w) < 3 or w in _SINGULAR_S or w.endswith("ss"):
+        return False
+    return w.endswith(("ies", "ses", "xes", "zes", "ches", "shes", "s"))
+
+
+def _answer_noun(query: str) -> str:
+    """The noun the question asks for: the first content word after the wh-word,
+    or the plural word after one adjective ("jelly factories"). Pure."""
+    rest = _FACT_HEAD_RE.sub("", query or "", count=1)
+    content: list[str] = []
+    for word in re.findall(r"[A-Za-z][A-Za-z'-]*", rest):
+        if word.lower() in _HEAD_SKIP:
+            if content:
+                break
+            continue
+        content.append(word)
+        if _plural_noun(word) or len(content) == 2:
+            break
+    if len(content) == 2 and _plural_noun(content[1]) and not _plural_noun(content[0]):
+        return content[1]
+    return content[0] if content else ""
+
+
+def is_list_question(query: str) -> bool:
+    """Whether the question asks for plural items: a plural noun, or an explicit
+    list, all, or every. "Which X" with a singular X is not a list. An ordering
+    ("the order of the trips") is the whole set. Pure."""
+    q = (query or "").strip()
+    if not q:
+        return False
+    if _LIST_CUE_RE.search(q) or _ORDER_LIST_RE.search(q):
+        return True
+    if not _FACT_HEAD_RE.search(q):
+        return False
+    noun = _answer_noun(q)
+    return bool(noun) and _plural_noun(noun)
+
+
+def is_single_fact_question(query: str) -> bool:
+    """Whether the question asks for one fact: who, what, when, where, or which,
+    with a singular noun. How, why, a summary, and a list stay out. Pure."""
+    q = (query or "").strip()
+    if not q or is_list_question(q) or _DETAILED_RE.search(q):
+        return False
+    return bool(_FACT_HEAD_RE.search(q))

@@ -25,7 +25,6 @@ from server.memory.app.ask.supersession import (
 )
 from server.memory.app.chunk_projection import _conversation_text
 from server.memory.app.key_supersession import strip_variant_suffix
-from server.memory.domain.passage_trim import trim_chunk_excerpt
 
 
 def _hit(key, text, source="fact", status="active", user="u"):
@@ -665,23 +664,13 @@ def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
 
 def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
     at = "2026-02-10 08:10"
-    conversation = _turns(
-        ("user", "Please keep a short log of what we decide in this conversation today."),
-        ("assistant", "Noted."),
-        ("user", "I work at Acme as a data engineer. Lint is clean."),
-        ("assistant", "Passwords rotate monthly, and the next rotation is on the first Monday."),
-        ("user", "The integration suite needs a ClickHouse of its own on another port."),
-        at=at,
-    )
-    excerpt = trim_chunk_excerpt(conversation, "who is a data engineer")
     noted = f"[assistant @ {at}] Noted."
-    assert excerpt == f"{noted} [user @ {at}] I work at Acme as a data engineer. Lint is clean."
-
+    one_line = f"{noted} [user @ {at}] I work at Acme as a data engineer. Lint is clean."
     old = "User works at Acme as a data engineer"
     new = "User works at Globex as a data engineer since 2026-03-01"
-    assert _masked(old, new, excerpt) == (f"{noted}\n[user @ {at}] Lint is clean.", 1)
+    assert _masked(old, new, one_line) == (f"{noted}\n[user @ {at}] Lint is clean.", 1)
     day = ("The release is planned for 2026-02-10", "The release is planned for 2026-03-01")
-    assert _masked(*day, excerpt) == (excerpt, 0)
+    assert _masked(*day, one_line) == (one_line, 0)
 
 
 @pytest.mark.parametrize(

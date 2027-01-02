@@ -2029,18 +2029,22 @@ exist:
   call that names a namespace with no members. Its audit rows move no account's last
   activity there or in an evidence pack's `grants` file.
 - The platform-admin diagnostics that name a namespace, an agent or a request
-  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` grouped
-  by namespace or agent), and the counts of `audit.summary`, leave the namespace's rows
-  out in their statements for each caller the gate refuses at viewer, before a group, a
-  sum or a limit, and `events.tail` or `audit.summary` naming it answers as for a
-  namespace with no rows. A number keyed by nothing inside a namespace is whole:
-  `fleet.cost` grouped by org includes its rows. When the restricted set of an org they
-  read cannot be read, the reads that leave rows out answer 503; `fleet.cost` grouped by
-  org does not ask for it. `audit.summary` also leaves out, as an org-wide `audit.list`
+  (`/v1/admin/events.tail`, `budget.violations`, `consumers`, and `fleet.cost` in every
+  grouping), and the counts of `audit.summary`, leave the namespace's rows out in their
+  statements for each caller the gate refuses at viewer, before a group, a sum or a
+  limit, and `events.tail` or `audit.summary` naming it answers as for a namespace with
+  no rows. `fleet.cost` grouped by org counts the namespaces of each org the caller may
+  read: a row that took the others would tell their cost beside the rows grouped by
+  namespace. When the restricted set of an org they read cannot be read, the reads that
+  leave rows out answer 503. `events.tail`, `budget.violations`, `consumers`,
+  `fleet.cost`, `vector_search.report` and the repositories of `workers.status` leave
+  out a namespace whose default label the caller does not hold the same way, and answer
+  503, or leave the repositories out, when an org's label state cannot be read
+  ([labels](labels.md)). `audit.summary` also leaves out, as an org-wide `audit.list`
   does, the rows of a namespace whose default label the request does not hold and of a
   collection the caller cannot read, an erasure row under `-` that names one, and a row
-  that names a labelled row the caller's label scope does not admit. Such a row counts for
-  no event type and moves no first or last time
+  that names a labelled row the caller's label scope does not admit. Such a row counts
+  for no event type and moves no first or last time
   ([counts of audit rows](labels.md#audit-rows-of-labelled-rows)).
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets the answer and the suggestions a missing name gets (`UNKNOWN_NAMESPACE`, or
@@ -3375,21 +3379,49 @@ of those orgs. A row of a registered bot (`sa:<name>`) or of one of its agents
 operator cutoff's or SCIM's, and so does a row such a bot or agent revoked: a row is the
 org's whose bot its key or its revoker names. An `sa:` subject that is no registered
 bot's, such as a person's own token, names no org and is listed. A decision it cannot
-read in one org answers 503 for the whole read, and so does a restricted set a diagnostic
-cannot read in an org it reads; `workers.status` leaves its repositories out instead and
-answers the rest.
+read in one org answers 503 for the whole read, and so does a restricted set or a label
+state a diagnostic cannot read in an org it reads; `workers.status` leaves its
+repositories out instead and answers the rest. It also leaves out the repositories a
+diagnostic leaves out of an org it reads: a restricted one the caller may not read and one
+whose default label it does not hold. The document anchor, memory link and vocabulary ref
+workers' pass outcomes count the repositories they skipped and name none of them; the
+server log names them.
 
 What names no org and holds for every org is served or set only where every org of the
 namespace directory, and on a cell every org the cell holds
 ([which orgs a cell asks](cells.md#the-tenancy-check-and-placement)), admits the person
 (and with auth off, and with no org to ask). A worker's pass runs for every
 org, so `workers.status` serves the text a pass wrote (`last_error`, `namespace` and the
-strings of `last_outcome` and `detail`) to such a caller alone; any other caller, and
-every token caller while the orgs or one decision cannot be read, gets each worker with
+strings of `last_outcome` and `detail`) to such a caller alone, and only where it may read
+every namespace of those orgs: the text can name any namespace or repository, and the
+route cannot tell which it names, so a restricted namespace the caller may not read, or
+one whose default label it does not hold, in any org cuts it. Any other caller, and every
+token caller while the orgs, one decision, a restricted set or a label state cannot be
+read, gets each worker with
 its state, its failure's class (`last_error_kind`), its counts and the numbers and flags
-of its outcome, as `/v1/health` and `ops.health` serve them. The error's text is in the
-server log, and the outcome's strings and the namespace are in `loom.worker_status` for
-an operator with database access. A namespace's rate limit (`ratelimit.set` with
+of its outcome. The error's text is in the server log, and the outcome's strings and the
+namespace are in `loom.worker_status` for an operator with database access. A figure that
+counts every org's rows goes to every caller with auth off, whatever token it sends, and
+to a platform admin. `ops.health` serves the outcome's numbers and flags, the capacity
+class's counts and share, and each table's parts, rows and failed merges' count (a table
+partitioned by org or namespace holds a part per partition and merges each partition
+apart) also to a caller every org admits that reads its org whole, in an org that may
+hold no labelled row, since with one org the figures are that org's and a caller that
+reads part of it, by its grants or its labels, could subtract what it reads. It marks
+those checks `data.figures` `withheld` for any other caller. `/v1/health`, which reads no
+token but a platform admin's, serves the outcome's numbers and flags
+(`?include=workers`), the Postgres delivery counts (`?include=postgres`), the counts
+of the work a process did for every org (the caches' hits and misses, the spans and
+scores, the answers judged, the mirrors by state, the rows queued:
+`?include=llm_cache,embedding_cache,langfuse,events,mirrors` and the default answer's
+`answer_judge`) and its counts of failures and drops, which grow with the work tried for
+every org while a dependency is down, the audit rows lost among them, to a platform
+admin and with auth off alone. Any other caller reads a `failures_seen` flag in place of
+a block's failure counts. Its problem list counts every org's repositories, code-index
+tiers and embedding routes, the orgs a rebuild waits on, the unlisted hosts called, and
+the audit rows lost and orphan trace roots, for those callers alone, and tells anyone else
+what is wrong without the number; the readiness reasons count no repository. A
+namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
@@ -5624,6 +5656,16 @@ rewritten:
   asks its model once more and marks the thread again.
 - Read by key and audited: `memory.get` on the `chunk:` key of a chunk that reads as high
   serves it and writes a `memory.sensitive_read` row.
+- Answered as missing: a chunk of a long `memory.set` value whose writer's memory of the
+  key is live and labelled `high`. Each path that labels a key `high` retires the key's
+  chunks, and a writer that holds a `high` memory of a key under one session keeps no
+  chunk of a long value it sets at the key under another, so such a chunk is a broken
+  invariant, which `loom.integrity.high_with_chunk` counts (below). `memory.get` on its
+  `chunk:` key answers as for a chunk that does not exist and writes no
+  `memory.sensitive_read` row, the read of a neighbouring chunk does not stitch it in, and
+  no `memory.ask` chunk lookup puts it in its pool. Each of these reads asks for the heads
+  of its long-value chunks' writers in one statement, and sends none when it holds no such
+  chunk.
 - `memory.export_evidence` leaves out the chunks and digests linked to a key with any `high`
   version, those whose text reads as high and chunks stored without a vector (which
   includes a chunk holding only part of a key), unless asked with `include_high` (each one
@@ -5684,14 +5726,18 @@ which pages through its whole scope until `--limit` candidates are found, in pag
 least `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys. The sweep reads unlabelled rows
 only: a row already labelled `medium` that also holds a `high` shape stays `medium` until
 it is set again with `sensitivity: "high"`. For a live `high` memory whose key still has a
-live embedding row, which `loom.integrity.high_with_embedding` counts, the command with
-`--apply` also retires each live chunk, entity vector and embedding row the key has, in
-that order, and then writes the fence row a `high` write leaves in
-`loom.memory_embeddings`. A key whose retire fails before its embedding rows stays
-counted, and the next run takes it again. A fence row that fails is recorded in
-`loom.memory_drops` (stage `sensitivity_sweep`, reason `fence_failed`), as a write's is,
-so `loom drops` shows it, and the run reports the key as an error. A worker pass does the
-same where the integrity census gives a reading of that count above 0.
+live embedding row, which `loom.integrity.high_with_embedding` counts, or whose writer
+still has a live chunk of the key's long value, which `loom.integrity.high_with_chunk`
+counts, the command with `--apply` also retires each live chunk, entity vector and
+embedding row the key has, in that order, and then writes the fence row a `high` write
+leaves in `loom.memory_embeddings`. A key whose retire fails before its embedding rows
+stays counted, and the next run takes it again. A key counted for its chunks alone is
+counted no more once they are retired, so a later step that fails for it is reported and
+not taken again. A fence row that fails is recorded in `loom.memory_drops` (stage
+`sensitivity_sweep`, reason `fence_failed`), as a write's is, so `loom drops` shows it,
+and the run reports the key as an error. The command ends with both counts over its scope
+and exits non-zero while either is above 0. A worker pass does the same retire where the
+integrity census gives a reading of either count above 0.
 
 A worker pass is bounded:
 
@@ -5740,22 +5786,24 @@ A worker pass is bounded:
   prose that names a credential word (`I forgot my password`) and postal codes
   (`PIN: 560001`) are not selected.
 - Once its cursor is stored, it retires what live `high` memories with a live embedding
-  row still have, only where the integrity census gives a reading of
-  `loom.integrity.high_with_embedding` above 0: the list of their keys reads both tables
-  whole, and the census has counted them in slices. Where the census gives no reading (no
-  walk is stored, its first walk has counted none yet, or it has stopped), the pass looks
-  under no `high` row and its outcome says so (`under_high_census` false). It tries up to
-  `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS` keys of the orgs this process takes work for,
-  in the table's sort key order from the first and whatever the window, within half the
-  time the pass has left; a pass that either cap ended before the list did reports
-  `under_high_truncated`. A key whose head was deleted, relabelled or written again since
-  the pass listed it is counted as left and its vectors are not retired. The pass keeps no
-  cursor for these keys, so keys behind that many that fail or are left every time wait
-  for `loom sensitivity-sweep --apply`, which reads every such key in its scope. The
-  command is also the repair where the census gives no reading and, with `--org` (and
-  `--namespace`) to list one scope's keys, where the list of every org's keys does not
-  finish within the read deadline (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the
-  read as failed and keeps the counts of the keys it had retired.
+  row or a live chunk still have, only where the integrity census gives a reading of
+  `loom.integrity.high_with_embedding` or `loom.integrity.high_with_chunk` above 0: the
+  list of their keys reads the memory and embedding tables whole and the chunks of every
+  key that holds a `high` version, and the census has counted them in slices. Where the
+  census gives no reading (no walk is stored, its first walk has counted none yet, or it
+  has stopped), the pass looks under no `high` row and its outcome says so
+  (`under_high_census` false). It tries up to `LOOM_SENSITIVITY_SWEEP_MAX_ROWS_PER_PASS`
+  keys of the orgs this process takes work for, in the table's sort key order from the
+  first and whatever the window, within half the time the pass has left; a pass that
+  either cap ended before the list did reports `under_high_truncated`. A key whose head
+  was deleted, relabelled or written again since the pass listed it is counted as left and
+  its vectors are not retired. The pass keeps no cursor for these keys, so keys behind
+  that many that fail or are left every time wait for `loom sensitivity-sweep --apply`,
+  which reads every such key in its scope. The command is also the repair where the census
+  gives no reading and, with `--org` (and `--namespace`) to list one scope's keys, where
+  the list of every org's keys does not finish within the read deadline
+  (`LOOM_CH_TIMEOUT_READ_S`): the pass then reports the read as failed and keeps the
+  counts of the keys it had retired.
 
 A redaction (`memory.redact`) scrubs the version it names, that key's derived rows, and
 every version of the user's profiles whose trace names the memory: the structured profile
@@ -6375,9 +6423,10 @@ provisioning](assistant.md#provisioning)); an older release serving beside this 
 during a rolling upgrade counts them, and its probe reads every kept row at each probe
 interval ([rolling upgrades](rolling-upgrades.md), rule 491). The row is kept as long as
 `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0. `/v1/health` reads
-the last hour's rows across replicas: the `egress_refused` problem counts the hosts, is
-`warn` when a call was refused and `info` when every one was only reported, and names the
-hosts and components only to a platform admin and `loom doctor`.
+the last hour's rows across replicas: the `egress_refused` problem is `warn` when a call
+was refused and `info` when every one was only reported, counts the hosts for a platform
+admin, `loom doctor` and, with auth off, every caller, and names the hosts and components
+only to a platform admin and `loom doctor`.
 `loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a

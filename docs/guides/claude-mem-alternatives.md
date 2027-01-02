@@ -7,7 +7,7 @@ seo:
 
 # claude-mem alternatives for coding agents
 
-_Updated December 17, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 claude-mem is a local worker that records one developer's Claude Code activity and brings it back in the next session on that machine. Look for an alternative when the memory has to be shared by several people or agents, has to be checked against the current code, or has to live somewhere other than one laptop. Each entry below uses that project's own repository or docs. ClickHouse makes ClickHouse Loom.
 
@@ -78,7 +78,7 @@ Yes. They answer different questions: claude-mem replays one machine's sessions,
   "@context": "https://schema.org",
   "@type": "TechArticle",
   "headline": "claude-mem alternatives for coding agents",
-  "dateModified": "2026-12-17",
+  "dateModified": "2027-01-01",
   "author": {
     "@type": "Organization",
     "name": "ClickHouse"

@@ -208,17 +208,18 @@ def drift() -> list[str]:
 def readiness_check() -> readiness.CheckResult:
     """Reported, not required: an entry whose `audience_grants` cannot be used, which is
     served with none or not at all, and a configuration changed without a new generation
-    serve narrower than the operator meant, never wider."""
-    errors = repos.audience_error_count()
-    if errors:
+    serve narrower than the operator meant, never wider. `/v1/health/ready` answers anyone,
+    so the reason counts no entry: the entries of every org; the log and `loom doctor`
+    name them."""
+    if repos.audience_error_count():
         return readiness.result(
             False,
-            f"code repo audience grants: {errors} entries have audience_grants that cannot "
+            "code repo audience grants: one or more entries have audience_grants that cannot "
             "be used; an entry that is served is served with none (see the log)",
         )
     return readiness.result(
         not _drift,
-        f"configuration changed without a new generation: {len(_drift)} repositories; "
+        "configuration changed without a new generation for one or more repositories; "
         "raise configGeneration (LOOM_CONFIG_GENERATION) and roll out",
     )
 

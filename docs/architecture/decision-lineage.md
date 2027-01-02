@@ -2800,6 +2800,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   entry. A repeat answered from a stored answer that served a mirrored item leaves its
   rows under the entry no label scope admits, since the stored answer keeps no decision
   key to judge an item entry by.
+- **Ledger rows.** The transport files the `loom.agent_events` row of such a call under
+  the collection, whose every viewer reads the ledger's participation columns: who called,
+  which op, when, how often. So the row carries the entry its access rows carry, as the
+  JSON of those fields in its `row_labels` column (`event_source.ROW_LABELS`), and a marked
+  row in `agent_events_private` keeps it. Every reader that serves those columns to a
+  namespace viewer (`agents.connected`, `namespace.summary`, `memory.inspect`,
+  `namespace.audit`, `policy.check`, `cost.summary`, `session.receipt`, the dashboard's
+  sharing summary and the rest of the readers of `event_reads.MASKED_EVENTS`) serves the
+  row only to a caller the audit readers would serve the access row to, judged as
+  [ledger rows of labelled calls](labels.md#ledger-rows-of-labelled-calls) says. The
+  history a policy rule counts still takes the row under the collection, and a user
+  erasure rewrites the entry to one no reader is served.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -3092,35 +3104,37 @@ what an earlier one left.
   next assignment moves the key again, as it does under either storage mode where the
   purge's fence stayed busy through its wait. That move finds the copy the earlier one
   landed (the namespace holds its edges, its head under the mirror's memory id, and its
-  records) and keeps the earlier move's stored stamp: it copies the mirror's requests
-  above that stamp alone, as a carry does, and then raises it, so a request a redaction of
-  the copy deleted in the namespace is not brought back. It keeps the stamp stored until
-  its purge is confirmed, a move that stops before writing included, since the copy still
-  serves, and a move that cannot read the stored stamp copies nothing (`busy`) rather than
-  store its own over it. A request a stopped move's removal carried back to the mirror,
-  which a redaction of the copy then deleted in the namespace while the removal's fence
-  stayed busy, lies above the kept stamp and comes back with that move: nothing in the
-  rows tells it from an ask filed at the mirror. Under the Postgres authority the mirror's
-  head went before the check, and the next assignment finishes the purge with the stored
-  stamp: it copies the requests written since, purges and deletes the stamp. A purge
-  finished with no stamp stored (the move ran on an older build, the deployment moved to
-  the Postgres authority since, whose copy takes no control state, the org moved to
-  another cell since, whose move copies no stamp, or a move of the decision the other way
-  stored its own stamp over it) cannot tell a request filed after the copy from one a
-  redaction deleted in the namespace, so it checks every request and copies none. A key
-  whose request the namespace lacks then stays `purging`, the mirror's rows kept, that
-  request among them, and the copy serving in the namespace. Each widening names it
-  `decisions_left` in its `degraded` and its key in the log line
-  `decisions left in the mirror`, and assigning the source again does not clear it: it
-  clears once the namespace holds each such request at a version as new, as when the same
-  agent session asks for the change again there, or once an erasure takes the request from
-  the mirror. An ask or a person's decision on a change reads the memory's head
-  again once its write holds its place, its stripe of the fence or, under the Postgres
-  authority, its committed content delivery row, answers 404 when the head is gone, and
-  draws its version then (`change_requests.suggest`): the purge deletes the heads inside
-  the fence, and under the Postgres authority before its wait for the content sends, so
-  none lands in the mirror once they are gone. The purge is called again while its
-  mutations run, for up to 30 seconds or the rest of the widening's budget (else
+  records, or none because a redaction there took each with its version: **Repeats**,
+  below) and keeps the earlier move's stored stamp: it copies the mirror's requests above
+  that stamp alone, as a carry does, and then raises it, so a request a redaction of the
+  copy deleted in the namespace is not brought back. Its other copies leave out what such
+  a redaction removed by the versions it scrubbed, whatever the stamp (**Repeats**). It
+  keeps the stamp stored until its purge is confirmed, a move that stops before writing
+  included, since the copy still serves, and a move that cannot read the stored stamp
+  copies nothing (`busy`) rather than store its own over it. A request a stopped move's
+  removal carried back to the mirror, which a redaction of the copy then deleted in the
+  namespace while the removal's fence stayed busy, lies above the kept stamp and comes
+  back with that move: nothing in the rows tells it from an ask filed at the mirror.
+  Under the Postgres authority the mirror's head went before the check, and the next
+  assignment finishes the purge with the stored stamp: it copies the requests written
+  since, purges and deletes the stamp. A purge finished with no stamp stored (the move ran
+  on an older build, the deployment moved to the Postgres authority since, whose copy
+  takes no control state, the org moved to another cell since, whose move copies no stamp,
+  or a move of the decision the other way stored its own stamp over it) cannot tell a
+  request filed after the copy from one a redaction deleted in the namespace, so it checks
+  every request and copies none. A key whose request the namespace lacks then stays
+  `purging`, the mirror's rows kept, that request among them, and the copy serving in the
+  namespace. Each widening names it `decisions_left` in its `degraded` and its key in the
+  log line `decisions left in the mirror`, and assigning the source again does not clear
+  it: it clears once the namespace holds each such request at a version as new, as when
+  the same agent session asks for the change again there, or once an erasure takes the
+  request from the mirror. An ask or a person's decision on a change reads the memory's
+  head again once its write holds its place, its stripe of the fence or, under the
+  Postgres authority, its committed content delivery row, answers 404 when the head is
+  gone, and draws its version then (`change_requests.suggest`): the purge deletes the
+  heads inside the fence, and under the Postgres authority before its wait for the content
+  sends, so none lands in the mirror once they are gone. The purge is called again while
+  its mutations run, for up to 30 seconds or the rest of the widening's budget (else
   `purging`). A confirmed move leaves one hash-only `decision.version` audit row in the
   namespace (action `moved`), which carries the label of the decision as the move read it:
   the move copies the label columns, and a decision a narrowing carried into the mirror
@@ -3225,18 +3239,90 @@ what an earlier one left.
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
 - **Repeats.** A repeat while the mirror's head stands runs every copy again. A memory
-  version the namespace holds is not copied again, a record only when the mirror wrote
-  it since its copy, and a review record only where the namespace holds none of its id;
-  the other copies land on the rows they wrote, as their tables keep one row a key and
-  version or drop an insert of a block they hold. Only a key whose mirror row is gone is
+  version the namespace holds is not copied again, a record only when the mirror wrote it
+  since its copy, and a review record only where the namespace holds none of its id; the
+  other copies land on the rows they wrote, as their tables keep one row a key and version
+  or drop an insert of a block they hold. A redaction of a copy in the namespace takes no
+  lease: it scrubs the version it names and the later ones that copy its text, each
+  keeping its content hash, deletes the records of those versions (paired with them by
+  `redaction_lineage.records_of_versions`), the proposals built on those records, the
+  search documents and chunks not holding the live head's text and every change request of
+  the key, and blanks in place, at the link's version, the suggestion of each code link
+  not made from the live head's value, while the mirror still holds them all. So every
+  move that finds a head in the namespace, a first one or a repeat, reads the versions it
+  holds at the key before it copies (`_target_redacted`), and where one is scrubbed writes
+  back nothing that redaction removed: not the records of the scrubbed versions or the
+  proposals built on them; no search document but a fence, which holds no text, and one
+  whose content hash, that of the version it was embedded from, is the live head's once
+  the copy lands (one with no real hash is not copied); no chunk but one the namespace
+  holds at the same index and text, whose state the mirror's takes, and a live one of the
+  mirror head's value (`set_chunks` identities) where that value is the live head's once
+  the copy lands, since a chunk names no version; and a code link's suggestion and judged
+  hash only where its `inputs_hash`, the value it was made from, is one the namespace's
+  links hold a suggestion from (`suggested_inputs`, at most `SUGGESTED_MAX` values: past
+  it the suggestions made from the rest are blanked too), every other link copied with
+  both blanked, as the redaction left them. A record is paired with its version as the
+  redaction paired its copy, against the versions the namespace holds: a copy writes every
+  record at one version drawn after the versions it copies (`records.copy_records`), so a
+  record is paired at the newest version the namespace holds of the mirror's, and not at
+  its stamp in the mirror, where a later version repeating its text, such as a pin, would
+  pair it otherwise. A record written with a memory version is stamped after it, so one
+  the mirror stamped below the first version it holds above that newest one (with the
+  journal's under the Postgres authority), or at any stamp where it holds none above, was
+  there for the earlier copy; one stamped at or above that version was written since, and
+  is copied. A record with no version of its own, a history record, may have been written
+  at any time: one the namespace's versions pair with none, as for another text than
+  theirs, no redaction there takes, and it is copied. A record the namespace still holds
+  where a purge of records deletes it first is one no purge of records there has reached
+  yet, so it is never left out: the mirror's later state of it, such as an erasure's
+  rewrite, is copied over it. That is its row in the records table, and under the Postgres
+  authority, whose purge first deletes the heads of the records it takes and the rows
+  pending sends carry, also a head or such a row, while an active record counts only while
+  it is the key's head. One a purge that stopped partway left only in the stores it
+  deletes later goes as the pairing names it, so one the redaction took is still left out.
+  A record an erasure scrubbed states no text, so one the namespace no longer holds is
+  paired by its stamp, at the newest version up to the namespace's newest of the mirror's
+  that holds the text of the version its own stamp falls on (the newest the namespace
+  holds at or before it): it goes with that version or a later one repeating its text,
+  such as a pin. A redaction that runs after that read, while the move copies, is not
+  seen: the rows it deletes may be written again. Nor is one there between its scrub and
+  its purge of records, or whose purge stopped after its Postgres step: its records still
+  read as held, so the move writes the mirror's state of them over them, a tombstone too
+  (under the Postgres authority then the key's head), and the proposals built on them,
+  which a rerun of the redaction removes again. Nor does the pairing count a version
+  written in the namespace while a copy ran, between its versions and its records; a
+  version written there after its redaction ran, which, repeating a taken record's text
+  after another text, pairs that record with a version no redaction scrubbed, so it is
+  written again; or a record's own copy stamp once a later repeat copied versions the
+  mirror wrote since that copy: the record is paired at the newest of those, so one a
+  redaction took with an earlier version of a text a later version repeats may be written
+  again. Nor can it tell a record an erasure scrubbed that has no version of its own from
+  a version's record: a history record the earlier copy never wrote, as where that copy
+  stopped before its records or the mirror wrote it since, before any version it wrote
+  since that copy, is paired as a version's record, so it may be left out, and the
+  mirror's purge then deletes its one copy, which states no text. Here the move deletes
+  what no writer asked it to, by choice: no text tells such a stub from a version's erased
+  record a redaction in the namespace took, and writing that one back would restore a
+  record the redaction removed, while leaving the stub out loses only a record with no
+  text. Everything else the mirror wrote is copied, whenever it wrote it.
+  The change requests alone count from a stamp (above): a redaction deletes every one, on
+  any version, so no version tells them apart. Only a key whose mirror row is gone is
   recognised by its edges, copied after every row in one statement, and its records,
   copied last: a namespace that holds a live or kept edge of the key under a memory id the
   mirror's edges of the key name, its head under one of those ids, and records holds the
-  whole copy, so the key is only purged from the mirror again; so does one with no
-  record when the mirror's key holds no record in any version and none of the copy's
-  edges, in any state, names one (`record_ids`), as for a decision with none, whose move
-  copies none. One with that head and edges and no record while the mirror's key still
-  holds records, or one of its edges names one, is a move stopped before its records
+  whole copy, so the key is only purged from the mirror again; so does one with no record
+  when the mirror's key holds no record in any version and none of the copy's edges, in
+  any state, names one (`record_ids`), as for a decision with none, whose move copies
+  none, and one that holds no record while a redaction there took each record it would
+  hold (`_records_redacted`): the mirror's key holds a record the earlier copy could have
+  written that the namespace's versions pair with, and each of those belongs to a version
+  the namespace holds scrubbed, or the mirror's key holds none, as a purge that deleted
+  its records but was not confirmed leaves it, and for each text of the versions the
+  namespace holds up to the newest of the mirror's (every version where none of the
+  mirror's is left), the newest version holding it, which a copy's record stating that
+  text pairs with, is scrubbed and comes before the live head's run of copies. Any other
+  with that head and edges and no record, while the mirror's key still holds a record or,
+  where it holds none, one of its edges names one, is a move stopped before its records
   whose source went since by another hand (its own purge runs only once the records
   landed): it is removed at the head's version, and the key is `purging` until that is
   confirmed. Such a removal, and one of edges with no head beside them, checks and carries
@@ -3244,10 +3330,10 @@ what an earlier one left.
   decision, so a request filed on the copy goes with that last copy, as the decision purge
   takes the mirror's requests with its rows. An edge names records only once a placement
   pins it, so a decision no other document was placed onto, such as one only the document
-  it was mined from states, has edges that name none: its copy stopped before its
-  records, whose source's records a purge took with its rows, reads as one of a decision
-  with none and is kept, by choice, since a copy is deleted only where the stores show
-  what it lacks.
+  it was mined from states, has edges that name none: its copy stopped before its records,
+  whose source's records a purge took with its rows, reads as one of a decision with none
+  and is kept, by choice, since a copy is deleted only where the stores show what it
+  lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower

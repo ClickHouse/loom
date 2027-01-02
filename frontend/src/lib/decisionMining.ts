@@ -83,6 +83,10 @@ export const MINING_PAUSED = "Paused: the daily budget is $0.";
  *  counts, spend and backfill then read 0 and false, which are no count. */
 export const MINING_WITHHELD =
   "Mining counts and today's spend are not shown: your labels may hide documents of this namespace.";
+/** MINING_WITHHELD's line for a per-item source (a mirrored or observed one), whose counts
+ *  no caller is shown: the worker counts every item's documents once, whoever reads them. */
+export const MINING_PER_ITEM_WITHHELD =
+  "Mining counts and today's spend are not shown: each item's list decides who reads its documents.";
 const DEFAULT = " (deployment default)";
 
 const whole = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
@@ -102,12 +106,14 @@ export function miningReason(view: Pick<MiningView, "default_reason" | "origin">
 
 /** How far the documents are, while mining is on: the starting line while they are found,
  *  then the documents waiting; "" for neither. MINING_WITHHELD where the counts were
- *  `withheld`. */
+ *  `withheld`, and MINING_PER_ITEM_WITHHELD for a `perItem` source, whose counts always are. */
 export function miningProgress(
   view: Pick<MiningView, "mine_decisions" | "discovering" | "pending">,
   withheld = false,
+  perItem = false,
 ): string {
   if (view.mine_decisions !== true) return "";
+  if (perItem) return MINING_PER_ITEM_WITHHELD;
   if (withheld) return MINING_WITHHELD;
   if (view.discovering === true) return MINING_DISCOVERING;
   const pending = whole(view.pending);
@@ -170,18 +176,20 @@ export function miningQuiet(view: Pick<MiningView, "quiet_period_s" | "quiet_per
 }
 
 /** Every line `loom knowledge source inspect` prints for the view, which the card shows
- *  piece by piece; `withheld` where the source's counts were (`counts_withheld`). */
-export function miningLines(view: MiningView, withheld = false): string[] {
+ *  piece by piece; `withheld` where the source's counts were (`counts_withheld`), and
+ *  `perItem` for a per-item source, whose counts no caller is shown (`minesPerItem`). */
+export function miningLines(view: MiningView, withheld = false, perItem = false): string[] {
   if (view.not_mined) return [`Decision mining: not mined. ${view.not_mined}`];
   const head = `Decision mining: ${view.mine_decisions === true ? "on" : "off"}.`;
   const reason = miningReason(view);
+  const unshown = withheld || perItem;
   return [
     reason ? `${head} ${reason}` : head,
-    miningProgress(view, withheld),
+    miningProgress(view, withheld, perItem),
     miningNoticeWait(view),
     miningSelection(view),
-    ...miningBudget(view, withheld),
-    miningQueued(view, withheld),
+    ...miningBudget(view, unshown),
+    miningQueued(view, unshown),
     miningQuiet(view),
   ].filter(Boolean);
 }

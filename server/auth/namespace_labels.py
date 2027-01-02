@@ -1653,10 +1653,25 @@ async def live_set_ids(org: str, shadow: str) -> frozenset[int] | None:
     the copy `shadow_sets` keeps may predate one stored on another replica. None when the
     shadow holds more than `SETS_READ_MAX`, which one read does not list whole. Raises
     what the read raises."""
-    rows = await _read_sets(org, [shadow])
-    if len(rows) > SETS_READ_MAX:
-        return None
-    return frozenset(set_ids.u64(int(r["label_set_id"])) for r in rows)
+    return (await live_set_ids_of(org, [shadow]))[shadow]
+
+
+async def live_set_ids_of(org: str, shadows: Iterable[str]) -> dict[str, frozenset[int] | None]:
+    """`live_set_ids` of each of `shadows`, in one read: None for the shadow the read
+    stopped in past `SETS_READ_MAX` rows and for every shadow sorting after it, whose sets
+    it did not list whole. Raises what the read raises."""
+    asked = sorted(set(shadows))
+    if not asked:
+        return {}
+    rows = await _read_sets(org, asked)
+    cut = str(rows[SETS_READ_MAX]["namespace"]) if len(rows) > SETS_READ_MAX else None
+    found: dict[str, set[int]] = {shadow: set() for shadow in asked}
+    for r in rows[:SETS_READ_MAX]:
+        found[str(r["namespace"])].add(set_ids.u64(int(r["label_set_id"])))
+    return {
+        shadow: None if cut is not None and shadow >= cut else frozenset(ids)
+        for shadow, ids in found.items()
+    }
 
 
 async def _read_sets(org: str, shadows: list[str]) -> list[Any]:

@@ -6,17 +6,20 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app import history as code_history
-from server.code.app.search.go_result_fields import fit_result_fields
+from server.code.app.search.continued_hit import fit_continuation
+from server.code.app.search.go_method_options import fit_method_options
 from server.code.app.search.history import _serve_history_anchors
 from server.code.app.search.java_documentation import fit_documentation
+from server.code.app.search.private_fields import defer_private_fields
 from server.code.app.search.private_result import fit_private
-from server.code.app.search.resolved_method import fit_resolved_method
+from server.code.app.search.resolved_method import fit_called_methods, fit_resolved_method
+from server.code.app.search.result_windows import field_group, fit_result_windows
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
 from server.code.app.search.script_declarations import fit_declaration
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
-from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
+from server.code.app.search.state import _FIRST_PAGE, DeferredSource, _model_name, _SearchState
 from server.code.app.search.track import _track
 from server.code.app.spans import code_span
 from server.code.domain.extract.chunker import continuation_prefixes
@@ -97,9 +100,60 @@ def _body_group(st: _SearchState, ranked: list[CodeUnit], top_k: int) -> tuple[i
         page = ranked[:top_k]
         positions = tuple(i for i, u in enumerate(page) if u.unit_id in group)
         if not all(group) or tuple(page[i].unit_id for i in positions) != group:
+            if field_group(page, st.result_windows):
+                return tuple(range(len(page)))
             return ()
         return positions
     return ()
+
+
+def _preserve_direct_sources(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    top_k: int,
+    budget: int,
+    question: str,
+) -> None:
+    """Keep source the reader could afford before the supporting cards moved up."""
+    from server.code.app.search.function_question import called_body
+    from server.code.app.search.shared import budget_search_page
+
+    if not st.direct_sources:
+        return
+    original, direct = st.direct_sources
+    result = st.result
+    visible = {u.unit_id for u in result.units if u.body and not u.elided}
+    if direct <= visible:
+        return
+    before, _ = budget_search_page(
+        original[:top_k],
+        budget,
+        bodies="auto",
+        optional_signatures=result.signature_parts,
+        preferred_body=called_body(question, original, page_size=top_k),
+    )
+    required = {u.unit_id for u in before if u.unit_id in direct and u.body and not u.elided}
+    if required <= visible:
+        return
+    # A body that only the new page could afford must not prevent us
+    # from restoring one that fit before the change.
+    page = ranked[:top_k]
+    group = tuple(i for i, u in enumerate(page) if u.unit_id in required)
+    if len(group) != len(required):
+        return
+    # Try every card first. A shorter prefix can still keep both the
+    # source and the order that the next cursor will continue from.
+    for size in range(len(page), group[-1], -1):
+        units, tokens = budget_search_page(
+            page[:size],
+            budget,
+            bodies="auto",
+            optional_signatures=result.signature_parts,
+            body_group=group,
+        )
+        if required <= {u.unit_id for u in units if u.body and not u.elided}:
+            result.units, result.tokens_returned = units, tokens
+            return
 
 
 def _deferred_body(
@@ -109,7 +163,7 @@ def _deferred_body(
     preferred: int | None,
     group: tuple[int, ...],
     top_k: int,
-) -> DeferredBody | None:
+) -> DeferredSource | None:
     """Complete the named call or its group before considering a supporting function."""
     from server.code.app.search.function_question import asks_for_behavior_source
 
@@ -141,7 +195,9 @@ def _deferred_body(
         or not asks_for_behavior_source(" ".join(question.split()))
     ):
         return None
-    return DeferredBody(card, source, estimate_unit_tokens(source) - estimate_unit_tokens(card))
+    return DeferredSource(
+        ((card, source),), estimate_unit_tokens(source) - estimate_unit_tokens(card)
+    )
 
 
 async def _fit_group(
@@ -150,8 +206,8 @@ async def _fit_group(
     """Try smaller source ranges when the complete bodies do not fit."""
     deadline = st.result.budget
     if deadline is None or deadline.left_ms():
-        if st.go_result_windows:
-            return fit_result_fields(page, st.go_result_windows, group, budget)
+        if st.result_windows:
+            return fit_result_windows(page, st.result_windows, group, budget)
         if st.group_question:
             if page[0].path.endswith(".java") and len(group) in (2, 3, _FIRST_PAGE):
                 return fit_documentation(page, group, budget)
@@ -264,7 +320,7 @@ async def _serve_page(
             group
             and len(result.units) == min(len(ranked), top_k)
             and any(
-                unit.elided and (i in group or unit.unit_id in st.go_result_windows)
+                unit.elided and (i in group or unit.unit_id in st.result_windows)
                 for i, unit in enumerate(result.units)
             )
         ):
@@ -273,15 +329,21 @@ async def _serve_page(
         elif prefer and preferred is None and not group:
             if (
                 alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_method_options(st, ranked, question, token_budget, defer=defer_body)
                 or await fit_assignments(st, ranked, question, token_budget)
                 or await fit_declaration(st, ranked, question, token_budget)
+                or await fit_called_methods(repo, org, ns, st, ranked, question, token_budget)
+                or await fit_continuation(st, ranked, question, token_budget)
             ):
                 result.units, result.tokens_returned = alternative
-        result.deferred_body = (
-            _deferred_body(st, ranked, question, preferred, group, top_k)
-            if defer_body and (group or preferred is not None)
-            else None
-        )
+        if prefer and st.direct_sources:
+            _preserve_direct_sources(st, ranked, top_k, token_budget, question)
+        if defer_body and (group or preferred is not None):
+            result.deferred_source = _deferred_body(st, ranked, question, preferred, group, top_k)
+        elif prefer and defer_body and result.deferred_source is None:
+            result.deferred_source = await defer_private_fields(
+                st, ranked, question, top_k, token_budget
+            )
     if constrained and scope is not None:
         result.route = _scoped_route(result.route, scope)
     if track_path:

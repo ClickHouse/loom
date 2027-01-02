@@ -529,34 +529,45 @@ async def _finish_search(
 def _charge_annotations(
     res: CodeSearchResult, *, spent: int, reserve: int, token_budget: int
 ) -> None:
-    """Spend the unused reserve only when the requested source fits in full."""
+    """Spend the unused reserve only when the entire source selection fits."""
     res.tokens_returned += spent
     room = token_budget - res.tokens_returned
     if (
-        0 < spent < reserve
-        and (pending := res.deferred_body)
-        and not res.partial
-        and pending.extra_tokens <= room < _WHOLE_FILE_MIN_TOKENS
+        not 0 < spent < reserve
+        or not (pending := res.deferred_source)
+        or res.partial
+        or room >= _WHOLE_FILE_MIN_TOKENS
+        or (pending.extra_tokens > room and not pending.prefer_source)
+        or not (units := pending.apply(res.units))
     ):
-        card, source = pending.card, pending.source
-        replacement = card.model_copy(
-            update={
-                "body": source.body,
-                "next": source.next,
-                "elided": False,
-                "granularity": "unit",
-            }
-        )
-        # Risk counts values. Include field names and JSON punctuation before
-        # spending the difference, with the original charge as a floor.
-        units = [replacement if u is card else u for u in res.units]
-        total = max(
-            res.tokens_returned + pending.extra_tokens,
-            sum(map(estimate_unit_tokens, units)),
-        )
-        if total <= token_budget:
-            res.units = units
-            res.tokens_returned = total
+        return
+    # Risk counts values. Charge field names and JSON punctuation as well.
+    source_cost = res.tokens_returned - spent + pending.extra_tokens
+    measured = sum(map(estimate_unit_tokens, units))
+    total = max(source_cost + spent, measured)
+    if total > token_budget and pending.prefer_source:
+        from server.code.app.risk import annotation_tokens, reserve_for
+
+        # As in risk.apply_staged, drop optional hints from the tail first.
+        # Keep the original page intact if the complete decision cannot fit.
+        if token_budget - source_cost < reserve_for(1):
+            return
+        for i in range(len(units) - 1, -1, -1):
+            unit = units[i]
+            if not unit.callees:
+                continue
+            charge = annotation_tokens(unit.callees)
+            if charge >= spent:
+                return
+            spent -= charge
+            units[i] = unit.model_copy(update={"callees": []})
+            measured += estimate_unit_tokens(units[i]) - estimate_unit_tokens(unit)
+            total = max(source_cost + spent, measured)
+            if total <= token_budget:
+                break
+    if total <= token_budget:
+        res.units = units
+        res.tokens_returned = total
 
 
 async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:

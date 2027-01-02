@@ -5,14 +5,20 @@ facts and chunks, session dates, key facets, key prefixes and content terms.
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections.abc import Collection, Mapping
+from typing import TYPE_CHECKING, Any
 
-from server.core import label_scope, pg
-from server.core.repo_base import _CHClient, _default_client, _Reads
+from server.core import label_scope, pg, request_work
+from server.core.ch import decision_reads
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.memory.domain import probation
 from server.memory.domain.search_sql import EMBEDDINGS, run_bound, user_session_bounds
 from server.memory.domain.search_types import split_chunk_key
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE, set_chunk_session_id
+from server.memory.store.sql import _SEQUENTIAL, read_your_writes_enabled
+
+if TYPE_CHECKING:
+    from server.memory.store.pg_memory import Writer
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
 #
@@ -489,6 +495,118 @@ async def held_by_copied_turns(
             for r in chunk_rows:
                 r["parent_unattested_external"] = True
     return rows
+
+
+# The writers among `{writers}`, each a (namespace, agent, user_id, memory_key), that hold
+# a live `high` head under some session. The tuple prunes by the namespace, the agent and
+# the user of loom.memory's sort key.
+_HIGH_WRITERS_SQL = """
+    SELECT DISTINCT namespace, agent, user_id, memory_key
+    FROM loom.memory FINAL
+    WHERE org = {org:String}
+      AND /*key*/
+      AND (namespace, agent, user_id, memory_key)
+          IN {writers:Array(Tuple(String, String, String, String))}
+      AND tombstoned_at IS NULL
+      AND sensitivity = 'high'
+"""
+
+
+async def _high_writers(
+    org: str,
+    writers: Collection[Writer],
+    label: label_scope.LabelScope,
+    *,
+    strong: bool = False,
+    ch: _Reads | None = None,
+) -> set[Writer]:
+    """Those of `writers` that hold a live `high` head under some session: one keyed read
+    of the heads under the namespace names of `label`, with `strong` under sequential
+    consistency; under the Postgres authority, of the authority's heads
+    (`pg_memory.high_writers`). Every head of a writer counts, one the request may not
+    read too, so the read holds the request's store figures back by the scope
+    (`request_work.withhold_store_parts_under`), and it is a decision read, since its
+    answer decides which chunks are served or kept. A failed read raises."""
+    await request_work.withhold_store_parts_under(org, label)
+    if pg.enabled():
+        from server.memory.store import pg_memory
+
+        return await pg_memory.high_writers(org, sorted(writers))
+    params: dict[str, Any] = {"org": org, "writers": sorted(writers)}
+    sql = label_scope.fill(_HIGH_WRITERS_SQL, label, params, table="loom.memory")
+    if strong and read_your_writes_enabled():
+        sql += _SEQUENTIAL
+    with decision_reads():
+        found = await query_all_sliced(ch or _default_client(), sql, params, "writers")
+    return {
+        (str(r["namespace"]), str(r["agent"]), str(r["user_id"]), str(r["memory_key"]))
+        for r in found
+    }
+
+
+async def holds_high_head(org: str, writer: Writer, *, ch: _Reads | None = None) -> bool:
+    """Whether `writer` holds a live `high` head of its key under some session, read with
+    sequential consistency and whatever its caller may read: what a chunk writer checks
+    after its insert (`set_chunks.write_set_chunks`), so it keeps a long value's chunks
+    only while none of its heads of the key is `high`, the one it wrote or one of another
+    session. They are the heads a read of a chunk's text refuses by
+    (`without_chunks_under_high`) and the invariant counts (`integrity.HIGH_WITH_CHUNK_SQL`)."""
+    label = label_scope.every_row(writer[0])
+    return bool(await _high_writers(org, [writer], label, strong=True, ch=ch))
+
+
+def _long_value_writer(
+    row: Mapping[str, Any], session_id: str | None, namespace: str
+) -> Writer | None:
+    """The writer of the chunk `row` when it is a chunk of a long value, None for any other
+    chunk. A long value's chunk is stored in the chunk session of its parent key
+    (`set_chunk_session_id`), which is how a `high` write finds the chunks it retires. The
+    session is `session_id`, or with None the one the row's chunk key names. A row that
+    names no `namespace` is one of `namespace`. A row without `parent_memory_key`, or
+    without `memory_key` when its session is read from it, raises, and so does a long
+    value's chunk without `agent` or `user_id`: a read that selects no parent key or no
+    writer serves no long value's chunk."""
+    parent = str(row["parent_memory_key"] or "")
+    if session_id is None:
+        session_id = split_chunk_key(str(row["memory_key"]))[0]
+    if not parent or session_id != set_chunk_session_id(parent):
+        return None
+    return (str(row.get("namespace") or namespace), str(row["agent"]), str(row["user_id"]), parent)
+
+
+async def without_chunks_under_high(
+    rows: list[dict[str, Any]],
+    *,
+    org: str,
+    namespace: str,
+    session_id: str | None = None,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """`rows`, chunk rows read in `namespace`, without the chunks of a long value whose
+    writer holds a live `high` head of the key: the read that serves a chunk's text fails
+    closed on a chunk a `high` write left live. `session_id` is the session every row was
+    read in; None reads each row's from its chunk key (`memory_key`).
+
+    A `high` value is cut into no chunk, a `high` write retires its key's chunks and a
+    chunk writer reads its heads of the key again after its insert, so such a chunk is a
+    broken invariant (`integrity.HIGH_WITH_CHUNK_SQL`), which the sensitivity sweep
+    repairs. The head is the chunk's writer's, its `agent` and `user_id` at the parent key
+    under any session, as the retirement reads it: the chunk session of a key is shared by
+    every writer, and another writer's `high` head holds back no chunk. Only a live head
+    counts, here as in the invariant: the read is of the writers' live heads, and a
+    tombstoned head holds back no chunk.
+
+    One keyed read of the heads over the writers of the long values' chunks among `rows`
+    (`_high_writers`, under the request's label scope of `namespace`), none when `rows`
+    hold no such chunk. A failed read raises."""
+    writers = {w for r in rows if (w := _long_value_writer(r, session_id, namespace)) is not None}
+    if not writers:
+        return rows
+    label = await label_scope.scope(org, [namespace])
+    high = await _high_writers(org, writers, label, ch=ch)
+    if not high:
+        return rows
+    return [r for r in rows if _long_value_writer(r, session_id, namespace) not in high]
 
 
 async def find_chunks_by_identifier(

@@ -32,7 +32,7 @@ from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, hold_serving_none
 from server.settings import settings
 from server.tasks.domain.reliance import Reported, Served
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
@@ -886,7 +886,7 @@ async def idle_session_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[R
         LIMIT {lim:UInt32}
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"idle": idle_seconds, "lim": limit},
+        params={"idle": idle_seconds, "lim": limit, **hold_serving_none()},
     )
     return rows
 
@@ -913,7 +913,14 @@ async def busy_lately(
             AS busy
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"org": org, "ns": ns, "rid": run_id, "subject": subject, "idle": idle_seconds},
+        params={
+            "org": org,
+            "ns": ns,
+            "rid": run_id,
+            "subject": subject,
+            "idle": idle_seconds,
+            **hold_serving_none(),
+        },
     )
     return bool((row or {}).get("busy"))
 
@@ -950,7 +957,9 @@ async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[Ru
 
 async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> datetime | None:
     """When the newest request the event ledger holds under `run_id` in `org` was made,
-    at `since` or later, whatever its token or namespace; None when it holds none."""
+    at `since` or later, whatever its token or namespace; None when it holds none. A request
+    filed through a row some reader may not read counts for none (`hold_serving_none`): the close
+    it would time is listed to every reader of the run."""
     row = await ch.query_one(
         (
             """
@@ -959,7 +968,7 @@ async def last_request_at(ch: Any, org: str, run_id: str, since: datetime) -> da
           AND kind != 'worker'
         """
         ).replace("{masked_events}", MASKED_EVENTS),
-        params={"org": org, "rid": run_id, "since": since},
+        params={"org": org, "rid": run_id, "since": since, **hold_serving_none()},
     )
     last: datetime | None = (row or {}).get("last")
     return last

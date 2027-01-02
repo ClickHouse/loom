@@ -70,9 +70,11 @@ those escapes is re-embedded by `memory.reindex`
 Long values are split into verbatim chunks (`chunks_written`): any value whose stored JSON
 runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix. The
 stored JSON writes each non-ASCII character as a six-character escape, so a non-ASCII text
-is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A
-knowledge document is chunked on its headings and searched with its section. Store the
-document in [knowledge](../knowledge.md) and one short claim in memory.
+is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A long
+value is split into no chunk while the same agent and user hold a `high` memory at its
+key, under this session or another. A knowledge document is chunked on its headings and
+searched with its section. Store the document in [knowledge](../knowledge.md) and one
+short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
 (32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
@@ -912,12 +914,14 @@ for an import.
   past the chunk cap (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800
   characters): no search finds the tail past it, so split such an item into several. A
   `high` item is never embedded, and an item written as a `duplicate` is found through its
-  canonical, so neither is chunked. A server that does not cut chunks answers no `chunked`
-  or `clipped`, and the items it imports keep none: a re-run answers such an item `skipped`
-  (`unchanged`) and cuts none, so it is found by its excerpt alone. The chunks are embedded
-  before the answer, so a call of long items can outlast the SDKs' default per-attempt
-  timeout of 60 seconds: send at most about 240,000 characters of text a call and give it
-  120 seconds (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.
+  canonical, so neither is chunked. An item whose agent and user hold a `high` memory of
+  its key under any session is written with no chunks and not counted, though a dry run
+  counts it. A server that does not cut chunks answers no `chunked` or `clipped`, and the
+  items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
+  cuts none, so it is found by its excerpt alone. The chunks are embedded before the
+  answer, so a call of long items can outlast the SDKs' default per-attempt timeout of 60
+  seconds: send at most about 240,000 characters of text a call and give it 120 seconds
+  (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status

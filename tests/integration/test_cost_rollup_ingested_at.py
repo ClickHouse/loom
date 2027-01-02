@@ -23,6 +23,7 @@ from server.core.schema.journal import split_statements
 from server.core.schema.migrate import definer_rewrite
 from server.insights.store import cost as cost_store
 from server.observability import otel_probes
+from server.observability.store.event_reads import hold_serving_none
 from tests.integration._resources import ch_client_from_env, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -134,6 +135,7 @@ class World:
 
     def summary_ops(self) -> int:
         params = {"org": self.org, "from_d": date(2000, 1, 1), "to_d": date(2100, 1, 1)}
+        params.update(hold_serving_none())  # the summary binds the ledger labels it serves
         rows = asyncio.run(
             cost_store.summary_rows(
                 "",
@@ -223,6 +225,7 @@ def _summary_params(world: World, this_month: date) -> dict[str, Any]:
         "last_mark": zero,
         "this_mark": zero,
         "since": zero,
+        **hold_serving_none(),
     }
 
 

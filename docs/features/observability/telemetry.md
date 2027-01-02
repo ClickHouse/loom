@@ -125,7 +125,7 @@ Under `outbound_hosts_mode=enforce` the worker sends only when the
 [outbound host allowlist](../../architecture/security.md#outbound-hosts) lists the
 collector's host. When it does not, a pass builds no report and sends nothing, shows the
 status `egress_refused` in the worker's detail at `/v1/admin/workers.status`, and Health
-counts the host in its `egress_refused` problem. A send the check refuses after the pass
+reports the call in its `egress_refused` problem. A send the check refuses after the pass
 asked, because the settings changed meanwhile, shows the same status, and the pass does
 not fail.
 
@@ -1434,6 +1434,7 @@ every org took ([monitoring](../../operations/monitoring.md#integrity-invariants
 | `loom.integrity.tombstone_status_drift`                         | rows with `tombstoned_at` set and another status                                                                                                                                    | none: `loom integrity-repair` lists the rows                                    |
 | `loom.integrity.active_past_valid_to`                           | active rows past their own `valid_to`                                                                                                                                               | none: `loom integrity-repair` lists the rows                                    |
 | `loom.integrity.high_with_embedding`                            | high-sensitivity rows that still have a live embedding row                                                                                                                          | `loom sensitivity-sweep --apply`; the sweep's worker only where the census runs |
+| `loom.integrity.high_with_chunk`                                | high-sensitivity rows whose writer still has a live chunk of the key's long value                                                                                                   | `loom sensitivity-sweep --apply`; the sweep's worker only where the census runs |
 | `loom.integrity.graph_facts_unlinked`                           | graph facts the last `graph_relink` pass found with no row link at their memory's current value, and linked, plus the row links it found without their memory's sort key, and keyed | none: the next pass reads 0                                                     |
 
 ### Code plane

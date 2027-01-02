@@ -439,10 +439,11 @@ def loom_url():
 For a solo coding agent, use `clickhouse-loom-lite service install` to keep Lite
 available across terminal sessions. It runs the same supervisor at login on Windows,
 macOS and Linux with a systemd user manager. `loom lite service` accepts the same commands.
-`npx @clickhouse/loom-lite service install` records the installed Python
-command. To upgrade the service, run `npx @clickhouse/loom-lite@latest service install`
-with the same path and port. All three entry points run in the foreground when
-called without a subcommand.
+`clickhouse-loom-lite service install` records the installed Python
+command. To upgrade the service, run that command again with the same path and port.
+`@clickhouse/loom-lite` is not on npm, so there is no `npx` install.
+`clickhouse-loom-lite` and `loom lite` run in the foreground when called without a
+subcommand.
 
 `server/cli/lite_service.py` writes one service per user. Install records the absolute
 command and data directory and the loopback port. It refuses root, a directory held by

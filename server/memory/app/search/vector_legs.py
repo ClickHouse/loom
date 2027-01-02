@@ -34,6 +34,7 @@ from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tag
 from server.memory.app.search_tag_filter import tagged_row_hit as _tagged_row_hit
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_types import hit_sort_key
+from server.memory.domain.seq_ref import position_asked
 from server.observability import degradations as _degradations
 
 log = logging.getLogger(__package__)
@@ -62,6 +63,7 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         bool(getattr(input, "reviewed_only", False))
         or date_window.asked(input)
         or type_check.asked(input)
+        or position_asked(input)
     )
     return SearchQuery(
         org=input.org,
@@ -112,8 +114,8 @@ def _leg_wanted(input: Any, leg: str) -> bool:
     field) means every leg. A caller that cannot show a session digest (the Memories page)
     leaves the session-summary leg out, which saves most of that request's read (~24 of 63 MB
     and 800 ms in one measured keystroke)."""
-    if leg == "sessions" and getattr(input, "reviewed_only", False):
-        return False  # a session digest is no memory row: the review check serves none
+    if leg == "sessions" and (getattr(input, "reviewed_only", False) or position_asked(input)):
+        return False  # a session digest is no memory row, and it has no position
     legs = getattr(input, "legs", None)
     return legs is None or leg in legs
 

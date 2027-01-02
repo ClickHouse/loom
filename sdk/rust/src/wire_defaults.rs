@@ -23120,6 +23120,9 @@ fn default_namespace_snapshot_output_snapshot_memory_row_evidence_class() -> Str
 fn default_namespace_snapshot_output_snapshot_memory_row_source_resource_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_namespace_snapshot_output_snapshot_memory_row_seq() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_snapshot_output_snapshot_memory_row_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -23288,6 +23291,9 @@ fn default_namespace_snapshot_output_snapshot_labelled_row_evidence_class() -> S
 }
 fn default_namespace_snapshot_output_snapshot_labelled_row_source_resource_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_labelled_row_seq() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_labelled_row_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

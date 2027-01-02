@@ -4651,6 +4651,7 @@
           "tags_soft",
           "tag_boost",
           "include_superseded",
+          "citations",
           "timeout_s"
         ],
         "assign_category": [
@@ -5004,6 +5005,7 @@
           "user_id",
           "session_id",
           "run_id",
+          "seq",
           "agent_id",
           "confidence",
           "ttl_seconds",
