@@ -132,6 +132,14 @@ extra vector legs a question naming a collective noun, such as "siblings", gets 
 instance phrases). `context.pack` runs its memory search the same way in every mode, keeping
 its recipe's planes.
 
+`split_list` (default false) runs one extra search for each item of an explicit list in the
+query. A list introduced by including, include, namely or specifically qualifies, and so does
+a comma list of three or more items that each start with the, a or an. The list is at most six
+items, and each item is at most five words. Each search asks for four hits. One hit for an item
+the main results do not already hold takes a place at the end of the results, and a hit the main
+search already ranked keeps its place. A fast recipe, a fast retrieval budget, or a search at
+another time does not split.
+
 A computed count or sum (`derived_aggregate`) covers live memories only. The amounts and
 dates a memory was written with stop counting, and leave the listed items, once the
 memory is deleted, retired, expired, past its `valid_to` or marked `high`, and they count
@@ -1008,6 +1016,9 @@ A namespace that stores no position is searched as the question is written.
 It cites keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
 search's hits, with no `explanation` or `score_components`: `memory.search` with
 `explain: true` returns them.
+
+`memory.ask` sets `split_list` on the search it runs, so a question that names several items
+retrieves each one. The hits for those items join the memories the answer is written from.
 
 `citations` is `inline` or `none`. `inline`, the default, writes each cited key in the
 answer as `[key]`. `none` leaves the answer without citation markers and returns the

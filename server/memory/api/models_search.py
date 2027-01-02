@@ -729,6 +729,14 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
             "Omit to keep the prefix."
         ),
     )
+    split_list: bool = Field(
+        default=False,
+        description=(
+            "When true, an explicit list in the query gets one extra search per item, "
+            "at most six and four hits each, and one hit for each item stays in the "
+            "results; a fast recipe or a fast retrieval budget skips it (default false)."
+        ),
+    )
 
 
 # The hit fields that ride only under `include_usage`.
@@ -946,6 +954,13 @@ class _MemorySearchHit(
     # cosine to the question, so the ask's similarity cut and tier router do not measure
     # it (`pool._measured_rows`).
     _unmeasured: bool = False
+    # Set when this search splits an explicit list. The hit covers one item.
+    # `_list_added` marks a hit the item leg found: its similarity is to that item,
+    # so the ask's similarity cut does not measure it and seating, not the score,
+    # is what keeps it in the results.
+    _list_item: bool = False
+    _list_ord: int = 0
+    _list_added: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None

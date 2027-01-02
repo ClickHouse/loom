@@ -1,5 +1,5 @@
 """Supplemental vector legs over the main search's filters: query decomposition
-sub-queries and set-question expansion phrases."""
+sub-queries, set-question expansion phrases, and one leg per item of an explicit list."""
 
 from __future__ import annotations
 
@@ -13,6 +13,13 @@ from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.search.context import SearchContext, reached_namespaces
 from server.memory.app.search.vector_legs import _search_query_for, _wire_hit
 from server.memory.domain import set_expansion as _set_expansion
+from server.memory.domain.list_split import (
+    LEG_TOP_K,
+    list_queries,
+    mark_covered,
+    take_list_hit,
+    wants_list_split,
+)
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -137,6 +144,75 @@ async def _run_set_expansion(ctx: SearchContext) -> None:
         added += 1
     ctx.actual_work["set_expansion_added"] = added
     ctx.actual_work["set_expansion_candidates"] = len(candidates)
+
+
+async def _stage_list_split(ctx: SearchContext) -> None:
+    """The list-split stage. The span is recorded only when the legs will run."""
+    from server.memory.app.search.telemetry import _staged
+
+    await _staged(ctx, "list_split", _run_list_split(ctx), active=wants_list_split(ctx.input))
+
+
+async def _run_list_split(ctx: SearchContext) -> None:
+    """One small vector leg per item of an explicit list, when `split_list` asks.
+
+    A hit the pool already holds for an item keeps its place. A new hit is marked
+    so later seating can keep one per item without it outranking the main pool.
+    A fast read and a retry pass do not split. The main hits still answer when a
+    leg fails.
+    """
+    if not wants_list_split(ctx.input):
+        return
+    pairs = list_queries(str(ctx.input.query or ""))
+    missed = mark_covered(ctx.all_hits, pairs)
+    if not missed:
+        return
+    seen = {
+        (h.namespace or ctx.input.namespace, h.memory_key, h.content_excerpt) for h in ctx.all_hits
+    }
+    try:
+        found = await asyncio.gather(
+            *[_supplemental_leg(ctx, query, LEG_TOP_K, set(seen)) for _ordinal, query in missed]
+        )
+    except Exception as e:  # noqa: BLE001 - additive legs, the main hits still answer
+        degradations.partial("memory.search", "list_split_dropped", e)
+        log.warning("list split legs failed (non-fatal): %s", e)
+        return
+    used = set(seen)
+    added = 0
+    for (ordinal, _query), hits in zip(missed, found, strict=True):
+        hit = take_list_hit(hits, ctx.all_hits, ordinal, used)
+        if hit is None:
+            continue
+        used.add(
+            (
+                str(getattr(hit, "namespace", "") or ""),
+                str(getattr(hit, "memory_key", "") or ""),
+                str(getattr(hit, "content_excerpt", "") or ""),
+            )
+        )
+        ctx.all_hits.append(hit)
+        added += 1
+    if added:
+        log.info("memory.search list split added %d hit(s) for %d item(s)", added, len(pairs))
+
+
+def cover_list_page(ctx: SearchContext, served: list[Any]) -> list[Any]:
+    """Pull one list hit per item into the served page after the relevance cuts.
+
+    Hits the cuts dropped stay available on `all_hits`. A hit that comes onto the
+    page leaves the parked tail, and a main hit that leaves the page leads that tail.
+    """
+    from server.memory.app.search.telemetry import record_page
+    from server.memory.domain.list_split import seat_list_hits
+
+    kept, tail = seat_list_hits(served, ctx.all_hits, list(ctx.page_tail), int(ctx.input.top_k))
+    if [id(hit) for hit in kept] == [id(hit) for hit in served]:
+        return served
+    ctx.page_tail = tail
+    ctx.final_hits = kept
+    record_page(ctx)
+    return kept
 
 
 async def _run_sub_queries(ctx: SearchContext) -> None:

@@ -72,6 +72,7 @@ from server.memory.app.ask.state import (
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain import probation
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
+from server.memory.domain.list_split import place_list_hits
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
@@ -361,6 +362,9 @@ async def _fill_pool(
     # The reranks and injections above order by recency and identifiers: a governed
     # definition any of the searches served leads again.
     run.ranked = governed_after_computed(run.ranked, str(run.search_input.namespace))
+    # After every leg that prepends, so an item hit past the window still reaches
+    # the memories the answer is written from. The head of the window stays.
+    run.ranked, run.window = place_list_hits(run.ranked, run.window)
     run.results = run.ranked[: run.target_k]
     run.synth_pool = run.ranked[: run.window]
     # Before any answer is returned: a retrieval-only answer serves these hits.

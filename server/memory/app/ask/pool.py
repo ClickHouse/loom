@@ -287,6 +287,18 @@ def _hold_out_unattested(run: _AskRun, hits: Iterable[Any]) -> list[Any]:
     return kept
 
 
+def _primary_search(search_input: Any) -> Any:
+    """The search memory.ask runs. An explicit list is split unless the read is fast.
+
+    The flag stays off the stored input, so a later leg that copies it does not split again.
+    """
+    if getattr(search_input, "recipe", "") == "fast":
+        return search_input
+    if getattr(search_input, "retrieval_budget", "") == "fast":
+        return search_input
+    return _with(search_input, split_list=True)
+
+
 async def _retrieve(run: _AskRun) -> None:
     """The primary retrieval: one memory.search over the sized input, then
     the rows the synthesis pool must not hold (unverified external rows,
@@ -298,7 +310,7 @@ async def _retrieve(run: _AskRun) -> None:
 
     search_input = run.search_input
     run.retrieved_at = _dt.now(_UTC)
-    run.retrieval = await handle_memory_search(search_input)
+    run.retrieval = await handle_memory_search(_primary_search(search_input))
     # The searches that widen the pool read the scope this one settled: sent with none,
     # each would read the deployment default again, a live setting.
     settled = getattr(run.retrieval, "_settled_input", None)
@@ -465,7 +477,12 @@ async def _order_pool(run: _AskRun) -> None:
     run.ranked, run.pending_evidence_n = pending + run.ranked, len(pending)
     _rw.mark_stage("pending")
     if run.recency_weight > 0 and run.ranked:
-        run.ranked = _recency_rerank(run.ranked, run.recency_weight)
+        # An item leg's similarity is to the item, so recency must not promote it
+        # over the rows the question itself retrieved.
+        added = [m for m in run.ranked if getattr(m, "_list_added", False)]
+        added_ids = {id(m) for m in added}
+        rest = [m for m in run.ranked if id(m) not in added_ids]
+        run.ranked = _recency_rerank(rest, run.recency_weight) + added
     run.ranked = _time_cue_first(
         run.ranked,
         run.window,
