@@ -49,7 +49,6 @@ import math
 import multiprocessing
 import os
 import queue
-import resource
 import struct
 import sys
 import threading
@@ -790,10 +789,19 @@ async def watched(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         for t in (watch, task):
             t.cancel()
         await asyncio.gather(watch, task, return_exceptions=True)
-    peak_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024  # KB on Linux
-    found["loader"] |= {"lag_p99_s": lag_p99_s(late), "peak_rss_mb": peak_mb}
+    found["loader"] |= {"lag_p99_s": lag_p99_s(late), "peak_rss_mb": high_water_mb()}
     found["lag_ms"] = dict(late)
     return found
+
+
+def high_water_mb(pid: int | str = "self") -> int:
+    """Process `pid`'s resident high-water mark (VmHWM), in MB. Not `ru_maxrss`: a process
+    started by vfork and exec, as a spawned loader is, carries into it the high-water mark
+    of the process that started it."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            return int(line.split()[1]) // 1024  # kB
+    raise ValueError(f"process {pid} has no VmHWM")
 
 
 def exit_with_parent() -> None:
