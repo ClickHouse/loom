@@ -5,14 +5,14 @@ a mirrored source's copies sits in its mirror's private rows, which no card read
 those rows follow items a namespace admin may not be admitted to. For the same reason the
 card of a per-item source counts none of the rows of its work on its items booked in the
 namespace: what mining, a re-derivation or its source worker's calls of a turn spent
-(`source_names.ITEM_WORK_OPERATIONS`)."""
+(`mining.ITEM_WORK_OPERATIONS`)."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 from server.knowledge.api.models_catalog import CostView
-from server.knowledge.app.source_names import ITEM_WORK_OPERATIONS, spend_marked
+from server.knowledge.app.source_names import spend_marked
 from server.knowledge.domain.catalog_card import Viewer
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
@@ -34,7 +34,6 @@ async def cost_views(
             namespace,
             [s.source_id for s in sources],
             per_item=[s.source_id for s in sources if spend_marked(s)],
-            item_work=ITEM_WORK_OPERATIONS,
         )
     except Exception as e:  # noqa: BLE001 — the spend line must not fail the catalogue
         degradations.partial(op, "cost_unread", type(e).__name__)

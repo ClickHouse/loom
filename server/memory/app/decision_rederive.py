@@ -695,19 +695,28 @@ async def _label(org: str, namespace: str, edges: Sequence[LineageEdge]) -> Labe
 async def _source(org: str, edges: Sequence[LineageEdge]) -> KnowledgeSource | None:
     """The source the ledger and the spend table book the call to: of the remaining
     documents, by address, the first whose registered source is per item
-    (`source_names.spend_marked`), else the first that has a registered source. The call
-    reads every remaining edge's quotes, so when any of them is a per-item source's words
-    its row is marked (`_call`) and its spend is that source's."""
+    (`source_names.spend_marked`), else the first that has a registered source, else the
+    uploads of the first upload's namespace (`mining.uploads_source`), which the mining
+    worker books an upload's work to; None when every remaining document names a source
+    no longer registered. The call reads every remaining edge's quotes, so when any of
+    them is a per-item source's words its row is marked (`_call`) and its spend is that
+    source's."""
     from server.knowledge.app.source_names import source_named, spend_marked
+    from server.knowledge.domain import mining
 
     found: dict[tuple[str, str], KnowledgeSource | None] = {}
-    for e in sorted(edges, key=lambda e: e.address):
+    ordered = sorted(edges, key=lambda e: e.address)
+    for e in ordered:
         named = (e.doc_namespace, e.source_name)
-        if named not in found:
-            found[named] = await source_named(org, *named)
+        if not e.source_name or named in found:
+            continue
+        found[named] = await source_named(org, *named)
         if (src := found[named]) is not None and spend_marked(src):
             return src
-    return next((src for src in found.values() if src is not None), None)
+    if registered := next((src for src in found.values() if src is not None), None):
+        return registered
+    upload = next((e for e in ordered if not e.source_name), None)
+    return None if upload is None else mining.uploads_source(org, upload.doc_namespace)
 
 
 @dataclass(slots=True)

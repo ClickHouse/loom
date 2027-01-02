@@ -307,11 +307,43 @@ async def namespaces_worked(
     return [str(r["namespace"]) for r in rows]
 
 
+# The most source ids `sources_rederived` names; past it a summary leaves out every
+# re-derivation row (`source_cut`).
+REDERIVED_SOURCES_MAX: Final = 10_000
+
+
+async def sources_rederived(
+    where: str,
+    params: dict[str, Any],
+    *,
+    operation: str,
+    ch: _CHClient | None = None,
+) -> list[str] | None:
+    """Each source id (`args['source_id']`, '' on a row of none) the window's rows of the
+    re-derivation `operation` that `where` admits book to; None past
+    `REDERIVED_SOURCES_MAX` of them. It reads `args` of that operation's rows alone."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT args['source_id'] AS source
+        FROM {ALL_EVENTS}
+        WHERE org = {{org:String}}
+          AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+          AND operation = {{rederive_op:String}}
+          {where}
+        LIMIT {REDERIVED_SOURCES_MAX + 1}
+        """,
+        params={**params, "rederive_op": operation},
+    )
+    if len(rows) > REDERIVED_SOURCES_MAX:
+        return None
+    return [str(r["source"]) for r in rows]
+
+
 @dataclass(frozen=True)
 class SourceCut:
     """The rows of the operations bound as `cut_ops` that a summary leaves out: those
-    `kept`, a term over `namespace` and `args['source_id']`, does not keep. `params` bind
-    both."""
+    `kept`, a term over `operation`, `namespace` and `args['source_id']`, does not keep.
+    `params` bind both."""
 
     kept: str
     params: dict[str, Any]
@@ -322,22 +354,38 @@ class SourceCut:
         return f" AND (operation NOT IN {{cut_ops:Array(String)}} OR {self.kept})"
 
 
-def source_cut(operations: Sequence[str], kept: Sequence[tuple[str, str]] | None) -> SourceCut:
+def source_cut(
+    operations: Sequence[str],
+    kept: Sequence[tuple[str, str]] | None,
+    *,
+    rederive_op: str,
+    rederived: Sequence[str] | None,
+) -> SourceCut:
     """The cut that keeps, of the rows of `operations`, those booked to one of `kept`
-    ((namespace, source id)), and leaves out every other, every one for None. The term
-    reads `args`, which only the events hold: the roll-up reads of a summary leave the
-    operations out and read their rows from the events in a leg of their own
+    ((namespace, source id)), and of the re-derivation `rederive_op`'s rows, which book in
+    the decision's namespace a source of the namespace its documents are in, those booked
+    to one of the source ids `rederived`; it leaves out every other row, and every row of
+    `operations` for a `kept` of None, every re-derivation row for a `rederived` of None.
+    The term reads `args`, which only the events hold: the roll-up reads of a summary leave
+    the operations out and read their rows from the events in a leg of their own
     (`_rollup_summary_sql`). The events take the ledger's retention and the roll-up keeps
     every day, so a summary that takes the cut counts the operations' rows only while the
-    ledger keeps them, and counts a row the roll-up never folded too. An empty `kept` binds
-    an empty list, which keeps no row."""
+    ledger keeps them, and counts a row the roll-up never folded too. An empty list binds
+    an empty parameter, which keeps no row."""
     params: dict[str, Any] = {"cut_ops": list(operations)}
     if kept is None:
         return SourceCut("false", params)
-    term, bound = ch_params.one_of(
+    params["rederive_op"] = rederive_op
+    pairs, bound = ch_params.one_of(
         "(namespace, args['source_id'])", list(kept), "kept_src", of="Tuple(String, String)"
     )
-    return SourceCut(f"({term})", {**params, **bound})
+    ids, more = ch_params.one_of("args['source_id']", list(rederived or ()), "kept_rederived")
+    rederive = f"({ids})" if rederived is not None else "false"
+    return SourceCut(
+        f"((operation != {{rederive_op:String}} AND {pairs})"
+        f" OR (operation = {{rederive_op:String}} AND {rederive}))",
+        {**params, **bound, **(more if rederived is not None else {})},
+    )
 
 
 def _unpriced(include_marked: bool) -> str:

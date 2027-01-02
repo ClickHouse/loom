@@ -860,3 +860,24 @@ def test_the_sync_answer_shows_the_identity_clock(
     assert source_ops._assigned_sync(plain, {}, world.now).identities is None
     assert json.loads(world.states["notes"]["detail"])["identities"]["read_at"]
     assert src.identity_stream
+
+
+@pytest.mark.parametrize("mirrored", [True, False], ids=["mirrored", "namespace"])
+def test_a_page_of_a_mirrored_source_s_identity_turn_is_marked(
+    world: _World, upstream_budgets: FakeBudgets, stream: Any, mirror: Any, mirrored: bool
+) -> None:
+    """Fails when a `put_identities` call that proves an identity turn of a mirrored
+    source is left unmarked, so every reader of the namespace's spend reads its row, with
+    its timing and the size of its answer. A namespace source's page stays unmarked; both
+    book to the source whose turn they proved."""
+    from server.core import request_work, source_context
+
+    src = _identity_source(world, mirrored=mirrored)
+    claim = _identity_claim().claim
+
+    async def run() -> tuple[bool, dict[str, str]]:
+        request_work.begin()
+        await _put_page(claim, users=_users())
+        return request_work.mirror_marked(), source_context.ledger_args()
+
+    assert asyncio.run(run()) == (mirrored, {"source_id": src.source_id})

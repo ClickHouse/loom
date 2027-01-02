@@ -4238,7 +4238,9 @@ copy of the worker holding an older read leaves the row to the copy that moved i
    the decision's namespace with a remaining source's id and the removal's id
    (`removal_id`), and on that source's spend rows with the kind `rederive`. The source
    is a per-item one when any remaining source is (its row is then marked, as a per-item
-   source's work is), else the first registered one (`decision_rederive._source`). The call
+   source's work is), else the first registered one, else the uploads of the first
+   upload's namespace (`mining.uploads_source`), as the mining worker books an upload's
+   work (`decision_rederive._source`). The call
    may take as long as the deployment gives any model call (`llm_request_timeout_s`) and
    fails as the provider's past it. A pass starts tries in its first 40 seconds, and a
    call only with that whole time left: the pass's deadline holds one such call and its

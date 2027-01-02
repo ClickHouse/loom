@@ -128,12 +128,15 @@ async def _source_cut(
     ch: CHClient,
     *,
     include_marked: bool,
-    scope: OrgScopeFilter | None = None,
+    scope: OrgScopeFilter | None,
 ) -> cost_store.SourceCut | None:
-    """The rows of a source's work on its items (`source_names.ITEM_WORK_OPERATIONS`: a
-    decision mining run, a re-derivation's call, a source worker's call that proves a
-    turn) the summary reads: those of the sources whose counts are shown, and of the
-    namespaces' uploads (`source_names.spend_kept`). Every other row of those operations
+    """The rows of a source's work on its items (`mining.ITEM_WORK_OPERATIONS`: a decision
+    mining run, a re-derivation's call, a source worker's call that proves a turn) the
+    summary reads: those of the sources whose counts are shown, and of the namespaces'
+    uploads (`source_names.spend_kept`), and the re-derivation rows booked to such a source
+    or uploads wherever they are registered (`source_names.rederive_kept`), since a
+    re-derivation books in the decision's namespace a source of its documents' namespace.
+    Every other row of those operations
     goes only where marked spend goes: a per-item source's copies are each read by the
     people its item's list admits, so what work on them spent, and how long it took, goes
     to an org admin of the org, and into complete namespace-day totals, as marked spend
@@ -152,16 +155,20 @@ async def _source_cut(
 
     Whether the cut applies follows the request alone, and so does what it reads: a
     summary of one namespace, or of the namespaces its scope lists, reads the registry of
-    those namespaces and no ledger row before its statement; an org-wide summary whose
-    scope lists none first reads which namespaces the window's rows of those operations
-    are in (`cost_store.namespaces_worked`), which reads no row's source. A summary the
-    roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes the cut
-    holds its store parts back before the ledger is read, whatever the cut leaves out, so
-    neither the answer's fields nor `Server-Timing` tells whether a per-item source was
-    worked on. Both reads are decision statements, since their answer decides which rows
-    the caller reads; the registry read counts in no figure, and while the registry cannot
-    be read such a summary fails, whatever its window holds."""
-    from server.knowledge.app.source_names import ITEM_WORK_OPERATIONS, spend_kept
+    those namespaces; an org-wide summary whose scope lists none first reads which
+    namespaces the window's rows of those operations are in
+    (`cost_store.namespaces_worked`), which reads no row's source. One that may hold a
+    re-derivation row reads the sources the window's re-derivation rows book to
+    (`cost_store.sources_rederived`) and their registry rows. A summary the roll-up answers
+    keeps its shape (`_rollup_summary_sql`), and one that takes the cut holds its store
+    parts back before the ledger is read, whatever the cut leaves out, so neither the
+    answer's fields nor `Server-Timing` tells whether a per-item source was worked on.
+    These reads are decision statements, since their answer decides which rows the caller
+    reads; the registry reads count in no figure, and while the registry cannot be read
+    such a summary fails, whatever its window holds."""
+    from server.knowledge.app.source_names import rederive_kept, spend_kept
+    from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
+    from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 
     if _org_admin(input.org):
         return None
@@ -177,14 +184,21 @@ async def _source_cut(
         namespaces = list(scope.names)
     else:
         namespaces = None
+    rederived: list[str] | None = []
     with decision_reads():
         if namespaces is None:
             namespaces = await cost_store.namespaces_worked(
                 where, params, operations=ITEM_WORK_OPERATIONS, ch=ch
             )
+        if input.operation in (None, REDERIVE):
+            rederived = await cost_store.sources_rederived(where, params, operation=REDERIVE, ch=ch)
         with uncounted_in_request():
             kept = None if namespaces is None else await spend_kept(input.org, namespaces)
-    return cost_store.source_cut(ITEM_WORK_OPERATIONS, kept)
+            if rederived:
+                rederived = await rederive_kept(input.org, rederived)
+    return cost_store.source_cut(
+        ITEM_WORK_OPERATIONS, kept, rederive_op=REDERIVE, rederived=rederived
+    )
 
 
 def _summary_row(

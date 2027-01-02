@@ -86,8 +86,10 @@ flowchart LR
    and are unaffected. Any other dimension needs a ledger scan. A summary that leaves a
    per-item source's work on its items out (`source` below) reads every row of that
    work's operations from the ledger beside the roll-up, which holds no source: where a
-   retention window is set for the ledger, it counts those rows only for the days the
-   ledger keeps, and it counts such a row the roll-up never folded.
+   retention window is set for the ledger (`retention_agent_events_days`), it counts those
+   rows, a source worker's `put` calls and a namespace's uploads' mining included,
+   only for the days the ledger keeps, where an org admin's summary still counts them
+   from the roll-up; and it counts such a row the roll-up never folded.
 
 ## `cost.summary`
 
@@ -194,7 +196,11 @@ bench by label.
   no summary row, for an org admin too. A row booked before these were marked is an
   ordinary row, so a summary that may leave such rows out reads the registry of its
   namespaces, active sources and removed ones, and keeps the rows of those operations
-  booked to a source there whose counts are shown or to a namespace's uploads. It reads
+  booked to a source there whose counts are shown or to a namespace's uploads. A
+  re-derivation is booked in the decision's namespace to a source of the namespace its
+  documents are in, which may be another, so the summary reads which sources the window's
+  re-derivation rows book to and keeps those booked to a source whose counts are shown,
+  wherever it is registered, or to a namespace's uploads. It reads
   those rows from the ledger in a statement leg of their own, while the roll-up answers
   the rest, so its rows keep the roll-up's fields. An org-wide summary whose scope lists
   no namespaces first reads which namespaces the window's rows of those operations are
@@ -208,8 +214,9 @@ bench by label.
   a removal took one (`worker.decision_rederive`,
   [re-derivation](../../architecture/decision-lineage.md#re-derivation)), each booked to
   a per-item source among the remaining sources it reads when one is, else to the first
-  of them, and left out of a summary as `source` leaves out a per-item source's. Every
-  other row reads `''`.
+  of them, or to the uploads of the first upload's namespace when it reads uploads alone,
+  and left out of a summary as `source` leaves out a per-item source's. Every other row
+  reads `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.

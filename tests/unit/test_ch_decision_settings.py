@@ -4121,8 +4121,9 @@ async def _viewer_compute(client: _SettingsRecorder) -> None:
 async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
     """An org-wide summary by a caller who does not read a mirror's spend, whose scope lists
     no namespace: the read of the namespaces its rows of work on a source's items are in,
-    whose answer decides which registry it reads and so which of those rows the caller
-    reads. The recorder answers none, so no registry is read."""
+    whose answer decides which registry it reads, and the read of the sources its
+    re-derivation rows book to, which decides which of those it keeps. The recorder
+    answers none, so no registry is read."""
     from server.auth.context import OrgScopeFilter
     from server.insights.api.models_cost import CostSummaryInput
     from server.insights.app import cost as cost_app
@@ -4135,8 +4136,42 @@ async def _viewer_mined_sources(client: _SettingsRecorder) -> None:
         "acme", day, day, scope_where="", scope_params={}, filters={}
     )
     await cost_app._source_cut(inp, where, params, client, include_marked=False, scope=scope)  # type: ignore[arg-type]
-    ((sql, _),) = client.sent
-    assert "DISTINCT namespace" in sql
+    (worked, _), (rederived, _) = client.sent
+    assert "DISTINCT namespace" in worked and "AS source" in rederived
+
+
+async def _viewer_registry_reads(client: _SettingsRecorder) -> None:
+    """A summary of one namespace by a caller who does not read a mirror's spend: the read
+    of the sources its re-derivation rows book to, and the registry reads, of its
+    namespace and of those sources, whose answers decide which of its rows of work on a
+    source's items the caller reads."""
+    from server.insights.api.models_cost import CostSummaryInput
+    from server.insights.app import cost as cost_app
+    from server.insights.store import cost as cost_store
+    from server.knowledge.store import sources as sources_store
+
+    recorded = client.query_all
+
+    async def query_all(sql: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await recorded(sql, *args, **kwargs)
+        return [{"source": "00000000-0000-4000-8000-0000000000c1"}] if "AS source" in sql else rows
+
+    client.query_all = query_all  # type: ignore[method-assign]
+    day = date(2026, 3, 30)
+    inp = CostSummaryInput(org="acme", namespace="team", from_date=day, to_date=day)
+    where, params = cost_store.summary_where(
+        "acme",
+        day,
+        day,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": "team"},
+        filters={},
+    )
+    await cost_app._source_cut(inp, where, params, client, include_marked=False, scope=None)  # type: ignore[arg-type]
+    sent = [sql for sql, _ in client.sent]
+    assert len(sent) == 3 and "AS source" in sent[0]
+    # The recorder keeps a statement's head: each registry read names only judged columns.
+    assert all(sql.startswith(f"SELECT {sources_store._JUDGED_COLUMNS} FROM") for sql in sent[1:])
 
 
 # A text longer than `refusals.ANCHOR` tokens, which carries an anchor: the hash of its
@@ -6609,6 +6644,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The sources a viewer's summary reads the decision mining rows of, before it leaves out
     # a per-item source's.
     "viewer's mined sources read": _viewer_mined_sources,
+    # A one-namespace summary's registry reads, which decide the same.
+    "viewer's registry reads": _viewer_registry_reads,
     # Which of the tombstones a refused rollback batch wrote are still stored, before it
     # writes those links live again.
     "rollback turn link restoration": lambda c: apart_turns.restore_turn_links(

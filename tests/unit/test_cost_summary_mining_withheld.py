@@ -29,6 +29,7 @@ from server.insights.store import usage_measures
 from server.knowledge.app import source_names
 from server.knowledge.domain import mining
 from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS, KnowledgeSource
+from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit import schema_ddl
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -36,13 +37,17 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
 MINING = mining.LEDGER_OPERATION
-ITEM_WORK = source_names.ITEM_WORK_OPERATIONS
+ITEM_WORK = mining.ITEM_WORK_OPERATIONS
 PER_ITEM = "5f0c1d2e-0000-4000-8000-0000000000a1"
 SHARED = "5f0c1d2e-0000-4000-8000-0000000000a2"
 # An id the registry does not hold: a newer source took the name of the one it named.
 GONE = "5f0c1d2e-0000-4000-8000-0000000000a3"
 # team-b's source, which the registry does not hold either.
 GONE_B = "5f0c1d2e-0000-4000-8000-0000000000b1"
+# team-docs' sources, whose documents a decision of team-a may cite: a shared one and a
+# per-item one.
+DOCS_SHARED = "5f0c1d2e-0000-4000-8000-0000000000d1"
+DOCS_PER_ITEM = "5f0c1d2e-0000-4000-8000-0000000000d2"
 UPLOADS = mining.uploads_source_id("acme", "team-a")
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -101,18 +106,23 @@ class _Recording(LocalCH):
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> list[list[str]]:
     """The registry: the per-item source (mirrored unless the test asks for observed) and
-    the shared one, both in team-a; each source named by its id. Each read keeps the
-    namespaces it asked for."""
+    the shared one, both in team-a, and a per-item and a shared one in team-docs; each
+    source named by its id. Each read of namespaces keeps the namespaces it asked for."""
     access = getattr(request, "param", MIRRORED_ACCESS)
     asked: list[list[str]] = []
+    held = [
+        KnowledgeSource("acme", "team-a", "tickets", "linear", PER_ITEM, access=access),
+        KnowledgeSource("acme", "team-a", "wiki", "notion", SHARED),
+        KnowledgeSource("acme", "team-docs", "cases", "linear", DOCS_PER_ITEM, access=access),
+        KnowledgeSource("acme", "team-docs", "handbook", "notion", DOCS_SHARED),
+    ]
 
     async def registered_in(org: str, namespaces: Sequence[str], **_: Any) -> list[Any]:
         asked.append(list(namespaces))
-        held = [
-            KnowledgeSource("acme", "team-a", "tickets", "linear", PER_ITEM, access=access),
-            KnowledgeSource("acme", "team-a", "wiki", "notion", SHARED),
-        ]
         return [src for src in held if src.namespace in namespaces]
+
+    async def judged_by_id(org: str, ids: Sequence[str], **_: Any) -> list[Any]:
+        return [src for src in held if src.source_id in ids]
 
     async def names_of(
         org: str, ids: list[str], *, namespace: str | None, scope: OrgScopeFilter | None
@@ -120,6 +130,7 @@ def registry(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) ->
         return {i: i for i in ids}
 
     monkeypatch.setattr(source_names.store, "registered_in", registered_in)
+    monkeypatch.setattr(source_names.store, "judged_by_id", judged_by_id)
     monkeypatch.setattr(source_names, "names_of", names_of)
     return asked
 
@@ -510,10 +521,12 @@ def test_complete_totals_leave_the_rows_out_of_their_compute_alone(
         assert "kept_src" not in params
         assert registry == []
     else:
-        assert where.endswith(cost_store.source_cut(ITEM_WORK, []).term)
-        assert (params["cut_ops"], params["kept_src"]) == (
+        cut = cost_store.source_cut(ITEM_WORK, [], rederive_op=REDERIVE, rederived=[])
+        assert where.endswith(cut.term)
+        assert (params["cut_ops"], params["kept_src"], params["kept_rederived"]) == (
             list(ITEM_WORK),
             sorted([("team-a", SHARED), ("team-a", UPLOADS)]),
+            [],
         )
         assert registry == [["team-a"]]
 

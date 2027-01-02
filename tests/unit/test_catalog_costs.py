@@ -16,8 +16,8 @@ import pytest
 from server.core.naming import MIRROR_PREFIX
 from server.knowledge.api.models_catalog import CostView
 from server.knowledge.app import catalog_costs
-from server.knowledge.app.source_names import ITEM_WORK_OPERATIONS
 from server.knowledge.domain.catalog_card import COST_WINDOW_DAYS, Viewer
+from server.knowledge.domain.mining import ITEM_WORK_OPERATIONS
 from server.knowledge.domain.mining import LEDGER_OPERATION as MINING
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
@@ -40,10 +40,7 @@ class _Ledger:
         self.fails = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
 
-    async def _home(
-        self, org: str, namespace: str, ids: Any, *, per_item: Any, item_work: Any
-    ) -> Any:
-        assert tuple(item_work) == ITEM_WORK_OPERATIONS
+    async def _home(self, org: str, namespace: str, ids: Any, *, per_item: Any) -> Any:
         self.reads.append(("home", list(ids), list(per_item)))
         if self.fails:
             raise RuntimeError("the ledger did not answer")
@@ -105,13 +102,9 @@ def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
     assert home_params["ids"] == ["s-chat", "s-dm"]
     ch: Any = recorder
-    asyncio.run(
-        catalog_store.source_costs(
-            ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], item_work=ITEM_WORK_OPERATIONS, ch=ch
-        )
-    )
+    asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], per_item=["s-dm"], ch=ch))
     assert recorder.sent[1][1]["per_item"] == ["s-dm"]
-    assert recorder.sent[1][1]["item_work"] == sorted(ITEM_WORK_OPERATIONS)
+    assert recorder.sent[1][1]["item_work"] == list(ITEM_WORK_OPERATIONS)
     # No source asked for reads nothing.
     assert asyncio.run(catalog_store.source_costs(ORG, NS, [], ch=ch)) == {}
     assert len(recorder.sent) == 2
@@ -199,7 +192,6 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
             NS,
             ["s-chat", "s-dm"],
             per_item=["s-dm"],
-            item_work=ITEM_WORK_OPERATIONS,
             ch=ch,  # type: ignore[arg-type]
         )
     )

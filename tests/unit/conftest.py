@@ -127,8 +127,8 @@ def no_blacklisted_values(monkeypatch):
 def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cost summary leaves no row of work on a source's items out
     (`test_cost_summary_item_work_withheld.py` checks which it does): its cut keeps every
-    row of the operations, and the registry and the namespaces it reads hold none, for a
-    fake client that answers every statement alike."""
+    row of the operations, and the registry, the namespaces and the re-derivations' sources
+    it reads hold none, for a fake client that answers every statement alike."""
     import dataclasses
 
     from server.insights.store import cost as cost_store
@@ -140,10 +140,13 @@ def no_mined_source(monkeypatch: pytest.MonkeyPatch) -> None:
     cut = cost_store.source_cut
     monkeypatch.setattr(source_names.store, "registered_in", none)
     monkeypatch.setattr(cost_store, "namespaces_worked", none)
+    monkeypatch.setattr(cost_store, "sources_rederived", none)
     monkeypatch.setattr(
         cost_store,
         "source_cut",
-        lambda operations, kept: dataclasses.replace(cut(operations, kept), kept="true"),
+        lambda operations, kept, **more: dataclasses.replace(
+            cut(operations, kept, **more), kept="true"
+        ),
     )
 
 

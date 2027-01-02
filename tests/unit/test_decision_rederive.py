@@ -952,6 +952,38 @@ async def test_a_call_that_reads_a_per_item_source_among_others_is_booked_to_it_
     assert spent == [per_item_id]
 
 
+async def test_a_call_of_uploads_alone_is_booked_to_their_namespace_s_uploads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version whose remaining documents are uploads alone books its call to
+    no source, which a viewer's summary leaves out as a row of no source, where the mining
+    worker books an upload's work to its namespace's uploads; or when a registered source
+    among the documents is not preferred; or when documents that each name a source no
+    longer registered book the call to uploads."""
+    from server.knowledge.domain import mining
+    from server.knowledge.store import sources as sources_store
+
+    handbook = KnowledgeSource(
+        ORG, "team-docs", "handbook", "linear", "5f0c1d2e-0000-4000-8000-0000000000a2"
+    )
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        return handbook if name == "handbook" else None
+
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    upload = replace(_edge(TICKET, ("v2",), f"ana: {SAID}"), source_name="")
+    named = replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="handbook")
+    gone = replace(_edge(MEETING, ("v2",), f"bo: {SAID}"), source_name="retired")
+    booked = await _SOURCE_OF_EDGES(ORG, [upload])
+    assert booked is not None
+    assert (booked.namespace, booked.source_id) == (
+        "team-docs",
+        mining.uploads_source_id(ORG, "team-docs"),
+    )
+    assert await _SOURCE_OF_EDGES(ORG, [upload, named]) == handbook
+    assert await _SOURCE_OF_EDGES(ORG, [gone]) is None
+
+
 async def test_no_call_starts_without_the_time_to_finish_and_a_slow_one_is_the_provider_s(
     tried: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

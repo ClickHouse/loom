@@ -737,3 +737,124 @@ def test_each_call_of_a_mirrored_source_s_turn_is_marked(
         if op == "put":
             assert answer.status == ("access_missing" if mirrored else "stored")
     assert mirror.made == 0
+
+
+def test_a_batch_of_a_mirrored_source_s_turn_is_marked(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
+) -> None:
+    """Fails when a `put_batch` that proves a turn of a mirrored source is left unmarked,
+    one sent before the mirror exists included, so every reader of the namespace's spend
+    reads its row, with its timing and the size of its answer; it books to the source
+    whose turn it proved."""
+    from server.knowledge.api.models_source_worker import (
+        KnowledgeSourceWorkerClaimInput,
+        KnowledgeSourceWorkerPutBatchInput,
+    )
+    from server.knowledge.app import ingest_lane
+
+    src = _mirrored(world)
+    claimed, _, _ = _booked(
+        lambda: turns.handle_knowledge_source_worker_claim(
+            KnowledgeSourceWorkerClaimInput(
+                org=ops.ORG, readers=["pages"], profile_digests=[ops.DIGEST]
+            )
+        )
+    )
+    body = {
+        "org": ops.ORG,
+        "namespace": ops.HOME,
+        "name": src.name,
+        "claim": claimed.claim,
+        "entries": [ops._upload()],
+    }
+    _, marked, args = _booked(
+        lambda: ingest_lane.handle_knowledge_source_worker_put_batch(
+            KnowledgeSourceWorkerPutBatchInput(**body)
+        )
+    )
+    assert (marked, args) == (True, {"source_id": src.source_id})
+    assert mirror.live == ""  # sent before the namespace's mirror exists
+
+
+def test_a_marked_claim_whose_ledger_row_fails_leaves_no_lease_or_share(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any, upstream_budgets: Any
+) -> None:
+    """Fails when a claim of a mirrored source's turn, whose answer waits on its marked
+    ledger row's required write, holds the turn lease and the turn's budget share after
+    that write fails: nobody was told the claim, no idempotency key replays it, and the
+    source's turns would wait until the lease lapses."""
+    from server.core import request_tail, request_work
+    from server.core.upstream_budget import BudgetKey
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+    from server.knowledge.app import source_draw
+    from tests.unit.principals import acting_as
+
+    src = _mirrored(world)
+    credential, upstream = source_draw.key_parts(world.rows[src.name])
+    key = BudgetKey(ops.ORG, credential, upstream)
+
+    async def failed() -> None:
+        raise RuntimeError("the private ledger did not answer")
+
+    async def run() -> Any:
+        request_work.begin()
+        tail = request_tail._Tail(ends_response=True)
+        token = request_tail._tail.set(tail)
+        try:
+            with acting_as(ops._worker()):
+                claimed = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(
+                        org=ops.ORG,
+                        readers=["pages"],
+                        profile_digests=[ops.DIGEST],
+                        budget_want_rps=1.0,
+                    )
+                )
+            assert request_work.mirror_marked()
+            assert world.leases and upstream_budgets.holds(key)
+            # The marked row's commit, a required step of the response, fails.
+            assert request_tail.defer_required(failed)
+            with pytest.raises(request_tail.RequiredTailError):
+                await request_tail.settle(tail)
+        finally:
+            request_tail._tail.reset(token)
+        await request_tail._response_ended(tail, False)
+        return claimed
+
+    claimed = asyncio.run(run())
+    assert claimed.status == "claimed" and claimed.budget is not None
+    assert world.leases == {} and not upstream_budgets.holds(key)
+
+
+def test_a_delivered_claim_keeps_its_lease_and_share(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any, upstream_budgets: Any
+) -> None:
+    """Fails when a claim whose answer was delivered gives its lease or its share back."""
+    from server.core import request_tail, request_work
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerClaimInput
+    from tests.unit.principals import acting_as
+
+    _mirrored(world)
+
+    async def run() -> Any:
+        request_work.begin()
+        tail = request_tail._Tail(ends_response=True)
+        token = request_tail._tail.set(tail)
+        try:
+            with acting_as(ops._worker()):
+                claimed = await turns.handle_knowledge_source_worker_claim(
+                    KnowledgeSourceWorkerClaimInput(
+                        org=ops.ORG,
+                        readers=["pages"],
+                        profile_digests=[ops.DIGEST],
+                        budget_want_rps=1.0,
+                    )
+                )
+            await request_tail.settle(tail)
+        finally:
+            request_tail._tail.reset(token)
+        await request_tail._response_ended(tail, True)
+        return claimed
+
+    assert asyncio.run(run()).status == "claimed"
+    assert world.leases

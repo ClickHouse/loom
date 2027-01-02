@@ -13,10 +13,12 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import source_names
+from server.knowledge.domain import mining
 from server.memory.domain.decision_rederive import OPERATION as REDERIVE
 from tests.fixtures.ledger_rows import event_row
 from tests.unit.test_cost_summary_mining_withheld import (
+    DOCS_PER_ITEM,
+    DOCS_SHARED,
     GONE,
     PER_ITEM,
     SHARED,
@@ -124,6 +126,42 @@ def test_an_org_admin_reads_every_row_and_complete_totals_count_them(
     assert not held
 
 
+# A decision of team-a whose remaining documents are team-docs': its re-derivation is
+# booked in team-a to a source registered in team-docs, or to team-docs' uploads when the
+# documents are uploads alone, or to no source when each names a source no longer held.
+DOCS_UPLOADS = mining.uploads_source_id("acme", "team-docs")
+ELSEWHERE = (
+    event_row(ts=NOW, operation="memory.search", upstream_cost_usd=1.0),
+    _rederived(DOCS_SHARED, 0.25),
+    _rederived(DOCS_PER_ITEM, 0.5),
+    _rederived(DOCS_UPLOADS, 0.125),
+    _rederived("", 0.0625),
+)
+
+
+@sql_test
+@pytest.mark.parametrize("group_by", [["source"], ["operation"]])
+def test_a_re_derivation_is_judged_by_its_source_wherever_it_is_registered(
+    monkeypatch: pytest.MonkeyPatch, registry: list[list[str]], group_by: list[str]
+) -> None:
+    """Fails when a viewer's summary leaves out a re-derivation booked to a shared source
+    of the namespace the decision's documents are in, or to that namespace's uploads,
+    though neither is registered in the summary's namespace; or shows one booked to a
+    per-item source there, or to no source."""
+    out, held = _summary(monkeypatch, group_by, ch=_Recording(ELSEWHERE))
+    if group_by == ["source"]:
+        assert _rows(out, "source") == {
+            "": (1, 1.0),
+            DOCS_SHARED: (1, 0.25),
+            DOCS_UPLOADS: (1, 0.125),
+        }
+    else:
+        assert _rows(out, "operation") == {"memory.search": (1, 1.0), REDERIVE: (2, 0.375)}
+    assert (out.total_ops, out.total_cost_usd) == (3, 1.375)
+    assert held
+    assert registry == [["team-a"]]
+
+
 def test_the_cut_covers_every_source_worker_call_that_proves_a_turn() -> None:
     """Fails when an operation of the source worker's turn, each of which books to the
     source whose turn it proved and is marked for a per-item source, is not among the
@@ -134,4 +172,4 @@ def test_the_cut_covers_every_source_worker_call_that_proves_a_turn() -> None:
         name for name in OPERATIONS_BY_NAME if name.startswith("knowledge.source.worker.")
     }
     assert worker_calls
-    assert worker_calls <= set(source_names.ITEM_WORK_OPERATIONS)
+    assert worker_calls <= set(mining.ITEM_WORK_OPERATIONS)

@@ -82,6 +82,7 @@ CALLS: dict[str, Call] = {
     "source_kinds": lambda ch: sources.source_kinds(ORG, [(NS, "docs")], [SOURCE.source_id], ch=ch),
     "active_sources_in": lambda ch: sources.active_sources_in(ORG, [NS], ch=ch),
     "registered_in": lambda ch: sources.registered_in(ORG, [NS], ch=ch),
+    "judged_by_id": lambda ch: sources.judged_by_id(ORG, [SOURCE.source_id], ch=ch),
     "coverage_sources_in": lambda ch: sources.coverage_sources_in(ORG, [NS], limit=5, ch=ch),
     "selectable_sources_in": lambda ch: sources.selectable_sources_in(ORG, [NS], ch=ch),
     "selectable_sources_in_named": lambda ch: sources.selectable_sources_in(
@@ -326,6 +327,8 @@ def test_a_summarys_registry_read_binds_every_listed_namespace_in_parameters_tha
     assert len(bound) > 1
     assert all(len(format_bind_value(v).encode()) <= FIELD_BYTES for v in bound.values())
     assert [ns for value in bound.values() for ns in value] == namespaces
+    held = ("config_json", "items_json", "credential_enc", "secret_enc", "options_json", "approval")
+    assert not any(column in sent.sql for column in held)
 
 
 def test_the_mirrors_of_every_readable_namespace_bind_in_parameters_that_each_fit(

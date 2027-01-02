@@ -867,8 +867,10 @@ A marked request's ledger row is a required write to `agent_events_private`
 (`request_tail.defer_required`): the request's answer waits on it, and is an error when it
 fails, though what the handler wrote has landed. So a source worker's call that proves a
 turn of a mirrored source waits on that write as an upload into the mirror does, and a
-claim whose lease was taken, or a commit whose turn state was written, answers an error
-when the write fails.
+commit whose turn state was written answers an error when the write fails. A claim that
+started a turn gives its turn lease and its budget share back when its response ends
+undelivered (`source_worker_turns._given_back_untold`), that write's failure among the
+causes: a claim carries no idempotency key, so no worker holds a claim nobody received.
 
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
 marked row as well, and the re-derivation worker each call it books to such a source, so

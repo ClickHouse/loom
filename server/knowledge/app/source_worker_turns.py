@@ -140,6 +140,7 @@ from server.core import (
     instances,
     leases,
     naming,
+    request_tail,
     request_work,
     source_context,
 )
@@ -869,6 +870,7 @@ async def _first_started(
         started = await start(found, claim)
         if started is not None:
             booked_to(src)
+            _given_back_untold(claim, started, kind)
             return _claimed(claim, now, started, kind=kind)
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
@@ -877,6 +879,29 @@ async def _first_started(
             name="knowledge.source.worker.claim.release",
         )
     return None
+
+
+def _given_back_untold(claim: str, started: _Started, kind: TurnKind) -> None:
+    """Leave the turn lease `claim` took, and the turn's budget share, to the claim's
+    response: both are given back when it ends undelivered (`request_tail.after_response`).
+    A claim carries no idempotency key, so nobody replays an answer nobody received, and
+    no worker holds the claim to commit: a claim of a per-item source waits on its marked
+    ledger row's required write, and a write that fails, like a response that fails or is
+    cut off, would otherwise hold the source's turns until the lease lapses and its share
+    until the budget's lease ends. Outside a response's tail nothing is registered."""
+    src, holder = started.found.src, _holder(claim)
+
+    async def ended(delivered: bool) -> None:
+        if delivered:
+            return
+        if started.budget is not None:
+            budget = TurnBudget.of(
+                src, holder, started.found.detail, method_class=_METHOD_CLASS[kind]
+            )
+            await budget.end()
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), holder)
+
+    request_tail.after_response(ended)
 
 
 def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttention]) -> bool:

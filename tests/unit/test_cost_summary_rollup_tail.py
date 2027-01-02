@@ -22,14 +22,15 @@ from server.operations.base import Role
 
 @pytest.fixture(autouse=True)
 def _no_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The namespace's registry holds no source, so a viewer's summary keeps, of the rows
-    of work on a source's items, only those booked to the namespace's uploads
-    (`test_cost_summary_item_work_withheld.py`)."""
+    """The namespace's registry holds no source and the window no re-derivation, so a
+    viewer's summary keeps, of the rows of work on a source's items, only those booked to
+    the namespace's uploads (`test_cost_summary_item_work_withheld.py`)."""
 
     async def none(*_a: Any, **_k: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(source_names.store, "registered_in", none)
+    monkeypatch.setattr(cost_store, "sources_rederived", none)
 
 
 THIS_MONTH = date(2026, 9, 1)
@@ -135,8 +136,10 @@ def test_rollup_read_unions_the_live_tail_and_merges(monkeypatch) -> None:
     # unpriced call (each events leg reads the ordinary/private source union) ...
     assert sql.count("UNION ALL") == 6
     assert (
-        "AND operation IN {cut_ops:Array(String)} AND ((namespace, args['source_id']) IN "
-        "{kept_src:Array(Tuple(String, String))})"
+        "AND operation IN {cut_ops:Array(String)} AND ((operation != {rederive_op:String} "
+        "AND (namespace, args['source_id']) IN {kept_src:Array(Tuple(String, String))}) "
+        "OR (operation = {rederive_op:String} "
+        "AND (args['source_id'] IN {kept_rederived:Array(String)})))"
     ) in sql
     assert "FROM loom.agent_events UNION ALL" in sql
     assert "AND ts > {since:DateTime64(3)}" in sql

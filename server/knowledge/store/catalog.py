@@ -31,7 +31,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
-from server.knowledge.domain import card_tags
+from server.knowledge.domain import card_tags, mining
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     COST_WINDOW_DAYS,
@@ -1227,19 +1227,19 @@ async def _costs(
     ch: _CHClient | None,
     days: int = COST_WINDOW_DAYS,
     per_item: Sequence[str] = (),
-    item_work: Sequence[str] = (),
 ) -> SourceCosts:
     wanted = sorted(set(source_ids))
     if not wanted:
         return {}
     bound: dict[str, Any] = {**params, "days": days, "ids": wanted, "n": len(wanted)}
     left_out = ""
-    if per_item and item_work:
+    if per_item:
         left_out = (
             " AND NOT (operation IN {item_work:Array(String)}"
             " AND args['source_id'] IN {per_item:Array(String)})"
         )
-        bound |= {"item_work": sorted(set(item_work)), "per_item": sorted(set(per_item))}
+        item_work = list(mining.ITEM_WORK_OPERATIONS)
+        bound |= {"item_work": item_work, "per_item": sorted(set(per_item))}
     rows = await (ch or _default_client()).query_all(
         "SELECT args['source_id'] AS source_id,"
         f" sum({_EMBEDDING_USD_SQL}) AS embedding_usd,"
@@ -1263,14 +1263,13 @@ async def source_costs(
     *,
     days: int = COST_WINDOW_DAYS,
     per_item: Sequence[str] = (),
-    item_work: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
     from the rows of `namespace`, the sources' own; a source with no spend is absent. A
-    mirrored source's mirror rows are no card's, nor are the rows of the operations
-    `item_work` (a source's work on its items) booked to one of `per_item`, whose work
-    reads copies that only some readers may read. The ledger's sort key
+    mirrored source's mirror rows are no card's, nor are the rows of a source's work on its
+    items (`mining.ITEM_WORK_OPERATIONS`) booked to one of `per_item`, whose work reads
+    copies that only some readers may read. The ledger's sort key
     `(org, namespace, agent, ts)` holds no source, so the read scans up to every row of the
     namespace in the window's monthly partitions, narrow columns first: its cost follows the
     namespace's traffic, not the number of sources asked for."""
@@ -1282,7 +1281,6 @@ async def source_costs(
         ch,
         days,
         per_item,
-        item_work,
     )
 
 

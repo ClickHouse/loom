@@ -179,11 +179,24 @@
  "registered_in": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, config_json, items_json, credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, options_json, registrant_subject, approval_enc, crawl_generation, crawl_customer_id, crawl_credential_hash, worker_subject, created_by, active, pending_delete, created_at, updated_at, tier, tier_override, version FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} ORDER BY namespace, name",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} ORDER BY namespace, name",
    "",
    {
     "names": [
      "team"
+    ],
+    "org": "acme"
+   }
+  ]
+ ],
+ "judged_by_id": [
+  [
+   "query_all",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND toString(source_id) IN {ids:Array(String)} ORDER BY namespace, name",
+   "",
+   {
+    "ids": [
+     "00000000-0000-4000-8000-000000000001"
     ],
     "org": "acme"
    }

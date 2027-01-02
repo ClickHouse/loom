@@ -5,7 +5,6 @@ withholds."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Final
 
 from server.auth.context import OrgScopeFilter, admitted
 from server.knowledge.domain import mining
@@ -13,20 +12,6 @@ from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
-from server.memory.domain.decision_rederive import OPERATION as REDERIVE_OPERATION
-
-# The ledger operations whose rows book a source's work on its items to the source
-# (`args['source_id']`): a decision mining run, a re-derivation's call, and a source
-# worker's calls that prove its turn. A per-item source's rows go only where marked spend
-# goes (`spend_marked`, `spend_kept`).
-ITEM_WORK_OPERATIONS: Final = (
-    mining.LEDGER_OPERATION,
-    REDERIVE_OPERATION,
-    *(
-        f"knowledge.source.worker.{call}"
-        for call in ("claim", "commit", "put", "put_batch", "put_identities", "renew", "stored")
-    ),
-)
 
 
 async def source_named(org: str, namespace: str, name: str) -> KnowledgeSource | None:
@@ -71,7 +56,7 @@ def spend_marked(src: KnowledgeSource) -> bool:
 
 async def spend_kept(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     """(namespace, source id) of each source among `namespaces` whose rows of
-    `ITEM_WORK_OPERATIONS` a summary reads when its caller is not an org admin: each source
+    `mining.ITEM_WORK_OPERATIONS` a summary reads when its caller is not an org admin: each source
     the registry holds as one of theirs, active or not, whose counts are shown (not
     `spend_marked`), and each namespace's uploads, which the mining worker mines as a source
     of their own. Every other row of those operations goes only where marked spend goes:
@@ -85,6 +70,26 @@ async def spend_kept(org: str, namespaces: Sequence[str]) -> list[tuple[str, str
     kept = {(ns, mining.uploads_source_id(org, ns)) for ns in namespaces}
     kept |= {(src.namespace, src.source_id) for src in held if not spend_marked(src)}
     return sorted(kept)
+
+
+async def rederive_kept(org: str, source_ids: Sequence[str]) -> list[str]:
+    """Of `source_ids`, those the window's re-derivation rows book to, each whose rows a
+    summary reads when its caller is not an org admin: a source the registry holds,
+    wherever it is registered, whose counts are shown (not `spend_marked`), and an id the
+    registry does not hold that is a namespace's uploads id (`mining.may_be_uploads_id`:
+    a registered source's id is random). A re-derivation is booked in the decision's
+    namespace to a source of the namespace its documents are in, which may be another, so
+    its row is judged by the id alone. Every other id's rows go only where marked spend
+    goes, an empty id's included. One read of the registry over the ids, of the columns
+    a source is judged by (`judged_by_id`); a failed read raises."""
+    ids = sorted({s for s in source_ids if s})
+    found = {src.source_id: src for src in await store.judged_by_id(org, ids)} if ids else {}
+    return [
+        s
+        for s in ids
+        if ((src := found.get(s)) is not None and not spend_marked(src))
+        or (src is None and mining.may_be_uploads_id(s))
+    ]
 
 
 async def _found(
