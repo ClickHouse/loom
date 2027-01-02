@@ -165,6 +165,9 @@ and any reranker that is not an LLM.
 | `demote_tags`                                                  | Sinks matching rows to the bottom without dropping them.                                                                                                           |
 | `entity_filter`                                                | Rows naming these entities.                                                                                                                                        |
 | `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                                       |
+| `seq`                                                          | Keep only rows stored at this position.                                                                                                                            |
+| `seq_from`, `seq_to`                                           | Keep rows whose position is inside these inclusive bounds.                                                                                                         |
+| `near_seq`, `window`                                           | Keep rows within `window` positions (1 when omitted) of `near_seq` that share its user, session, run and source. `window` without `near_seq` is refused (422).     |
 | `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                                  |
 | `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).                     |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                                         |
@@ -996,8 +999,13 @@ a summary, while it is still stored. Its `result_count` counts those alone
 
 ## `memory.ask`
 
-`memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer,
-citing keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
+`memory.ask` retrieves as `memory.search` does (default `top_k` 15) and writes an answer.
+A question that names a position (`step 18`, `turn 7`, `steps 40 to 44`,
+`between step 40 and step 44`, `after step 10`, `before step 10`) is retrieved with
+that position when the namespace stores any. `between` leaves out the two bounds;
+`to` and `through` include them; `after` and `before` are the one adjacent position.
+A namespace that stores no position is searched as the question is written.
+It cites keys in `memory_keys` and sessions in `cited_sessions`. Its `results` are its
 search's hits, with no `explanation` or `score_components`: `memory.search` with
 `explain: true` returns them.
 

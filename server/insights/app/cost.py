@@ -146,13 +146,14 @@ async def _mining_cut(
     such a summary counts mining spend only while the ledger keeps its rows.
 
     Whether the cut applies follows the request alone, and so does what it changes: a
-    summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and one that takes
-    the cut holds its store parts back before the ledger is read, whatever the cut leaves
-    out, so neither the answer's fields nor `Server-Timing` tells whether a per-item source
-    mined. The rows' sources are read and judged as decision statements, since their answer
-    decides which rows the caller reads; the registry read counts in no figure. It runs
-    only when the ledger names a source, so while the registry cannot be read, whether the
-    summary fails can turn on whether a source mined in its window."""
+    summary the roll-up answers keeps its shape (`_rollup_summary_sql`), and its store parts
+    are held back whatever the cut leaves out, so neither the answer's fields nor
+    `Server-Timing` tells whether a per-item source mined. The label judgement
+    (`cost_store.served_labels`) holds every summary's before its first read; the hold
+    here is a second guard. The rows' sources are read and judged as decision statements,
+    since their answer decides which rows the caller reads; the registry read counts in no
+    figure. It runs only when the ledger names a source, so while the registry cannot be
+    read, whether the summary fails can turn on whether a source mined in its window."""
     from server.knowledge.app.source_names import spend_withheld
     from server.knowledge.domain import mining
 
@@ -160,7 +161,7 @@ async def _mining_cut(
         return None
     if include_marked and "compute" not in input.measures:
         return None
-    request_work.withhold_store_parts()
+    request_work.withhold_store_parts()  # a second guard: the label judgement held them
     with decision_reads():
         booked = await cost_store.sources_booked(
             where, params, operation=mining.LEDGER_OPERATION, ch=ch
@@ -586,6 +587,12 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
             "instance_label": input.instance_label,
         },
     )
+    # A ledger row filed through a row the caller may not read counts only for a caller
+    # that row is served to (`cost_store.served_labels`), whichever read the summary takes,
+    # the mining cut's read of the sources booked included. The judgement holds the store
+    # figures back (`event_reads.judging`): every read tests each row of its window for
+    # labels.
+    params.update(await cost_store.served_labels(input.org, where, params, ch=ch))
     include_marked = _marked_costs_allowed(input)
     cut = await _mining_cut(input, where, params, ch, include_marked=include_marked)
     if cut is not None:

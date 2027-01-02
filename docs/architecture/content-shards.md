@@ -1893,10 +1893,10 @@ and steps 8 and 9 run beside serving, their refusals stopping none of it. A name
 document head or a sync member of main names with no verified copy then (`store.unverified`)
 can only follow a broken rule, such as a cleared mark or a write the previous release served
 on main. Step 9 refuses while it is there, naming it, and main's tables stay: main may hold
-documents of it that no shard holds, so no step marks it verified and step 9 never drops
-main's rows of it. No step clears it, so the refusal asks the operator to report it to
-Loom's maintainers on the bug form (`loom report --open`), the names redacted if they are
-private. Erasure still reaches main's tables while they stay, so an erasure acknowledged
+documents or sync state of it that no shard holds, so no step marks it verified and step 9
+never drops main's rows of it. No step clears it, so the refusal asks the operator to report
+it to Loom's maintainers on the bug form (`loom report --open`), the names redacted if they
+are private. Erasure still reaches main's tables while they stay, so an erasure acknowledged
 after the copy removes its rows from them too. Under ClickHouse alone the run sends no
 statement.
 

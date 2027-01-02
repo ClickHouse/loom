@@ -76,7 +76,7 @@ from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY, PARTS_I
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals, erasure_hold
 from server.knowledge.store import legal_holds as holds_store
-from server.observability.store.event_reads import MASKED_EVENTS
+from server.observability.store.event_reads import MASKED_EVENTS, served_labels
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -4544,6 +4544,16 @@ async def agent_opens(
     stored at the marker itself is not counted; `source_uris` (when not empty) narrows to
     those documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
+    scope = {"org": org, "ns": namespace, "days": days}
+    # A call filed here through a row the caller may not read counts only for a caller that
+    # row is served to (`event_reads.served_labels`).
+    labels = await served_labels(
+        org,
+        "org = {org:String} AND namespace = {ns:String}"
+        " AND ts >= now64(3) - toIntervalDay({days:UInt8}) AND operation = 'knowledge.get'",
+        scope,
+        ch=ch,
+    )
     return await ch.query_all(
         """
         SELECT args['source_uri'] AS source_uri, count() AS reads,
@@ -4560,9 +4570,8 @@ async def agent_opens(
         LIMIT 200
         """.replace("{masked_events}", MASKED_EVENTS),
         params={
-            "org": org,
-            "ns": namespace,
-            "days": days,
+            **scope,
+            **labels,
             "skip": list(skip_consumers),
             "uris": source_uris,
             "erased": ERASED,

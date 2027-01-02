@@ -33,6 +33,7 @@ from server.code.app.search.python_operations import select_operations
 from server.code.app.search.receiver_methods import select_receiver
 from server.code.app.search.rust_conversion import include_parsed_value
 from server.code.app.search.rust_evidence import select_rust
+from server.code.app.search.rust_iteration_question import place_iterator
 from server.code.app.search.script_evidence import select_script
 from server.code.app.search.script_factories import select_factory
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
@@ -528,7 +529,7 @@ async def _place_go(
             if order is not ranked:
                 # A single sentence can name the producer alongside both observations.
                 st.supporting_ids += (ranked[producer].unit_id,)
-                st.go_result_windows = {
+                st.result_windows = {
                     ranked[i].unit_id: (start, end),
                     ranked[producer].unit_id: (setup, ranked[producer].end_line),
                 }
@@ -560,6 +561,23 @@ async def _place_go(
             st.direct_sources = ranked, frozenset((ranked[0].unit_id,))
             return order
     return ranked
+
+
+def _place_rust(
+    st: _SearchState, ranked: list[CodeUnit], query: str, duplicates: list[CodeUnit]
+) -> list[CodeUnit]:
+    if ".unwrap()" in query:
+        placed = place_iterator(st, ranked, query, duplicates)
+        if placed is not ranked:
+            return placed
+    if not (rust := select_rust(ranked, query, duplicates)):
+        return ranked
+    placed = _place(st, rust.ranked, rust.query or query, rust.duplicates, rust.selected)
+    if placed is rust.ranked:
+        return ranked
+    if rust.query:
+        st.group_question = rust.query
+    return include_parsed_value(st, placed, rust.duplicates, query)
 
 
 async def place_related(
@@ -610,14 +628,7 @@ async def place_related(
             )
         return ranked
     if ranked[0].path.endswith(".rs"):
-        if not (rust := select_rust(ranked, query, duplicates)):
-            return ranked
-        placed = _place(st, rust.ranked, rust.query or query, rust.duplicates, rust.selected)
-        if placed is rust.ranked:
-            return ranked
-        if rust.query:
-            st.group_question = rust.query
-        return include_parsed_value(st, placed, rust.duplicates, query)
+        return _place_rust(st, ranked, query, duplicates)
     if ranked[0].path.endswith(".py") and st.definition_rows:
         defined = {str(row["chunk_id"]) for row in st.definition_rows}
         if branch := select_python_branch(ranked, query, duplicates, defined):

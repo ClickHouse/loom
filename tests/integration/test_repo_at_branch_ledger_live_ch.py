@@ -59,8 +59,12 @@ def test_an_erasure_of_the_resolved_namespace_finds_the_rows_of_a_branch_named_c
             await ch.insert(
                 "loom.agent_events", [e.to_row() for e in rows], settings={"async_insert": 0}
             )
-            found = await export_agent_events(ORG, "namespace", "code-kj-26-7", limit=10**6, ch=ch)
-            named = await export_agent_events(ORG, "namespace", "Acme/kj@26.7", limit=10**6, ch=ch)
+            found, _ = await export_agent_events(
+                ORG, "namespace", "code-kj-26-7", limit=10**6, ch=ch
+            )
+            named, _ = await export_agent_events(
+                ORG, "namespace", "Acme/kj@26.7", limit=10**6, ch=ch
+            )
         finally:
             await ch.disconnect()
         return {r["request_id"] for r in found}, {r["request_id"] for r in named}

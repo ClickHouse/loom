@@ -1521,6 +1521,14 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "Should be 0.",
         unit="1",
     )
+    meter.create_observable_gauge(
+        name="loom.integrity.high_with_chunk",
+        callbacks=[_reading("high_with_chunk")],
+        description="Live high-sensitivity memory rows whose writer still has a live "
+        "chunk of the key's long value — the value's text in a live chunk. "
+        "Should be 0.",
+        unit="1",
+    )
     # Read from the relink worker's last pass, which links what it finds.
     meter.create_observable_gauge(
         name="loom.integrity.graph_facts_unlinked",
