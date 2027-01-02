@@ -438,11 +438,15 @@ async def test_a_pair_only_uses_the_outline_when_the_whole_method_fits() -> None
         _PAIR[:-1] + " (and what's the default capacity)?",
     ],
 )
-async def test_a_pair_does_not_hide_a_requested_default(query: str) -> None:
+@pytest.mark.parametrize("declaration", ["capacity = 7", "def __init__(self, capacity: int = 7):"])
+async def test_a_pair_does_not_hide_a_requested_default(query: str, declaration: str) -> None:
     st, page, cap = _siblings()
-    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", "capacity = 7", 1)
+    page[1].body = page[1].body.replace("# An unrelated entry in the outline.", declaration, 1)
+    cap = sum(map(estimate_unit_tokens, page[:3])) + estimate_unit_tokens(
+        budget_units(page, 0, bodies="none")[0][-1]
+    )
     before, _ = budget_units(page, cap)
-    assert "capacity = 7" in before[1].body and before[-1].elided
+    assert declaration in before[1].body and before[-1].elided
     assert await _reply(st, page, cap, query) == before
 
 

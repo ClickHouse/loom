@@ -61,6 +61,12 @@ def _other_member(subject: str, outline: CodeUnit, targets: set[str]) -> bool:
     # The outline may be the only source of another member or its default.
     members = set(re.findall(r"\b(?:def|fn|const|type|class)\s+(\w+)", outline.body))
     members.update(re.findall(r"(?m)^[ \t]*(\w+)[ \t]*(?::(?!:)|=(?!=|>))", outline.body))
+    if len(targets) == 2 and outline.path.endswith(".py"):
+        # A constructor can supply the default used by both methods.
+        # Parameters of the two complete bodies remain visible there.
+        for method, args in re.findall(r"\bdef\s+(\w+)\s*\(([^)]*)\)", outline.body):
+            if method not in targets:
+                members.update(re.findall(r"(?:^|,)\s*(\w+)\s*(?::|=)", args))
     if len(targets) == 2 and outline.path.endswith(".rs"):
         # Rust fields can start after a brace or a comma. In a Python
         # signature the same punctuation introduces a parameter.
