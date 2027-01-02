@@ -9,7 +9,8 @@ row a person wrote. Reads group by the key without `actor`, with the columns' ow
 functions: the table's FINAL written out so the merged values can be read, every
 principal's rows of a key read as one. The key leads with `repo_id`: every overlap
 question is "the rows on these files" or "the rows of these unresolved symbols of this
-repository", whatever the namespace, and the reader's tier is applied after the read.
+repository", whatever the namespace: the namespaces and the repositories the reader
+reaches bound the live runs a read holds, and its tier on each run is applied after.
 """
 
 from __future__ import annotations
@@ -54,12 +55,16 @@ OVERLAP_ROWS = 5_000  # not a setting: bounds the hook path's read
 # The keys run.get lists for one run, the most recently seen first.
 RUN_INTENTS_LIMIT = 500  # not a setting: run.get's bound
 
-# Another run's rows on the bound keys, of the runs that are live: active in their live
-# state and active within `live_s`. The live set is read by `run_state`'s key from the runs
-# that hold rows on these keys, not from `run_state` by repository: another run's radius
-# rows are keyed by the calling file's repository, which can be a group member other than
-# the repository that run works in. `namespace` and `run_id` are the same in every
-# version, so they sit in PREWHERE under FINAL; `status` and `last_activity_at` change.
+# Another run's rows on the bound keys, of the live runs the caller is shown: active in
+# their live state and active within `live_s`, and of a namespace of `nss` or held by the
+# presence arm (`PresenceArm`, as the board's live set holds it), so a run it is not shown
+# takes no row under the limit. A row only a read of the code index writes counts only
+# for a caller who reads the repository's code index (`indexed`). The live set is read by
+# `run_state`'s key from the runs that hold rows on these keys, not from `run_state` by
+# repository: another run's radius rows are keyed by the calling file's repository, which
+# can be a group member other than the repository that run works in. `namespace` and
+# `run_id` are the same in every version, so they sit in PREWHERE under FINAL; `status`,
+# `presence`, `repo_id` and `last_activity_at` change.
 # A key's `summary` is that of its row seen last, not `anyLast`: a key reported on two days
 # sits in two partitions that never merge, and unmerged rows come in no fixed order. Its
 # line is that row's too: one aggregate over the three, so they never come from two rows.
@@ -71,29 +76,46 @@ SELECT repo_id, path, symbol, namespace, run_id, kind, source,
 FROM loom.run_intents
 PREWHERE {arm}
 WHERE NOT (namespace = {{ns:String}} AND run_id = {{rid:String}})
+  AND ({{indexed:Bool}} OR NOT {from_code_index})
   AND (namespace, run_id) IN (
       SELECT namespace, run_id FROM loom.run_state FINAL
       PREWHERE org = {{org:String}} AND (namespace, run_id) IN (
           SELECT DISTINCT namespace, run_id FROM loom.run_intents PREWHERE {arm})
       WHERE status = 'active'
-        AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}}))
+        AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
+        AND ({shown}{presence_arm}))
 GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
 ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
 LIMIT {limit}
 """
+# The namespaces one page of the live namespaces' read returns, by name.
+LIVE_NAMESPACES_PAGE = 512  # not a setting: bounds one statement of the hook path's read
+# A page of the namespaces after `after`, but those bound as `unlisted`, of the live runs
+# other than the call's that hold rows on the bound keys, by name, each with the
+# repositories of its live runs that chose presence: the caller's reach on these decides
+# which runs the overlap read holds (`run_intent._shown`).
+_LIVE_NAMESPACES_SQL = """
+SELECT namespace, groupUniqArrayIf(repo_id, presence = 'on') AS presence_repos
+FROM loom.run_state FINAL
+PREWHERE org = {{org:String}} AND namespace > {{after:String}} AND {outside}
+     AND NOT (namespace = {{ns:String}} AND run_id = {{rid:String}})
+     AND (namespace, run_id) IN (
+         SELECT DISTINCT namespace, run_id FROM loom.run_intents PREWHERE {arm})
+WHERE status = 'active'
+  AND last_activity_at >= now64(3) - toIntervalSecond({{live_s:UInt32}})
+GROUP BY namespace
+ORDER BY namespace
+LIMIT {limit}
+"""
 # Files: the exact (repo_id, path) pairs the call's rows hold, never every bound path in
 # every bound repository, whose rows could never meet the call's.
-_BY_FILE = _OVERLAP_SQL.format(
-    arm="org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}",
-    limit=OVERLAP_ROWS,
-)
+_BY_FILE = "org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}"
 # Unresolved symbols: path '' holds a symbol no code index placed in a file. A run's
 # symbol rows are all in its own repository, and a symbol meets only in the same one, so
 # a group member's rows are never read to share this statement's limit.
-_BY_SYMBOL = _OVERLAP_SQL.format(
-    arm="org = {org:String} AND repo_id = {repo_id:String} "
-    "AND path = '' AND symbol IN {symbols:Array(String)}",
-    limit=OVERLAP_ROWS,
+_BY_SYMBOL = (
+    "org = {org:String} AND repo_id = {repo_id:String} "
+    "AND path = '' AND symbol IN {symbols:Array(String)}"
 )
 # One run's keys, the most recently seen first, in one repository or, with no repository
 # prefix, in all of them: a key is its repository's, so one path in two repositories is
@@ -201,21 +223,36 @@ def _contested_sql(axis: str, presence_arm: str, listed: str) -> str:
     )
 
 
+def _presence_terms(presence: PresenceArm | None) -> tuple[str, dict[str, Any]]:
+    """The live set's presence arm of `presence` ('' for None) and its parameters: each
+    list binds in as many as it needs."""
+    if presence is None:
+        return "", {}
+    outside, outside_params = none_of("namespace", list(presence.exclude_nss), "unlisted")
+    seen, seen_params = one_of("namespace", list(presence.nss), "seen")
+    arm = _PRESENCE_ARM.format(outside=outside, seen=seen)
+    return arm, {**outside_params, **seen_params, "arm_repos": list(presence.repo_ids)}
+
+
 def _board_terms(
     listed: Sequence[tuple[str, str]], presence: PresenceArm | None
 ) -> tuple[str, str, dict[str, Any]]:
     """The presence arm of `presence` ('' for None), the term that holds for a run of
     `listed`, and their parameters: each list binds in as many as it needs."""
     held, params = one_of("(namespace, run_id)", list(listed), "listed", of="Tuple(String, String)")
-    if presence is None:
-        return "", held, dict(params)
-    outside, outside_params = none_of("namespace", list(presence.exclude_nss), "unlisted")
-    seen, seen_params = one_of("namespace", list(presence.nss), "seen")
-    arm = _PRESENCE_ARM.format(outside=outside, seen=seen)
-    return (
-        arm,
-        held,
-        {**params, **outside_params, **seen_params, "arm_repos": list(presence.repo_ids)},
+    arm, arm_params = _presence_terms(presence)
+    return arm, held, {**params, **arm_params}
+
+
+def _overlap_sql(arm: str, shown: str, presence_arm: str) -> str:
+    """The overlap statement on the keys `arm` binds, over the live runs of the namespaces
+    `shown` holds and those `presence_arm` holds."""
+    return _OVERLAP_SQL.format(
+        arm=arm,
+        shown=shown,
+        presence_arm=presence_arm,
+        from_code_index=_FROM_CODE_INDEX,
+        limit=OVERLAP_ROWS,
     )
 
 
@@ -228,6 +265,57 @@ async def insert(ch: Any, rows: Sequence[RunIntentRow]) -> None:
         )
 
 
+async def live_namespaces(
+    ch: Any,
+    org: str,
+    repo_id: str,
+    files: Sequence[tuple[str, str]],
+    symbols: Sequence[str],
+    *,
+    ns: str,
+    run_id: str,
+    exclude_nss: Sequence[str],
+    live_s: int = 3600,
+) -> dict[str, list[str]]:
+    """The namespaces, but `exclude_nss`, of the live runs other than run `(ns, run_id)`
+    that hold rows on the keys `overlap_hits` reads, by name, each with the repositories
+    of its live runs that chose presence, sorted: every one, a page of
+    `LIVE_NAMESPACES_PAGE` at a time until a page is short. The file and symbol reads run
+    concurrently, each binding its list a slice at a time. `exclude_nss` binds in as many
+    parameters as it needs (`none_of`)."""
+    outside, params = none_of("namespace", list(exclude_nss), "unlisted")
+    base = {"org": org, "ns": ns, "rid": run_id, "live_s": live_s, **params}
+    by_file = [(_live_namespaces_sql(_BY_FILE, outside), {"files": part}) for part in chunks(files)]
+    by_symbol = [
+        (_live_namespaces_sql(_BY_SYMBOL, outside), {"repo_id": repo_id, "symbols": part})
+        for part in chunks(symbols)
+    ]
+
+    async def every_page(reads: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for sql, bound in reads:
+            after = ""
+            while True:
+                page = await ch.query_all(sql, base | bound | {"after": after})
+                rows += page
+                if len(page) < LIVE_NAMESPACES_PAGE:
+                    break
+                after = str(page[-1]["namespace"])
+        return rows
+
+    found: dict[str, set[str]] = {}
+    for rows in await asyncio.gather(every_page(by_file), every_page(by_symbol)):
+        for row in rows:
+            found.setdefault(str(row["namespace"]), set()).update(map(str, row["presence_repos"]))
+    return {name: sorted(repos) for name, repos in sorted(found.items())}
+
+
+def _live_namespaces_sql(arm: str, outside: str) -> str:
+    """A page of the live namespaces' statement on the keys `arm` binds, but those
+    `outside` leaves out."""
+    return _LIVE_NAMESPACES_SQL.format(arm=arm, outside=outside, limit=LIVE_NAMESPACES_PAGE)
+
+
 async def overlap_hits(
     ch: Any,
     org: str,
@@ -237,17 +325,38 @@ async def overlap_hits(
     *,
     ns: str,
     run_id: str,
+    nss: Sequence[str],
+    presence: PresenceArm | None,
+    indexed: bool,
     live_s: int = 3600,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """The live runs' rows on `files` (`(repo_id, path)` pairs) and on the unresolved
-    `symbols` of the run's repository `repo_id`, other than run `(ns, run_id)`'s, one row
-    a key, and whether a slice of a statement reached its `OVERLAP_ROWS`. The two
-    statements run concurrently, each binding its list a slice at a time: every row is
-    grouped by a key that holds its sliced value."""
-    base = {"org": org, "ns": ns, "rid": run_id, "live_s": live_s}
+    """The rows on `files` (`(repo_id, path)` pairs) and on the unresolved `symbols` of
+    the run's repository `repo_id` of the live runs other than run `(ns, run_id)` that are
+    of a namespace of `nss` or that `presence` holds (none for None), one row a key, and
+    whether a slice of a statement reached its `OVERLAP_ROWS`. Unless `indexed`, a row only
+    a read of the code index writes is left out before the limit. The two statements run
+    concurrently, each binding its list a slice at a time: every row is grouped by a key
+    that holds its sliced value. `nss` binds in as many parameters as it needs."""
+    shown, shown_params = one_of("namespace", list(nss), "nss")
+    arm, arm_params = _presence_terms(presence)
+    base = {
+        "org": org,
+        "ns": ns,
+        "rid": run_id,
+        "live_s": live_s,
+        "indexed": indexed,
+        **shown_params,
+        **arm_params,
+    }
     (by_file, files_cut), (by_symbol, symbols_cut) = await asyncio.gather(
-        _sliced(ch, _BY_FILE, base, "files", files),
-        _sliced(ch, _BY_SYMBOL, base | {"repo_id": repo_id}, "symbols", symbols),
+        _sliced(ch, _overlap_sql(_BY_FILE, shown, arm), base, "files", files),
+        _sliced(
+            ch,
+            _overlap_sql(_BY_SYMBOL, shown, arm),
+            base | {"repo_id": repo_id},
+            "symbols",
+            symbols,
+        ),
     )
     return by_file + by_symbol, files_cut or symbols_cut
 

@@ -18,7 +18,7 @@ import logging
 from collections.abc import Awaitable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.code.app.search.priors import is_generated_file
 from server.code.app.symbol.radius import Radius, intent_radius, trunk_changes
@@ -49,13 +49,12 @@ from server.tasks.domain.intents import (
     RepoPath,
     classify,
     excluded,
-    from_code_index,
     normal_path,
     normal_symbol,
 )
 from server.tasks.domain.run_states import BRANCH_CHARS
 from server.tasks.domain.run_text import clean
-from server.tasks.domain.run_visibility import Tier
+from server.tasks.domain.run_visibility import PresenceScope, Tier
 from server.tasks.domain.session_runs import is_reserved_run_id
 from server.tasks.store import run_intents as intent_store
 from server.tasks.store import run_state as state_store
@@ -339,11 +338,13 @@ async def _overlaps(
     indexed: bool,
 ) -> tuple[list[Overlap], bool]:
     """The overlaps of run `(ns, run_id)`'s `rows` with other live runs the caller may
-    see, the closest first, at most `OVERLAPS`, and whether the overlap read was cut.
-    Another run of `person` (this run's person) on the same branch that is silent since
-    `started` is left out (`_quiet_twin`). Unless the caller reads the repository's code
-    index (`indexed`), the rows only a read of that index writes are left out: any of
-    them would show that the repository is indexed."""
+    see, the closest first, at most `OVERLAPS`, and whether the overlap read was cut. The
+    read holds only the live runs the caller is shown (`_shown`), so no other takes a
+    row under its limit. Another run of `person` (this run's person) on the same branch
+    that is silent since `started` is left out (`_quiet_twin`). Unless the caller reads
+    the repository's code index (`indexed`), the rows only a read of that index writes
+    are left out before the limit: any of them would show that the repository is
+    indexed. The presence scope is read once, so the runs read and their tiers agree."""
     if not rows:
         return [], False
     # The files `classify` matches: each row's own (repo_id, path).
@@ -351,15 +352,27 @@ async def _overlaps(
     # Another run's unresolved symbol meets only a symbol this run changes, in its
     # repository (`classify`).
     symbols = list(dict.fromkeys(s for _, s in intent.symbols))
+    scope = settings.run_presence_scope
+    held = await _shown(ch, org, intent.repo_id, files, symbols, ns=ns, run_id=run_id, scope=scope)
+    if held is None:
+        return [], False
     # Sequentially consistent: another run's rows written a moment ago are read.
     with own_write_reads():
         found, cut = await intent_store.overlap_hits(
-            ch, org, intent.repo_id, files, symbols, ns=ns, run_id=run_id, live_s=LIVE_S
+            ch,
+            org,
+            intent.repo_id,
+            files,
+            symbols,
+            ns=ns,
+            run_id=run_id,
+            nss=held.nss,
+            presence=held.presence,
+            indexed=indexed,
+            live_s=LIVE_S,
         )
     if cut:
         degradations.partial("run_intent", "overlap_rows_cut")
-    if not indexed:
-        found = [r for r in found if not from_code_index(str(r["kind"]), str(r["path"]))]
     hits = [_hit(r) for r in found]
     pairs = classify(intent.mine, hits)
     if not pairs:
@@ -376,9 +389,7 @@ async def _overlaps(
         if p.other in states and not _quiet_twin(states[p.other], person, branch, started)
     ]
     tiers = await run_visibility.tiers(
-        org,
-        (run_visibility.tier_input(states[o]) for o in {p.other for p in kept}),
-        scope=settings.run_presence_scope,
+        org, (run_visibility.tier_input(states[o]) for o in {p.other for p in kept}), scope=scope
     )
     # The people of the runs an overlap names: which of them is the caller.
     named = {str(states[o].get("actor") or "") for o, t in tiers.items() if t in _NAMED}
@@ -397,6 +408,65 @@ async def _overlaps(
         tier = "hidden" if overlap.hidden else "presence" if overlap.presence_only else "full"
         metrics.record_run_intent_overlap(kind=overlap.kind, tier=tier)
     return overlaps, cut
+
+
+class _Shown(NamedTuple):
+    """The live runs the overlap read holds: those of the namespaces `nss`, and those
+    `presence` holds (none for None)."""
+
+    nss: list[str]
+    presence: intent_store.PresenceArm | None
+
+
+async def _shown(
+    ch: Any,
+    org: str,
+    repo_id: str,
+    files: Sequence[RepoPath],
+    symbols: Sequence[str],
+    *,
+    ns: str,
+    run_id: str,
+    scope: PresenceScope,
+) -> _Shown | None:
+    """The live runs other than run `(ns, run_id)` on `files` and on the unresolved
+    `symbols` of `repo_id` that the overlap read holds: those `tiers` answers at a tier
+    above NONE under `scope`, held as the board holds its live set (`PresenceArm`). The
+    namespaces of the live runs there are read first, under sequential consistency, but
+    the restricted ones the caller does not read (`namespaces_at_none`), each with the
+    repositories of its runs that chose presence (`run_intents.live_namespaces`). The
+    read holds the runs of the call's namespace and of the others among them the caller
+    reads (`namespaces_read`), and, while `scope` is not `off`, those with presence on in
+    a repository where it has an audience (`audiences`). None when no run it is shown
+    holds a row there. A restricted set that cannot be read holds no run by presence and
+    notes `run_presence: restricted_unread`."""
+    unlisted = await run_visibility.namespaces_at_none(org)
+    if unlisted is None:
+        degradations.partial("run_presence", "restricted_unread")
+    with own_write_reads():
+        live = await intent_store.live_namespaces(
+            ch,
+            org,
+            repo_id,
+            files,
+            symbols,
+            ns=ns,
+            run_id=run_id,
+            exclude_nss=unlisted or [],
+            live_s=LIVE_S,
+        )
+    if not live:
+        return None
+    nss = [ns, *await run_visibility.namespaces_read(org, set(live) - {ns})]
+    presence = None
+    if scope != "off" and unlisted is not None:
+        asked = {repo for name, repos in live.items() if name not in nss for repo in repos}
+        reach = await run_visibility.audiences(org, asked)
+        if indexed := sorted(repo for repo in asked if reach[repo].audience != "none"):
+            presence = intent_store.PresenceArm(repo_ids=indexed, exclude_nss=unlisted, nss=[])
+    if presence is None and not live.keys() & set(nss):
+        return None
+    return _Shown(nss, presence)
 
 
 def _hit(row: dict[str, Any]) -> IntentHit:

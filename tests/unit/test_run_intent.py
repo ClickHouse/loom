@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.auth.directory import ClassificationUnavailable
 from server.code.app.symbol.radius import Radius
 from server.core import request_work
 from server.core.ch import sequential_reads_active
@@ -29,6 +30,7 @@ from server.tasks.app import repo_ref, run_intent, run_progress, run_visibility
 from server.tasks.domain import intents
 from server.tasks.domain.repo_ref import RepoRef
 from server.tasks.domain.run_visibility import PRESENCE_OVERLAP_KEYS
+from server.tasks.store import run_intents as intent_store
 from tests.unit.ch_fake import RecordingCH
 
 ANA, BEN = "human:ana@x.io", "human:ben@x.io"
@@ -86,6 +88,11 @@ def _hit(run_id: str, path: str, symbol: str = "", kind: str = "path", **over: A
     }
 
 
+def _limit(sql: str) -> int:
+    """A statement's LIMIT."""
+    return int(sql.rsplit("LIMIT", 1)[1].split()[0])
+
+
 class _World:
     """The run `r1` of o/n, its state, the other runs' rows and states, and what each
     read saw: `seen` holds (read, whether it was sequentially consistent) in call order."""
@@ -98,8 +105,9 @@ class _World:
         self.readable = {"n"}
         # The namespaces the caller is admin on: a repository's maintainers.
         self.admin: set[str] = set()
-        # The namespaces classified restricted.
+        # The namespaces classified restricted, and whether that set can be read.
         self.restricted: set[str] = set()
+        self.restricted_unread = False
         self.code_ns = CODE_NS
         self.actor = ANA
         # None: the declared names, placed in no file, and no caller.
@@ -126,9 +134,8 @@ class _World:
             if s["status"] == "active" and s["last_activity_at"] >= since
         }
 
-    def _overlap(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.seen.append(("overlap", sequential_reads_active()))
-        self.order.append("overlap")
+    def _on_keys(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The other live runs' rows on the keys a statement binds."""
         live = self._live()
         mine = (params["ns"], params["rid"])
 
@@ -149,6 +156,51 @@ class _World:
             and (h["namespace"], h["run_id"]) != mine
         ]
 
+    def _held(self, h: dict[str, Any], sql: str, params: dict[str, Any]) -> bool:
+        """Whether the overlap statement holds `h`'s run and row: of a namespace it binds
+        or one its presence arm holds, and no row only the code index writes unless it
+        reads them. A statement that binds no namespace holds every run."""
+        if "indexed" in params and not params["indexed"]:
+            if intents.from_code_index(h["kind"], h["path"]):
+                return False
+        if "nss" not in params or h["namespace"] in params["nss"]:
+            return True
+        state = next(
+            s for s in self.others if (s["namespace"], s["run_id"]) == (h["namespace"], h["run_id"])
+        )
+        return (
+            "presence = 'on'" in sql
+            and state.get("presence") == "on"
+            and state["namespace"] not in params["unlisted"]
+            and (state["repo_id"] in params["arm_repos"] or state["namespace"] in params["seen"])
+        )
+
+    def _overlap(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The rows the overlap statement holds, the most recently seen first, at most its
+        LIMIT."""
+        self.seen.append(("overlap", sequential_reads_active()))
+        self.order.append("overlap")
+        held = [h for h in self._on_keys(params) if self._held(h, sql, params)]
+        held.sort(key=lambda h: h["seen_last"], reverse=True)
+        return held[: _limit(sql)]
+
+    def _live_namespaces(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """A page of the namespaces after `after`, but those left out, of the other live
+        runs on the keys, each with the repositories of its runs that chose presence."""
+        self.seen.append(("live_namespaces", sequential_reads_active()))
+        self.order.append("live_namespaces")
+        states = {(s["namespace"], s["run_id"]): s for s in self.others}
+        found: dict[str, set[str]] = {}
+        for h in self._on_keys(params):
+            state = states[(h["namespace"], h["run_id"])]
+            if h["namespace"] in params["unlisted"] or h["namespace"] <= params["after"]:
+                continue
+            repos = found.setdefault(h["namespace"], set())
+            if state.get("presence") == "on":
+                repos.add(state["repo_id"])
+        page = sorted(found.items())[: _limit(sql)]
+        return [{"namespace": ns, "presence_repos": sorted(repos)} for ns, repos in page]
+
     def _runs(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.seen.append(("agent_runs", sequential_reads_active()))
         row = self.ledger
@@ -167,6 +219,7 @@ class _World:
     def _ch(self) -> RecordingCH:
         ch = RecordingCH()
         ch.on("GROUP BY repo_id, path, symbol, namespace, run_id, kind, source", self._overlap)
+        ch.on("groupUniqArrayIf(repo_id, presence = 'on')", self._live_namespaces)
         ch.on("FROM loom.agent_runs FINAL", self._runs)
         ch.on("FROM loom.run_state FINAL", self._states)
         return ch
@@ -183,6 +236,11 @@ class _World:
 
         async def restricted(org: str, ns: str) -> bool:
             return ns in self.restricted
+
+        async def restricted_names(org: str) -> set[str]:
+            if self.restricted_unread:
+                raise ClassificationUnavailable(org)
+            return set(self.restricted)
 
         async def radius(*args: Any, caller_limit: int, **kw: Any) -> Radius:
             self.seen.append(("radius", sequential_reads_active()))
@@ -213,6 +271,7 @@ class _World:
         monkeypatch.setattr(repo_ref, "readable_repo_namespace", readable_code)
         monkeypatch.setattr(run_visibility, "row_reach", reach)
         monkeypatch.setattr(run_visibility, "may_be_restricted", restricted)
+        monkeypatch.setattr(run_visibility, "_restricted_names", restricted_names)
         monkeypatch.setattr(run_visibility, "repositories_by_id", lambda org: repos)
         monkeypatch.setattr(run_intent, "intent_radius", radius)
         monkeypatch.setattr(run_intent, "trunk_changes", trunk)
@@ -505,10 +564,14 @@ async def test_a_path_or_symbol_with_a_control_character_is_not_recorded(world: 
 
 @pytest.mark.asyncio
 async def test_the_rows_are_written_before_the_overlap_read(world: _World) -> None:
+    """The write comes before every read of the other runs' rows: the namespaces of the
+    live runs on the keys as well as their rows."""
     world.other("r2", _hit("r2", "src/a.py"))
     await _call(paths=["src/a.py"])
-    kinds = [s.kind if s.kind == "insert" else s.sql.split("FROM ")[1][:16] for s in world.ch.calls]
-    assert kinds.index("insert") < kinds.index("loom.run_intents")
+    calls = world.ch.calls
+    wrote = next(i for i, s in enumerate(calls) if s.kind == "insert")
+    reads = [i for i, s in enumerate(calls) if s.kind != "insert" and "loom.run_intents" in s.sql]
+    assert len(reads) == 2 and wrote < min(reads)
 
 
 # ---- the code index -----------------------------------------------------------------
@@ -528,9 +591,11 @@ async def test_the_overlap_read_is_consistent_and_the_code_index_reads_are_not(
 ) -> None:
     world.state = _state(base_commit=BASE)
     world.radius = Radius([("pkg.f", "src/a.py")], [], False)
+    world.other("r2", _hit("r2", "src/a.py"))
     await _call(paths=["src/a.py"], symbols=["pkg.f"], source="declared")
     seen = dict(world.seen)
-    assert world.seen.count(("overlap", True)) == 2, "both statements, sequentially consistent"
+    for read in ("live_namespaces", "overlap"):
+        assert world.seen.count((read, True)) == 2, "both statements, sequentially consistent"
     assert (seen["radius"], seen["trunk"]) == (False, False)
     assert world.caller_limits == [intents.RADIUS_ROWS], "the radius read takes the row cap"
 
@@ -810,14 +875,16 @@ async def test_the_overlap_read_binds_each_rows_file_and_the_runs_unresolved_nam
         capped=False,
     )
     world.other("r2", _hit("r2", "", "pkg.f", "symbol", repo_id=MEMBER))
+    world.other("r3", _hit("r3", "src/a.py"))
     out = await _call(paths=["src/a.py"], symbols=["pkg.f"])
-    assert out.overlaps == []
-    reads = [s.params for s in world.ch.statements("FROM loom.run_intents")]
-    (by_file,) = [p for p in reads if "files" in p]
-    (by_symbol,) = [p for p in reads if "symbols" in p]
-    assert by_file["files"] == [(REPO, "src/a.py"), (MEMBER, "svc/use.py"), (REPO, "src/c.py")]
-    assert (by_symbol["repo_id"], by_symbol["symbols"]) == (REPO, ["pkg.f"])
-    assert "files" not in by_symbol
+    assert [o.run_id for o in out.overlaps] == ["r3"]
+    for marker in ("groupUniqArrayIf", "GROUP BY repo_id, path, symbol"):
+        reads = [s.params for s in world.ch.statements(marker)]
+        (by_file,) = [p for p in reads if "files" in p]
+        (by_symbol,) = [p for p in reads if "symbols" in p]
+        assert by_file["files"] == [(REPO, "src/a.py"), (MEMBER, "svc/use.py"), (REPO, "src/c.py")]
+        assert (by_symbol["repo_id"], by_symbol["symbols"]) == (REPO, ["pkg.f"])
+        assert "files" not in by_symbol
 
 
 @pytest.mark.asyncio
@@ -895,6 +962,134 @@ async def test_a_cut_overlap_read_says_so(world: _World, monkeypatch: pytest.Mon
     out = await _call(paths=["src/a.py"])
     assert out.truncated
     assert any("overlap_rows_cut" in n for n in degradations.current())
+
+
+# ---- the runs the overlap read holds ----------------------------------------------
+
+
+def _filling(run_id: str, ns: str = "n", kind: str = "radius") -> list[dict[str, Any]]:
+    """As many rows of run `run_id` on src/a.py as the overlap read's limit, each its own
+    key and every one newer than a row seen a minute ago."""
+    return [
+        _hit(run_id, "src/a.py", f"pkg.s{i}", kind, namespace=ns)
+        for i in range(intent_store.OVERLAP_ROWS)
+    ]
+
+
+def _minute_ago(run_id: str, ns: str = "n") -> dict[str, Any]:
+    return _hit(
+        run_id, "src/a.py", namespace=ns, seen_last=naive_utc_now_ms() - timedelta(minutes=1)
+    )
+
+
+@pytest.mark.asyncio
+async def test_runs_of_a_namespace_the_caller_does_not_read_take_no_row_under_the_limit(
+    world: _World,
+) -> None:
+    """A run in `secret`, which Ana does not read and which shows no presence, holds as
+    many newer rows on her file as the read's limit: it is neither read nor counted, so
+    Cy's run in `team`, which she reads, is answered and the read is not cut."""
+    world.readable = {"n", "team", CODE_NS}
+    world.other("s1", *_filling("s1", "secret"), ns="secret")
+    world.other("cy", _minute_ago("cy", "team"), ns="team")
+    out = await _call(paths=["src/a.py"])
+    assert [(o.run_id, o.namespace) for o in out.overlaps] == [("cy", "team")]
+    assert not out.truncated
+    assert not any("overlap_rows_cut" in n for n in degradations.current())
+    (read,) = world.ch.statements("GROUP BY repo_id, path, symbol")
+    assert read.params["nss"] == ["n", "team"]
+
+
+@pytest.mark.asyncio
+async def test_rows_only_the_code_index_writes_take_no_row_for_a_caller_who_cannot_read_it(
+    world: _World,
+) -> None:
+    """Ana cannot read the repository's code index: Two's radius rows on her file, as many
+    and newer than the limit, are left out before it, so Three's edit of the file is
+    answered and the read is not cut."""
+    world.code_ns = ""
+    world.other("two", *_filling("two"))
+    world.other("three", _minute_ago("three"))
+    out = await _call(paths=["src/a.py"])
+    assert [o.run_id for o in out.overlaps] == ["three"]
+    assert not out.truncated
+    (read,) = world.ch.statements("GROUP BY repo_id, path, symbol")
+    assert read.params["indexed"] is False
+
+
+@pytest.mark.asyncio
+async def test_the_presence_arm_holds_the_runs_shown_by_presence_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ana maintains the repository: Ben's run in `other`, which shows its presence, is
+    answered as presence. A run in the restricted `vault` she does not read, and one in
+    `far` whose repository she has no audience on, each show presence with rows enough to
+    fill the limit: neither is read."""
+    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
+    world.admin = {CODE_NS}
+    world.readable = {"n", CODE_NS}
+    world.restricted = {"vault"}
+    world.other("v1", *_filling("v1", "vault"), ns="vault", presence="on")
+    world.other("f1", *_filling("f1", "far"), ns="far", presence="on", repo_id=MEMBER)
+    world.other("ben", _minute_ago("ben", "other"), ns="other", presence="on")
+    out = await _call(paths=["src/a.py"])
+    assert [(o.run_id, o.presence_only) for o in out.overlaps] == [("ben", True)]
+    assert not out.truncated
+    (live,) = world.ch.statements("groupUniqArrayIf")
+    assert live.params["unlisted"] == ["vault"]
+    (read,) = world.ch.statements("GROUP BY repo_id, path, symbol")
+    params = read.params
+    assert (params["nss"], params["arm_repos"], params["unlisted"]) == (["n"], [REPO], ["vault"])
+
+
+@pytest.mark.asyncio
+async def test_a_restricted_set_that_cannot_be_read_holds_no_run_by_presence(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the restricted set unread, the read holds the runs of the namespaces Ana reads
+    alone and says why: a run that shows presence could be of one she is never shown."""
+    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
+    world.admin = {CODE_NS}
+    world.restricted_unread = True
+    world.other("ben", _hit("ben", "src/a.py", namespace="other"), ns="other", presence="on")
+    world.other("two", _minute_ago("two"))
+    out = await _call(paths=["src/a.py"])
+    assert [o.run_id for o in out.overlaps] == ["two"]
+    assert any(d.startswith("run_presence: restricted_unread") for d in degradations.current())
+    (read,) = world.ch.statements("GROUP BY repo_id, path, symbol")
+    assert "presence = 'on'" not in read.sql and read.params["nss"] == ["n"]
+
+
+@pytest.mark.asyncio
+async def test_with_no_run_the_caller_is_shown_on_its_keys_no_overlap_is_read(
+    world: _World,
+) -> None:
+    """The only other live run on Ana's file is of a namespace she does not read and shows
+    no presence: the read of the live runs' namespaces answers the call, and no overlap
+    statement is sent."""
+    world.other("s1", _hit("s1", "src/a.py", namespace="secret"), ns="secret")
+    out = await _call(paths=["src/a.py"])
+    assert (out.overlaps, out.truncated) == ([], False)
+    assert len(world.ch.statements("groupUniqArrayIf")) == 1
+    assert world.ch.statements("GROUP BY repo_id, path, symbol") == []
+
+
+@pytest.mark.asyncio
+async def test_the_live_namespaces_are_read_a_page_at_a_time_until_a_short_one(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five namespaces of live runs on Ana's file, read two a page: every one is checked,
+    and the run in the last page that she reads is answered."""
+    monkeypatch.setattr(intent_store, "LIVE_NAMESPACES_PAGE", 2)
+    world.readable = {"n", "t4"}
+    for i in range(5):
+        world.other(f"r{i}", _hit(f"r{i}", "src/a.py", namespace=f"t{i}"), ns=f"t{i}")
+    out = await _call(paths=["src/a.py"])
+    assert [o.run_id for o in out.overlaps] == ["r4"]
+    pages = world.ch.statements("groupUniqArrayIf")
+    assert [p.params["after"] for p in pages] == ["", "t1", "t3"]
+    (read,) = world.ch.statements("GROUP BY repo_id, path, symbol")
+    assert read.params["nss"] == ["n", "t4"]
 
 
 def test_a_token_narrowed_below_the_namespace_is_refused() -> None:

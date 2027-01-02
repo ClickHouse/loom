@@ -40972,6 +40972,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_intents_store.py` and `tests/unit/test_questions_ask.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1501. **`run.intent`'s overlap read holds only the live runs the caller is shown** (no
+      migration, no setting, no stored column, no wire field; `run_intent._shown`,
+      `run_intents.live_namespaces`, `run_intents.overlap_hits`). N reads the namespaces
+      of the live runs on the call's keys first, checks each, and holds in its 5,000 rows
+      only the runs of the namespaces the caller reads and those the board's presence arm
+      holds, and, for a caller who cannot read the repository's code index, no row only
+      the code index writes; N-1 holds every live run's rows and drops the unshown ones
+      after the limit. So the same call can read `truncated` with fewer overlaps from N-1
+      and whole from N. Where the restricted set cannot be read, N holds no run of a
+      namespace the caller does not read and names `run_presence: restricted_unread`;
+      N-1 reads those runs and drops them by tier. A call is answered by the build of the
+      replica it reaches, so each holds for every call once every replica runs N, and a
+      rollback needs no step. `tests/unit/test_run_intent.py`,
+      `tests/unit/test_run_intents_store.py` and
+      `tests/unit/test_run_coordination_params.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

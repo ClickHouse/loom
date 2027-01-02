@@ -33,7 +33,7 @@ caller sends and reads is in [live state](../features/runs.md#live-state),
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.run_state`      | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing                                                                                 | `(org, namespace, run_id)`                                             | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix                                                                                                                                                                                       |
 | `loom.run_checks`     | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran                                                                       | `(org, namespace, run_id, check_id)`                                   | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                                                                                                                                                                                                      |
-| `loom.run_intents`    | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, and the caller's reach is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
+| `loom.run_intents`    | one row a key a run reports changing, for each principal that reports it: a file, a symbol, or a file that calls a symbol it changes, with when the key was first and last reported | `(org, repo_id, path, symbol, namespace, run_id, source, kind, actor)` | every overlap read asks for the rows on some files of a repository, or of some symbols no index placed in a file, whatever the run or namespace: the key leads with `repo_id` and `path`, the namespaces and repositories the caller reaches bound the live runs read, and its tier on each run is applied after the read; `actor` last keeps each principal's rows its own for a user erasure |
 | `loom.code_run_links` | one row a commit a run reported, and one marker a pull request the run named or a trailer named it in                                                                               | `(org, repo_id, pr_number, namespace, run_id, sha)`                    | the resolver and every PR read are of one repository's pull requests or its pending commits (`pr_number` 0), a key prefix; a run's own read goes through a bloom index on `run_id`                                                                                                                              |
 
 `loom.run_state` is a `ReplacingMergeTree(version)`
@@ -1005,15 +1005,17 @@ closes the task. The handlers are in `server/tasks/app/questions.py`, the pure r
    (`prs_touching_in_window`, from one second past the merge); otherwise the files the
    mirror shows changed between the base and the indexed head (`commit_coverage`).
 5. It writes the rows, answered once they are readable (`batched_insert_settings`), and
-   then reads the live runs' rows on the same keys under `own_write_reads()`
-   (`overlap_hits` in `server/tasks/store/run_intents.py`). The write comes first, so of
-   two runs that report the same file at the same moment at least one sees the other.
+   then, under `own_write_reads()`, reads the namespaces of the live runs on the same
+   keys (`live_namespaces` in `server/tasks/store/run_intents.py`) and the rows of those
+   runs it is shown (`overlap_hits`). The write comes first, so of two runs that report
+   the same file at the same moment at least one sees the other: a run whose namespace
+   the first read found has its rows on the keys by then.
 6. It classifies each row against the call's own (`classify`), keeps the overlaps with
    live runs, drops the caller's own quiet twin, tiers each other run
    (`run_visibility.tiers`, [who sees a run](#who-sees-a-run)) and drops those at tier
    NONE, ranks the rest with every hidden run as one (`rank_seen`) and answers the first
    20, each projected to its run's tier (`project_overlaps`). On a `repo_not_indexed`
-   call it first drops the rows that only a read of the code index writes
+   call the overlap read leaves out the rows that only a read of the code index writes
    (`from_code_index`): another run's radius rows and its symbols placed at their files.
    Any of them would show the caller that the repository is indexed.
 
@@ -1050,12 +1052,22 @@ from `run_state` by repository. Each slice of a statement returns its most recen
 5,000 keys (`OVERLAP_ROWS`); a slice that reaches it sets `truncated` and notes
 `run_intent: overlap_rows_cut`, and the keys left out are that slice's seen least
 recently. A call whose files fill more than one slice can therefore read more than 5,000
-keys in all, without a cut. The limit applies before the caller's reach, an accepted bound: the
-statement cannot bind the namespaces a caller reads, which a grant on the whole org does
-not list, so `row_reach` checks each namespace the rows name after the read. Runs in
-namespaces the caller does not read can therefore take part of a slice's 5,000 and set
-`truncated`, which says only that the call's own keys hold that many live keys of other
-runs, never which run or namespace holds them. With 70,000 rows of 1,550 runs in one
+keys in all, without a cut. Each statement holds only the live runs the caller is shown
+(`_shown` in `run_intent.py`), so a run it is not shown takes no row under the limit and
+never sets `truncated`. A grant on the whole org lists no namespace, so the namespaces
+come from the keys: `live_namespaces` reads, by the same arms, the namespaces of the live
+runs other than the call's on them, a page of 512 at a time by name until a page is
+short, leaving out the restricted ones the caller does not read (`namespaces_at_none`),
+each with the repositories of its runs that chose presence. The statements then hold the
+runs of the call's namespace and of the others among those the caller reads
+(`namespaces_read`), and, while the scope is not `off`, those of the board's presence
+arm (`PresenceArm`): presence on, activity within the hour, any namespace but the
+restricted ones the caller does not read, in a repository of those where it has an
+audience (`audiences`). With no live run on the keys, or none of them shown, no overlap
+statement is sent. A restricted set that cannot be read leaves the arm out and notes
+`run_presence: restricted_unread`. On a `repo_not_indexed` call the statements leave out
+the rows only a read of the code index writes before the limit. The namespaces and the
+arm's lists bind in as many parameters as they need. With 70,000 rows of 1,550 runs in one
 repository (50 live runs of 200 files each, one file shared by all, and 30 days of 50
 closed runs a day, each with 40 radius rows on the shared file), the read of the shared
 file returned the 50 live runs in 34 ms at the median and 47 ms at p99, reading 106,346
@@ -1086,8 +1098,8 @@ Another run of the caller's person on the run's branch whose last activity is ol
 this run's start is the same work picked up again, and is dropped (`_quiet_twin`). `own`
 is true when the other run's principal is one of the caller's spellings
 (`own_actor_spellings`). An overlap with a run at tier NONE is dropped before the
-ranking, so it is neither answered nor counted; only the row limit above counts it. The
-runs at tier HIDDEN are ranked as one run ([who sees a run](#who-sees-a-run)).
+ranking, so it is neither answered nor counted, and the overlap read above holds no such
+run. The runs at tier HIDDEN are ranked as one run ([who sees a run](#who-sees-a-run)).
 
 A `same_symbol` overlap can be one-way. The symbol statement reads only rows with no file,
 and a call's own symbol without a file binds no file to the path statement. So when one run
@@ -1224,7 +1236,8 @@ cannot be read answers `none` for every repository, so no presence and no hidden
 overlap, and notes `run_presence: registry_unread`. A stored `presence` other than `on`
 reads as `off`, and an unknown scope is refused when the settings load. A run of a
 repository whose code index the caller cannot read never adds a row only a read of that
-index writes (`from_code_index`) to a board's overlaps.
+index writes (`from_code_index`) to a board's overlaps, nor to the overlap read of a
+`run.intent` call that records in such a repository.
 
 The owner of a run reads `visible_to` on it (`visible_for`): `you`, the readers of its
 namespace and, while it chose presence, the scope is not `off` and its namespace is not
@@ -1544,8 +1557,8 @@ over decision records that no step has yet.
 - An intent's answer names a run outside the namespaces the caller reads only as
   presence, to a maintainer of its repository, or to every reader of its code index
   under `run_presence_scope=readers`; a hidden overlap names only the caller's own path
-  or symbol, and an overlap at tier NONE is neither answered nor counted, beyond its
-  share of the overlap read's row limit. A token narrowed below the namespace is refused
+  or symbol, and an overlap at tier NONE is neither answered nor counted, and takes no
+  row of the overlap read's limit. A token narrowed below the namespace is refused
   `run.intent` (403), whatever run it names.
 - Every read of `loom.run_intents` binds `org` and `repo_id`, groups by the key without
   `actor` and carries a `LIMIT`; the overlap read keeps only the rows of live runs.
@@ -1633,11 +1646,11 @@ over decision records that no step has yet.
 - `server/memory/app/decision.py` — `handle_decision_record`,
   `handle_decision_precedents`; `server/memory/app/kind_records.py` —
   `ensure_kind_schema`; `server/memory/app/records.py` — `add_schema_fields`.
-- `server/tasks/app/run_intent.py` — `handle_run_intent`.
+- `server/tasks/app/run_intent.py` — `handle_run_intent`, `_shown`.
 - `server/tasks/domain/intents.py` — `excluded`, `classify`, `rank`, `shared_pairs`,
   `their_paths`.
-- `server/tasks/store/run_intents.py` — `insert`, `overlap_hits`, `for_run`,
-  `contested`, `path_counts`; `server/tasks/store/run_state.py` —
+- `server/tasks/store/run_intents.py` — `insert`, `live_namespaces`, `overlap_hits`,
+  `for_run`, `contested`, `path_counts`; `server/tasks/store/run_state.py` —
   `presence_namespaces`.
 - `server/code/app/symbol/radius.py` — `intent_radius`, `trunk_changes`;
   `server/code/app/symbol/edges.py` — `callers_depth1`.

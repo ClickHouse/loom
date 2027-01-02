@@ -236,6 +236,9 @@ _INTENT_REPO = "github.com/acme/billing"
 # Finished runs a day, and the radius rows each holds on the shared file.
 _FINISHED_PER_DAY = 50
 _FINISHED_RADIUS = 40
+# The namespaces the seeded runs are in: the probe's overlap read holds every one, as it
+# does for a caller who reads them.
+_INTENT_NAMESPACES = [f"ns-{i}" for i in range(5)]
 # The overlap read's statement without the live filter, for comparison: the store's
 # file arm, grouped and ordered as the store reads it.
 _UNFILTERED_SQL = """
@@ -1128,7 +1131,7 @@ def intent_rows(
     states: list[dict[str, Any]] = []
     intents: list[dict[str, Any]] = []
     for i in range(live):
-        ns, run_id = f"ns-{i % 5}", f"live-{i:04d}"
+        ns, run_id = _INTENT_NAMESPACES[i % 5], f"live-{i:04d}"
         last = now - timedelta(seconds=(i * 37) % 3000)
         states.append(_state_row(org, ns, run_id, "active", last))
         for j in range(paths):
@@ -1136,7 +1139,7 @@ def intent_rows(
             intents.append(_intent_row(org, repo_id, ns, run_id, path, "", "path", last))
     for day in range(finished_days):
         for k in range(_FINISHED_PER_DAY):
-            ns, run_id = f"ns-{k % 5}", f"done-{day:02d}-{k:02d}"
+            ns, run_id = _INTENT_NAMESPACES[k % 5], f"done-{day:02d}-{k:02d}"
             seen = now - timedelta(days=day, hours=2)
             states.append(_state_row(org, ns, run_id, "completed", seen))
             for r in range(_FINISHED_RADIUS):
@@ -1182,7 +1185,16 @@ async def _overlap_reads(org: str, repo_id: str, live: int, n: int) -> dict[str,
         with query_tag(_OVERLAP_TAG):
             for _ in range(max(n, 1)):
                 rows, cut = await overlap_hits(
-                    ch, org, repo_id, files, [], ns="probe", run_id="probe"
+                    ch,
+                    org,
+                    repo_id,
+                    files,
+                    [],
+                    ns="probe",
+                    run_id="probe",
+                    nss=_INTENT_NAMESPACES,
+                    presence=None,
+                    indexed=True,
                 )
         with query_tag(_UNFILTERED_TAG):
             for _ in range(max(n, 1)):

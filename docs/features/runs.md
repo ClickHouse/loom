@@ -894,8 +894,12 @@ take none of the 500.
 `truncated` is true when a read of other runs' rows reached its 5,000 rows: the keys
 reported least recently are left out. A call whose files or symbols outgrow one bound
 parameter (64 KiB) reads them in slices, each with its own 5,000 rows and its own least
-recently reported keys left out. The 5,000 count every live run on the call's keys,
-including runs in namespaces you do not read, which are never answered. A key expires 30
+recently reported keys left out. The 5,000 hold only the rows of the runs you are shown
+([overlaps you cannot see in full](#overlaps-you-cannot-see-in-full)), and, when you
+cannot read the repository's code index, none the code index placed, so a run you are
+not shown never leaves out a run you are, nor sets `truncated`. When the restricted
+namespaces cannot be told, the read holds no run of a namespace you do not read, and
+`degraded` names `run_presence: restricted_unread`. A key expires 30
 days after it was last reported, and `run.get` lists the run's own under `intents`: to a
 caller who cannot read the repository's code index, without the rows the code index placed
 (a caller, a symbol at its file), as `repo_not_indexed` answers no other run's.
@@ -969,8 +973,9 @@ the grant on its trunk code namespace, once per request. A check that cannot be
 verified, or a code registry that cannot be read, shows nothing: the answer names the
 check under `degraded` (`identity: run_visibility_unverified`), and `run.active` names
 the registry there (`run_presence: registry_unread`) and in `repos_read`. When the
-restricted namespaces cannot be told, `run.active` reads no presence, its overlaps hold
-no run of another namespace, and `degraded` names `run_presence: restricted_unread`.
+restricted namespaces cannot be told, `run.active` reads no presence and its overlaps
+hold no run of another namespace, `run.intent` answers no run of a namespace you do not
+read, and `degraded` names `run_presence: restricted_unread`.
 
 Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the readers of
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is

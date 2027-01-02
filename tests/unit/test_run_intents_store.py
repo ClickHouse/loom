@@ -82,12 +82,17 @@ async def _kept(tmp_path: Path, *states: dict[str, Any]) -> KeptCH:
 
 
 async def _hits(ch: KeptCH, **over: Any) -> tuple[list[dict[str, Any]], bool]:
+    """The overlap read of run `mine`, by a caller who reads `n` and `other` and the
+    repository's code index unless `over` says otherwise."""
     args: dict[str, Any] = {
         "repo_id": REPO,
         "files": [(REPO, "src/a.py")],
         "symbols": [],
         "ns": NS,
         "run_id": "mine",
+        "nss": [NS, "other"],
+        "presence": None,
+        "indexed": True,
     }
     args |= over
     return await store.overlap_hits(
@@ -452,6 +457,148 @@ async def test_a_read_past_its_limit_keeps_the_newest_keys_and_says_so(tmp_path:
     assert len(rows) == store.OVERLAP_ROWS
     assert f"pkg.s{store.OVERLAP_ROWS}" not in {r["symbol"] for r in rows}
     assert rows[0]["symbol"] == "pkg.s0"
+
+
+async def _filled(ch: KeptCH, ns: str, kind: str = "path", **state: str) -> None:
+    """`OVERLAP_ROWS` live runs of `ns`, each with a row of `kind` on src/a.py newer than
+    a row seen ten minutes ago, and live-state columns `state`."""
+    columns = ", ".join(f"'{v}' AS {k}" for k, v in state.items())
+    await ch.execute(
+        f"""
+        INSERT INTO loom.run_state (org, namespace, run_id, actor, status, version,
+                                    last_activity_at{"".join(f", {k}" for k in state)})
+        SELECT 'o', '{ns}', concat('f-', toString(number)), 'human:x', 'active', 1, now64(3)
+               {", " + columns if columns else ""}
+        FROM numbers({store.OVERLAP_ROWS})
+        """
+    )
+    await ch.execute(
+        f"""
+        INSERT INTO loom.run_intents
+            (org, repo_id, path, symbol, namespace, run_id, source, kind, actor,
+             first_seen, last_seen)
+        SELECT 'o', '{REPO}', 'src/a.py', concat('pkg.s', toString(number)), '{ns}',
+               concat('f-', toString(number)), 'edited', '{kind}', 'human:x', now64(3),
+               now64(3)
+        FROM numbers({store.OVERLAP_ROWS})
+        """
+    )
+
+
+async def _older(ch: KeptCH, run_id: str, ns: str = NS) -> None:
+    older = naive_utc_now_ms() - timedelta(minutes=10)
+    await store.insert(
+        ch, [_intent(run_id, "src/a.py", namespace=ns, first_seen=older, last_seen=older)]
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_runs_of_a_namespace_not_held_take_no_row_under_the_limit(
+    tmp_path: Path,
+) -> None:
+    """A namespace's live runs, as many as the limit and each with a newer row on the
+    file, are neither read nor counted when the read holds neither their namespace nor
+    them by presence: the older row of a run of a namespace it holds is read, uncut."""
+    ch = await _kept(tmp_path, _state("mine"), _state("live"))
+    await _filled(ch, "secret")
+    await _older(ch, "live")
+    rows, cut = await _hits(ch)
+    assert not cut
+    assert [(r["namespace"], r["run_id"]) for r in rows] == [(NS, "live")]
+    rows, cut = await _hits(ch, nss=[NS, "secret"])
+    assert cut and len(rows) == store.OVERLAP_ROWS
+    assert (NS, "live") not in {(r["namespace"], r["run_id"]) for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_the_presence_arm_holds_only_the_runs_it_admits(tmp_path: Path) -> None:
+    """Of another namespace's live runs, the arm holds those that chose presence in its
+    repositories and are of no namespace it leaves out: the restricted `vault`'s runs and
+    runs that chose no presence, as many as the limit, take no row under it."""
+    ch = await _kept(
+        tmp_path,
+        _state("mine"),
+        _state("ben", "team", presence="on", repo_id=REPO),
+        _state("far", "team", presence="on", repo_id=MEMBER),
+    )
+    await _filled(ch, "vault", presence="on", repo_id=REPO)
+    await _filled(ch, "quiet", presence="off", repo_id=REPO)
+    await _older(ch, "ben", "team")
+    await _older(ch, "far", "team")
+    arm = store.PresenceArm([REPO], ["vault"], [])
+    rows, cut = await _hits(ch, nss=[NS], presence=arm)
+    assert not cut
+    assert [(r["namespace"], r["run_id"]) for r in rows] == [("team", "ben")]
+    rows, cut = await _hits(ch, nss=[NS], presence=store.PresenceArm([], ["vault"], ["team"]))
+    assert sorted(r["run_id"] for r in rows) == ["ben", "far"] and not cut
+
+
+@pytest.mark.asyncio
+async def test_rows_only_the_code_index_writes_are_read_only_when_indexed(
+    tmp_path: Path,
+) -> None:
+    """Radius rows, as many as the limit and newer, and a symbol row at its file are left
+    out before the limit for a caller who does not read the code index: the older path row
+    of another run is read, uncut; an unresolved symbol row is read either way."""
+    ch = await _kept(tmp_path, _state("mine"), _state("live"), _state("sym"))
+    await _filled(ch, NS, kind="radius")
+    await _older(ch, "live")
+    await store.insert(
+        ch,
+        [_intent("sym", "src/a.py", "pkg.f", "symbol"), _intent("sym", "", "pkg.f", "symbol")],
+    )
+    rows, cut = await _hits(ch, indexed=False, symbols=["pkg.f"])
+    assert not cut
+    assert sorted((r["run_id"], r["path"], r["kind"]) for r in rows) == [
+        ("live", "src/a.py", "path"),
+        ("sym", "", "symbol"),
+    ]
+    rows, cut = await _hits(ch, indexed=True, symbols=["pkg.f"])
+    assert cut and ("sym", "src/a.py") in {(r["run_id"], r["path"]) for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_the_live_namespaces_are_every_one_a_page_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespaces of the live runs other than the caller's on the keys, but those left
+    out, each with the repositories of its runs that chose presence: read two a page until
+    a short one, so none is cut. A closed run, a silent one, the caller's own run and a run
+    on another file name none."""
+    monkeypatch.setattr(store, "LIVE_NAMESPACES_PAGE", 2)
+    idle = naive_utc_now_ms() - timedelta(minutes=90)
+    states = [
+        _state("mine"),
+        _state("a", "team", presence="on", repo_id=REPO),
+        _state("b", "team", presence="on", repo_id=MEMBER),
+        _state("c", "ops", presence="off", repo_id=REPO),
+        _state("d", "done", status="completed"),
+        _state("e", "idle", last_activity_at=idle),
+        _state("f", "vault", presence="on", repo_id=REPO),
+        _state("g", "zeta"),
+        _state("h", "elsewhere"),
+        _state("s", "sym", presence="on", repo_id=REPO),
+    ]
+    ch = await _kept(tmp_path, *states)
+    rows = [
+        _intent(str(st["run_id"]), "src/a.py", namespace=str(st["namespace"]))
+        for st in states
+        if st["run_id"] not in ("h", "s")
+    ]
+    rows += [_intent("h", "src/z.py", namespace="elsewhere")]
+    rows += [_intent("s", "", "pkg.f", "symbol", namespace="sym")]
+    await store.insert(ch, rows)
+    found = await store.live_namespaces(
+        ch,
+        ORG,
+        REPO,
+        [(REPO, "src/a.py")],
+        ["pkg.f"],
+        ns=NS,
+        run_id="mine",
+        exclude_nss=["vault"],
+    )
+    assert found == {"ops": [], "sym": [REPO], "team": [REPO, MEMBER], "zeta": []}
 
 
 @pytest.mark.asyncio

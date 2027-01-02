@@ -272,14 +272,39 @@ INTENT_FILES = [("ab"[i % 2] * 10, f"src/{i:04d}/".ljust(512, "p")) for i in ran
 INTENT_SYMBOLS = [f"pkg.mod{i:03d}.".ljust(300, "s") for i in range(300)]
 
 
+# The namespaces a run.intent read holds, the restricted ones it leaves out and the
+# repositories its presence arm holds, at their longest names: no wire field bounds them.
+INTENT_NSS = [f"{i:04d}".ljust(256, "n") for i in range(600)]
+INTENT_UNLISTED = [f"{i:04d}".ljust(256, "v") for i in range(600)]
+INTENT_ARM = run_intents.PresenceArm([f"{i:010x}" for i in range(500)], INTENT_UNLISTED, [])
+
+
 async def _overlap_hits(ch: RecordingCH) -> tuple[list[dict[str, Any]], bool]:
     return await run_intents.overlap_hits(
-        ch, "o", "a" * 10, INTENT_FILES, INTENT_SYMBOLS, ns="n", run_id="r" * 128
+        ch,
+        "o",
+        "a" * 10,
+        INTENT_FILES,
+        INTENT_SYMBOLS,
+        ns="n",
+        run_id="r" * 128,
+        nss=INTENT_NSS,
+        presence=INTENT_ARM,
+        indexed=True,
     )
+
+
+def _bound(params: dict[str, Any], name: str) -> list[Any]:
+    """The values `name` binds across the parameters `one_of` and `none_of` split it into."""
+    keys = [key for key in params if re.fullmatch(rf"{name}(_\d+)?", key)]
+    return [value for key in keys for value in params[key]]
 
 
 @pytest.mark.asyncio
 async def test_the_overlap_read_binds_its_files_and_symbols_a_slice_at_a_time() -> None:
+    """Each statement binds its files or symbols a slice at a time, and the namespaces it
+    holds and those its presence arm leaves out whole, each in as many parameters as it
+    needs."""
     ch = RecordingCH().on("FROM loom.run_intents", [])
     await _overlap_hits(ch)
     statements = ch.statements()
@@ -288,6 +313,9 @@ async def test_the_overlap_read_binds_its_files_and_symbols_a_slice_at_a_time() 
     assert len(by_file) > 1 and len(by_symbol) > 1
     assert [f for s in by_file for f in s.params["files"]] == INTENT_FILES
     assert [p for s in by_symbol for p in s.params["symbols"]] == INTENT_SYMBOLS
+    for statement in statements:
+        assert _bound(statement.params, "nss") == INTENT_NSS
+        assert _bound(statement.params, "unlisted") == INTENT_UNLISTED
     assert _widest_field(ch) <= FIELD_BYTES
     # One row a key, and a key holds one sliced value: a slice's own keys fit its LIMIT.
     assert all(
@@ -322,6 +350,31 @@ async def test_slices_under_the_limit_are_not_cut_whatever_their_total() -> None
 async def test_a_slice_at_the_limit_is_cut() -> None:
     ch = RecordingCH().on("FROM loom.run_intents", _rows_a_slice(run_intents.OVERLAP_ROWS))
     assert (await _overlap_hits(ch))[1]
+
+
+@pytest.mark.asyncio
+async def test_the_live_namespaces_bind_their_keys_a_slice_at_a_time() -> None:
+    """The read of the live runs' namespaces binds the overlap read's keys as it does, and
+    the restricted namespaces it leaves out whole, in as many parameters as they need."""
+    ch = RecordingCH().on("FROM loom.run_state FINAL", [])
+    found = await run_intents.live_namespaces(
+        ch,
+        "o",
+        "a" * 10,
+        INTENT_FILES,
+        INTENT_SYMBOLS,
+        ns="n",
+        run_id="r" * 128,
+        exclude_nss=INTENT_UNLISTED,
+    )
+    assert found == {}
+    statements = ch.statements()
+    by_file = [s for s in statements if "files" in s.params]
+    by_symbol = [s for s in statements if "symbols" in s.params]
+    assert [f for s in by_file for f in s.params["files"]] == INTENT_FILES
+    assert [p for s in by_symbol for p in s.params["symbols"]] == INTENT_SYMBOLS
+    assert all(_bound(s.params, "unlisted") == INTENT_UNLISTED for s in statements)
+    assert _widest_field(ch) <= FIELD_BYTES
 
 
 # A declared call's trunk read: its 200 paths and the files defining its symbols (250),

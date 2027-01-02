@@ -2847,14 +2847,31 @@ async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The intent reads: run.intent's overlap read, its file arm and its unresolved-symbol
-    arm, each with the live-run subquery, and run.get's read of one run's intents, in its
-    repository and in every one."""
+    """The intent reads: run.intent's read of the live runs' namespaces and its overlap
+    read, with and without the presence arm, each a file arm and an unresolved-symbol arm
+    with the live-run subquery, and run.get's read of one run's intents, in its repository
+    and in every one."""
     from server.tasks.store import run_intents
 
     repo_id, member = "0123456789", "abcdefabcd"
     files = [(repo_id, "src/a.py"), (member, "svc/use.py")]
-    await run_intents.overlap_hits(ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1")
+    await run_intents.live_namespaces(
+        ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1", exclude_nss=["vault"]
+    )
+    arm = run_intents.PresenceArm([repo_id], ["vault"], [])
+    for presence in (arm, None):
+        await run_intents.overlap_hits(
+            ch,
+            ORG,
+            repo_id,
+            files,
+            ["pkg.f"],
+            ns=NS,
+            run_id="r1",
+            nss=[NS, "team"],
+            presence=presence,
+            indexed=False,
+        )
     await run_intents.for_run(ch, ORG, repo_id, NS, "r1")
     await run_intents.for_run(ch, ORG, "", NS, "r1")
 
