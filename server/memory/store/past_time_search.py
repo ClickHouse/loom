@@ -234,32 +234,7 @@ def as_of_set(
     )
     where += unkept + _UNFENCED
     heads_of = _HeadsOf(keys, unkept)
-    tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
-    passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
-    if search.served is not None:
-        expires, valid_to = (
-            f"ifNull(toUnixTimestamp({column}), 0)" for column in ("expires_at", "valid_to")
-        )
-        tested += [expires, valid_to]
-        passes += [
-            "toString(status) IN {served:Array(String)}",
-            _NOT_PASSED.format(column=expires),
-            _NOT_PASSED.format(column=valid_to),
-        ]
-        params["served"] = list(search.served)
-    if search.memory_type is not None:
-        passes.append("toString(memory_type) = {mt:String}")
-        params["mt"] = search.memory_type
-    else:
-        passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
-        params["excluded_types"] = list(search.excluded_types)
-    if search.tag_filter is not None:
-        tested.append("tags")
-        passes.append(tag_where(search.tag_filter, params))
-    if search.run_id is not None:
-        tested.append("run_id")
-        passes.append("run_id = {run:String}")
-        params["run"] = search.run_id
+    tested, passes = _head_test(search, params)
     state = _state(tested)
     head, lowest = _HEAD_ORDER.format(state=state), _HEAD_ORDER.format(state=f"bitNot({state})")
     if label_scope.reads_shadows(label, [search.query.namespace], table="loom.memory_versions"):
@@ -345,6 +320,41 @@ def as_of_set(
         params,
         _due_by_s(today),
     )
+
+
+def _head_test(search: SearchSet, params: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The head test of `as_of_set` for `search`: the columns a row's state covers beside
+    its status, delete stamp and content hash (`store.past_time._state`), and the tests a
+    head passes (`head_passes`), with their parameters set in `params`. About a world time
+    (`search.served` is None) the status, the expiry and the validity end are left to the
+    rule."""
+    tested = ["isNotNull(redacted_at)", "toString(memory_type)"]
+    passes = ["tombstoned_at IS NULL", "redacted_at IS NULL"]
+    if search.served is not None:
+        expires, valid_to = (
+            f"ifNull(toUnixTimestamp({column}), 0)" for column in ("expires_at", "valid_to")
+        )
+        tested += [expires, valid_to]
+        passes += [
+            "toString(status) IN {served:Array(String)}",
+            _NOT_PASSED.format(column=expires),
+            _NOT_PASSED.format(column=valid_to),
+        ]
+        params["served"] = list(search.served)
+    if search.memory_type is not None:
+        passes.append("toString(memory_type) = {mt:String}")
+        params["mt"] = search.memory_type
+    else:
+        passes.append("toString(memory_type) NOT IN {excluded_types:Array(String)}")
+        params["excluded_types"] = list(search.excluded_types)
+    if search.tag_filter is not None:
+        tested.append("tags")
+        passes.append(tag_where(search.tag_filter, params))
+    if search.run_id is not None:
+        tested.append("run_id")
+        passes.append("run_id = {run:String}")
+        params["run"] = search.run_id
+    return tested, passes
 
 
 def _due_by_s(today: HeadsToday) -> int | None:
