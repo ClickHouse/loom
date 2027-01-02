@@ -14,12 +14,11 @@ time (`memory_repo.next_version`), so "the head as of T" is exactly "the
 largest version ≤ T_ns", where T_ns is the last nanosecond of T's microsecond
 (`server.core.past_time.record_bound_ns`). That is head-state rollback: each key returns to
 the row it had at T, or to the version an `anonymize` expiry wrote of it
-since. A key whose row at T holds text that such an expiry covers under the
-key's other name, the namespace or its derived shadow, is left as it is
-(`withheld_then`). It is not exact-state rollback — derived aggregates and
-embeddings are regenerated from the reinstated heads by the existing
-workers, not restored byte-for-byte. The planner never sees ClickHouse; the
-handler feeds it join rows and applies the plan.
+since. A key whose row at T no plan puts back (`withheld_then`) is planned
+as a key created since T is. It is not exact-state rollback — derived
+aggregates and embeddings are regenerated from the reinstated heads by the
+existing workers, not restored byte-for-byte. The planner never sees
+ClickHouse; the handler feeds it join rows and applies the plan.
 """
 
 from __future__ import annotations
@@ -85,9 +84,8 @@ class RollbackPlan:
     skipped_no_head: int = 0
     # Keys created after T that are already tombstoned: nothing to do. Of a name whose
     # rows the caller may not read whole, also a key whose head the caller reads is a
-    # delete over a version then it does not read. And a key whose version then an
-    # `anonymize` expiry covers under the key's other name, left as it is, where the
-    # change read returns it (`withheld_then`).
+    # delete over a version then it does not read. And a key whose head is a delete over
+    # a version then no plan puts back (`withheld_then`).
     skipped_already_gone: int = 0
     # Keys whose head only a person may change.
     skipped_protected: int = 0
@@ -129,9 +127,9 @@ def plan_rollback(
                        head is a delete
       seen_reinstate   how many keys of which the caller reads the version then alone
                        come into its reads, on every row
-      withheld_then    1 when the version then is live, carries no marker and is at or
-                       below a version that carries one under the key's other name: the
-                       key is left as it is, counted with the keys gone already
+      withheld_then    1 when no plan puts the version then back: text that an
+                       `anonymize` expiry covers under the key's other name. The key
+                       is planned as one that did not exist at T
     Without `as_seen` (the pass that writes the keys apart, whose heads the caller does
     not read), a key is planned by its history, but one whose version then is a delete the
     caller reads: its head is removed under its own label, since that delete written again
@@ -158,12 +156,9 @@ def plan_rollback(
         )
         if v_at == v_now:
             continue
-        if r.get("withheld_then"):
-            # A read of the past withholds the version then: no plan puts it back.
-            plan.skipped_already_gone += 1
-            continue
-        if v_at == 0:
-            # Did not exist at T.
+        if v_at == 0 or r.get("withheld_then"):
+            # Did not exist at T, or holds text then that a read of the past withholds:
+            # nothing written since stays, and no version is put back.
             if v_now == 0 or tomb_now:
                 plan.skipped_already_gone += 1
                 continue

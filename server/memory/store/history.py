@@ -652,20 +652,17 @@ _UNSEEN_HEAD = "(version_now != 0 AND NOT seen_now)"
 # bound, since whether the pass writes it depends on the head the caller does not read, and
 # every one is counted on each row (`seen_reinstate`). A key that goes out of its reads, the
 # head read and the version then not, is one a key created since is to the caller, and
-# sorts and takes its place in the bound as one does. A key whose version then no rollback
-# puts back (`_WITHHELD`) does not come into the caller's reads.
-_ONE_ROW = (
-    ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now AND NOT withheld_then) AS one_row"
-)
+# sorts and takes its place in the bound as one does.
+_ONE_ROW = ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row"
 _SEEN_REINSTATE = ", sum(one_row) OVER () AS seen_reinstate"
 # The label columns of the version then, for the read of the labels of the keys that come
 # into the caller's reads (`rollback_incoming_labels`).
 _INPUTS_THEN = ", argMax(input_namespaces, version) AS inputs_then"
 _LABEL_THEN = ", at.label_set_id AS label_then, at.reach_removed AS removed_then, inputs_then"
-# A key no plan writes: no head, or a delete over no version then. For the caller, a delete
-# over a version it does not read too.
-_SETTLED = "toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now)"
-_SETTLED_SEEN = "toUInt8(version_now = 0 OR tombstoned_now AND NOT seen_at)"
+# A key no plan writes: no head, or a delete over no version then or over one no plan puts
+# back (`_WITHHELD`). For the caller, a delete over a version it does not read too.
+_SETTLED = "toUInt8(version_now = 0 OR (version_at = 0 OR withheld_then) AND tombstoned_now)"
+_SETTLED_SEEN = "toUInt8(version_now = 0 OR tombstoned_now AND (NOT seen_at OR withheld_then))"
 
 
 def _unprefixed(expr: str, prefix: str) -> str:
@@ -733,9 +730,8 @@ _REINSTATED_STATE = "cityHash64(tuple({}))".format(
 # stores it that one is the key's version as of any earlier instant.
 # Every version stored at the key under the name counts, whoever reads it, as the newest at
 # or before the instant is the version then whoever reads it: a plan takes one history for
-# each stored key, where a read leaves out another person's kept version. Under the key's
-# other name a version then that holds text at or below that one is not put back: the key
-# is left as it is there (`_WITHHELD`).
+# each stored key, where a read leaves out another person's kept version. What such a
+# version decides under the key's other name: `_WITHHELD`.
 _ANONYMIZED: Final = "startsWith(redaction_reason, {rb_anonymized:String})"
 # Whether a group of the `at` leg is of a key with a version then. A key has none with no
 # version at or before the instant, a key created since, whatever an expiry wrote of it;
@@ -750,17 +746,22 @@ _HAD_A_VERSION: Final = (
 # and an expiry writes its version under the name of the row it anonymizes alone, while a
 # read of the past withholds every version of the key at or below that one under either
 # name from a reader of both: it folds the marker over the names whose head its request
-# reads (`past_time._key_wide`). `marked_other` is the newest version that carries the
-# marker under the key's other name, 0 for none, whoever's kept version it is, whatever
+# reads (`past_time._key_wide`). `marked_other` is the newest live version that carries
+# the marker under the key's other name, 0 for none, whoever's kept version it is, whatever
 # its label and whoever reads that name's head: a version put back is read by everyone its
 # name admits, so the plan counts every such version where a read counts those its reader
 # reads. It is read as the guard reads it, by the key's columns and with no retention
-# window.
+# window. A delete that carries the marker is not counted, where that read counts it: it
+# copies the version it removed, above text the expiry never held, such as the delete the
+# name takes when its key is next written under the name planned. A live copy, a pin or a
+# version put back, counts as the expiry's own does.
 # A key whose version then no rollback puts back under the name planned: a live version
-# without the marker at or below `marked_other`. The key is left as it is, its head a
-# delete or a value written since. A version then that carries the marker holds no text
-# and is put back as any other, and so is a delete; a key with no head is not brought
-# back, and a head only a person may change stays counted as one.
+# without the marker at or below `marked_other`. The key is planned as one with no
+# version then, a key created since: its head is removed, a value written since the
+# instant with it, and a head that is a delete is gone already. A version then that
+# carries the marker holds no text and is put back as any other, and so is a delete; a
+# key with no head is not brought back, and a head only a person may change stays
+# counted as one.
 _WITHHELD: Final = (
     "version_now != 0 AND version_at != 0 AND NOT tombstoned_then AND NOT marked_then"
     " AND version_at <= marked_other AND NOT protected_now"
@@ -784,7 +785,6 @@ async def rollback_change_rows(
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
     page: Page | None = None,
-    count_withheld: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their version as of `version_at`.
@@ -829,15 +829,12 @@ async def rollback_change_rows(
     settled keys among the rest, so a pass that reads range after range goes past
     the keys it leaves and reads each key's rows once.
 
-    A key whose version then is live, carries no marker and is at or below a
-    version that carries one under the key's other name is put back by no plan
-    (`_WITHHELD`): it is left out, whatever its head holds, but a head only a
-    person may change, which stays marked as one. With `count_withheld` it is
-    returned instead, marked (`withheld_then`) and after the others as a key no
-    plan writes is (`settled`), for a caller the plan counts it for
-    (`namespace_rollback.change_rows`). With `terms`, the caller's read leaves
-    such a key only where it reads the version then: one whose head alone it
-    reads is removed as a key created since is."""
+    A key whose version then no plan puts back (`_WITHHELD`) is marked
+    (`withheld_then`) and planned as a key created since is, its head removed,
+    or gone already where that head is a delete (`settled`). With `terms`, the
+    caller's read marks such a key where it reads the head: one whose version
+    then alone it reads counts as coming into its reads, as any does, and is
+    the pass's, whose read marks it."""
     ch = ch or _default_client()
     select, params, order = _change_statement(
         org,
@@ -849,7 +846,6 @@ async def rollback_change_rows(
         keep_protected=keep_protected,
         terms=terms,
         page=page,
-        count_withheld=count_withheld,
     )
     return await ch.query_all(
         f"""
@@ -914,7 +910,6 @@ def _change_statement(
     terms: LabelTerms | None = None,
     page: Page | None = None,
     labels: bool = False,
-    count_withheld: bool = False,
 ) -> tuple[str, dict[str, Any], str]:
     """The change read of `rollback_change_rows` before its order and bound, its
     parameters, and its order. With `labels`, the caller's read (`terms`, not
@@ -924,16 +919,15 @@ def _change_statement(
     ones that carry an `anonymize` expiry's marker (`_ANONYMIZED`): the newest of the group
     is the key's version then, and every column of the leg, its state and its label among
     them, is that version's, the row a reinstatement writes. The `other` leg reads, for
-    each key of the same filter and page, the newest version that carries the marker under
-    the key's other name (`marked_other`), which decides the keys no plan puts back
-    (`_WITHHELD`): left out, or with `count_withheld` returned marked and settled."""
+    each key of the same filter and page, the newest live version that carries the marker
+    under the key's other name (`marked_other`), which decides the keys no plan puts back
+    (`_WITHHELD`): marked, and planned as keys with no version then."""
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "v": version_at,
         "rb_other": naming.other_key_name(namespace),
-        "rb_withheld": int(count_withheld),
         **_TRACE_MARKS,
     }
     if memory_keys:
@@ -957,8 +951,9 @@ def _change_statement(
         reach = f" AND {_UNSEEN_HEAD if terms.unread else _SEEN_KEY}"
         if not terms.unread:
             shown, settled, seen = " AND seen_now", _SETTLED_SEEN, seen + _ONE_ROW
-            # The caller's plan puts back a version then it reads alone.
-            withheld += " AND seen_at"
+            # The call writes the keys whose head the caller reads: a key it reads the
+            # version then of alone is the pass's, whose read marks it.
+            withheld += " AND seen_now"
             if labels:
                 version_label += _INPUTS_THEN
                 seen += _LABEL_THEN
@@ -986,7 +981,7 @@ def _change_statement(
                version_now, tombstoned_now, version_at, tombstoned_then,
                toUInt8(protected_head{shown}) AS protected_now, {protected} AS protected,
                toUInt8({withheld}) AS withheld_then,
-               greatest({settled}, withheld_then) AS settled{seen}
+               {settled} AS settled{seen}
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
@@ -1017,13 +1012,12 @@ def _change_statement(
             SELECT agent, user_id, session_id, memory_key, max(version) AS marked_other
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{rb_other:String}}
-              AND {_ANONYMIZED}{key_filter}
+              AND {_ANONYMIZED} AND tombstoned_at IS NULL{key_filter}
             GROUP BY agent, user_id, session_id, memory_key
         ) AS other USING (agent, user_id, session_id, memory_key)
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
                    AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
-          AND (NOT withheld_then OR {{rb_withheld:UInt8}})
     """
     return select, params, order
 
@@ -1031,13 +1025,13 @@ def _change_statement(
 async def anonymized_through(
     org: str, namespace: str, keys: Sequence[Key], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str, str], int]:
-    """The newest version that carries an `anonymize` expiry's marker (`_ANONYMIZED`) of
-    each of `keys`, (agent, user_id, session_id, memory_key), under each of the two names
-    a key of `namespace` is held under (`naming.key_names`), by the name then the key; a
-    key with no such version under a name is absent there. Every version stored at the key
-    counts, whatever its label, as for a plan (`_WITHHELD`). Read with sequential
-    consistency, for a version below a head another read just saw, a slice of keys at a
-    time."""
+    """The newest live version that carries an `anonymize` expiry's marker (`_ANONYMIZED`)
+    of each of `keys`, (agent, user_id, session_id, memory_key), under each of the two
+    names a key of `namespace` is held under (`naming.key_names`), by the name then the
+    key; a key with no such version under a name is absent there. Every live version
+    stored at the key counts, whatever its label, as for a plan (`_WITHHELD`). Read with
+    sequential consistency, for a version below a head another read just saw, a slice of
+    keys at a time."""
     ch = ch or _default_client()
     settings = _SEQUENTIAL if read_your_writes_enabled() else ""
     rows = await query_all_sliced(
@@ -1048,7 +1042,7 @@ async def anonymized_through(
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND (agent, user_id, session_id, memory_key)
               IN {{ids:Array(Tuple(String, String, String, String))}}
-          AND {_ANONYMIZED}
+          AND {_ANONYMIZED} AND tombstoned_at IS NULL
         GROUP BY namespace, agent, user_id, session_id, memory_key
         {settings}
         """,

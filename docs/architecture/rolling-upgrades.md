@@ -40790,29 +40790,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `_covered_since` in `server/memory/app/namespace_rollback.py`). A key is held under
       two names, its namespace and the namespace's derived shadow. N's
       `namespace.rollback` reads, beside the history of the name it plans, the newest
-      version of each key under the key's other name whose `redaction_reason` starts with
-      `expired:anonymize`. A key whose version at `as_of` holds text at or below that
-      version is left as it is under the name planned, in the call's plan and in the pass
-      that writes after the call: no row of it is written or deleted there, and its other
-      name is planned by that name's own history. Where the caller reads the key's live
-      row under the name planned and not its version at `as_of`, the call tombstones the
-      key as it does a key created after `as_of`. The answer counts a key the plan leaves
-      under `skipped_already_gone` for a caller who reads every row of the namespace, and
-      in no count for any other. Before it writes, N's apply reads, for each key it is
-      about to put back, the head under the key's other name and the versions such an
-      expiry wrote under both names: it leaves a key one of them covers, counted under
-      `skipped_already_gone`. It does not see an expiry under the other name that lands
+      live version of each key under the key's other name whose `redaction_reason` starts
+      with `expired:anonymize`; a delete that carries the reason is not counted. A key
+      whose version at `as_of` holds text at or below that version is planned under the
+      name planned as a key created after `as_of` is, in the call's plan and in the pass
+      that writes after the call: its live row is tombstoned and counts under `remove`, a
+      live row that is a delete already counts under `skipped_already_gone`, and its
+      other name is planned by that name's own history. Before it writes, N's apply
+      reads, for each key it is about to put back, the head under the key's other name
+      and the live versions that carry the reason under both names: it leaves a key one
+      of them covers, counted under `skipped_already_gone`, and the rollback sent again
+      plans that key as above. It does not see an expiry under the other name that lands
       after those reads, and writes the planned version. N-1 plans each name by its own
       history while it serves, so during the upgrade a rollback's plan, its writes and
       its counts are those of the build that answers it. N's change statement reads
       `loom.memory_versions` once more, under the other name within the same key filter
-      and page, and binds two more parameters. Where it plans a namespace the caller
-      reads whole, in an org that may hold a labelled row, N's request holds its store
-      figures back, a dry run too (`Server-Timing`, the ledger row's statement columns);
-      N-1's change statement reads the name it plans alone and holds nothing back for it.
-      Both builds read the same stored rows and the change stores nothing, so a rollback
-      needs no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      and page, and binds one more parameter. Where it plans a namespace the caller reads
+      whole, in an org that may hold a labelled row, N's request holds its store figures
+      back, a dry run too (`Server-Timing`, the ledger row's statement columns); N-1's
+      change statement reads the name it plans alone and holds nothing back for it. Both
+      builds read the same stored rows and the change stores nothing, so a rollback needs
+      no step. `tests/unit/test_rollback_anonymized_versions.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

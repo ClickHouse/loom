@@ -6,19 +6,16 @@ A rollback plans and applies the namespace and its derived shadow alike (`names`
 its own history within its own retention window: a reinstated version is re-emitted with
 every column it carried, its label's entries, items and a person's kept entry included, so
 it is read by exactly the readers it was, and nothing of the caller's reads is added to it.
-One thing a key's other name holds decides for the key: a version then that holds text at or
-below a version an `anonymize` expiry wrote under the other name is put back by no plan, as
-a read of the past withholds it from a reader of both names. The key is left as it is under
-the name planned (`store.rollback_change_rows`, and `_covered_since` for an expiry the plan
-did not read). The plan counts it with the keys gone already for a caller who reads the
-namespace itself whole, and leaves it out of any other caller's read, uncounted
-(`change_rows`). The apply counts a key it leaves whoever the caller is: a planned reinstate
-that does not land falls in one of the answer's counters. An answer names a key of a name
-whose rows the caller may not read, or its hash, only where the caller's label scope admits
-its rows (`readable`): the row's label decides who reads it, not the caller's role on the
-namespace. A version put back in the shadow under a label that admits more readers than the
-head it replaces first loses its links to the turns a capture stored there
-(`apply_rollback`), and gets them back when its batch's write lands nothing (`_links_kept`).
+A key whose version then no plan puts back, text an `anonymize` expiry covers under the
+key's other name, is planned as a key created since is (`store.rollback_change_rows`). One
+that such an expiry covers once the plan read it is left by the apply, and the rollback sent
+again plans it so (`_covered_since`).
+An answer names a key of a name whose rows the caller may not read, or its hash, only where
+the caller's label scope admits its rows (`readable`): the row's label decides who reads it,
+not the caller's role on the namespace. A version put back in the shadow under a label that
+admits more readers than the head it replaces first loses its links to the turns a capture
+stored there (`apply_rollback`), and gets them back when its batch's write lands nothing
+(`_links_kept`).
 
 A name whose rows the caller may not read whole (`leaves_out`) is planned as the caller sees
 it: the derived shadow always, whose rows are kept by label set, and the namespace itself
@@ -268,13 +265,11 @@ async def change_rows(
     (`_unseen`): it passes over the rows the caller does not read. Of either kind of name
     it is a decision read (`decision_reads`): it names the version each key goes back to.
 
-    A key whose version then an `anonymize` expiry under the key's other name covers is in
-    no plan (`store.rollback_change_rows`). The call's read returns it, to be counted with
-    the keys gone already, for a caller who reads the namespace itself whole. Of a key of
-    the namespace that caller reads the head and the version then, so it sees the key left
-    whether or not the key is counted; of a key of the shadow it reads the version that
-    carries the marker, which the namespace stores. The key is left out of any other
-    caller's read and of the pass's, uncounted.
+    A key whose version then no plan puts back (`store.rollback_change_rows`) is removed
+    by the call where the caller reads its head, and by the pass where it does not. A
+    caller who reads the head and the version then sees the key removed where any other
+    is put back, which no count adds to; one who reads the version then alone is told
+    what it is told of any key that comes into its reads.
 
     The read of a name the caller reads whole is counted, and it reads the versions that
     carry the marker under the key's other name, the shadow, whose rows no caller reads
@@ -284,7 +279,6 @@ async def change_rows(
     terms = await label_terms(org, namespace) if await leaves_out(org, namespace) else None
     if terms is not None and page is not None:
         terms = terms.others()
-    counted = page is None and not await leaves_out(org, naming.target_of(namespace))
     if terms is None:
         await request_work.withhold_store_parts_in(org)
     # It decides which version is put back: the one an `anonymize` expiry wrote, where a
@@ -301,7 +295,6 @@ async def change_rows(
             keep_protected=guarded,
             terms=terms,
             page=page,
-            count_withheld=counted,
             ch=ch,
         )
     if guarded and rows and (n := int(rows[0]["protected"])):
@@ -1013,8 +1006,8 @@ class Applied:
     """The keys a rollback reinstated and removed so far, those of each part of the plan it
     left because they turned protected since, the keys to reinstate it left because
     their head was written since the plan (`reinstate_moved`: with an exact apply, and
-    with any a head an `anonymize` expiry wrote, `_anonymized_since`, and a key an expiry
-    the plan did not read covers under either of its names, `_covered_since`), and,
+    with any a head an `anonymize` expiry wrote, `_anonymized_since`, and a key
+    `_covered_since` names), and,
     of a pass (`roll_back_apart`), those a check left as they were (`left`). With
     `labels`, also the label entry of each row written, left or kept protected and of
     each head it was written over or left on, once each (`audit_label.label_of`): those
@@ -1199,11 +1192,10 @@ async def _unmoved_reinstated(
     """`_reinstated` as the suite hold, the checks before any write and the apply read it:
     the historical rows whose key has a head now, each with that head, in the order of
     `actions`, which a refusal lists its rows in, without a key whose head an `anonymize`
-    expiry wrote since the plan (`_anonymized_since`), without one an expiry the plan did
-    not read covers under either of the key's names (`_covered_since`), and with `exact`
-    without a key whose head is no longer the one the plan read (`_planned`), which the
-    apply leaves; and how many such keys it left out. The version read answers in its own
-    order. A key erased since the plan has no head."""
+    expiry wrote since the plan (`_anonymized_since`), without one `_covered_since` names,
+    and with `exact` without a key whose head is no longer the one the plan read
+    (`_planned`), which the apply leaves; and how many such keys it left out. The version
+    read answers in its own order. A key erased since the plan has no head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     unmoved = _planned(org, namespace, actions, exact=exact)
     pairs = [
@@ -1212,7 +1204,7 @@ async def _unmoved_reinstated(
         if head is not None
     ]
     kept = [pair for pair in pairs if unmoved(pair[1]) and not _anonymized_since(*pair)]
-    covered = await _covered_since(org, namespace, kept, ch=ch)
+    covered = await _covered_since(org, namespace, [h for h, _ in kept], ch=ch)
     found = sorted(
         (pair for pair in kept if store.identity_key(pair[0]) not in covered),
         key=lambda pair: place[
@@ -1237,20 +1229,16 @@ def _anonymized_since(historical: store.MemoryRow, head: store.MemoryRow) -> boo
 
 
 async def _covered_since(
-    org: str,
-    namespace: str,
-    pairs: Sequence[tuple[store.MemoryRow, store.MemoryRow]],
-    *,
-    ch: Any,
+    org: str, namespace: str, historical: Sequence[store.MemoryRow], *, ch: Any
 ) -> set[store.IdentityKey]:
-    """The keys of `pairs`, historical rows of `namespace` each with its key's head, that
-    an `anonymize` expiry the plan did not read covers, which the apply leaves as the plan
-    leaves one (`store.rollback_change_rows`), so the rollback sent again plans each by
-    what the expiry wrote. The history of each key is read under both of its names
-    (`store.anonymized_through`), as the plan read it, since a value written over an
-    expiry's version hides that version from a read of the head: a key is covered by a
-    version that carries the marker above the historical row under its own name, and a
-    live version without the marker by one at or above it under the key's other name.
+    """The keys of `historical`, rows of `namespace` a plan puts back, that an `anonymize`
+    expiry the plan did not read covers (`store.rollback_change_rows`): the apply leaves
+    each, and the rollback sent again plans it by what the expiry wrote. The history of
+    each key is read under both of its names (`store.anonymized_through`), as the plan
+    read it, since a value written over an expiry's version hides that version from a
+    read of the head: a key is covered by a live version that carries the marker above
+    the historical row under its own name, and a live version without the marker by one
+    at or above it under the key's other name.
     Under Postgres that read is of ClickHouse's history, from a replica that has what was
     published (`_history_reads`), so the head of the key's other name is read at the
     authority too, as the key's own head is: an expiry's version committed there is that
@@ -1261,12 +1249,13 @@ async def _covered_since(
     its counters.
 
     An expiry under the key's other name that lands after these reads is not seen, as no
-    fence of the batch's write holds that name's head: the planned version is written, as
-    it is by a rollback that ends before the expiry."""
-    if not pairs:
+    fence of the batch's write holds that name's head: the planned version is written."""
+    if not historical:
         return set()
     # The versions an expiry under the key's other name covers: live, without the marker.
-    texts = {store.identity_key(h) for h, _ in pairs if h.tombstoned_at is None and not _marked(h)}
+    texts = {
+        store.identity_key(h) for h in historical if h.tombstoned_at is None and not _marked(h)
+    }
     private = await leaves_out(org, naming.other_key_name(namespace))
     with decision_reads(), _unseen() if private else contextlib.nullcontext():
         heads = await store.memory_rows_by_identity_keys(
@@ -1274,17 +1263,20 @@ async def _covered_since(
         )
         with _history_reads():
             marked = await store.anonymized_through(
-                org, namespace, [store.identity_key(h)[2:] for h, _ in pairs], ch=ch
+                org, namespace, [store.identity_key(h)[2:] for h in historical], ch=ch
             )
     covered: set[store.IdentityKey] = set()
-    for h, _ in pairs:
+    for h in historical:
         key = store.identity_key(h)
-        elsewhere = 0
+        # The live versions that carry the marker under the key's other name.
+        elsewhere: list[int] = []
         if key in texts:
             head = heads.get(other_name(key))
-            at_head = head.version if head is not None and _marked(head) else 0
-            elsewhere = max(at_head, marked.get(other_name(key)[1:], 0))
-        if marked.get(key[1:], 0) > h.version or elsewhere >= h.version:
+            if head is not None and head.tombstoned_at is None and _marked(head):
+                elsewhere.append(head.version)
+            if (version := marked.get(other_name(key)[1:])) is not None:
+                elsewhere.append(version)
+        if marked.get(key[1:], 0) > h.version or any(v >= h.version for v in elsewhere):
             covered.add(key)
     return covered
 

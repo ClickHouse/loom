@@ -1437,18 +1437,18 @@ class NamespaceRollbackOutput(BaseModel):
     version_at: int
     # Keys whose head was (or would be) replaced by an older version.
     reinstate: int
-    # Keys created after as_of that were (or would be) tombstoned, and keys whose head the
-    # caller reads over a version at as_of it does not read, which are tombstoned the same way.
+    # Keys created after as_of that were (or would be) tombstoned, and keys tombstoned the
+    # same way: those whose head the caller reads over a version at as_of it does not read,
+    # and those whose version at as_of holds text that an `anonymize` expiry covers under the
+    # key's other name (the namespace or its derived shadow).
     remove: int
     # Keys with history at as_of but no live row (hard-deleted): left alone.
     skipped_no_head: int = 0
-    # Keys created after as_of that are already tombstoned; keys to reinstate that an
-    # `anonymize` expiry covers; where the caller may not read every row, keys whose head
-    # deletes a hidden version or was written since. An expiry covers a key to reinstate by a
-    # head it wrote after the plan read the key, or by a version under the key's other name
-    # (the namespace or its derived shadow) at or above the version at as_of. A key the plan
-    # finds covered under its other name is left as it is and counts for a caller who reads
-    # every row of the namespace.
+    # Keys created after as_of that are already tombstoned, and keys whose version at as_of
+    # such an expiry covers that are; keys to reinstate that an `anonymize` expiry covered
+    # after the plan read them, by a version it wrote above the version planned or by one
+    # under the key's other name; where the caller may not read every row, keys whose head
+    # deletes a hidden version or was written since.
     skipped_already_gone: int = 0
     # Keys left as they are: a person pinned or verified the memory, and the namespace's
     # `memory_protection` lets only a person's own call change one.

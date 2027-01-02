@@ -5484,16 +5484,17 @@ once (`authz.REACH_CHECKS_AT_ONCE`).
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
-stored with and nothing of the caller's reads, under the name that stored it. One thing the
-key's other name holds decides for a key: a version then that holds text is not put back
-under one name where the other name holds a version an `anonymize` expiry wrote at or above
-it, and the key is left as it is (below). The shadow's history is read within the shadow's
-own retention window, its org's default, else the table's
-(`retention_stamp.index_ttl_days`), which a shadow row keeps whatever its target sets; the
-namespace's window bounds the namespace's history and the `as_of` refusal. Under the
-Postgres authority each version is read back from the journal of the name that stores it
-(`pg_memory.revisions_at`), whose floor, redactions and erasure evidence decide what comes
-back. What it reports is a read for its caller,
+stored with and nothing of the caller's reads, under the name that stored it. One
+thing the key's other name holds decides for a key: a version then that holds text is
+not put back under one name where the other name holds a live version that carries an
+`anonymize` expiry's marker at or above it, a delete that carries it not counted, and
+the key is planned there as a key created since the instant is (below). The
+shadow's history is read within the shadow's own retention window, its org's default,
+else the table's (`retention_stamp.index_ttl_days`), which a shadow row keeps whatever
+its target sets; the namespace's window bounds the namespace's history and the `as_of`
+refusal. Under the Postgres authority each version is read back from the journal of the
+name that stores it (`pg_memory.revisions_at`), whose floor, redactions and erasure
+evidence decide what comes back. What it reports is a read for its caller,
 an administrator included, of each name whose rows the caller may not read whole
 (`namespace_rollback.leaves_out`): the shadow, and the namespace itself where it carries a
 removal entry the caller does not hold. So it is made
@@ -5654,47 +5655,50 @@ Nor is a version that the key's other name covers. A stored key is held under th
 and under its shadow (`naming.key_names`), an expiry writes its version under the name of
 the row it anonymizes alone, and a read of the past folds the newest such version over the
 names whose head its request reads (`past_time._key_wide`), so it withholds the versions at
-or below it under either name from a reader of both. The rollback is stricter than that
-read: the plan reads, for each stored key, the newest version that carries the marker under
-the key's other name (`marked_other` in `history._change_statement`), every such version,
-whoever it is kept for, whatever its label and whoever reads that name's head, since the
-version put back is read by everyone its name admits. A key whose version then is live,
-carries no marker and is at or below it is left as it is under the name planned, where no
-row of it is written or deleted; a head only a person may change stays counted under
-`skipped_protected`. Under its other name the key is planned by that name's own history, as
-any key is, so its row there may be written or removed. What the answer tells of such a key
-follows the caller's scope of the namespace itself. For a caller who reads it whole the key
-counts under `skipped_already_gone` and sorts after the keys that take a place in the bound:
-of a key of the namespace that caller reads the head and the version then, so it sees the
-key left whether or not the key is counted, and of a key of the shadow it reads the version
-that carries the marker, which the namespace stores. For any other caller the change read
-leaves the key out, in no count, as the pass's read does (`namespace_rollback.change_rows`).
-The change read of a namespace the caller reads whole is counted, and it reads the shadow's
-versions that carry the marker, whose rows no caller reads whole. So the request, a dry run
-too, holds its store figures back before that read where the org may hold a labelled row
+or below it under either name from a reader of both. The rollback counts more of those
+versions than that read, and not the deletes among them: the plan reads, for each stored
+key, the newest live version that carries the marker under the key's other name
+(`marked_other` in `history._change_statement`), every such version, whoever it is kept for,
+whatever its label and whoever reads that name's head, since the version put back is read by
+everyone its name admits. A delete that carries the marker is not counted, where the read of
+the past counts it: it is a copy of the version it removed, stored above text the expiry
+never held, as the delete that name takes when the key is next written under the name
+planned is. A live copy of an expiry's version, a pin of it or that version put back, counts
+as the expiry's own does, so text stored under the name planned below such a copy is not put
+back either. A key whose version then is live, carries no marker and is at or below it has
+no version then under the name planned (`withheld_then`): it is planned as a key created
+since the instant is, so its head is removed, a value written since with it, and takes its
+place in the bound, and a head that is a delete counts under `skipped_already_gone`; a head
+only a person may change stays counted under `skipped_protected`. Under its other name the
+key is planned by that name's own history, as any key is, so its row there may be written or
+removed. A caller who reads the key's head and its version then under the name planned sees
+the key removed where another is put back, which no count adds to. The change read of a
+namespace the caller reads whole is counted, and it reads the shadow's versions that carry
+the marker, whose rows no caller reads whole. So the request, a dry run too, holds its store
+figures back before that read where the org may hold a labelled row
 (`request_work.withhold_store_parts_in`): neither `Server-Timing` nor the ledger row's
 statement figures tell a shadow that holds such versions from one that holds none. In the
-caller's plan of a name it may not read whole the rule holds where the caller reads the
-version then: a key whose head alone it reads is removed, going out of its reads as any such
-key does, and one whose version then alone it reads does not count as coming into them, and
-the pass leaves it. The apply leaves a key that an expiry covers once the plan read it, and
-counts it under `skipped_already_gone` as it counts a key whose head an expiry wrote,
-whoever the caller is, since a planned reinstate that does not land falls in one of the
-answer's counters: one that holds a version with the marker above the version planned under
-its own name or at or above it under the other, read from `loom.memory_versions` for every
-key of a batch as the plan read it, since a value written over an expiry's version hides it
-from a read of the head, and one whose other name's head carries the marker at or above the
-version planned, read at the authority (`namespace_rollback._covered_since`,
-`history.anonymized_through`). Where the caller may not read the other name whole, those
-reads of it run as private work. An expiry under the other name that lands after the apply's
-reads of a batch is not seen, on either authority, as the batch's write does not check that
-name again: the planned version is written, as it is by a rollback that ends before the
-expiry. Under the Postgres authority the plan, and the apply's read of
-`loom.memory_versions`, take the other name's versions as ClickHouse holds them, and the
-call waits for the publication of the revisions its caller reads alone
-(`namespace_rollback.wait_published`): a version with the marker that the other name
-committed and ClickHouse does not hold yet is seen only while it is that name's head, which
-the apply reads at the authority.
+caller's plan of a name it may not read whole the change read marks the key where the caller
+reads its head, and the call removes that head. A key whose version then alone the caller
+reads counts as coming into its reads, as any such key does, whatever the key's other name
+holds, and the pass, whose read marks it, removes its head. The apply leaves a key that an
+expiry covers once the plan read it, and counts it under `skipped_already_gone` as it counts
+a key whose head an expiry wrote, whoever the caller is, since a planned reinstate that does
+not land falls in one of the answer's counters: one that holds a live version with the
+marker above the version planned under its own name or at or above it under the other, read
+from `loom.memory_versions` for every key of a batch as the plan read it, since a value
+written over an expiry's version hides it from a read of the head, and one whose other
+name's head is live and carries the marker at or above the version planned, read at the
+authority (`namespace_rollback._covered_since`, `history.anonymized_through`). The rollback
+sent again plans such a key as the plan does. Where the caller may not read the other name
+whole, those reads of it run as private work. An expiry under the other name that lands
+after the apply's reads of a batch is not seen, on either authority, as the batch's write
+does not check that name again: the planned version is written. Under the Postgres authority
+the plan, and the apply's read of `loom.memory_versions`, take a key's versions as
+ClickHouse holds them, and the call waits for the publication of the revisions its caller
+reads alone (`namespace_rollback.wait_published`): a version with the marker that either
+name committed and ClickHouse does not hold yet is seen only while it is that name's head,
+which the apply reads at the authority.
 
 A rollback, a dry run as an applied one, answers 503 `label_state_unavailable`
 (`retry_after_s` 5, and `retryable` true, as nothing ran) before it reads a memory row

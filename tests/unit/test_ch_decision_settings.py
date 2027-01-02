@@ -4085,8 +4085,7 @@ async def _rollback_expiries(client: _SettingsRecorder) -> None:
     """A rollback's reads of the `anonymize` expiries its plan did not read: the head of
     the key's other name and the versions that carry the marker under both names, which
     decide the keys the apply leaves."""
-    written_since = _HEAD.model_copy(update={"version": 3})
-    await namespace_rollback._covered_since("acme", "team", [(_HEAD, written_since)], ch=client)
+    await namespace_rollback._covered_since("acme", "team", [_HEAD], ch=client)
 
 
 async def _viewer_compute(client: _SettingsRecorder) -> None:

@@ -41,7 +41,13 @@ from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import from_outside, past_rate_limit, unique_org
 from tests.integration._review_rule import rules_off
-from tests.integration._rollback_moved_key import assert_left, rolled_back_to_before_the_move
+from tests.integration._rollback_moved_key import (
+    assert_left,
+    assert_put_back,
+    assert_removed,
+    rolled_back_over_later_writes,
+    rolled_back_to_before_the_move,
+)
 from tests.integration._stored_memory import (
     clickhouse_column,
     seal_as_boot,
@@ -10895,6 +10901,20 @@ async def test_a_rollback_leaves_a_key_an_expiry_under_its_other_name_covers(
     run in this process, which requires the sign-in a labelled write needs
     (`_rollback_moved_key`)."""
     assert_left(await rolled_back_to_before_the_move(monkeypatch, mint_test_token))
+
+
+async def test_a_rollback_over_an_expired_key_written_again_puts_back_only_what_no_expiry_covers(
+    pg_authority: str, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> None:
+    """namespace.rollback under Postgres: the same key, written twice in the namespace
+    after its expiry in the shadow. A rollback to the recorded time of the first of those
+    writes puts that value back: the delete the shadow took at that write, the
+    authority's head of the key there, is a copy of the expiry's version and covers
+    nothing. A rollback to the recorded time of the key's first version then puts no
+    version back and removes the namespace's head (`_rollback_moved_key`)."""
+    later, first = await rolled_back_over_later_writes(monkeypatch, mint_test_token)
+    assert_put_back(later)
+    assert_removed(first)
 
 
 async def test_a_rollback_to_a_high_version_retires_the_embedded_heads_vectors(

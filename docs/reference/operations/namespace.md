@@ -953,9 +953,9 @@ Return every memory head in a namespace to the version it had at `as_of`.
 | `as_of` | `datetime` | The instant rolled back to, as UTC. |
 | `version_at` | `int` | `as_of` as an epoch-nanosecond version: a key goes back to its highest version at or below it, or to the newest version above it, stored under the same name, that carries an `anonymize` expiry's `redaction_reason`. |
 | `reinstate` | `int` | Keys whose head was (or would be) replaced by an older version. |
-| `remove` | `int` | Keys created after as_of that were (or would be) tombstoned, and keys whose head the caller reads over a version at as_of it does not read, which are tombstoned the same way. |
+| `remove` | `int` | Keys created after as_of that were (or would be) tombstoned, and keys tombstoned the same way: those whose head the caller reads over a version at as_of it does not read, and those whose version at as_of holds text that an `anonymize`… |
 | `skipped_no_head` | `int` | Keys with history at as_of but no live row (hard-deleted): left alone. |
-| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned; keys to reinstate that an `anonymize` expiry covers; where the caller may not read every row, keys whose head deletes a hidden version or was written since. |
+| `skipped_already_gone` | `int` | Keys created after as_of that are already tombstoned, and keys whose version at as_of such an expiry covers that are; keys to reinstate that an `anonymize` expiry covered after the plan read them, by a version it wrote above the version… |
 | `skipped_protected` | `int` | Keys left as they are: a person pinned or verified the memory, and the namespace's `memory_protection` lets only a person's own call change one. |
 | `truncated` | `bool` | More keys that can change differ than max_keys; call again (or narrow memory_keys). |
 | `sample` | `list[dict[str, Any]]` | Up to 20 planned moves (`memory_key`, `agent`, `action`, `version_from`, `version_to`). |
