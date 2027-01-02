@@ -177,3 +177,7 @@ class AuditListOutput(BaseModel):
     # sha256 is known, that sha256, so a client pairs one document's rows of both forms
     # and tells the documents one check value names apart; null otherwise.
     document_sha256_of: dict[str, str] | None = None
+    # True when a read of one namespace, `audit.mirror_purges` or a document check left out
+    # deletion rows that name documents, as the caller's labels may hide one or the org's
+    # label removals went unread; null otherwise.
+    documents_withheld: bool | None = None

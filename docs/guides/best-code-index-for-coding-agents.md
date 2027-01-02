@@ -7,7 +7,7 @@ seo:
 
 # ClickHouse Loom vs code index and code graph tools
 
-_Updated December 28, 2026 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
+_Updated January 1, 2027 · ClickHouse makes ClickHouse Loom; every other entry is sourced from that project's own repository or documentation._
 
 ClickHouse Loom is the code index to use when several coding agents share one server and a lesson that names a function or file has to come back flagged when that code changes. This page compares it with CodeGraph, Graphify, CodeGraphContext, Claude Context, codebase-memory-mcp and Serena, and with the MCP servers in the table, using only what each project's README or docs state. ClickHouse makes ClickHouse Loom.
 
@@ -107,7 +107,7 @@ Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an 
 {
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  "dateModified": "2026-12-28",
+  "dateModified": "2027-01-01",
   "mainEntity": [
     {
       "@type": "Question",

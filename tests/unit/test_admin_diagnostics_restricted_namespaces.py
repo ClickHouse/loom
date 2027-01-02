@@ -5,18 +5,18 @@ the real tables.
 tagging) and `fleet.cost` in every grouping leave out the rows of each restricted
 namespace the restricted gate refuses the caller at viewer, in their statements: before a
 group, a sum or a limit. The rows are matched as `(org, namespace)`, so a standard
-namespace of the same name in another org stays. `audit.summary` naming no namespace
-counts every row; `audit.summary` naming such a namespace counts none of it. A caller the
-gate admits reads the rows. A restricted set that cannot be read in one org answers 503.
-With auth off nothing is left out.
+namespace of the same name in another org stays. `audit.summary` counts none of such a
+namespace's rows, whether it names the namespace or not. A caller the gate admits reads
+the rows. A restricted set that cannot be read in one org answers 503. With auth off
+nothing is left out.
 
 A diagnostic reads the restricted rows of the orgs it spans in one statement, and binds an
 org list longer than one parameter carries in as many parameters as it needs.
 
 A namespace whose default label names a namespace the caller does not read is left out
 the same way, by `events.tail`, `budget.violations`, `consumers`, `fleet.cost`,
-`vector_search.report` and `audit.summary` naming it, and an org whose label state cannot
-be read answers 503. The repositories of `workers.status` leave out a registered
+`vector_search.report` and `audit.summary`, named or not, and an org whose label state
+cannot be read answers 503. The repositories of `workers.status` leave out a registered
 restricted repository the caller may not read."""
 
 from __future__ import annotations
@@ -96,9 +96,9 @@ class _Recording:
         self.ch = ch
         self.sent: list[dict[str, Any]] = []
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
         self.sent.append(dict(params or {}))
-        return await self.ch.query_all(sql, params)
+        return await self.ch.query_all(sql, params, **kw)
 
 
 @pytest.fixture
@@ -272,7 +272,10 @@ def test_consumers_leave_out_the_refused_namespaces_rows_outcomes_and_tagging(st
     )
 
 
-def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> None:
+def test_audit_summary_counts_none_of_a_refused_namespace_named_or_not(state) -> None:
+    """Fails when a call that names no namespace counts the rows of a restricted namespace
+    the gate refuses the caller."""
+
     def counts(body: dict[str, Any]) -> dict[str, int]:
         return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
 
@@ -280,10 +283,15 @@ def test_audit_summary_naming_a_refused_namespace_counts_none_of_it(state) -> No
     # Naming no org, the name counts the org in which the gate does not refuse it.
     assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
     assert counts({"namespace": "triage"}) == {"memory.deleted": 1}
-    # Naming no namespace, the counts are whole, and no restricted set is asked for.
+    # Naming no namespace, the rows of the refused ones count for nothing, in either org.
     state["asked"].clear()
-    assert counts({}) == {"memory.deleted": len(_PLACES)}
-    assert state["asked"] == []
+    assert counts({}) == {"memory.deleted": len(_READABLE)}
+    assert counts({"org": "globex"}) == {"memory.deleted": 2}
+    assert sorted(set(state["asked"])) == ["acme", "globex"]
+    # A caller the gate admits to `vault` counts its rows.
+    state["grants"][("acme", "vault", "ops")] = Role.VIEWER
+    admitted = _rows("audit.summary", _HOUR, _token("ops", "vault"))
+    assert {r["event_type"]: r["count"] for r in admitted} == {"memory.deleted": len(_READABLE) + 1}
 
 
 # ---- the caller the gate admits ----------------------------------------------------
@@ -332,6 +340,7 @@ def test_a_grant_that_cannot_be_read_hides_its_namespace(state) -> None:
         ("fleet.cost", {**_HOUR, "group_by": "namespace"}),
         ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
     ],
 )
 def test_a_restricted_set_unread_in_one_org_answers_503(
@@ -742,21 +751,18 @@ def test_every_diagnostic_leaves_out_the_namespaces_whose_label_the_caller_does_
     assert _reported() == _LABEL_READABLE
 
 
-def test_audit_summary_naming_a_labelled_namespace_counts_none_of_it(labelled) -> None:
-    """Fails when `audit.summary` naming a namespace counts an org's rows of it while its
-    default label there names a namespace the caller may not read, or when a call that
-    names no namespace reads a label state."""
+def test_audit_summary_counts_none_of_a_labelled_namespace_named_or_not(labelled) -> None:
+    """Fails when `audit.summary` counts an org's rows of a namespace whose default label
+    there names a namespace the caller may not read, whether it names the namespace or
+    not."""
 
     def counts(body: dict[str, Any]) -> dict[str, int]:
         return {r["event_type"]: r["count"] for r in _rows("audit.summary", {**_HOUR, **body})}
 
-    # Naming no namespace, the counts are whole, and no label state is read.
-    labelled["labels_unread"].update({"acme", "globex"})
-    assert counts({}) == {"memory.deleted": len(_PLACES)}
-    labelled["labels_unread"].clear()
     assert counts({"org": "acme", "namespace": "triage"}) == {}
     assert counts({"namespace": "triage"}) == counts({"namespace": "web"}) == {}
     assert counts({"namespace": "vault"}) == {"memory.deleted": 1}
+    assert counts({}) == {"memory.deleted": len(_LABEL_READABLE)}
 
 
 def test_a_caller_who_reads_every_namespace_of_the_label_reads_the_labelled_namespace(
@@ -795,6 +801,7 @@ def test_a_platform_grant_on_the_label_namespace_admits_the_labelled_namespace_o
         ("fleet.cost", {**_HOUR, "group_by": "org"}),
         ("vector_search.report", {}),
         ("audit.summary", {**_HOUR, "namespace": "vault"}),
+        ("audit.summary", _HOUR),
     ],
 )
 def test_a_label_state_unread_in_one_org_answers_503(

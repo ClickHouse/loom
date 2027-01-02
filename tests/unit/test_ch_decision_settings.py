@@ -314,6 +314,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_residue,
     decision_review_rights,
     decision_sample,
     decision_versions_read,
@@ -361,6 +362,7 @@ from server.memory.store import (
     label_item_sets,
     label_rows_by_keys,
     label_sets,
+    memory_shadows_holding_other_sets,
     publication_requests,
     read_chunks,
     read_entity_summaries,
@@ -2795,8 +2797,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     stops it there), what its mutations take, the ids it skips that a row at another key
     holds, its residue check, by id too, a move's check of the change requests the store it
     moves the keys to lacks, the keys' rows under their other name, the versions there that
-    state a text a version plan purges or scrubs, and the page of the shadow's keys whose
-    rows a purge of the namespace's name alone left there."""
+    state a text a version plan purges or scrubs, the page of the shadow's keys whose rows a
+    purge of the namespace's name alone left there, and the keys and edges of an erasure's
+    keep the lineage worker's residue pass deletes."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2840,8 +2843,9 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge.stated_by_key("acme", ("team", "agent-x", "u1", "s1", "k"))
     # The versions stating a text a version plan purges there, or that of a memory
     # version it scrubs under the namespace's name, which the redaction reads again to
-    # tell whether it landed; and those stating a text the extractor wrote there, which
-    # the lineage worker's residue pass redacts from the history of a row it keeps.
+    # tell whether it landed; and those stating a text the extractor wrote under either
+    # name, which the lineage worker's residue pass redacts from the history of a row it
+    # keeps, in the shadow and, for a row living on, under the namespace's name.
     await decision_purge_store.versions_stating(
         "acme",
         ("team~derived", "agent-x", "u1", "s1", "k"),
@@ -2859,22 +2863,54 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         written_by=["worker:knowledge-source-sync"],
         ch=c,
     )
+    await decision_purge.stating_under_own_name(
+        "acme",
+        ("team", "agent-x", "u1", "s1", "k"),
+        keeping=["sha-b"],
+        written_by=["worker:knowledge-source-sync"],
+    )
     # The page of the shadow's keys the lineage worker reads, and the page's edges, whose
     # residue a purge of the namespace's name alone left there.
     await decision_sources.shadow_keys("acme", "team", 10, after="k", ch=c)
     await decision_sources.shadow_edges("acme", "team", ["k1"], ch=c)
+    # The keys of the page's range whose edges an erasure's keep marked, whose `deleted`
+    # edges the pass deletes once no row of the key is left under either name, and those
+    # edges, read, deleted at their read versions and read back at sequential consistency.
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", ch=c)
+    await decision_sources.erasure_marks("acme", "team", 10, after="k", upto="m", ch=c)
+    before = len(client.sent)
+    deleted = dataclasses.replace(
+        _EDGE,
+        key=("team", "agent-x", "u1", "s1", "k"),
+        source_uri="",
+        state="deleted",
+        cause="erasure",
+        kept_by="pinned",
+    )
+    async with _reads_answer(client, [decision_sources._row(deleted, 4) | {"changed_at": None}]):
+        await decision_purge.erase_edges("acme", [deleted.key])
+    erased = client.sent[before:]
+    assert [sql.split()[0] for sql, _ in erased] == ["SELECT", "DELETE", "SELECT"]
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in erased)
+    # The rows under the namespace's name of the keys whose head in the shadow is a move's
+    # tombstone: whether the memory lives on there, and after a purge, whether it went.
+    await decision_residue._heads_here("acme", "team", ["k1"])
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
     """What decides which decisions a source's switch moves or retires and what a move
     copies or removes: the keys a source's documents hold edges to, their heads and edges,
     whether a kept decision's documents have a copy in the mirror or the collection, a key
-    with no row at the source and no copy at the target, the keys whose copy landed,
-    the copies a stopped move left, by their rows and their edges, the key's memory
-    versions, every keyed copy's count, the count of the change requests a move carries
-    once its purge found the target lacks them, the read of the source's redactions before
-    a removal carries one back, the records a copy reads at both ends, and what judges a
-    row the purge finds under the source's derived shadow."""
+    with no row at the source and no copy at the target, the keys whose copy landed, the
+    copies a stopped move left, by their rows and their edges, the key's memory versions,
+    every keyed copy's count, over a landed copy and where a redaction there blanked code
+    links' suggestions too, the count of the change requests a move carries once its purge
+    found the target lacks them, the read of the source's redactions before a removal
+    carries one back, what a redaction of a copy in the target removed there (its versions,
+    the source's records, the target's records of those it could have taken, read where a
+    purge of records deletes first, and the target's code links), the records a copy reads
+    at both ends, and what judges a row the purge finds under the source's derived
+    shadow."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
@@ -2893,7 +2929,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._CopyLeft()
     )
     assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
-        [], 0, {str(head.memory_id)}
+        [], 0, {str(head.memory_id)}, [], frozenset()
     )
     mid = str(head.memory_id)
 
@@ -2910,6 +2946,9 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(lease_writes, "fenced_many", open_fence)
         patch.setattr(m, "_raise_stamps", unraised)
         await m._copy_keyed("acme", "k", [mid], **stores, to_key="k", scope="", stamp=1)
+        await m._copy_keyed(
+            "acme", "k", [mid], **stores, to_key="k", scope="", stamp=1, landed=1, suggested=[]
+        )
         stamps = m._Stamps.held("team-items", {mid: m._Stamp(1)}, {"k": mid})
         carried = await m._carry_asks("acme", {"k": [mid]}, **stores, renamed={}, stamps=stamps)
         back = await m._carry_asks(
@@ -2946,6 +2985,25 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         assert await m._apart("acme", "team-items", ["k"]) == m._Apart(
             {"k": 3}, {"k": there}, {"k": AUTHOR_UNREAD}
         )
+
+    async def scrubbed(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        """A target whose one version a redaction scrubbed."""
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        red = "redacted_at IS NOT NULL AS red" in sql
+        return [{"version": 1, "sha": "a" * 64, "tomb": 0, "red": 1}] if red else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", scrubbed)
+        versions = m._Versions([], 0, {mid}, [], frozenset())
+        found = await m._target_redacted("acme", head, head, versions, **stores, to_key="k")
+        assert found.scrubbed
+        landed = await m._records_redacted("acme", {"k": "k"}, {"k": [mid]}, {"k"}, **stores)
+        assert landed == set()
+        # The target's records of those the redaction could have taken, read where a purge
+        # of records deletes first.
+        assert await records.records_held("acme", "team", "k", [record_id]) == set()
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -6173,6 +6231,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team~derived",
         [7],
         ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A shadow's memory row of a set no longer stored decides whether a coding session's
+    # receipts there are judged.
+    "shadows' memory rows of other label sets": lambda c: memory_shadows_holding_other_sets(
+        "acme",
+        {"team~derived": frozenset({7}), "ops~derived": frozenset()},
         ch=c,  # type: ignore[arg-type]
     ),
     # A live shared copy at a key no memory row holds decides whether a trace's hit that

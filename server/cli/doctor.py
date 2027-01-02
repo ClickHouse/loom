@@ -1989,6 +1989,7 @@ def _doctor_problems() -> list[Any]:
                 code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
+                counts_shown=True,  # the operator's: every org's counts
                 endpoint_names="hosts",
                 egress_refusals=egress_refusals,
                 egress_names="hosts",

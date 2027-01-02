@@ -201,19 +201,20 @@ async def refuse_shared(*, fresh: bool = False) -> None:
 async def register(stack: Stack, count: int = 1, *, resume: bool = False) -> list[int]:
     """The stack's warehouse and `count` shards registered, with the content migrations
     applied, on a directory that holds no org yet: one shard is the stack's database, more
-    are its database with a suffix each. With `resume`, the one shard an earlier run
-    registered on a directory that holds the ladder's orgs alone: only rung L resumes."""
+    are its database with a suffix each. With `resume`, the shards an earlier run
+    registered, a shard of each of those databases, on a directory that holds the ladder's
+    orgs alone."""
+    databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     if resume:
         await refuse_shared()
-        found = [
-            s.shard
-            for s in (await content_directory.registry()).shards.values()
-            if s.warehouse == WAREHOUSE and s.database == stack.database
-        ]
-        if count != 1 or len(found) != 1:
-            raise SharedStack(f"no one shard of database {stack.database!r} to resume on")
+        shards = (await content_directory.registry()).shards.values()
+        found = []
+        for database in databases:
+            of = [s.shard for s in shards if s.warehouse == WAREHOUSE and s.database == database]
+            if len(of) != 1:
+                raise SharedStack(f"no one shard of database {database!r} to resume on")
+            found += of
         return found
-    databases = [stack.database] if count == 1 else [f"{stack.database}_{i}" for i in range(count)]
     await refuse_shared(fresh=True)
     async with content_directory.writing() as w:
         await content_directory.register_warehouse(w, WAREHOUSE, stack.writer, stack.search)
@@ -328,9 +329,12 @@ class Loaded:
         self.vectors_dropped += other.vectors_dropped
 
 
-async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
+async def bounded(
+    jobs: Iterable[Awaitable[None]] | AsyncIterator[Awaitable[None]], in_flight: int
+) -> None:
     """`jobs` run with at most `in_flight` at once, each started as a slot frees, and taken
-    from `jobs` only then; the first to fail cancels the others and raises."""
+    from `jobs`, awaited where they come from an asynchronous iterator, only then; the first
+    to fail cancels the others and raises."""
     running: set[asyncio.Future[None]] = set()
 
     async def settle() -> None:
@@ -339,12 +343,12 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         for f in finished:
             f.result()
 
-    waiting = iter(jobs)
+    waiting = jobs if isinstance(jobs, AsyncIterator) else _each(jobs)
     try:
         while True:
             while len(running) >= in_flight:
                 await settle()
-            job = next(waiting, None)
+            job = await anext(waiting, None)
             if job is None:
                 break
             running.add(asyncio.ensure_future(job))
@@ -354,6 +358,11 @@ async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
         for f in running:
             f.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+
+
+async def _each[T](items: Iterable[T]) -> AsyncIterator[T]:
+    for item in items:
+        yield item
 
 
 async def past_start[T](send: Callable[[], Awaitable[T]]) -> T:
@@ -372,6 +381,12 @@ async def _write(
 ) -> list[Refusal | None]:
     """`entries` written by `bucket`'s writer on this process, waiting out its start."""
     return await past_start(lambda: cw.write(entry.org, entry.namespace, bucket, entries))
+
+
+async def holding(entry: content_directory.Entry, bucket: int) -> cw.Bucket:
+    """`bucket`'s writer on this process, started: taken when another process let it go,
+    as a hosted rung's loader process does at each checkpoint and at its end."""
+    return await past_start(lambda: cw.hold(entry.org, entry.namespace, bucket))
 
 
 def embedded(
@@ -573,6 +588,42 @@ async def written_before(
         chunks = {bytes(r["doc_key"]): {int(c) for c in r["chunks"]} for r in rows}
         out |= {keys[k]: (v, chunks.get(k, set())) for k, v in live.items()}
     return out
+
+
+async def write_again(
+    entry: content_directory.Entry, docs: Sequence[corpus.Document], layout: corpus.Layout
+) -> Loaded:
+    """`docs`, some of which an earlier run may have written, written into `entry`'s
+    namespace as a resumed load writes them (`load_documents`): one it wrote is not written
+    again, and only its vectors that did not land are sent."""
+    before = await written_before(entry, [d.index for d in docs])
+    again: list[Embedded] = []
+    for d in docs:
+        if d.index in before:
+            version, landed = before[d.index]
+            again += embedded(entry, doc_address(d.uri), version, d.vectors, landed)
+    fresh = [d for d in docs if d.index not in before]
+    got = await write_batch(entry, fresh, layout, again=again, upserts=True)
+    got.documents += len(before)
+    got.chunks += sum(len(d.texts) for d in docs if d.index in before)
+    return got
+
+
+# The documents a writer bucket wrote whose version is live.
+_LIVE_HEADS = (
+    "SELECT count(DISTINCT doc_key) AS n FROM heads FINAL WHERE org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16} AND state = 'live'"
+)
+
+
+async def live_heads(entry: content_directory.Entry, bucket: int) -> int:
+    """How many of writer bucket `bucket`'s documents in `entry`'s namespace have a live
+    version."""
+    shard = await content_directory.writer_client(entry.shard_of_bucket(bucket))
+    params = {"org_id": entry.org_id, "ns_id": entry.ns_id, "bucket": bucket}
+    with ch.query_tag(HARNESS_TAG):
+        [row] = await shard.query_all(_LIVE_HEADS, params)
+    return int(row["n"])
 
 
 async def load_documents(

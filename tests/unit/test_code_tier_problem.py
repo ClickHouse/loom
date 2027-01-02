@@ -324,7 +324,7 @@ async def test_nothing_to_count_reads_no_lag_and_keeps_none(
 
 
 def _behind_problem(lags: dict[str, tuple[int, ...]] | None) -> list[Any]:
-    st = HealthState(code_tier_passing_lags=lags)
+    st = HealthState(counts_shown=True, code_tier_passing_lags=lags)
     return [p for p in collect_problems(settings, st) if p.code == "code_tier_far_behind"]
 
 
@@ -413,7 +413,7 @@ async def test_lite_reports_no_failure_of_a_tier_it_switched_off(
 def _problem(rows: tuple[dict[str, Any], ...] | None) -> list[Any]:
     return [
         p
-        for p in collect_problems(settings, HealthState(code_tier_failures=rows))
+        for p in collect_problems(settings, HealthState(counts_shown=True, code_tier_failures=rows))
         if p.code == "code_tier_failing"
     ]
 
@@ -708,7 +708,9 @@ def test_the_deployments_own_errors_list_before_a_failing_tier(
     }
     errors = [
         p.code
-        for p in collect_problems(settings, HealthState(code_tier_failures=(row,)))
+        for p in collect_problems(
+            settings, HealthState(counts_shown=True, code_tier_failures=(row,))
+        )
         if p.severity == "error"
     ]
     assert errors.index("jwt_secret_empty") < errors.index("code_tier_failing")
@@ -786,7 +788,11 @@ def _tier_problem(rows: tuple[dict[str, Any], ...], *, named: bool) -> Any:
         p
         for p in collect_problems(
             settings,
-            HealthState(code_tier_failures=rows, code_tier_names="all" if named else "none"),
+            HealthState(
+                counts_shown=True,
+                code_tier_failures=rows,
+                code_tier_names="all" if named else "none",
+            ),
         )
         if p.code == "code_tier_failing"
     ]
@@ -817,6 +823,35 @@ def test_an_anonymous_caller_reads_each_reason_and_fix_but_no_entry() -> None:
     assert not any(s in p.message for s in ("o/a", "code-a", "/srv", "PermissionError", "unknown"))
     assert "commits behind" not in p.message
     assert tier_health.fix_for("git_lock", "", name_where=False) in p.fix
+
+
+def test_a_caller_not_shown_the_counts_reads_each_tier_and_reason_once() -> None:
+    """The failing tiers are every org's entries: a caller not `counts_shown` reads each
+    tier and reason once, with the severity and the fixes, and no count of entries,
+    passes or commits."""
+    rows = _two_entries()
+    (p,) = [
+        p
+        for p in collect_problems(settings, HealthState(code_tier_failures=rows))
+        if p.code == "code_tier_failing"
+    ]
+    counted = _tier_problem(rows, named=False)
+    assert (p.severity, p.fix) == (counted.severity, counted.fix)
+    assert p.message == (
+        "Code-index tiers are failing, so what they answer trails the branch: clang_full: git "
+        "lock held; clang_full: unclassified error. code.repos and the repository page name "
+        "each entry."
+    )
+    lags = {"ingest": (150, 160), "clang": (130,)}
+    (behind,) = [
+        p
+        for p in collect_problems(settings, HealthState(code_tier_passing_lags=lags))
+        if p.code == "code_tier_far_behind"
+    ]
+    assert behind.message.startswith(
+        f"Code-index tiers trail the fetched branch tip by more than "
+        f"{settings.code_tier_far_behind_commits} commits without failing (clang, ingest)"
+    )
 
 
 def test_a_lag_behind_is_shown_and_a_lag_of_zero_is_not() -> None:
@@ -868,7 +903,8 @@ def test_a_platform_admin_reads_a_restricted_entry_by_its_reason_alone() -> None
     (p,) = [
         p
         for p in collect_problems(
-            settings, HealthState(code_tier_failures=rows, code_tier_names="unrestricted")
+            settings,
+            HealthState(counts_shown=True, code_tier_failures=rows, code_tier_names="unrestricted"),
         )
         if p.code == "code_tier_failing"
     ]
@@ -880,7 +916,7 @@ def test_a_platform_admin_reads_a_restricted_entry_by_its_reason_alone() -> None
     (d,) = [
         p
         for p in collect_problems(
-            settings, HealthState(code_tier_failures=rows, code_tier_names="all")
+            settings, HealthState(counts_shown=True, code_tier_failures=rows, code_tier_names="all")
         )
         if p.code == "code_tier_failing"
     ]
@@ -1019,7 +1055,8 @@ def test_restricted_entries_come_after_the_named_ones() -> None:
     (p,) = [
         p
         for p in collect_problems(
-            settings, HealthState(code_tier_failures=rows, code_tier_names="unrestricted")
+            settings,
+            HealthState(counts_shown=True, code_tier_failures=rows, code_tier_names="unrestricted"),
         )
         if p.code == "code_tier_failing"
     ]
@@ -1044,7 +1081,8 @@ def test_the_anonymous_order_does_not_place_a_restricted_entry() -> None:
         (p,) = [
             p
             for p in collect_problems(
-                settings, HealthState(code_tier_failures=rows, code_tier_names=names)
+                settings,
+                HealthState(counts_shown=True, code_tier_failures=rows, code_tier_names=names),
             )
             if p.code == "code_tier_failing"
         ]
@@ -1106,7 +1144,7 @@ def test_the_doctor_says_where_the_rest_are_when_it_names_only_some() -> None:
     (p,) = [
         p
         for p in collect_problems(
-            settings, HealthState(code_tier_failures=rows, code_tier_names="all")
+            settings, HealthState(counts_shown=True, code_tier_failures=rows, code_tier_names="all")
         )
         if p.code == "code_tier_failing"
     ]

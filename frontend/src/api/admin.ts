@@ -861,7 +861,9 @@ export interface CapacitySlo {
 }
 
 /** The `capacity_class` check's data block: the deployment's admitted capacity class, its
- *  state against the class's bounds, the class run the next class needs, and the marks. */
+ *  state against the class's bounds, the class run the next class needs, and the marks.
+ *  `withheld`: the caller does not read the figures that count every org's rows, so the
+ *  share is null, and the bound used and the next class are null within the bound. */
 export interface CapacityClassData {
   class: string | null;
   state: "none_admitted" | "within" | "near_bound" | "above_class";
@@ -871,6 +873,7 @@ export interface CapacityClassData {
   next_class: string | null;
   next_run: string;
   slos: CapacitySlo[];
+  withheld: boolean;
 }
 
 const CAPACITY_STATES: readonly CapacityClassData["state"][] = ["none_admitted", "within", "near_bound", "above_class"];
@@ -919,6 +922,7 @@ export function parseCapacityClass(d: unknown): CapacityClassData | null {
     next_class,
     next_run: d.next_run,
     slos: slos.filter((s): s is CapacitySlo => s !== null),
+    withheld: d.figures === "withheld",
   };
 }
 
@@ -965,7 +969,8 @@ export interface AdminUsersResult {
   users: AdminUserRow[];
   total: number;
   total_pending_elevations: number;
-  total_active_last_7d: number;
+  /** Null where the answer withholds every last activity (`identity: last_active_unread`). */
+  total_active_last_7d: number | null;
   platform_admins_configured: string[];
   /** How many hold a live org admin row of the org; `org.admin.remove` keeps the last one.
    *  Null or absent where the server keeps none or does not say. */
@@ -976,7 +981,9 @@ export interface AdminUsersResult {
   ignored_args?: string[];
   /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
    *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
-   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+   *  `total` 0, no cursor). `identity: last_active_unread`: Loom could not judge which audit
+   *  rows the caller may read, so every `last_active` is null. Any other note: part of the
+   *  listing is left out. */
   degraded?: string[];
 }
 

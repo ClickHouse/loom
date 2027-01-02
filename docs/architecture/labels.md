@@ -643,12 +643,11 @@ included; the caller API's `/v1/me/sharing-summary`, which reads nothing of such
 namespace; `namespace.browse`, before its page's `LIMIT`; and the platform-admin
 diagnostics that leave out restricted namespaces (`admin_routes.hidden_namespaces`):
 `/v1/admin/events.tail`, `budget.violations`, `consumers`, `fleet.cost` and
-`vector_search.report` before a group, a sum or a limit, `audit.summary` naming a
-namespace, and the repositories of `workers.status` before its cap; `workers.status`
-serves the text of a worker's pass to no caller it leaves a namespace out for. In
-another org than its token's, a platform admin holds a namespace a label names only
-through a platform grant there, so it reads no figure of a labelled namespace there
-without one on each.
+`vector_search.report` before a group, a sum or a limit, `audit.summary` named or not,
+and the repositories of `workers.status` before its cap; `workers.status` serves the
+text of a worker's pass to no caller it leaves a namespace out for. In another org than
+its token's, a platform admin holds a namespace a label names only through a platform
+grant there, so it reads no figure of a labelled namespace there without one on each.
 Each one the gate would refuse at the label step alone is noted as withheld with reason
 `labelled_namespace`. `namespace.join`, which the gate does not check, answers such a
 namespace in the words of one that does not exist, to a member too, as
@@ -657,7 +656,8 @@ Where only a check whose grant could not be read stands in the way
 (`namespace_labels.admits` answers None), the join and an org admin's erasure that names
 the namespace answer the gate's retryable 403 instead, never the answer for a missing
 name. Each of these reads the org's label state and is refused 503 when it cannot be
-read, never answered as if no namespace had a label. Where `namespace_labels.admits`
+read, never answered as if no namespace had a label; `workers.status` leaves its
+repositories out instead and answers the rest. Where `namespace_labels.admits`
 admits a labelled namespace, the stored answer of the join or of an org admin's erasure
 records the caller's read, at viewer, of each namespace the label names; an erasure of a
 namespace that is not a collection records the namespace itself instead where it is
@@ -855,17 +855,16 @@ posts and cancels nothing ([reminders](stewardship.md#reminders)).
 Two figures a process computes once per namespace, with no caller, and shows to every
 reader of the namespace count in the same scope, since their readers are not known either:
 the health summary `context.pack` renders (`namespace_health._compute`, stored in
-`loom.stored_advice` under `namespace_health/2` for every process) and the live-row count a
-history policy's `breadth_within` fraction divides by and names as `namespace_rows`
+`loom.stored_advice` under `namespace_health/2` for every process) and the live-row count
+a history policy's `breadth_within` fraction divides by and names as `namespace_rows`
 (`history_policy._count_rows`). Neither counts a row that carries a removal entry whose
 rule lapsed, nor a row of the derived shadow, and while the removals cannot be read,
-neither counts a row that carries an entry. A summary counted while a read of the
-removals failed serves the process that counted it and is not stored for the others; one
-counted past the bound on removals, which hides the same rows each time, is stored. A
-reader who is served more rows than every reader is shown a summary of fewer rows. The
-summary's call counts come from the ledger,
-whose rows every reader of the namespace reads, and the row of a call that touched a
-labelled row keeps no key ([the request ledger of labelled
+neither counts a row that carries an entry. A summary counted while a read of the removals
+failed serves the process that counted it and is not stored for the others; one counted
+past the bound on removals, which hides the same rows each time, is stored. A reader who
+is served more rows than every reader is shown a summary of fewer rows. The summary's call
+counts come from the ledger, whose rows every reader of the namespace reads, and the row
+of a call that touched a labelled row keeps no key ([the request ledger of labelled
 rows](#the-request-ledger-of-labelled-rows)).
 
 The writes below run in no request too, but rewrite a row they read, held to its hash, so
@@ -949,10 +948,14 @@ reader's rows never serve another. A count kept once per namespace for all its r
 such as the document sets of a catalogue card, counts only rows that carry no entry, with
 `empty(reach_removed)` in every org, one with no removal entry too: an entry can lapse
 while the count is kept, and the count would then hold a row that a reader who does not
-hold the entry is not served. A write that rewrites rows it already holds, or that refuses
-or scrubs by rows a plain read found, reads every row, so each rewrite carries the row's
-label columns and no refusal is skipped; so do a write's draft limits and its check that a
-row every reader of the namespace reads cites no one user's document.
+hold the entry is not served. The memory views of the
+[SQL surface](../reference/sql-surface.md#what-the-views-never-show) follow the same rule,
+since a SQL user carries no label scope: `sql_v1_memories` and `sql_v1_memory_history` list
+no row that carries an entry, and the history lists no version of a key whose newest
+version carries one. A write that rewrites rows it already holds, or that refuses or scrubs
+by rows a plain read found, reads every row, so each rewrite carries the row's label
+columns and no refusal is skipped; so do a write's draft limits and its check that a row
+every reader of the namespace reads cites no one user's document.
 
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
@@ -1534,23 +1537,23 @@ what they read after decide the same way under the request's scope
 `evidence_marks`), a key's history, each version judged on its own row with no `FINAL`
 (`history.list_history`, which `memory.history` reads, `versions_by_hashes` and
 `key_versions`), a read of memory at a past time (each statement `past_time.scope_filled` or
-`heads_filled` builds, which `versions_at`, `versions_naming`, `version_rows`, `rows_today`
-and `bounds_and_heads` take, `ladder`, and `holders_at`, `key_of_id` and the Postgres heads
-of `rows_today` and `bounds_and_heads`), the upstream rule's reads
-(`upstream_reads.version_states`, `holds_state_rows`, `keys_of_ids` and the change reads,
-`changed_upstreams`, which the `upstream_changes` of `memory.get` and `memory.get_by_id`,
-search guidance and the worklist reach, and the rule's ladder and Postgres heads,
-`upstream_reads._ladder` and `pg_head_versions`), the decision rows, records and run records
-that `decision.pr_block` and a knowledge read's decision parts read (`records.key_row_facts`
-and `decision_rows_in_scope`, through `records._in_scope`, `active_decision_records`,
-`decision_record_versions`, and `records._run_records`, which `run_decision_keys` and
-`decision.decisions_for_runs` read, so a block not yet sent reads the same with and without
-hidden decisions), a render of working-memory blocks (`working_memory._render_rows`), the
-reads `curator.status` and `curator.opinions_request` make at keys, ids and stored revisions
-(`curator.rows_by_key`, `rows_by_identity`, `unpinned_ids`, `shown_chars`,
-`cited_evidence`, the lookups of `failed_keys`, `served_days` and
-`receipt_reads.broad_readers` and `row_readers`, and the chosen proposals and their texts, `chosen_rows` and
-`opinion_texts`), the rows a
+`heads_filled` builds, which `versions_at`, `versions_naming`, `version_rows` (through
+`named_version_rows`), `rows_today` and `bounds_and_heads` take, `ladder`, and
+`holders_at`, `key_of_id` and the Postgres heads of `rows_today` and `bounds_and_heads`),
+the upstream rule's reads (`upstream_reads.version_states`, `holds_state_rows`,
+`keys_of_ids` and the change reads, `changed_upstreams`, which the `upstream_changes` of
+`memory.get` and `memory.get_by_id`, search guidance and the worklist reach, and the rule's
+ladder and Postgres heads, `upstream_reads._ladder` and `pg_head_versions`), the decision
+rows, records and run records that `decision.pr_block` and a knowledge read's decision
+parts read (`records.key_row_facts` and `decision_rows_in_scope`, through
+`records._in_scope`, `active_decision_records`, `decision_record_versions`, and
+`records._run_records`, which `run_decision_keys` and `decision.decisions_for_runs` read,
+so a block not yet sent reads the same with and without hidden decisions), a render of
+working-memory blocks (`working_memory._render_rows`), the reads `curator.status` and
+`curator.opinions_request` make at keys, ids and stored revisions (`curator.rows_by_key`,
+`rows_by_identity`, `unpinned_ids`, `shown_chars`, `cited_evidence`, the lookups of
+`failed_keys`, `served_days` and `receipt_reads.broad_readers` and `row_readers`, and the
+chosen proposals and their texts, `chosen_rows` and `opinion_texts`), the rows a
 `memory.outcome_run` credits (`ops._recalled_rows`, the namespace's own rows at the
 recalled keys), the decision heads and the other documents a removal or a restore of
 documents counts by (`decision_lineage._admitted_heads`,
@@ -3012,9 +3015,52 @@ The other labelled tables follow the same placement:
   in the shadow, never hides or cuts the row the reader reads under the other, nor ends its
   line there, nor changes which statements the read sends. Another person's kept version is
   left out before a list is judged (`label_scope.unkept_and`), beside the shared one or
-  stored over the shared line under the shadow, so it ends no list; under the Postgres
-  authority the heads read beside the ladder are read under the whole condition, so such a
-  kept version stored as an identity's head under the shadow is a hidden head there. A
+  stored over the shared line under the shadow, so it ends no list. Under the Postgres
+  authority such a kept version stored as an identity's head under the shadow is no head
+  of the ladder either. In its place stands the newer of two versions of its row key, each
+  under no set the request leaves out: the newest revision the history lacks, which a
+  statement of its own reads from their deliveries (`pg_memory.kept_heads_at_keys`), and
+  the history's newest version, which the ladder's statement reads
+  (`upstream_reads.heads_beside`). It is the head a namespace that never held the kept
+  version holds: the identity's list under the shadow reads as lagging where the request
+  may read it and the history lacks it, and as missing where it may not, and with neither,
+  the shared versions there stand, whether the kept head's own delivery is owed or not.
+  Each head is checked under its own name, so a namespace head the history lacks reads as
+  lagging beside it. A request that reads a set of the shadow sends that statement before
+  the ladder, so a revision delivered between the two reads is in the ladder, and reads
+  the other heads beside the ladder: a kept head among them that the statement did not
+  see, or saw at another version, was written between the two and cuts the identity. On a
+  read's upstream notes the statement runs outside their 50 ms slice, whose clock stops
+  while it runs, inside one 300 ms budget shared by every such statement of the read,
+  which no multiplier scales, and one that fails or outruns that budget answers the notes
+  unknown, as a read that fails inside the slice does.
+  Whenever the request has a kept set of the shadow it does not read, whatever the asked
+  keys hold, the statement reads the journal rows of the asked keys inside the read scope,
+  by the journal's row key index (`memory_journal_by_key`), and the delivery of each by
+  its primary key, keeping the revisions an owed or parked delivery still owes. Neither
+  read is driven by the kept heads it found, so a key reads the same rows whether or not
+  it holds a kept head, and neither reads another key's deliveries, so the shadow's
+  delivery backlog, which grows while ClickHouse refuses inserts, does not set its time. A
+  statement names at most `pg_memory.KEPT_KEYS_MAX` (512) keys, and more keys take one
+  statement for each 512: how many statements a request sends follows from its asked keys
+  alone. A statement descends the index once a key in each journal partition whose hour
+  starts before an hour past its start, the horizon's and the current and next hours',
+  not those starting an hour or more past the statement's start, so a request's descents
+  are its asked keys times those partitions. No narrower bound is both sound and
+  independent of other people's deliveries: an owed or parked delivery's row stays in its
+  commit's hour until a drop at the horizon carries it forward, so any partition of the
+  horizon may hold one, and the commit time of the namespace's oldest unsettled delivery,
+  the one narrower bound, would make the partitions a statement reads depend on other
+  people's pending deliveries. A statement tests every revision it read against those
+  heads by a hashed sub-select, which no plan skips as it can a join, and whose table
+  holds a row that matches none beside them, so every row is hashed and looked up whether
+  or not a head was found. Only the revisions of the kept heads' row keys are parsed and
+  returned. Beyond the request's scope and those reads, what a kept head among the asked
+  keys adds to the statement's work is its own row key's revisions, which are parsed and
+  aggregated, the count over the row keys that hold them, and the hash table's build and
+  the join that returns them, each O(K) for K kept heads. Such a request reads the shadow
+  by its names, so it holds its store figures back
+  (`request_work.withhold_store_parts_under`), the statement's time with them. A
   hidden version with nothing readable below it under its name cuts nothing: its
   name held no head the reader may read at its time, so the live read then served the other
   name's head, and another writer's older own row in the shadow leaves the identity's list
@@ -3342,14 +3388,55 @@ The other labelled tables follow the same placement:
   when it is at or before the bound, hidden or not, as the list's gap statement judges it,
   where the guards judge each name's 256 newest versions and the readable ones read below
   them (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after
-  the bound changes nothing. A key the set leaves out for a hidden deciding version, whose
-  readable head today the history lacks or the retention window removes, counts in no gap
-  of the search, where a namespace without the hidden version ranks the key by its
-  readable version and counts it when it ranks: a search counts a key the head check
-  answers for only among its candidates, so that count still depends on the hidden
-  version. Under a scope that reads label columns the set reads them on every version of
-  the scope, and with `as_of` their start columns too, so the rows and bytes it reads grow
-  with hidden versions, and the request holds its store figures back by its scope
+  the bound changes nothing. A key the set leaves out for a hidden version (one that
+  decides, one that is `high` or that an expiry anonymized, or a hidden consolidation at
+  or before the bound) is still ranked when the versions the condition admits pass the
+  set's tests alone and the head check answers for the key before the label check: one of
+  its readable heads today is not a delete and lies above every version of its name the
+  condition admits, or the retention window removes one. It tests the window at a horizon:
+  the second it is built plus a margin, the deadline of one attempt of a leg
+  (`ch.caller_shaped_read_deadline_s`, the smaller of the read class's deadline and
+  `ch_caller_shaped_max_execution_s` where each is positive), but 30 s at least. A head
+  only falls due as time passes, and the guards judge at their own instant after the legs,
+  which a leg's deadline does not bound: a leg waits for its slots first, an attempt may
+  be retried, and the shared legs run after. So with a window in force the guards refuse a
+  search whose set tested a readable head today against the window once they read past its
+  horizon (503 `BACKEND_UNAVAILABLE`, reason `search_outlived_horizon`): the refusal
+  depends on the time, the caller's label scope and the window alone. The set reads those
+  heads from `loom.memory FINAL` and joins them to the keys after the grouping, with the
+  label condition in their aggregates alone. On ClickHouse, for a request that reads a set
+  of the shadow, the head of a row key whose stored head is another person's kept version
+  is taken from its history below that version, as the guards take it
+  (`past_time._heads_taken`). For a request that reads a shadow, the statement that judges
+  each name apart (`past_time_search._by_name`) joins them onto each name's row before the
+  rows are grouped by key, judges each name's readable head today against that name's
+  versions, and the key carries the head those tests pick over the versions the condition
+  admits. Its picks put first a name whose readable head today the head check serves and
+  whose head at the bound passes the set's tests, is of a life the window has not passed
+  and, under `stated_dates_only`, states its start, as a read by key serves a version it
+  finds before any other answer, and finds none of a name whose head today the check
+  removes, drops or finds the history behind, or, under the Postgres authority, whose head
+  today is another person's kept version: where the window removes the namespace's head, a
+  hit shows the shadow's version though the namespace's is newer. Under the Postgres
+  authority that holds for the pick alone: a read by key leaves that whole name out, while
+  the statement still counts the name's `high` and consolidated versions, its anonymizing
+  expiry and its deletes, so a shadow with any of those can leave the key out where a read
+  by key serves the other name's version. The anonymizing expiry is tested against the
+  highest of the names' heads, which no pick moves. A key a delete ended after the bound
+  is kept where a readable head today answers for it too, as the guards count it before
+  they read the delete. The guards then count it `pending` or `retention_window`, as a
+  read by key answers it and as a namespace without the hidden version ranks and counts
+  it, so the gap counts, the candidates and the statements are that namespace's whenever
+  the guards answer. The set judges every readable head today against the versions it
+  reads, and the window at its horizon, so it can rank a key whose head the head check
+  then passes, which the label check drops in turn; and under a user erasure the fence
+  drops such a key for a hidden version a consolidation wrote, as it does on a list. A key
+  the tests over every version keep through its other name is ranked by that name's head,
+  where a namespace without the hidden version may rank it by the hidden version's name,
+  so its place among the candidates can differ though the guards count it alike. Under a
+  scope that reads label columns the set reads them on every version of the scope, and
+  with `as_of` their start columns too, so the rows and bytes it reads grow with hidden
+  versions, and the request holds its store figures back by its scope
   (`request_work.withhold_store_parts_under`). Where the namespace's history starts, which
   a read at a past time reports as `before_retained_history` and `retained_from`, is read
   under the whole condition on each version (`past_time.oldest_version`,
@@ -3448,31 +3535,61 @@ The other labelled tables follow the same placement:
   not hold yet, which may be a delete. That guard sees only a history behind the stored
   head: a write cut off between its row and its history row below a kept head the history
   holds is not seen, and the history's newest version the term keeps stands in for it.
-  Under the Postgres authority those heads are read under the whole condition, the
-  authority's for the reads by key and ClickHouse's stored heads for the changes and the
-  keys a list reads for a hidden version: where one is another person's kept version, that
-  name adds nothing to the key, and a key held under that name alone answers as one that
-  never existed at every bound and is no change. A search ranks the key by the as-of head
-  the term leaves it, and then judges it under each name (`app.past_time.read_ranked`). A
-  kept version under another name than the shared one leaves the shared one's head as it
-  is. A holder whose past-time read reads the kept set is served the kept version or the
-  shared one as a read by key picks across the names (`app.past_time.judge_names`). A
-  holder that reads the set only on its own rows, a set that carries items under
-  `include_per_item: "own"` or one read on its own rows alone (`LabelScope.own_only`),
-  reads the versions of it that it wrote: `loom.memory_versions` names each version's
-  writer, the term leaves no such set out (`unkept_and` renders for that table), and the
-  condition judges each of its rows by its writer. A reader an open publication request
-  admits to the kept version reads it at no past time, since the history and the heads
-  read beside it render no requested version under either authority: such a reader gets
-  the shared version. Every other hidden version stays among the key's versions, hides the
-  key where it decides and labels it `high` when it is. A request that reads a set of the
-  shadow sends the term whatever the shadow holds, with an empty list when it holds no
-  kept set the request does not read, so whether the shadow holds another person's kept
-  set changes no statement and no column it reads, only the values it binds and, past one
-  form field of sets, how many parameters bind them; a request that reads no set of the
-  shadow reads none of its rows and sends no term. The rows a statement reads still
-  include the shadow's kept rows, which the term drops after their granules are read.
-  The reads at keys and the change read hold the request's store figures back
+  Under the Postgres authority the changes and the keys a list reads for a hidden version
+  still check ClickHouse's stored heads, taken so, while the heads `memory.get`,
+  `memory.list`, `memory.search` and the guards of `memory.history` check are the
+  authority's, read under the whole condition, and where one is another person's kept
+  version under the shadow, the head there is taken from the history as above, in a leg of
+  the bounds statement (`store.past_time._authority_heads_taken`). A statement sent before
+  it, for a request that reads a set of the shadow, reads the shadow's heads of the asked
+  keys inside the read scope under the kept sets the request does not read, with each
+  revision of their row keys whose memory row an unsettled delivery still owes, owed or
+  parked (`pg_memory.heads_with_undelivered`). Like the ladder's statement above, it reads
+  the journal rows at the asked keys by the journal's row key index and the delivery of
+  each by its primary key, whenever the request has such a set, whatever the asked keys
+  hold, at most 512 asked keys a statement, with every asked identity of each. A past-time
+  read waits only for its target namespace's deliveries, so a shadow revision can still be
+  owed when the kept version over it has landed. Of the revisions of a kept row key that
+  the history lacks and the request does not leave out, the newest is the row key's head
+  where it is newer than the history's head, whether the request may read the history's
+  head or not, as it is where the kept version was never written: a delete drops the key,
+  a write answers that the history is behind, and one the request may not read leaves the
+  row key no head. The kept head's own delivery may still be owed: the history's head then
+  stands for the row key, or that newer revision does, and a row key whose history holds
+  no version the request does not leave out takes that revision as its head, or has none.
+  A row key whose history holds no version at or above the authority's kept head while no
+  delivery owes that head, so that what the history lacks is not known, gives no head,
+  whatever revision below it the history lacks, and a kept head whose set the loader did
+  not reach stays a hidden head: each way the key is dropped under the shadow. A last
+  statement, sent after the authority's heads for every request that reads a set of the
+  shadow, reads the shadow's head versions by the names alone
+  (`store.past_time._shadow_versions`): a kept head it finds at another version, or not
+  at all, was written over between the reads, by a version the request may not read above
+  a revision the history may lack, and its row key takes no head, as the ladder cuts such
+  an identity. A page of `memory.changes` is then judged against the authority's heads as
+  a read by key judges them (`app.changes._served`), so a page lists what a read by key
+  serves, and the counts and a list's gaps agree with it unless the authority's head is
+  ahead of ClickHouse's. A search ranks the key by the as-of head the term leaves it, and
+  then judges it under each name (`app.past_time.read_ranked`). A kept version under
+  another name than the shared one leaves the shared one's head as it is. A holder whose
+  past-time read reads the kept set is served the kept version or the shared one as a
+  read by key picks across the names (`app.past_time.judge_names`). A holder that reads
+  the set only on its own rows, a set that carries items under `include_per_item: "own"`
+  or one read on its own rows alone (`LabelScope.own_only`), reads the versions of it
+  that it wrote: `loom.memory_versions` names each version's writer, the term leaves no
+  such set out (`unkept_and` renders for that table), and the condition judges each of
+  its rows by its writer. A reader an open publication request admits to the kept version
+  reads it at no past time, since the history and the heads read beside it render no
+  requested version under either authority: such a reader gets the shared version. Every
+  other hidden version stays among the key's versions, hides the key where it decides and
+  labels it `high` when it is. A request that reads a set of the shadow sends the term
+  whatever the shadow holds, with an empty list when it holds no kept set the request
+  does not read, so whether the shadow holds another person's kept set changes no
+  statement and no column it reads, only the values it binds and, past one form field of
+  sets, how many parameters bind them; a request that reads no set of the shadow reads
+  none of its rows and sends no term. The rows a statement reads still include the
+  shadow's kept rows, which the term drops after their granules are read. The reads at
+  keys and the change read hold the request's store figures back
   (`request_work.withhold_store_parts_under`), so those bytes grow in the `ch` part of
   `Server-Timing` only for a statement whose request keeps its figures, such as the as-of
   set of a search at a past time whose legs rank no key. On a shadow read whole, and on
@@ -4502,6 +4619,42 @@ agent asks again. A reader is shown a change, its count and its history, in
 `memory.change_requests`, `namespace.worklist`, a decision and a refusal's advice, only
 when their label scope admits every ask's label as it admits a row of that label in the
 memory's namespace; any other reader is answered as for a change that nobody asked for.
+So is the limit on open changes a new ask meets: it counts those the caller is shown. The
+open changes are read 5,000 a read, the last asked first, and while one comes back full
+the next reads those below its last. A read judges each ask's label by the condition every
+label-scoped read applies (`label_scope.namespaces_sql`), over the ask's label columns
+under the name a row of its label is stored under, so a change with an ask the caller is
+not served takes no place in it; each change it reads is judged again
+(`label_scope.admits`), and one the read let in and the scope does not admit is left out.
+What a read reads still grows with the changes it groups, those the caller is not shown
+among them, and so does the number of its statements: it cuts the namespace's change rows
+by (memory id, fingerprint) into ranges of about 200,000 rows
+(`store.change_requests.OPEN_READ_SLICE`), so a change's rows fall in one range and a
+memory's changes in several, groups each in a statement of its own with no FINAL, each
+row at its newest version by `argMax` of the version, and reads whole only the changes it
+keeps, 50,000 of their rows a statement, each row's key at its newest version read first
+(`store.change_requests._open_sql`). The answer leaves out the store figures of all of
+them. A change stores at most 1,000 asks of a read scope, up to 1,000 more with each move
+of the decision between two stores, and one a principal past them
+(`change_requests.MAX_ASKS`), so a statement holds a bounded share of rows: at most 69 MiB
+over 50,000 to 1,000,000 change rows, of changes asked once or 1,000 times, in 300 to 900
+parts, where a FINAL statement of the whole namespace, which holds a block of each part
+it merges, held 85 MiB over 25 parts and up to 847 MiB over 310, and one statement reading
+1,000 changes of 1,000 asks whole 419 MiB. So the 256 MiB ceiling past which a statement
+is refused (`open_changes_past_ceiling`) catches a fault, or one change of more than
+about a million rows, which the bound on asks keeps a change from reaching. The
+list, the limit and a decision judge every ask's label, one under another copy of the
+memory than the caller's read scope keeps too, and count, date and show a change by its
+asks in that scope, so a change asked only of another copy answers as one nobody asked
+for. An
+ask whose label the agent's own label scope does not admit, as after a grant removed since
+its run read, is refused 422 `label_too_wide` with cause `unheld`, `limit` 0 and no
+namespace: its own list would not show it. That check judges the ask's label as a write
+judges a row it cites (`namespace_labels.citing`), by a scope built apart from the
+request's, which was built before the ask's set was stored: a set this replica's copy of
+the shadow's sets lacks, one another replica stored, is read by its id. Where that read,
+a grant the set names or its items could not be read, or its items are past one check's
+bound, the ask is refused 503 `label_state_unavailable`, which names no lost grant.
 `memory.apply_everywhere`, its undo included, writes the row's tags less or
 plus its scope and adds no text of its own: as `memory.lock` does, it keeps the row's
 label where the row is stored and reads no run. The decision miner's tag writes (a
@@ -5044,11 +5197,14 @@ carry its head's label:
   `item_link_ends` takes them through its view, and a source removal's facet tombstone
   takes them from the item's record, since the item-keyed facet copy holds none. An owner
   whose head took other label columns since its record was written writes its links and
-  facet values again, and a board listing writes again a member link whose owner's label
-  columns changed. A finding's links, which a typed record owns, copy the removals of the
-  record version the namespace itself holds with `label_set_id = 0`, the agent's link and
-  a person's confirmation alike: a record write and a confirmation write again each row of
-  the finding that carries others ([links](links.md#resolution-and-visibility)). A link
+  facet values again, a derive writes again each link of an extractor it holds (one its
+  scan stopped at the item's budget, or one the build does not run) that carries other
+  label columns than the head's, and a board listing writes again a member link whose
+  owner's label columns changed. A finding's links, which a typed record owns, copy the
+  removals of the record version the namespace itself holds with `label_set_id = 0`, the
+  agent's link and a person's confirmation alike: a record write and a confirmation write
+  again each row of the finding that carries others
+  ([links](links.md#resolution-and-visibility)). A link
   target check (`link_target_checks`) carries the removals of its one link row with
   `label_set_id = 0`, and in `holder_removed` those of the rows that hold its target,
   which decide per reader whether the link resolves and never hide the row
@@ -5127,10 +5283,16 @@ carry its head's label:
   items that mention both, and serves it to every admin of the namespace, and the worklist
   counts those rows. It reads the mentions and co-mentions of the namespace's own items that
   carry no label set and no removal entry alone, on the newest version of each link
-  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`). A removal in force can lapse when a
-  grant or setting changes ([lapsed removals](#lapsed-removals)), and no pass restates a pair
-  then, so an item that carries one opens no suggestion and counts in none, even while every
-  reader reads it ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
+  (`item_links.MENTION_FORMS_SINCE`, `CO_MENTIONS`), less the copies a read of the namespace
+  withholds now (`copy_freshness.withheld`, once a window), and plans no window while it
+  cannot read what is withheld. A removal in force can lapse when a grant or setting changes
+  ([lapsed removals](#lapsed-removals)), and no pass restates a pair then, so an item that
+  carries one opens no suggestion and counts in none, even while every reader reads it. Each
+  window checks a page of the open suggestions again against the same items, so a count that
+  took in an item given a removal since, or a suggestion whose mention only such an item
+  names, is served for at most one lap of them; a suggestion whose mention only a withheld
+  copy names is kept, counted without it
+  ([the suggestion pass](entity-identity.md#the-suggestion-pass)).
 
 Reads of a `carries_removals` table take the label condition, as reads of a labelled table
 do. A thread title or an entity summary whose removals hide it from the reader is not
@@ -7031,15 +7193,21 @@ scope leaves out counts for none of its receipts, and neither does a key no row 
 now, since nothing tells whether the rows removed were hidden. The scope is taken with no
 requested version, over the namespaces the caller reads.
 
-A namespace is left unjudged, each receipt counted as it is, a receipt of a key no row
-holds included, where the scope keeps every row by the label state it was built from
+A namespace is left unjudged, each receipt counted as it is, a receipt of a key no row holds
+included, where the scope keeps every row by the label state it was built from
 (`label_scope.keeps_every_row`) and, in an org that may hold a labelled row, reads each of
 the shadow's live label sets, read now past the scope's cached copy, while the shadow holds
-no memory row of any other set (`key_holders.reads_every_memory_set`). A set stored after
+no memory row of any other set (`key_holders.reads_every_memory_set_in`). A set stored after
 the scope was cached, or one a user's erasure took while rows still carry it, makes the
-namespace judged. Those checks run as private work, eight namespaces at a time. A caller
-whose scope keeps every row of every namespace reads in one statement, the count and the
-list alike.
+namespace judged. Those checks run as private work, each shadow once a request
+(`request_work.memo`), in one batch for each read that finds shadows not yet checked: one
+read of the live sets (`namespace_labels.live_set_ids_of`), then one statement for rows of
+other sets (`reads.memory_shadows_holding_other_sets`), and under the Postgres memory
+authority one more for such rows still in flight, each judged against its own shadow's sets
+(`pg_memory.shadows_with_other_sets_unpublished`), asked first. A Postgres read among them
+that fails judges every namespace it was to check, so the wait below withholds them and says
+why. A caller whose scope keeps every row of every namespace reads the receipts in one
+statement, the count and the list alike.
 
 - `session.receipt` adds the judgment to its one read of the session's receipts, before the
   cut of 5,000, so the reads, `totals`, `first_ts`, `last_ts` and `own` follow the
@@ -7047,12 +7215,15 @@ list alike.
   where the session's calls, turns or runs lie in it or a serving there is kept, so a
   session it reached only through receipts of memories hidden from it answers as one that
   does not exist (`no_such_session`).
-- The namespaces the session was served from are found unjudged, at most 512, and each is
-  judged by the reads that serve from it. Whether there were more, which marks the receipt
-  `truncated`, is judged where the org may hold a labelled row: more than 512 namespaces
-  hold a receipt of a key whose every row the caller's org-wide scope admits
-  (`receipt_reads.served_past_cap`, as private work). That scope reads no derived shadow,
-  so a key with a shadow row counts in none there.
+- The namespaces the session was served from are found unjudged, at most 513, and each is
+  judged by the reads that serve from it. More than 512 marks the receipt `truncated` only
+  where the caller reads every one of the 513 and each holds a receipt it sees, kept as its
+  servings are kept (`session_memory.served_past_cap`, through
+  `receipt_reads.served_past_cap` as private work, read beside the receipt's halves; a count
+  that fails marks no cut and notes `session: cut_unread`). A namespace it does not read,
+  one where it sees only another person's receipts, or one where the judgment keeps none,
+  marks no cut, and a cut past the 513 found is not judged; a caller that administers every
+  one and whose scope hides no row there needs no count statement.
 - The count of a page of sessions reads every receipt of the page first and counts again,
   as private work, only the namespaces it judges (`receipt_reads.judged_served_counts`):
   whether that second statement runs follows the receipts of the page, those of memories
@@ -7066,10 +7237,10 @@ list alike.
 - Under the Postgres memory authority each judged read waits for ClickHouse to hold what
   Postgres committed in the judged namespaces and their shadows that the scope admits
   (`pg_validation.published_reads`). A wait that fails withholds those namespaces: the
-  list keeps none of their receipts, the count counts none, and the answer notes
-  `session: servings_unpublished`. The judged cut waits for the 513 namespaces found and
-  marks no cut when that wait fails; a key's rows in a namespace past those are read as
-  ClickHouse holds them.
+  list keeps none of their receipts, the count counts none, the cut is not marked, and the
+  answer notes `session: servings_unpublished`. Where the withheld servings leave
+  `session.receipt` nothing to show, it answers the wait's error (a retryable 503), as for a
+  half that failed, not `no_such_session`.
 - Removals that could not be read leave out every row that carries an entry, and label sets
   or items that could not be read leave out their rows, so the receipts of those keys are
   withheld. A label state that cannot be loaded fails the read: `session.list` and
@@ -7173,6 +7344,36 @@ its flag in `flagged_total`, which counts the peers the reader is not served too
 that lapses later is hidden in place from those rows and the audit row alike. Its entries
 stay those of the rows it wrote, so the removals a peer carries never decide whether its
 writer is served it.
+
+The rows Loom writes one per document it removes, defers, purges or rewrites
+(`knowledge.document.removed`, `.deferred`, `.purged`, `.rewritten`), or whose waiting
+erasure it finishes once a legal hold is released (`erasure.hold_wait.finished`), name the
+document by `address_hmac` alone and store no `row_labels`: their writers read no label of
+the copy, which can be a source's copy stored under its upload's label with a removal. The
+audit readers serve such a row only to a caller whose label scope leaves no row of the
+namespace it is filed under out (`LabelScope.leaves_out`, `audit_label.whole_namespaces`),
+one scope a namespace, of the namespace it derives from. So no row of one document filed
+under a shadow is served: a scope of its target keeps the shadow's rows by label set, and
+which sets the shadow holds is a fact of its rows. The scope decides for every such row of
+the namespace, never the row: nothing in it tells whether its document is one the scope
+leaves out. A read of one namespace (`audit.list` with `namespace`, a snapshot's audit
+tail) leaves them out in its statement before any row is read, decided from a scope taken
+unnoted (`label_scope.unnoted_scope`) and noted only with the rows of one document the
+page serves, and `audit.list` then answers `documents_withheld: true` when its filters
+admit such a row; `audit.mirror_purges` reads only the mirrors whose scope leaves no row
+out, and says so when it left one out; the readers across namespaces (`audit.list` without
+one, the compliance pack's audit section, an `erasure.export` audit section) leave them
+out row by row and say nothing, and the answer takes the scope that let one in again, so
+what it admitted is noted for the run's record. The document check by day reads no hash
+for such a caller, so it matches no row, and answers `documents_withheld: true` when its
+filters admit an event it matches by hash (`knowledge.delete`, `knowledge.source.exclude`
+or a row of one document: a move, a restore or a person's delete names its document by
+`source_uri` alone, which it does not match); `/v1/admin/audit.summary`, the last activity
+of `admin.users` and the evidence pack's `grants` file count none of them for such a
+caller (below), and the compliance pack's size estimate counts none of them for any
+caller, as it counts no labelled row. A scope whose removals are unread (`summary_unread`:
+more than `label_removals_max`, or a failed read) leaves rows of every namespace out, so
+while it holds no reader is served these rows.
 
 A per-item decision is stored in its collection's mirror with no label, and only a reader
 the current list of the item it governs from admits reads it
@@ -7331,21 +7532,48 @@ that failed while the filter took a scope still marks a snapshot's per-item entr
 uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
-A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
-records the `below_precision` gap of a document read or search at a past time counts. The
-statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
-none for a subject without `row_labels`, and the server judges each distinct label once,
-as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
-that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
-read is counted for no caller, and so is one that holds a per-item item entry, which
-`audit.list` judges by the decision the row's own key names. The retirements that gap
-counts beside the restore records (`loom.chunk_supersessions`, which holds no label
-column) are read under the names the request reads, its target and the shadows it may
-read, and count the same way: one counts only when the first chunk of the ingestion it
-retired passes the request's label condition, in the statement, as the document reads
-judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
-caller.
+A count of audit rows counts only those its caller would be served: the proposal decisions
+of `curator.status` (its `proposals` counts and `overridden_30d`), the restore records the
+`below_precision` gap of a document read or search at a past time counts, the rows
+`/v1/admin/audit.summary` counts for each event type with their first and last times, and
+the last activity `admin.users` and an evidence pack's `grants` file answer for each
+account, with the evidence of a person that a `human:` row gives
+(`admin_users._activity`). The statement reads each row's labels as the server judges them
+(`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
+each distinct label once, as it judges a row that carries it for `audit.list`
+(`audit_label.served`), as private work that adds nothing to `Server-Timing`
+(`audit_label.served_labels`). A label that cannot be read is counted for no caller, and
+so is one that holds a per-item item entry, which `audit.list` judges by the decision the
+row's own key names. A statement that reads the distinct labels of its rows reads every
+label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
+of per-item decisions, whose labels each name their own item, make one label list and not
+one each. The admin summary and the last activity leave out, as an org-wide `audit.list`
+does, the rows of a restricted namespace the gate refuses the caller, of a namespace whose
+default label the request does not hold and of a collection it cannot read, and an erasure
+row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
+`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
+the label lists first, then counts or dates, in a second statement, only the rows whose
+list is served. The summary and the last activity read a row of one document, which
+carries no label (above), by the namespace it is filed under in place of its labels
+(`audit_label.COUNTED_KEY_SQL`), and count it only where the caller's scope of that
+namespace leaves no row out (`audit_label.served_keys`, `audit_label.whole_namespaces`).
+Both bound the same unit, the label lists and namespaces of rows of one document of that
+first read, at 50,000: the summary's pairs of an org and a label list or namespace in its
+window, and the last activity's label lists and namespaces of the actors it answers for, a
+page's in `admin.users` and the org's in the evidence pack. Each bound counts every list
+and namespace of the rows read, served or not, so a read passes it or not whatever the
+caller is served, and a row of a namespace the caller does not read counts toward no
+bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`, `admin.users`
+answers no last activity and no count of active users and names `identity:
+last_active_unread` in `degraded`, and the evidence pack writes each grant's `last_active`
+null with `last_active_withheld` true. A label state that cannot be read answers the
+summary's 503, and withholds the listing's and the pack's last activity the same way. The
+retirements that gap counts beside the restore records (`loom.chunk_supersessions`, which
+holds no label column) are read under the names the request reads, its target and the
+shadows it may read, and count the same way: one counts only when the first chunk of the
+ingestion it retired passes the request's label condition, in the statement, as the
+document reads judge that ingestion, and one whose chunks are gone or stamped by an
+erasure counts for no caller.
 
 ### Legal hold counts
 
@@ -7481,6 +7709,13 @@ caller counts every row. Where the caller's label scope cannot be read,
   larger one: a source that grows past its bound keeps it too, its passes running as
   often as the turns and the budget let them. Each request that withholds holds its store
   figures back.
+- A switch preview's narrowing (`decision_narrowing.preview`) answers `decisions` null,
+  its counts and its list of affected keys withheld, to a caller whose label scope leaves
+  a row of the namespace out (`LabelScope.leaves_out`), decided before the lineage is
+  read: a decision is stored in the namespace itself with the removal entries of the
+  documents it was mined from, so a key or a count could be of one the caller is not
+  served, and which versions of a served one move depends on the copies it is not served.
+  A caller served every row is answered every decision, a sensitive one with no scenario.
 - Every reader of the namespace lists a pending change: in list and inspect, in the
   `change_pending` refusal, in the `pending_change` of an answer that changed nothing,
   and in `rules[].pending_change`. So in an org that may hold a labelled row, or whose
@@ -7498,21 +7733,25 @@ caller counts every row. Where the caller's label scope cannot be read,
   transcripts it asks the store about, hidden ones included.
 - An audit row of these ops records the counts of the answer before they are cut for its
   caller, whoever sent the op (`served_counts.answered`): a removal's `documents_pending`
-  and `documents_on_hold`, a retention change's `documents` and `by_type`, a rule
-  change's `matches` and `documents`. A count the op never took, such as a withheld dry
-  run's, is null, and so are a mirrored source's removal counts. Each op counts the
-  source's copies in their home alone, never in a derived shadow, where no source copy is
-  stored (`source_worker_turns.upload_label` refuses a label that names a namespace, and
+  and `documents_on_hold`, a retention change's `documents` and `by_type`, a rule change's
+  `matches` and `documents`. A count the op never took, such as a withheld dry run's, is
+  null, and so are a mirrored source's removal counts. Each op counts the source's copies
+  in their home alone, never in a derived shadow, where no source copy is stored
+  (`source_worker_turns.upload_label` refuses a label that names a namespace, and
   `labels._refuse_upload_items` one drawn from per-item reads), so a counted copy carries
   no label set and is hidden from a reader only by a removal entry whose rule lapsed.
   Beside the counts the row names each removal entry of the namespace whose rule had
   lapsed when the op counted, whoever holds it, by a hash keyed by the root secret and
   bound to the org and namespace (`label_hmacs`, `served_counts.label_hmac`): an entry
-  names a namespace, which would let a reader confirm a guess. The list is null for a
-  request with no caller, whose scope reads no removal, for removals that could not be
-  read, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are computed when the
-  op builds its audit row (`served_counts.labels`), so a source read, which asks
-  `counts_whole` too, computes none.
+  names a namespace, which would let a reader confirm a guess. A request with no caller,
+  whose scope reads no removal, names them as a principal that holds none reads them
+  (`namespace_labels.principal_scope`), so its row names what a caller's row names. Only
+  these three ops read that scope (`counts_whole`'s `records_entries`): a source read,
+  which asks `counts_whole` too, reads nothing more for a request with no caller. The list
+  is null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries (`LABELS_RECORDED_MAX`). The hashes are
+  computed when the op builds its audit row (`served_counts.labels`), so a source read
+  computes none.
 - Every reader of the namespace's audit lists the row, so `audit.list` and
   `erasure.export` cut its counts for each reader when the row is read
   (`served_counts.audit_counts_shown`, `served_counts.audit_subject`). A reader is served
@@ -7524,35 +7763,93 @@ caller counts every row. Where the caller's label scope cannot be read,
   a caller. A reader that holds more than 1,000 lapsed entries is served no row that names
   one. A request with no caller reads every count. Any other reader, and one whose label
   state cannot be read, reads each count null beside `counts_withheld: true`, without the
-  list, and `audit.list` answers the row with `row_hash` `''`. A row whose list is null,
-  or that has none because an earlier build wrote it, names no entry a reader can be
-  judged on, and is served as a count over the shadow's documents is: to such a reader
-  only in an org that may hold no labelled row (`label_scope.may_hold_labelled_rows`).
-  Replacing the root secret (`LOOM_JWT_SECRET`) changes every hash, so a row written
-  before it that names an entry serves its counts to no reader with a caller.
-  `namespace.snapshot`'s audit tail leaves the counts out for every caller. The ops hold
-  their store figures back in an org that may hold a labelled row.
+  list, and `audit.list` answers the row with `row_hash` `''`. A null list names an
+  unknown set of entries, so its row serves its counts to no reader with a caller, even
+  once the namespace lists no lapsed entry; a row an earlier build wrote for a request
+  with no caller holds a null list too, and stays withheld. A row with no list, which an
+  earlier build wrote, names no entry a reader can be judged on, and is served as a count
+  over the shadow's documents is: to such a reader only in an org that may hold no
+  labelled row (`label_scope.may_hold_labelled_rows`). Replacing the root secret
+  (`LOOM_JWT_SECRET`) changes every hash, so a row written before it that names an entry
+  serves its counts to no reader with a caller. `namespace.snapshot`'s audit tail leaves
+  the counts out for every caller. The ops hold their store figures back in an org that
+  may hold a labelled row.
 - The admins' email of a removal for good leaves the server and cannot be cut for each
   reader, so in an org that may hold a labelled row it names the source and why with no
   count, and is sent whatever the removal found.
-- `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
-  each retiring registration's, and those of the tenant's other registrations kept without
-  a reason, which the survivor's readiness counts. It answers the counts, and the outcome
-  and refusals they decide, only to a caller whose label scope read the removals and holds
-  every lapsed entry of each of them (`served_counts.copies_served`,
-  `LabelScope.leaves_out`), decided before any count is read; the shadows' label sets
-  decide nothing, since no copy is stored there. Any other caller's dry run reads no copy
-  and answers each count null with `counts_withheld: true`, and its confirm answers
-  `VALIDATION_FAILED` with `reason` `labels_leave_rows_out`. Removals it cannot judge serve
-  no caller, as `namespace_labels.short_scope` refuses: unread (`removals_unverified`)
-  noted `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
+- The `knowledge.delete` row of each page a retirement of a source assigned to a worker
+  subject retires, and the one a released legal hold files, count the documents they
+  delete (`documents`) and name each by its keyed hash (`address_hmacs`, or an earlier
+  build's `address_sha256s`), a copy a reader's labels hide included, whatever the org's
+  label state. Each also names, as a source op's row does, the keyed hash of each removal
+  entry of the namespace whose rule had lapsed when it was written (`label_hmacs`,
+  `served_counts.lapsed_labels`), read as a principal that holds none, whoever writes it,
+  and null where the label state could not be read, where its removals went unread or past
+  `label_removals_max`, and past 1,000 entries. Every reader of the namespace lists the
+  row, so `audit.list` and `erasure.export` serve its count and hashes only to a reader
+  served the counts over the namespace's documents (`served_counts.audit_counts_shown`:
+  its label scope keeps every row of the namespace and of its shadow now) that holds every
+  entry the row names (`served_counts.listed_served`, judged as `served_counts.served`
+  judges a source op's row); a null list, which names an unknown set of entries, goes to
+  no reader with a caller. Any other reader reads `documents` null with neither list nor
+  `label_hmacs` (`removals.uncounted_delete`), `audit.list` with `row_hash` `''`. A row
+  with no `label_hmacs`, which an earlier build wrote, is judged by the reader's label
+  state now alone. `namespace.snapshot`'s audit tail leaves the count and hashes out for
+  every caller. A page asks the counts decision only for the namespaces of the delete rows
+  that list their addresses, so a person's delete marks no answer unverified when the
+  label state cannot be read.
+- The document check matches such a row by its hashes and answers the keyed hash of the
+  address it was given, so it judges the listed rows in the same statement as the reads
+  serve them (`audit_repo.list_page`): for a reader not served the counts of the checked
+  namespace, or whose label state could not be read, it leaves every listed row out and
+  answers `documents_withheld: true` where its filters admit a `knowledge.delete` row, and
+  for a reader served them it leaves out each row that names an entry the reader does not
+  hold, or whose list is null (`hasAll` over `label_hmacs`). Both are decided from the
+  label state alone, never from a row. The dashboard's check and `loom audit document`
+  then say that some deletion rows are not shown, not that no deletion was recorded. A
+  check on a held document of a native source shows such a reader the hold's deferral and
+  not the delete that ran at its release. A person's delete and a sync's retirement of one
+  document name one `source_uri` and are matched for every reader.
+- Still open: whether such a row exists. A retirement writes one row a page of up to 500
+  copies (`ASSIGNED_PAGE`) and a release one a page of up to 500, source and decision, so
+  a source whose every copy is hidden from a reader still has rows, a source with none has
+  none, and their number steps up every 500 copies. A row an earlier build wrote names no
+  removal entry and is judged by the reader's label state now: an erasure of the namespace
+  takes its removal entries and leaves its audit rows, so after one a reader served every
+  row of the namespace reads the count and hashes of such a row's copies, once hidden from
+  it. A row that names an entry the namespace no longer lists as lapsed, or whose list is
+  null, is left out of the document check of a reader served every row with no
+  `documents_withheld`, since the answer says only what the label state decides, so that
+  check answers as if the row were not stored. Each `knowledge.document.removed`,
+  `.deferred` and `.purged` row a removal for good writes for a copy, one a copy, and each
+  `erasure.hold_wait.finished` row, is read by every reader of the namespace too.
+- `knowledge.source.consolidate` counts the copies of several registrations: the
+  survivor's, each retiring registration's, and those of the tenant's other registrations
+  kept without a reason, which the survivor's readiness counts. A copy read per item lives
+  in a mirror under each item's list, which no label state vouches a caller reads, so while
+  one of them is read per item the counts go, as every count of a mirror's copies does,
+  only to a request that reads every copy (`context.reads_every_copy`: no principal, not
+  narrowed to an audience); any other is answered `read_per_item: true`. Its confirm with
+  neither `extend` nor `keep_reason` retires the registrations without reading a count,
+  decided from the registrations' access alone, and re-points the labels citing every
+  copy, as the registrations' admin asked, whatever the caller's labels hide; for a
+  registration read per item retiring into a collection-wide survivor it answers
+  `VALIDATION_FAILED` with `reason` `per_item_into_collection_wide`, and otherwise with an
+  option `read_per_item`. Otherwise it answers the
+  counts, and the outcome and refusals they decide, only to a caller whose label scope
+  read the removals and holds every lapsed entry of each of their namespaces
+  (`served_counts.copies_served`, `LabelScope.leaves_out`); the shadows' label sets decide
+  nothing, since no copy is stored there. Both are decided before any count is read. Any
+  other caller's dry run reads no copy and answers each count null with
+  `counts_withheld: true`, and its confirm answers `VALIDATION_FAILED` with `reason`
+  `labels_leave_rows_out`. Removals it cannot judge serve no caller, as
+  `namespace_labels.short_scope` refuses: unread (`removals_unverified`) noted
+  `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
   `label_removals_past_bound`; the confirm answers 503 `label_state_unavailable`,
-  retryable. The labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow under
-  labels each item's list decides, so `labelled_rows` is counted only for a request with
-  no caller and in an org that may hold no labelled row. One refusal still reads rows the
-  caller may not read: `labels_not_repointable` refuses a caller answered the counts while
-  any labelled row of the org carries a per-item copy a collection-wide survivor holds,
-  since the retirement would serve that row to nobody
+  retryable. So the labelled rows a per-item retirement leaves served to nobody, which sit
+  in any namespace's shadow under labels each item's list decides, are counted, and
+  `labels_not_repointable` reads whether any labelled row of the org carries a per-item
+  copy a collection-wide survivor holds, only for a request that reads every copy
   ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
 ### Health counts
@@ -10335,10 +10632,9 @@ test fails any function under `server/` that calls `pair_of` without either.
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
   `memory.changes` lists. A kept version stored as a key's head under its name is no
-  head either: on ClickHouse that name's head is taken from its history, its newest
-  version the reader does not leave out. Under the Postgres authority the reads check
-  heads read under the whole condition, where such a kept head is hidden, so that name
-  adds nothing to the key for such a reader. A document read at a past time, by time or
+  head either: that name's head is taken from its history, its newest version the reader
+  does not leave out, or, where a read checks the Postgres authority's heads, a newer
+  revision of it that the history still lacks. A document read at a past time, by time or
   by revision, and the ingestions a search at a past time judges its hits by, find a
   document's newest ingestion without another person's kept revision. Both planes leave
   each such version or revision out, save one whose set the scope's copy of the sets lacks

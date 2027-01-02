@@ -63,7 +63,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Reads]:
 
 
 def _problems() -> list[Any]:
-    st = HealthState(document_anchors_behind=anchor_lag.behind())
+    # as a caller shown the counts reads them (test_health_problems covers anyone else)
+    st = HealthState(document_anchors_behind=anchor_lag.behind(), counts_shown=True)
     return [p for p in collect_problems(settings, st) if p.code == "document_anchors_behind"]
 
 

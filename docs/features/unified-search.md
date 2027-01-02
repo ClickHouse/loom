@@ -1462,8 +1462,9 @@ working memory, profile, pins or a guide change.
   request narrowed to one user or session: the mentor's profile counts every user's calls under the agent
   ([the mentor](./namespaces-and-sharing.md#the-mentor)), and the health checks count every user's rows and calls in the
   namespace. The health is every reader's, so its memory counts take only the rows every reader of the namespace reads
-  ([labels](../architecture/labels.md#reading-labelled-rows)). `other_namespaces` renders only when one of the first nine other memory namespaces the caller has taken up
-  has a guide or a pinned row, and never for a token narrowed to one user or session.
+  ([labels](../architecture/labels.md#reading-labelled-rows)). `other_namespaces` renders only when one of the first
+  nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for a token narrowed to
+  one user or session.
 
 Section contents and limits: [working memory and profiles](./memory/working-memory-and-profiles.md),
 [procedures and learnings](./memory/procedures-and-learnings.md).

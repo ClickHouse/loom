@@ -32,6 +32,7 @@ from server.settings import settings
 from tests.integration._content_shards import Shards, _org_ids_apart, writer_shards
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.unit._content_scale import generator_batches
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,8 +68,8 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
     entries = await hosted.placed(shards.pooled[:1])
     spec = corpus.Spec(seed=5, dims=load.width(entries[hosted.FIXED]), topics=4, words=30)
     total = 4 * len(load.DEAL)
-    source = hosted.generator_source(spec, total, 2, total // 2)
-    run_args = Namespace(rung="H1", in_flight=2, neighbour_documents=0, batch=8)
+    source = hosted.generator_source(spec, 2)
+    run_args = Namespace(rung="H1", in_flight=2, neighbour_documents=0)
     h1 = hosted.Run(
         run_args,
         entries,
@@ -77,7 +78,7 @@ async def _load(shards: Shards, tmp_path: Path) -> Path:
         exhaustive_rows=settings.content_exhaustive_rows,
     )
     async with load.writing():
-        await hosted.load_corpus(h1, [], _no_mark)
+        await hosted.load_corpus(h1, generator_batches(spec, total, total // 2), [], _no_mark)
     texts = tmp_path / "corpus.jsonl"
     lines = [
         {"text": f"document {i} holds these words " * 8, "path": f"d/{i}"} for i in range(total)

@@ -337,8 +337,11 @@ including, its `valid_to`.
 keeps no history of which row stood behind a fact at a past time. An observation with no recorded end counts while
 a live row states the fact now. An observation with a recorded end counts while a row that stated the fact, at any
 of its values, is not deleted, not rejected and not a proposal nobody accepted; for a triple, also while that row is
-not `high` and the version that stated it is not redacted. A deleted row's facts are served at no time. A fact that
-only a value written before rows were linked to facts stated is not served at a past time when that value was
+not `high`. For a triple, an observation of either kind counts on no link of a redacted version, nor of a version at
+or below its key's newest version an expiry anonymized, as `memory.history` lists both kinds without their text; that
+version is read in the namespace itself, not in its derived shadow. A later version of the key that holds the same
+text again shares that link, which counts at no `as_of` either. A deleted row's facts are served at no time. A fact
+that only a value written before rows were linked to facts stated is not served at a past time when that value was
 replaced before the `graph_relink` worker linked its row. An answer read with `as_of` carries a coverage statement
 that names the graph at level `today_only` and is never complete; `known_as_of` is refused
 ([past-time reads](./memory/past-time-reads.md#reads-that-filter-todays-state-by-a-date)).
@@ -981,7 +984,9 @@ identity, as suggestions for a namespace admin; the mention's outcome is then `s
 deterministic, and a pair is never derived from two other pairs
 ([the suggestion pass](../architecture/entity-identity.md#the-suggestion-pass)). A suggestion is stored once for every
 admin of the namespace, so the worker reads only the mentions of items every reader of the namespace reads: an item
-with a label, or one that carries a removal entry, opens no suggestion and counts in no pair's evidence.
+with a label, one that carries a removal entry, or a copy a read of the namespace withholds now opens no suggestion and
+counts in no pair's evidence. Each pass also checks open suggestions again against those items: one whose mention no
+such item names any more is deleted, unless a withheld copy still names it, and a count that moved is written again.
 
 | Setting                                                    | Default | What it bounds                                                                            |
 | ---------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
@@ -998,6 +1003,8 @@ Limits:
 - A verified key joins at most 8 records, each from a different origin. A key held by more is a shared address, and
   its holders stay leads.
 - A dropped suggestion keeps its pair shut for 90 days, then may open again from new evidence.
+- A pass checks 250 open suggestions of a namespace again per window, from where the last check stopped, so a
+  namespace at the default cap is checked whole within 40 windows.
 - A resolution names at most 10 records.
 
 ### Entity suggestions and decisions on addresses

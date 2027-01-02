@@ -1760,19 +1760,80 @@ describe("Health → Sources → Duplicates", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).getByText(/Your labels may hide copies these registrations count/)).toBeTruthy();
+    expect(within(dialog).queryByText(/read per item/)).toBeNull();
     expect(within(dialog).getByText(/Also opens col-eng\/notes\./)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
-  it("warns of rows a retirement may leave unserved when they are not counted", async () => {
+  // Fails when a dry run withheld because a registration is read per item that answers a
+  // hash offers no confirm, or the confirm sends other than that hash with no option, or
+  // its prompt does not say Loom counted none of the copies.
+  it("retires the registrations without counts when a dry run read per item answers a hash", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
     const dialog = await openConsolidate(
-      dryRun({ retiring: [retiringRow({ only_here: 1, labelled_rows: null, labelled_rows_truncated: null })] }),
+      dryRun({
+        counts_withheld: true,
+        read_per_item: true,
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+      }),
     );
-    expect(
-      await within(dialog).findByText(
-        "Rows labelled with an item only it holds may be served to nobody after it retires, and listed for deletion.",
-      ),
-    ).toBeTruthy();
+    const line = await within(dialog).findByText(/Consolidate still retires each registration picked/);
+    expect(line.textContent).toContain("grant the readers listed above who lose reach first");
+    expect(line.textContent).toContain("move to the survivor's copies");
+    expect(line.textContent).toContain("served to nobody and listed label_item_gone");
+    expect(within(dialog).queryByText(/To finish by hand/)).toBeNull();
+    vi.mocked(confirmAction).mockResolvedValue(true);
+    vi.mocked(consolidateSources).mockResolvedValueOnce(
+      dryRun({
+        dry_run: false,
+        counts_withheld: true,
+        read_per_item: true,
+        preview_sha256: "",
+        losing_reach: [],
+        losing_reach_count: 0,
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null, done: true })],
+      }),
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Consolidate" }));
+    expect(await within(dialog).findByText("Done.")).toBeTruthy();
+    expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      message:
+        "1 person would lose reach: person:bo. Registrations retired go with their copies. Loom counted none of their copies.",
+    });
+    expect(vi.mocked(consolidateSources).mock.calls[1][0]).toEqual({
+      org: "acme",
+      survivor: { namespace: "col-company", name: "wiki" },
+      retiring: [{ namespace: "col-team", name: "wiki" }],
+      dry_run: false,
+      preview_sha256: "a".repeat(64),
+    });
+    expect(within(dialog).queryByText(/Consolidate still retires/)).toBeNull();
+  });
+
+  it("gives the steps that finish it by hand when a dry run read per item answers no hash", async () => {
+    const withheld = { items: null, shared: null, only_here: null, only_here_named_truncated: null };
+    const dialog = await openConsolidate(
+      dryRun({
+        counts_withheld: true,
+        read_per_item: true,
+        preview_sha256: "",
+        retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
+      }),
+    );
+    const rule = await within(dialog).findByText(
+      /A server that consolidates without counts does so only with neither option set/,
+    );
+    expect(rule.textContent).toContain("retires a registration read per item only into a survivor read per item");
+    expect(within(dialog).queryByText(/Consolidate still retires/)).toBeNull();
+    const steps = within(dialog).getByText(/To finish by hand/);
+    expect(steps.textContent).toContain("knowledge.source.update with add_items");
+    expect(steps.textContent).toContain("remove the duplicate with its documents (knowledge.source.remove)");
+    expect(steps.textContent).toContain("knowledge.source.update with duplicate_reason");
+    expect(steps.textContent).toContain("grant the readers listed above who lose reach first");
+    expect(steps.textContent).toContain("to a survivor that reads an item list");
+    expect(steps.textContent).toContain("served to nobody and listed label_item_gone");
+    expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("says to retry when the dry run could not read the admin's labels", async () => {
@@ -1791,7 +1852,6 @@ describe("Health → Sources → Duplicates", () => {
       ),
     ).toBeTruthy();
     expect(within(dialog).queryByText(/Your labels may hide copies/)).toBeNull();
-    expect(within(dialog).queryByText(/may be served to nobody/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Consolidate" }).hasAttribute("disabled")).toBe(true);
   });
 

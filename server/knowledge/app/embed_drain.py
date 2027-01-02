@@ -31,9 +31,10 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
 2. rebuilds each chunk's embedding input from its window's segments
    (`segments.stored_input`) and sends it once to each provider call its models need, a call
    of each org: the served embedder once for every prefix model, each cut from that one
-   vector, and the endpoint once for its model. Each call's tokens are metered and charged
-   to its org's budget as it returns; an input the embedder refuses as too long is that
-   chunk's alone, which stays lexical under that model (`_refuse`);
+   vector, and the endpoint once for its model, the cuts and their int8 codes built off the
+   event loop (`_VECTORS`). Each call's tokens are metered and charged to its org's budget
+   as it returns; an input the embedder refuses as too long is that chunk's alone, which
+   stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert unless an org's route
    carries one of the two calls (below), then deletes that namespace's settled queue rows,
@@ -68,6 +69,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -112,6 +114,11 @@ _fair: dict[int, Fair] = {}
 # The models this process cannot embed with, found as their chunks were picked: its reads
 # leave them out until it restarts.
 _cannot: set[str] = set()
+# Builds each batch's vectors of record (`_records`) off the event loop: a full batch under
+# both models of a switch is about 0.4 s of Python, which on the loop would hold every other
+# task of the process, its lease renewals included. One batch at a time in a process: the
+# GIL runs one thread anyway, and the loop then waits on one thread for it.
+_VECTORS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="loom-drain-vectors")
 
 
 @dataclass
@@ -964,6 +971,27 @@ async def _send(
             await _meter_call(batch, store.tokens_metric(name), base, sent, result)
         if down is not None:
             break
+    out, too_long = await asyncio.get_running_loop().run_in_executor(
+        _VECTORS, _records, work, embedders, got, refused, held
+    )
+    batch.sent = Counter(key[0] for key in {key for _, key in got})
+    result.refused += len({key for _, key in refused})
+    for entry, rows in too_long.items():
+        log.warning("embedding drain: the embedder refused chunks as too long; they stay lexical")
+        await _refuse(batch, entry, rows)
+    return out, down
+
+
+def _records(
+    work: Sequence[_Chunk],
+    embedders: Mapping[str, ContentEmbedder],
+    got: Mapping[tuple[str, ChunkKey], list[float]],
+    refused: Collection[tuple[str, ChunkKey]],
+    held: Collection[ChunkKey],
+) -> tuple[dict[Entry, list[tuple[Queued, Embedded]]], dict[Entry, list[tuple[Queued, str]]]]:
+    """By namespace, the vectors of record of `work`'s chunks not `held`, each its provider
+    vector in `got` cut to its model's prefix when it names one and coded as int8, and the
+    chunks `refused` as too long, each with its model."""
     out: dict[Entry, list[tuple[Queued, Embedded]]] = defaultdict(list)
     too_long: dict[Entry, list[tuple[Queued, str]]] = defaultdict(list)
     for c in work:
@@ -978,12 +1006,7 @@ async def _send(
                 if isinstance(embedder, PrefixEmbedder):
                     vector = embedder.project(vector)
                 out[c.entry].append((c.queued, _embedded(c, m, vector)))
-    batch.sent = Counter(key[0] for key in {key for _, key in got})
-    result.refused += len({key for _, key in refused})
-    for entry, rows in too_long.items():
-        log.warning("embedding drain: the embedder refused chunks as too long; they stay lexical")
-        await _refuse(batch, entry, rows)
-    return out, down
+    return out, too_long
 
 
 async def _refuse(batch: _Batch, entry: Entry, rows: Sequence[tuple[Queued, str]]) -> None:
