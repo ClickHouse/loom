@@ -754,6 +754,8 @@ def test_a_returned_class_can_change_the_dispatch_table(change: str) -> None:
         ("self.meter = meter", True),
         ("other.meter = self.meter", True),
         ("self.meter = meter; copy(meter=self.meter)", True),
+        ("meter = Fixed(); super().__init__(data, meter=meter)", False),
+        ("super().__init__(data, meter=meter)", True),
         ("copy(meter=other.meter)", False),
         ("self.unrelated = True", True),
     ],
@@ -820,3 +822,83 @@ def test_a_numbered_property_is_checked_for_callback_writes(write: bool) -> None
     order = place_factory_handlers(state, rows, _CALLBACK, [neighbor])
     assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
     assert ("Meter::add_fee" in state.body_group) is not write
+
+
+@pytest.mark.parametrize(
+    ("params", "change", "retained"),
+    [
+        ("meter", "meter = Fixed()", False),
+        ("meter", "if enabled: meter = Fixed()", False),
+        ("meter", "for meter in extras: pass", False),
+        ("meter", "meter, _ = choices", False),
+        ("meter", "def meter(): pass", False),
+        ("**options", "meter = Fixed()", False),
+        ("**options", "pass", False),
+        ("meter", "extra = Fixed()", True),
+        ("*, meter", "pass", True),
+    ],
+)
+@pytest.mark.parametrize("forward", ["meter, handlers=handlers", "handlers=handlers, meter=meter"])
+def test_forwarded_callback_must_be_an_unchanged_parameter(
+    params: str,
+    change: str,
+    retained: bool,
+    forward: str,
+) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        f"    def plan(data, {params}):\n"
+        f"        {change}\n"
+        f"        return Job(data, {forward})\n"
+        "    return plan",
+        5,
+    )
+    rows[4] = _unit("fees", "Fixed::add_fee", "    def add_fee(self, n): return 0", 24)
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:4]] == ["bundle", "round_off"]
+    assert ("Meter::add_fee" in state.body_group) is retained
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "Plan.RULES['round'] = apply_fixed_rounding",
+        "Plan.RULES.update(round=apply_fixed_rounding)",
+        "Plan.RULES |= {'round': apply_fixed_rounding}",
+        "Plan.RULES = {'round': apply_fixed_rounding}",
+        "del Plan.RULES['round']",
+        "if enabled: Plan.RULES['round'] = apply_fixed_rounding",
+    ],
+)
+@pytest.mark.parametrize("hidden", [True, False])
+def test_a_module_can_change_a_published_dispatch_table(change: str, hidden: bool) -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory("self.meter = meter")
+    rows[4] = _unit(
+        "plans", "apply_fixed_rounding", "def apply_fixed_rounding(job, n): return 0", 12
+    )
+    update = _unit("plans", "", change, 14, "other")
+    if not hidden:
+        rows.append(update)
+    order = place_factory_handlers(state, rows, _CALLBACK, [update] if hidden else [])
+    assert order is rows
+    assert not state.body_group
+
+
+def test_a_module_can_write_through_a_table_alias_in_another_piece() -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory("self.meter = meter")
+    rows.append(_unit("plans", "", "rules = Plan.RULES", 13, "other"))
+    update = _unit("plans", "", "rules['round'] = apply_fixed_rounding", 14, "other")
+    assert place_factory_handlers(state, rows, _CALLBACK, [update]) is rows
+
+
+def test_a_module_can_read_the_dispatch_table_and_write_an_unrelated_mapping() -> None:
+    state, rows = _case(callback=True)
+    rows[3] = _class_factory("self.meter = meter")
+    rows.append(_unit("plans", "", "defaults['round'] = Plan.RULES['round']", 14, "other"))
+    order = place_factory_handlers(state, rows, _CALLBACK, [])
+    assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]

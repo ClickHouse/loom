@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
 from server.code.app.search.factory_member import _wildcard
@@ -215,7 +216,50 @@ def _factory_source(
     return None
 
 
-def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None:
+@dataclass(frozen=True, slots=True)
+class _Factory:
+    nodes: list[ast.AST]
+    field: str
+    replaced: set[str]
+
+
+def _unverified_parameters(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """A matching name can refer to a replacement or to a global."""
+    params = {p.arg for p in (*fn.args.args, *fn.args.kwonlyargs)}
+    nodes = list(ast.walk(fn))
+    counts = binding_counts(nodes)
+    names = {k.arg for k in nodes if isinstance(k, ast.keyword) and k.arg}
+    names.update(
+        arg.id
+        for n in nodes
+        if isinstance(n, ast.Call)
+        for arg in n.args
+        if isinstance(arg, ast.Name)
+    )
+    return {k for k in names if k not in params or counts[k] != 1}
+
+
+def _replaced_options(factory: ast.FunctionDef, call: ast.Call, table: str) -> set[str]:
+    """Only a parameter of the returned closure can pass through a constructor option."""
+    options = {k.arg for k in call.keywords if k.arg}
+    options.update(a.id for a in call.args if isinstance(a, ast.Name))
+    options.discard(table)
+    if not options:
+        return set()
+    match factory.body[-1]:
+        case ast.Return(value=ast.Name(id=name)):
+            pass
+        case _:
+            return options
+    for fn in factory.body:
+        if isinstance(fn, ast.FunctionDef) and fn.name == name and not fn.decorator_list:
+            scope = _binding_nodes(ast.Module(body=fn.body, type_ignores=[]))
+            if call in scope:
+                return _unverified_parameters(fn)
+    return options
+
+
+def _factory_nodes(factory: ast.FunctionDef, table: str) -> _Factory | None:
     """Require one direct handoff, with no alias or replacement before the job is built."""
     if table not in {a.arg for a in (*factory.args.args, *factory.args.kwonlyargs)}:
         return None
@@ -252,10 +296,15 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None
             continue
         if isinstance(call.func, ast.Name) and call.func.id == "dict" and call.keywords:
             return None
+        if any(k.arg is None for k in call.keywords):
+            return None
+        field = ""
         if isinstance(stmt, ast.Assign):
             match stmt.targets:
                 case [ast.Name(id=target)] if counts[target] == 1:
-                    if stmt not in fields and not _handed_off(nodes, target):
+                    if stmt in fields:
+                        field = target
+                    elif not _handed_off(nodes, target):
                         return None
                     if _mutated(nodes, target) or any(
                         _mutated(list(ast.walk(m)), target) for m in methods
@@ -263,9 +312,12 @@ def _factory_nodes(factory: ast.FunctionDef, table: str) -> list[ast.AST] | None
                         return None
                 case _:
                     return None
+        replaced = _replaced_options(factory, call, table)
         for method in methods:
+            if method.name == "__init__":
+                replaced.update(_unverified_parameters(method))
             nodes.extend(_method_sources(method))
-        return nodes
+        return _Factory(nodes, field, replaced)
     return None
 
 
@@ -294,17 +346,23 @@ def _handed_off(nodes: list[ast.AST], target: str) -> bool:
     )
 
 
+def _table_aliases(nodes: list[ast.AST], target: str) -> set[str]:
+    return {
+        name.id
+        for n in nodes
+        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+        and isinstance(n.value, ast.Attribute)
+        and n.value.attr == target
+        for name in (n.targets if isinstance(n, ast.Assign) else [n.target])
+        if isinstance(name, ast.Name)
+    }
+
+
 def _mutated(nodes: list[ast.AST], target: str) -> bool:
     """Check both the class table and local names for the same mapping."""
     if writes_attribute(nodes, {target}):
         return True
-    names = {target}
-    for node in nodes:
-        match node:
-            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Attribute(attr=field)) if (
-                field == target
-            ):
-                names.add(name)
+    names = {target, *_table_aliases(nodes, target)}
     for node in nodes:
         match node:
             case (
@@ -382,9 +440,7 @@ def _method_sources(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.
     return [n for n in nodes if n not in forwarded]
 
 
-def _registration(
-    units: list[CodeUnit], name: str
-) -> tuple[CodeUnit, ast.Dict, list[ast.AST]] | None:
+def _registration(units: list[CodeUnit], name: str) -> tuple[CodeUnit, ast.Dict, _Factory] | None:
     package = units[0].path.removeprefix("src/").partition("/")[0]
     assignment = re.compile(rf"(?m)^{re.escape(name)}\s*(?:[:=]|[|+]=)")
     candidates = []
@@ -417,9 +473,10 @@ def _registration(
                 all(isinstance(arg, ast.Constant) for arg in args)
                 and (table := _handler_table(options))
                 and (factory := _factory_source(units, unit, builder))
-                and (nodes := _factory_nodes(factory, table[0]))
+                and (checked := _factory_nodes(factory, table[0]))
+                and _published_table_intact(units, unit, checked.field)
             ):
-                return unit, table[1], nodes
+                return unit, table[1], checked
     return None
 
 
@@ -442,6 +499,26 @@ def _statements(
         except (SyntaxError, ValueError, RecursionError):
             return None
     return pieces
+
+
+def _published_table_intact(units: list[CodeUnit], registration: CodeUnit, field: str) -> bool:
+    """A later module statement can update the class table through a separate alias."""
+    if not field:
+        return True
+    directory = registration.path.rpartition("/")[0]
+    for path in {registration.path, f"{directory}/__init__.py"}:
+        pieces = _statements(units, path, {field}, registration)
+        if pieces is None:
+            return False
+        nodes = [n for _, tree in pieces for n in _binding_nodes(tree)]
+        if aliases := _table_aliases(nodes, field):
+            pieces = _statements(units, path, aliases, registration)
+            if pieces is None:
+                return False
+            nodes.extend(n for _, tree in pieces for n in _binding_nodes(tree))
+        if _mutated(nodes, field):
+            return False
+    return True
 
 
 def _package_imports(tree: ast.Module, package: str, child: str = "") -> list[ast.alias]:
@@ -682,7 +759,7 @@ def _select(
     targets = _targets(setup.args[0], table)
     aliases = {alias for alias, _ in targets}
     names = {name for _, name in targets}
-    if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory, names):
+    if len(aliases) != 1 or len(names) >= _FIRST_PAGE or writes_attribute(factory.nodes, names):
         return ()
     if _rebound(query, module_scope(unit.path), setup.func.id):
         return ()
@@ -693,7 +770,11 @@ def _select(
     handlers = []
     helpers = []
     callbacks: list[tuple[str, ast.Call, str]] = []
-    options = {k.arg: k.value.id for k in setup.keywords if isinstance(k.value, ast.Name)}
+    options = {
+        k.arg: k.value.id
+        for k in setup.keywords
+        if isinstance(k.value, ast.Name) and k.arg not in factory.replaced
+    }
     for _, name in targets:
         index = functions.get(name)
         if index is None or not (fn := plain_function(rows[index], hidden)):
@@ -722,7 +803,7 @@ def _select(
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
     if callbacks and (sources := _callback_sources(units, hidden, entry, module)):
-        sources.extend(factory)
+        sources.extend(factory.nodes)
         for local, call, field in callbacks:
             callback = _callback(rows, hidden, query, local, call, field, sources)
             # A pinned namesake can leave room for the handlers alone.
