@@ -1717,7 +1717,7 @@ async def version_ids(
     }
 
 
-# What `versions_stating` takes without `every`: a version whose text is one of the texts
+# What `versions_stating` takes without `every_through`: a version whose text is one of the texts
 # named, or that of one of the memory versions named of the same writer, or (appended) one an
 # actor named wrote.
 _STATING = (
@@ -1741,7 +1741,7 @@ async def versions_stating(
     scrubbed_key: str = "",
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
-    every: bool = False,
+    every_through: int | None = None,
     ch: _CHClient | None = None,
 ) -> dict[int, str]:
     """The versions of the decision `key` in `loom.memory_versions`, of every incarnation,
@@ -1749,10 +1749,11 @@ async def versions_stating(
     of the memory versions `scrubbed` of the same writer under the name `scrubbed_in` at
     `scrubbed_key` (the key's own for ''; a real hash, which a redaction keeps) or that of
     a version of the key one of the actors `written_by` wrote under either name of its
-    namespace (a move carries a text between them), or with `every` whatever their text,
-    and none of `keeping`, each with that hash, ascending: the memory versions a purge of
-    those texts redacts, which the redaction's mutation leaves out of this read once it
-    finishes. A decision read, sequential."""
+    namespace (a move carries a text between them), or with `every_through` each at or
+    below that version whatever its text, and none of `keeping`, each with that hash,
+    ascending: the memory versions a purge of those texts redacts, which the redaction's
+    mutation leaves out of this read once it finishes. A decision read, sequential."""
+    every = every_through is not None
     if not texts and not scrubbed and not written_by and not every:
         return {}
     namespace, agent, user_id, session_id, memory_key = key
@@ -1778,7 +1779,11 @@ async def versions_stating(
             " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
         )
         params |= {"written_by": sorted(set(written_by)), "names": key_names(namespace)}
-    where = "" if every else f" AND ({_STATING}{by})"
+    where = f" AND ({_STATING}{by})"
+    if every:
+        # A version written after the caller's read is not one it asked for.
+        where = " AND version <= {through:UInt64}"
+        params["through"] = every_through
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"

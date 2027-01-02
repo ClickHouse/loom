@@ -432,17 +432,17 @@ async def stating_under_other_name(
     scrubbed_at: MemoryKey | None = None,
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
-    every: bool = False,
+    every_through: int | None = None,
 ) -> dict[int, str]:
     """The memory versions of the extractor's decision `key` under the key's other name
     (`proposal_review.other_name`: the derived shadow), not redacted, whose text is one of
-    `texts` (content hashes), that of one of the memory versions `scrubbed` of
-    `scrubbed_at` (`key` for None; a move's copy at its target, of the same writer) or
-    that of a version one of the actors `written_by` wrote under either name of the key,
-    or with `every` whatever their text, and none of `keeping`, each with its content hash
-    (`store.versions_stating`): what a privacy removal's version plan takes there, or what
-    the lineage worker takes from the history there of a row it keeps (`decision_residue`),
-    in one read."""
+    `texts` (content hashes), that of one of the memory versions `scrubbed` of `scrubbed_at`
+    (`key` for None; a move's copy at its target, of the same writer) or that of a version
+    one of the actors `written_by` wrote under either name of the key, or with
+    `every_through` each at or below that version whatever its text, and none of `keeping`,
+    each with its content hash (`store.versions_stating`): what a privacy removal's version
+    plan takes there, or what the lineage worker takes from the history there of a row it
+    keeps (`decision_residue`), in one read."""
     other = other_name((org, *key))[1:]
     at = key if scrubbed_at is None else scrubbed_at
     return await store.versions_stating(
@@ -454,7 +454,7 @@ async def stating_under_other_name(
         scrubbed_key=at[4],
         keeping=keeping,
         written_by=written_by,
-        every=every,
+        every_through=every_through,
     )
 
 
@@ -468,21 +468,21 @@ async def redact_other_name(
     scrubbed_at: MemoryKey | None = None,
     keeping: Collection[str] = (),
     written_by: Collection[str] = (),
-    every: bool = False,
+    every_through: int | None = None,
     keep_requests: bool = False,
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the key's other
     name, the caller's read of `stating_under_other_name` for `texts`, `scrubbed` (of
-    `scrubbed_at`), `keeping`, `written_by` and `every`, and the versions it wrote there
-    since, redacted as `purge_versions` redacts a version under the namespace's name
+    `scrubbed_at`), `keeping`, `written_by` and `every_through`, and the versions it wrote
+    there since, redacted as `purge_versions` redacts a version under the namespace's name
     (`redact_decision_versions`), every other row and version there left: what a privacy
     removal takes there while that name holds a row it does not purge whole. The read runs
     again after the redaction, whose mutations finish before it returns, so a key whose
     redaction landed is clean in the same call. A version of `found` with no row in
     ClickHouse's history counts as left: under the Postgres authority a write returns once
-    its commit is in, and its rows reach ClickHouse with the commit's publication, which
-    the publication lanes may finish later (`insert_versions_over_heads`), so the caller's
-    next call redacts it. `keep_requests`: the key's change requests stay
+    its commit is in, and its rows reach ClickHouse with the commit's publication, which the
+    publication lanes may finish later (`insert_versions_over_heads`), so the caller's next
+    call redacts it. `keep_requests`: the key's change requests stay
     (`curation.redact_version`)."""
     if not found:
         return Redaction(left=False, refused=0)
@@ -495,7 +495,7 @@ async def redact_other_name(
         scrubbed_at=scrubbed_at,
         keeping=keeping,
         written_by=written_by,
-        every=every,
+        every_through=every_through,
     )
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 

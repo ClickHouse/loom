@@ -206,10 +206,9 @@ class Residue(NamedTuple):
 
 
 class Swept(NamedTuple):
-    """One namespace's turn: where the next starts ('' from the first key), whether its
-    page was cut at its bound, whether a key of it is left (a purge not confirmed or put
-    off, a redaction or derived rows left), and how many keys it held for the next walk
-    (`_Holds`).
+    """One namespace's turn: where the next starts ('' from the first key), whether its page
+    was cut at its bound, whether a key of it is left (a purge not confirmed or put off, a
+    redaction or derived rows left), and how many keys it held for the next walk (`_Holds`).
     A key left on a page that was not cut, the shadow's last, reads that page again at the
     next turn; a key held does not: it stays on the shadow's pages, and the next walk reads
     it again."""
@@ -240,16 +239,16 @@ class _Read(NamedTuple):
 @dataclass(slots=True)
 class _Page:
     """A page's residue keys as the turn judged them: the purge's cause of each, the row
-    judged of each that has one (its head in the shadow at the version the page read, or
-    for a key of `here`, its row under the namespace's name), those the turn takes, and
-    those it keeps under a privacy cause. `here`: the
-    keys whose memory a move stored under the namespace's name, whose row there holds the
-    tombstone's memory id, and lives on there unless it is tombstoned (`_living_on`).
-    `erased`: the keys whose edges recorded an erasure among their causes
-    (`Residue.erased`). `whole`: the keys of `here` a speaker erasure took whole whose row
-    under the namespace's name the turn keeps, whose history in the shadow loses every
-    text, that row's own too. `held_there`: the version of the head in the shadow of each
-    key of `here` (the move's tombstone), at which the purge of both names finds it."""
+    judged of each that has one (its head in the shadow at the version the page read, or for
+    a key of `here`, its row under the namespace's name), those the turn takes, and those it
+    keeps under a privacy cause. `here`: the keys whose memory a move stored under the
+    namespace's name, whose row there holds the tombstone's memory id, and lives on there
+    unless it is tombstoned (`_living_on`). `erased`: the keys whose edges recorded an
+    erasure among their causes (`Residue.erased`). `whole`: the keys of `here` a speaker
+    erasure took whole whose row under the namespace's name the turn keeps, whose history in
+    the shadow loses every text up to `held_there`, that row's own too. `held_there`: the
+    version of the head in the shadow of each key of `here` (the move's tombstone), at which
+    the purge of both names finds it."""
 
     causes: Mapping[str, str]
     heads: Mapping[str, MemoryRow]
@@ -385,18 +384,15 @@ async def sweep(
 ) -> Swept:
     """One page of `namespace`'s shadow from `after` (`_read`): the lineage links and the
     edges of the keys an erasure's keep marked whose rows are gone from both names, read
-    under both names, deleted (`_erase_left`), the page's residue keys judged (`_judge`),
-    the history of each kept under a privacy cause redacted and the rows derived from each
-    taken under a provider's terms purged (`decision_cascade_acts.settle_in_shadow`), then
-    the taken keys ready purged there, a group of at most `GROUP_KEYS` keys at a time, and
-    audited. The first page starts a walk through the shadow in `audit_mark`, and the last
-    ends it, once the erasure's records of its keys are read. Nothing is sent while the
-    mutation tables are behind (`decision_purge.mutations_behind`). A key held for the
-    next walk (`_Holds`) is counted and logged, and does not hold this one."""
+    under both names, deleted (`_erase_left`), then the page's residue keys judged
+    (`_judge`) and acted on (`_act`). The first page starts a walk through the shadow in
+    `audit_mark`, and the last ends it, once the erasure's records of its keys are read.
+    Nothing is sent while the mutation tables are behind
+    (`decision_purge.mutations_behind`). The keys held for the next walk (`_Holds`) are
+    counted and logged once a turn, and do not hold this one."""
     if not after:
         audit_mark.begin(time.time_ns())
     read = await _read(org, namespace, after)
-    cut, following = read.cut, read.following
     settled = time.time_ns() - SETTLE_NS
     publication, holds = _Publication(org, namespace), _Holds()
     residues = {
@@ -410,18 +406,31 @@ async def sweep(
         publication,
         holds,
     )
+    following, cut, left = read.following, read.cut, False
     if not cut:
         audit_mark.walked()
-    if not residues and not read.marked:
-        return Swept(following, cut, False, holds.counted(org, namespace))
-    if await decision_purge.mutations_behind():
-        return Swept(after, False, True, holds.counted(org, namespace))
-    left = await _erase_left(org, namespace, read.marked)
-    if not residues:
-        following = after if left and not cut else following
-        return Swept(following, cut, left, holds.counted(org, namespace))
-    versions = {k.memory_key: k.version for k in read.shadow}
-    judged = await _judge(org, namespace, residues, versions, settled, publication, holds)
+    if residues or read.marked:
+        if await decision_purge.mutations_behind():
+            following, cut, left = after, False, True
+        else:
+            left = await _erase_left(org, namespace, read.marked)
+            if residues:
+                versions = {k.memory_key: k.version for k in read.shadow}
+                judged = await _judge(
+                    org, namespace, residues, versions, settled, publication, holds
+                )
+                left |= await _act(org, namespace, judged, pass_id, counts)
+            following = after if left and not cut else following
+    return Swept(following, cut, left, holds.counted(org, namespace))
+
+
+async def _act(org: str, namespace: str, judged: _Page, pass_id: str, counts: Counter[str]) -> bool:
+    """The page's keys as the turn judged them acted on: the history of each kept under a
+    privacy cause redacted, each key of `_Page.whole` through the version of its head in the
+    shadow the page read, and the rows derived from each taken under a provider's terms
+    purged (`decision_cascade_acts.settle_in_shadow`), then the taken keys ready purged
+    there, a group of at most `GROUP_KEYS` keys at a time, and audited (`_purge`). Answers
+    whether a key is left."""
     prepared = await decision_cascade_acts.settle_in_shadow(
         org=org,
         namespace=namespace,
@@ -431,13 +440,13 @@ async def sweep(
         taken={k: judged.causes[k] for k in judged.taken},
         counts=counts,
         here=judged.here,
-        whole=judged.whole,
+        whole={k: judged.held_there[k] for k in judged.whole},
     )
-    left |= prepared.left
+    left = prepared.left
     for group in _groups(prepared.ready, judged):
         pass_context.check_stop()
         left |= await _purge(org, namespace, group, judged, pass_id, counts)
-    return Swept(after if left and not cut else following, cut, left, holds.counted(org, namespace))
+    return left
 
 
 async def _read(org: str, namespace: str, after: str) -> _Read:

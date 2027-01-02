@@ -2866,7 +2866,7 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         ch=c,
     )
     await decision_purge_store.versions_stating(
-        "acme", ("team~derived", "agent-x", "u1", "s1", "k"), [], every=True, ch=c
+        "acme", ("team~derived", "agent-x", "u1", "s1", "k"), [], every_through=7, ch=c
     )
     await decision_purge.stating_under_own_name(
         "acme",

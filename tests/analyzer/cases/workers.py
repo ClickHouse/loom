@@ -937,9 +937,9 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
         written_by=["worker:knowledge-source-sync"],
         ch=ch,
     )
-    # Every version there that is not redacted, whatever its text.
+    # Every version there up to a version, not redacted, whatever its text.
     await D.versions_stating(
-        ORG, (shadow_of(NS), *D.EXTRACTOR, "decision:a"), [], every=True, ch=ch
+        ORG, (shadow_of(NS), *D.EXTRACTOR, "decision:a"), [], every_through=7, ch=ch
     )
     kept = [("bot", "u1", "s2", "note:b")]
     await D.identities_at(ORG, NS, ["note:b"], ch=ch)

@@ -39,7 +39,13 @@ from server.erasure.store import ledger, speaker_items
 from server.erasure.store.speaker_items import key_text
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision_cascade as dc
-from server.memory.app import decision_lineage, decision_purge, decision_residue, past_time
+from server.memory.app import (
+    decision_cascade_acts,
+    decision_lineage,
+    decision_purge,
+    decision_residue,
+    past_time,
+)
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
 from server.memory.domain.labels import SUPERSEDED_TRACE
@@ -732,6 +738,45 @@ async def test_a_row_living_on_that_a_saga_took_whole_is_judged_again_once_its_p
     assert world.purged_both == [(["decision:k1"], "erasure", {"decision:k1": SINCE + 3})]
     assert _subjects(world) == [(M1, "deleted", "source_removed:erasure")]
     assert counts["deleted"] == 1 and world.here == {} and len(world.redacted) == 1
+
+
+async def test_a_version_written_in_the_shadow_after_the_turn_judged_a_whole_key_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saga took k1 whole; a person brought its memory back under the namespace's name,
+    so the turn keeps the row, and the key's history in the shadow loses every text the
+    saga asked for. After the turn judged the key and before its redaction, the person
+    moves the memory back into the shadow and edits it there: two versions no erasure asked
+    for, the first no longer the head. Fails when the redaction reads past the version of
+    the head the page read (the person's texts are redacted), or when its read after the
+    redaction does (the key is left, and the next turn reads the page again)."""
+    world = _whole_living_on(monkeypatch, MINED, OTHER, MINED, sha=MINED, pinned=False)
+    settle = decision_cascade_acts.settle_in_shadow
+    moved_back = time.time_ns()
+
+    async def moved_back_and_edited(**kw: Any) -> Any:
+        world.local.setup += [
+            _version("decision:k1", M1, version=moved_back, actor=PERSON, sha=OTHER),
+            _version("decision:k1", M1, version=moved_back + 1, actor=PERSON, sha=KEPT),
+        ]
+        head = world.head("decision:k1", M1, content_sha256=KEPT)
+        head.version, head.actor = moved_back + 1, PERSON
+        return await settle(**kw)
+
+    monkeypatch.setattr(decision_cascade_acts, "settle_in_shadow", moved_back_and_edited)
+    await world.run()
+    await world.run()
+    assert world.redacted == [
+        ((SHADOW, EXTRACTOR_AGENT, "-", "-", "decision:k1"), [OLD - 2, OLD - 1, OLD])
+    ]
+    kept = await world.local.query_all(
+        "SELECT version FROM loom.memory_versions WHERE namespace = {ns:String}"
+        " AND redacted_at IS NULL ORDER BY version",
+        {"ns": SHADOW},
+    )
+    assert [r["version"] for r in kept] == [moved_back, moved_back + 1]
+    assert world.pages == [""] and world.purged == [] and world.purged_both == []
+    assert world.failures == []
 
 
 async def test_a_redaction_left_under_the_namespace_s_name_is_made_at_the_next_turn(

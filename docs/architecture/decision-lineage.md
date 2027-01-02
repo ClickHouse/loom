@@ -2030,9 +2030,11 @@ the next walk. A move's version there names the last writer before the
 move, a pinner among them, so such a row reads as restored too; the pass keeps more than it
 must rather than purge a row a person brought back. Where the pass keeps that row, its
 history redacted as above, the history in the shadow of a key the saga takes whole also
-loses every version, a person's and that row's own text too
-(`decision_purge.stating_under_other_name`'s `every`): the move's tombstone keeps the
-decision's text, and the saga asked for every version there. What the redaction scrubs by
+loses every version up to the move's tombstone the page read, a person's and that row's own
+text too (`decision_purge.stating_under_other_name`'s `every_through`): the move's
+tombstone keeps the decision's text, and the saga asked for every version there up to its
+bound, which the tombstone is within. A version written there since, such as a person's
+move back and edit, came after the saga and stays. What the redaction scrubs by
 the text is the shadow's, so the row keeps its text and its records under the namespace's
 name. The redaction is in place and keeps each version's hash, and the rows stay: the
 shadow's history is what leads the pass back to the key, the row's author is read there
