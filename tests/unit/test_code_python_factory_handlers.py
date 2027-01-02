@@ -760,6 +760,27 @@ async def test_a_returned_class_can_change_the_dispatch_table(change: str) -> No
     assert not state.body_group
 
 
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_helper_can_read_the_table_of_a_child_instance(write: bool) -> None:
+    state, rows = _case(callback=True)
+    action = "table.clear()" if write else "return table[key]"
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    class Runner(Job):\n"
+        "        RULES = dict(handlers)\n"
+        "        def visit(self, key, child):\n"
+        "            if child is None: table = self.RULES\n"
+        "            else: table = child.RULES\n"
+        f"            {action}\n"
+        "    return Runner",
+        2,
+    )
+    order = await place_factory_handlers(state, rows, _CALLBACK, [])
+    assert (order is rows) is write
+
+
 @pytest.mark.parametrize(
     ("change", "retained"),
     [
@@ -1573,6 +1594,68 @@ async def test_the_entry_call_can_supply_its_own_handler_table(wrapped: bool, op
         assert order is rows
 
 
+@pytest.mark.parametrize("signature", ["decorated", "duplicate", "variadic", "truncated"])
+async def test_an_unbound_positional_argument_can_override_the_table(signature: str) -> None:
+    state, rows = _case(callback=True)
+    body = (
+        "    def apply_rules(self, data, handlers=None): "
+        "return (handlers or self.handlers)['round'](self, data)"
+    )
+    hidden = []
+    if signature == "duplicate":
+        hidden.append(_unit("api", "Job::apply_rules", body, 15))
+    elif signature == "decorated":
+        body = "    @adapt\n" + body
+    elif signature == "variadic":
+        body = "    def apply_rules(self, data, *args): return self.run(data, *args)"
+    else:
+        body = body.partition(":")[0] + ":"
+    rows[0] = _unit("api", "Job::apply_rules", body, 10)
+    rows[0].via = "both"
+    query = _CALLBACK.replace("apply_rules([])", "apply_rules([], custom_handlers)")
+    assert await place_factory_handlers(state, rows, query, hidden) is rows
+
+
+@pytest.mark.parametrize("owner", ["CronJob", "Outer::Job"])
+async def test_an_unrelated_initializer_cannot_hide_the_job_constructor(owner: str) -> None:
+    state, rows = _case(callback=True)
+    rows[2] = _unit(
+        "api",
+        "Job::__init__",
+        "    def __init__(self, data, meter, handlers): "
+        "self.handlers = handlers; self.meter = meter",
+        6,
+    )
+    other = _unit("tasks", f"{owner}::__init__", "    def __init__(self): self.handlers = {}", 2)
+    order = await place_factory_handlers(state, rows, _CALLBACK, [other])
+    assert [u.unit_id for u in order[2:5]] == ["bundle", "round_off", "Meter::add_fee"]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_an_inherited_initializer_can_replace_the_registration(hidden: bool) -> None:
+    state, rows = _case(callback=True)
+    base = _unit(
+        "api",
+        "Base::__init__",
+        "    def __init__(self, data, meter, handlers): "
+        "self.handlers = dict(handlers, round=fixed_round); self.meter = meter",
+        6,
+    )
+    rows[2] = _unit(
+        "api",
+        "Job",
+        "class Job(Base):\n    def apply_rules(self, data):\n    # … body elided …",
+        9,
+        "class_skeleton",
+    )
+    rows[4] = _unit("api", "fixed_round", "def fixed_round(job, value): return 0", 3)
+    rows[0].body = "    def apply_rules(self, data): return self.handlers['round'](self, data)\n"
+    if not hidden:
+        rows.append(base)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    assert await place_factory_handlers(state, rows, query, [base] if hidden else []) is rows
+
+
 @pytest.mark.parametrize("argument", ["Fixed()", "meter", "meter=Fixed()", "meter=meter"])
 async def test_a_receiving_constructor_must_forward_the_callback_to_its_base(argument: str) -> None:
     state, rows = _case(callback=True)
@@ -1604,6 +1687,9 @@ async def test_a_receiving_constructor_must_forward_the_callback_to_its_base(arg
         ("table = self.handlers; replace(table)", False),
         ("table = rewrite(self.handlers)", False),
         ("table = self.handlers; table = defaults", False),
+        ("table = self.handlers; table = fallback.handlers", False),
+        ("table = fallback.handlers", False),
+        ("table = fallback.handlers or self.handlers", False),
         ("handlers = self.handlers.copy(); handlers = defaults", False),
         ("table = self.handlers or defaults", False),
         ("table = defaults if strict else self.handlers", False),
@@ -1634,6 +1720,18 @@ async def test_dispatch_through_a_local_table_requires_an_unchanged_copy(
     else:
         assert order[:5] == rows[:5]
         assert not state.body_group
+
+
+@pytest.mark.parametrize("default", ["None", "DEFAULT_HANDLERS", "{'round': fixed_round}"])
+async def test_an_omitted_override_must_leave_the_registered_map_in_use(default: str) -> None:
+    state, rows = _case(callback=True)
+    rows[0].body = (
+        f"    def apply_rules(self, data, handlers={default}): "
+        "return (handlers or self.handlers)['round'](self, data)\n"
+    )
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await place_factory_handlers(state, rows, query, [])
+    assert (order is not rows) is (default == "None")
 
 
 def _base_case(

@@ -158,6 +158,9 @@ def _example(
             return None
     fn = plain_function(entry, hidden)
     params = (fn.args.posonlyargs + fn.args.args)[1:] if fn else []
+    # Beyond the example input, each argument needs a known parameter.
+    if len(action.args) > (len(params) if fn else 1):
+        return None
     return None if _overrides_table(action, params) else (call, entry)
 
 
@@ -390,14 +393,20 @@ def _initializer(parts: list[CodeUnit]) -> ast.FunctionDef | None:
     return None
 
 
-def _constructors(units: list[CodeUnit], name: str) -> list[CodeUnit]:
-    return [
+def _constructors(units: list[CodeUnit], name: str) -> list[CodeUnit] | None:
+    """An outline without a local initializer can inherit one that replaces the table."""
+    owners = [
         u
         for u in units
-        if unnumbered(u.symbol).endswith(f"::{name}::__init__")
+        if unnumbered(u.symbol).partition("::")[2] in {name, f"{name}::__init__"}
         and production_source(u, methods=True)
         and not is_generated_file(u.path)
     ]
+    if not owners:
+        return None
+    if len({u.path for u in owners}) != 1:
+        return []
+    return [u for u in owners if u.symbol.count("::") == 2]
 
 
 def _base_initializers(
@@ -419,7 +428,7 @@ def _base_initializers(
                 pass
             case _:
                 return []
-    return _constructors(units, name) or None
+    return _constructors(units, name)
 
 
 def _bound_fields(
@@ -456,7 +465,7 @@ def _constructor_bindings(
             case _:
                 return {}
     constructors = _constructors(units, name)
-    if not constructors:
+    if constructors is None:
         return None
     if not (fn := _initializer(constructors)):
         return {}
@@ -692,9 +701,6 @@ def _mutated(nodes: list[ast.AST], target: str) -> bool:
                 ):
                     return True
             case ast.Compare():
-                continue
-            case ast.BoolOp(op=ast.Or()) if all(map(table, node.values)):
-                # The example already excludes an explicit override of the same table.
                 continue
             case ast.expr() | ast.Return():
                 # A merge, conditional selection or escape can change the eventual dispatch.
@@ -1146,16 +1152,52 @@ def _imported(
     return f"{package}.{imported}"
 
 
+def _entry_nodes(fn: ast.FunctionDef, table: str) -> list[ast.AST] | None:
+    """Only the entry method must take its dispatch table from the example's receiver."""
+    nodes = list(ast.walk(fn))
+    params = fn.args.posonlyargs + fn.args.args
+    counts = binding_counts(nodes)
+    if not params or counts[params[0].arg] != 1:
+        return None
+    receiver = params[0].arg
+    defaults = zip(reversed(params), reversed(fn.args.defaults), strict=False)
+    optional = {
+        p.arg
+        for p, default in defaults
+        if isinstance(default, ast.Constant)
+        and default.value is None
+        and p.arg.rsplit("_", 1)[-1] in _TABLE_ROLES
+        and counts[p.arg] == 1
+    }
+    choices = set()
+    for node in nodes:
+        match node:
+            case ast.Attribute(attr=field, value=obj) if field == table:
+                if not isinstance(obj, ast.Name) or obj.id != receiver:
+                    return None
+            case ast.Subscript(
+                value=ast.BoolOp(
+                    op=ast.Or(),
+                    values=[ast.Name(id=name), ast.Attribute(value=ast.Name(id=owner), attr=field)],
+                ) as choice,
+                ctx=ast.Load(),
+            ) if name == field == table and name in optional and owner == receiver:
+                choices.add(choice)
+    return [node for node in nodes if node not in choices]
+
+
 def _callback_sources(
-    units: list[CodeUnit], hidden: list[CodeUnit], entry: CodeUnit, module: str
-) -> tuple[list[ast.AST], bool]:
+    units: list[CodeUnit], hidden: list[CodeUnit], entry: CodeUnit, module: str, field: str
+) -> tuple[list[ast.AST] | None, bool]:
     """Public helpers and receiver methods can change a callback without ranking for a slot."""
     first = plain_function(entry, hidden)
     complete = first is not None
     owner = entry.symbol.rpartition("::")[0]
     scopes = {module, owner, owner.partition("::")[0]}
     remaining = 4 * MAX_BODY_CHARS
-    sources: list[ast.AST] = list(ast.walk(first)) if first else []
+    sources = _entry_nodes(first, field) if first else []
+    if sources is None:
+        return None, False
     groups: dict[tuple[str, str], list[CodeUnit]] = {}
     for unit in units:
         if (
@@ -1359,8 +1401,8 @@ def _select(
                     if args and obj == args[0].arg and bound[obj] == 1:
                         callbacks.append((options[option], node, option))
     selected = [*handlers, *helpers]
-    sources, complete = _callback_sources(units, hidden, entry, module)
-    if _mutated(sources, factory.field):
+    sources, complete = _callback_sources(units, hidden, entry, module, factory.field)
+    if sources is None or _mutated(sources, factory.field):
         return None
     if not complete and not all(
         _source_intact(u, hidden, factory.field) for u in [entry, *(rows[i] for i in selected)]
