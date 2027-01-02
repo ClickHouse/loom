@@ -755,9 +755,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
-            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
+            "server.memory.store.sensitivity_sweep_sql:under_high_keys_sql",
             "server.memory.store.sweeps:_orphan_heads",
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
@@ -986,6 +986,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.activity_trivia_cleanup:find",
             "server.memory.app.activity_trivia_cleanup:find_junk",
             "server.memory.app.reextract:_fact_classes",
+            "server.memory.app.sensitivity_sweep:high_with_chunk_count",
             "server.memory.app.sensitivity_sweep:high_with_embedding_count",
             "server.memory.store.embeddings:divergent_namespaces",
             "server.memory.store.integrity:dangling_links",
@@ -1299,6 +1300,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.document_drafts:_served",
             "server.memory.store.graph_support:support_sql",
+            "server.memory.store.lookups:_high_writers",
+            "server.memory.store.pg_memory:high_writers",
             "server.memory.store.pg_memory:newest_version",
             "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.reads:evidence_marks",
@@ -1606,6 +1609,12 @@ _FOR_WRITE = (
 PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.reads:_get_by_key": _FOR_WRITE,
     "server.memory.store.pg_memory:head_by_key": _FOR_WRITE,
+    "server.memory.store.lookups:holds_high_head": (
+        "a chunk writer's check, after its insert, that its writer holds no live 'high' head "
+        "of the key under any session: the write may have gone above a head its caller cannot "
+        "read, and a chunk kept beside a 'high' head holds its key's text; it answers yes or "
+        "no and serves no row"
+    ),
     "server.memory.store.reads:settling_heads_by_ids": (
         "a change request is settled by its memory's one shared head under the names of the "
         "namespace's key, whoever may read it, so a change is closed for every caller at "

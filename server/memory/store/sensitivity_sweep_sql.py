@@ -1,6 +1,7 @@
 """The sensitivity sweep's reads: a page's sort keys of `loom.memory`, then the current
 version of each of them, and a page of the keys whose live `high` head has a live embedding
-row (the paging loops are in `memory.app.sensitivity_sweep`).
+row or a live chunk of its long value (the paging loops are in
+`memory.app.sensitivity_sweep`).
 """
 
 from __future__ import annotations
@@ -8,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.memory.store.integrity import HIGH_WITH_EMBEDDING_SQL
+from server.memory.store.integrity import HIGH_WITH_CHUNK_SQL, HIGH_WITH_EMBEDDING_SQL
 
 # loom.memory's sort key: a scan pages on it so each page starts where the last one ended.
 SORT_KEY = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
@@ -117,13 +118,15 @@ def scan_sql(
     """
 
 
-def high_with_embedding_keys_sql(
+def under_high_keys_sql(
     *, org: str | None, namespace: str | None, after: Sequence[str] = ()
 ) -> str:
-    """One page of the keys the sensitivity invariant lists (`HIGH_WITH_EMBEDDING_SQL`: a
-    live `high` head with a live embedding row), `{lim}` keys in sort-key order, each once
-    whatever number of embedding rows it has, with its head's version. `after` names the
-    columns of the bound as in `keys_sql`: only keys past `{after_<column>}`."""
+    """One page of the keys the two sensitivity invariants list: a live `high` head with a
+    live embedding row (`HIGH_WITH_EMBEDDING_SQL`) or with a live chunk of its own writer
+    (`HIGH_WITH_CHUNK_SQL`). `{lim}` keys in sort-key order, each once whatever number of
+    embedding rows and chunks it has and whichever of the two lists it, with its head's
+    version. `after` names the columns of the bound as in `keys_sql`: only keys past
+    `{after_<column>}`."""
     where = ""
     if org:
         where += " AND org = {org:String}"
@@ -131,9 +134,14 @@ def high_with_embedding_keys_sql(
         where += " AND namespace = {ns:String}"
     if after:  # the next page, after the last key of the one before
         where += f" AND ({_key_bound('after', after, '>', '>')})"
+    listed = f"{', '.join(SORT_KEY)}, version"
     return f"""
-        SELECT DISTINCT {", ".join(SORT_KEY)}, version
-        FROM ({HIGH_WITH_EMBEDDING_SQL})
+        SELECT DISTINCT {listed}
+        FROM (
+            SELECT {listed} FROM ({HIGH_WITH_EMBEDDING_SQL})
+            UNION ALL
+            SELECT {listed} FROM ({HIGH_WITH_CHUNK_SQL})
+        )
         WHERE 1 {where}
         ORDER BY {", ".join(SORT_KEY)}
         LIMIT {{lim:UInt32}}
@@ -143,8 +151,8 @@ def high_with_embedding_keys_sql(
 __all__ = [
     "AGENT_KEY",
     "SORT_KEY",
-    "high_with_embedding_keys_sql",
     "keys_sql",
     "past_agent",
     "scan_sql",
+    "under_high_keys_sql",
 ]

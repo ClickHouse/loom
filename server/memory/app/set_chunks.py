@@ -591,6 +591,8 @@ async def write_set_chunks(
     # A newer write may have made the key 'high' (or unsearchable) or deleted it while
     # these chunks were embedding. It inserts its row before tombstoning the key's
     # chunks, so either its tombstone saw these or this strong read sees its row. A
+    # 'high' row this writer holds at the key under another session retires them too,
+    # whenever it was written: its write retired the key's chunks of every session. A
     # failed read is treated as "not served": the chunks are retired either way.
     served = False
     try:
@@ -617,28 +619,35 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve: read whatever the
-    caller's label scope leaves out, since the write may have gone above a head its caller
-    cannot read."""
+    """The key's live head, read strongly, is a row search may serve, and its writer (the
+    write's agent and user) holds no live `high` head of the key under another session
+    (`holds_high_head`): a `high` write retires the key's chunks whatever session wrote
+    them, and a chunk kept beside such a head is one the sensitivity invariant counts
+    (`integrity.HIGH_WITH_CHUNK_SQL`). Both are read whatever the caller's label scope
+    leaves out, since the write may have gone above a head its caller cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=getattr(input, "agent", "") or "",
+        user_id=str(getattr(input, "user_id", "") or "-"),
+        session_id=str(getattr(input, "session_id", "") or "-"),
+    )
     head = await memory_repo.get_by_key_for_write(
-        memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=getattr(input, "agent", "") or "",
-            user_id=str(getattr(input, "user_id", "") or "-"),
-            session_id=str(getattr(input, "session_id", "") or "-"),
-        ),
+        identity,
         input.memory_key,
         fresh=True,
         strong=True,
         scope=WHOLE_NAMESPACE,
         ch=ch,
     )
-    return head is not None and is_embedded(head.memory_type, head.sensitivity)
+    if head is None or not is_embedded(head.memory_type, head.sensitivity):
+        return False
+    writer = (identity.namespace, identity.agent, identity.user_id, str(input.memory_key))
+    return not await memory_repo.holds_high_head(input.org, writer, ch=ch)
 
 
 async def write_set_chunks_fail_open(

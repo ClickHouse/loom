@@ -690,10 +690,12 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     ch.calls.append((scan, params | page))
     await sw.high_with_embedding_count(org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
     await sw.high_with_embedding_count(ch=ch)  # type: ignore[arg-type]
-    # The invariant's keys: the stub returns none, so a later page's read is added by hand.
+    await sw.high_with_chunk_count(org="o", namespace="n", ch=ch)  # type: ignore[arg-type]
+    await sw.high_with_chunk_count(ch=ch)  # type: ignore[arg-type]
+    # The invariants' keys: the stub returns none, so a later page's read is added by hand.
     await sw.retire_under_high(org="o", namespace="n", page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
     await sw.retire_under_high(page_size=10, max_keys=None, ch=ch)  # type: ignore[arg-type]
-    later = sweep_sql.high_with_embedding_keys_sql(org="o", namespace="n", after=sweep_sql.SORT_KEY)
+    later = sweep_sql.under_high_keys_sql(org="o", namespace="n", after=sweep_sql.SORT_KEY)
     after = {f"after_{col}": "x" for col in sweep_sql.SORT_KEY}
     ch.calls.append((later, {"lim": 10, "org": "o", "ns": "n"} | after))
     await ir.integrity_counts(ch=ch)  # type: ignore[arg-type]

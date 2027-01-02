@@ -70,9 +70,11 @@ those escapes is re-embedded by `memory.reindex`
 Long values are split into verbatim chunks (`chunks_written`): any value whose stored JSON
 runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix. The
 stored JSON writes each non-ASCII character as a six-character escape, so a non-ASCII text
-is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A
-knowledge document is chunked on its headings and searched with its section. Store the
-document in [knowledge](../knowledge.md) and one short claim in memory.
+is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A long
+value is split into no chunk while the same agent and user hold a `high` memory at its
+key, under this session or another. A knowledge document is chunked on its headings and
+searched with its section. Store the document in [knowledge](../knowledge.md) and one
+short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
 (32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects

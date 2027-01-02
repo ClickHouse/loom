@@ -769,7 +769,7 @@ async def test_the_ask_chunk_lookups_serve_no_chunk_that_reads_as_a_credential()
             {"memory_key": "chunk:s:2", "content_excerpt": "deploy notes"},
         ]
 
-    rows = await _plain_chunks(find, limit=2, org="o")
+    rows = await _plain_chunks(find, limit=2, org="o", namespace="n")
     assert [r["memory_key"] for r in rows] == ["chunk:s:1", "chunk:s:2"]
     assert asked == [2 + _HELD_MARGIN]
 
