@@ -267,23 +267,26 @@ class FailedTreatment(TestCase):
             with self.subTest(mode=mode, loaded=loaded, agent=agent):
                 self.assertIs(self.record(mode, loaded, agent)["failed_treatment"], failed)
 
-    def test_every_failed_treatment_counts_wherever_it_ran(self):
-        def entries(*attempts):
-            return [
+    def test_any_failed_treatment_so_far_stops_the_run(self):
+        miss, hit, base = ("natural", True), ("natural", False), ("baseline", False)
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for attempts, stops in (
+            ((), False),
+            ((hit, base), False),
+            ((miss,), True),
+            ((hit, base, miss), True),
+        ):
+            rows = [
                 {"order": order, "result": {"mode": mode, "failed_treatment": failed}}
                 for order, (mode, failed) in enumerate(attempts)
             ]
-
-        miss, hit, base = ("natural", True), ("natural", False), ("baseline", False)
-        for attempts, misses in (
-            ((), 0),
-            ((hit, base), 0),
-            ((miss,), 1),
-            ((miss, hit, base), 1),
-            ((miss, base, miss), 2),
-        ):
+            (output / "live-attempts.json").write_text(json.dumps(rows))
             with self.subTest(attempts=attempts):
-                self.assertEqual(study.failed_treatments(entries(*attempts)), misses)
+                if stops:
+                    with self.assertRaisesRegex(study.TreatmentFailed, study.TREATMENT_STOP):
+                        study.check_treatment(output)
+                else:
+                    study.check_treatment(output)
 
     def test_main_reports_a_treatment_stop_inside_harbor_groups_as_a_stop(self):
         argv = ["one_shot", "run", "--output", "o", "--source-root", "s", "--owner", OWNER]
@@ -390,6 +393,12 @@ class LiveTreatmentStop(TestCase):
             path.unlink()
         self.run_job([hit, base, hit, base])
         self.assertEqual(self.intents(), 4)
+
+    def test_a_failed_treatment_on_the_last_attempt_stops_before_the_audits(self):
+        miss, base = ("natural", True), ("baseline", False)
+        with self.assertRaisesRegex(study.TreatmentFailed, study.TREATMENT_STOP):
+            self.run_job([base, miss])
+        self.assertEqual(self.intents(), 2)
 
     def test_the_stop_comes_before_the_cache_expiry_wait(self):
         miss = ("natural", True)

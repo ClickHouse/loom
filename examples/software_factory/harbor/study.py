@@ -660,14 +660,11 @@ class TreatmentFailed(RuntimeError):
         self.reason = reason
 
 
-def failed_treatments(entries: list[dict]) -> int:
-    """The live export's attempts that were failed treatments; a baseline attempt is none."""
-    return sum(entry["result"].get("failed_treatment") is True for entry in entries)
-
-
 def check_treatment(output: Path) -> None:
-    """Before each live attempt and cache wait: stop once an attempt was a failed treatment."""
-    if failed_treatments(read(output / "live-attempts.json")):
+    """Before each live attempt and cache wait, and after the last attempt: stop once an
+    attempt was a failed treatment (a baseline attempt never is one)."""
+    entries = read(output / "live-attempts.json")
+    if any(entry["result"].get("failed_treatment") is True for entry in entries):
         raise TreatmentFailed(TREATMENT_STOP)
 
 
@@ -845,8 +842,9 @@ async def run(
     publish=None,
 ):
     """Run one job's trials. In the live job, `spend_check` runs before each attempt and
-    blind judgment and may stop the run, as a failed treatment does; `publish`
-    runs at the start and after each."""
+    blind judgment and may stop the run; a failed treatment stops it before the next
+    attempt or cache wait, or after the last attempt. `publish` runs at the start and
+    after each."""
     protocol = read(protocol_path)
     verify(protocol)
     output = Path(protocol["output_root"])
@@ -998,6 +996,8 @@ async def run(
         await job.run()
     summary = export(protocol, kind)
     if kind == "live":
+        # A failed treatment on the last attempt has no next attempt to stop before.
+        check_treatment(output)
         costs = await asyncio.to_thread(
             audit_provider_costs, protocol, read(output / "live-attempts.json")
         )

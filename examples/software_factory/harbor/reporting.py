@@ -839,8 +839,8 @@ def _generate(
     text += (
         report["timing"]
         + "\n\nCost uses Claude Code session totals. Spend per verified solve includes "
-        "spend on attempts that failed hidden tests. Provider cache reads and writes are "
-        "recorded as observed.\n\n"
+        "spend on attempts that failed or could not be graded; failed treatments are left "
+        "out. Provider cache reads and writes are recorded as observed.\n\n"
     )
     text += " · ".join(f"[{key}]({value})" for key, value in links.items()) + "\n\n"
     text += "## Loom engagement\n\n" + _engagement_table(primary).rstrip("\n")
