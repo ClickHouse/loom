@@ -99,9 +99,14 @@ def _function_body(fn_name: str) -> str:
     return inspect.getsource(getattr(sweeps, fn_name))
 
 
+def _stub_select() -> str:
+    """The select list of the stub read: the text before its FROM."""
+    return _function_body("_stub_rows").split("FROM loom.memory_embeddings FINAL", 1)[0]
+
+
 def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
     # find_embedding_stubs' FINAL read of the stubs it hands the worker
-    stub_select = _function_body("_stub_rows")
+    stub_select = _stub_select()
     for col in ("source_class", "verified", "conflict_checked_at", "content_sha256", "readers"):
         assert re.search(rf"\b{col}\b", stub_select), f"find_embedding_stubs omits {col}"
     assert "_stub_rows(" in _function_body("find_embedding_stubs")
@@ -109,7 +114,7 @@ def test_stub_and_orphan_selects_read_the_columns_the_carry_needs():
 
     # the orphan repair and memory.reindex read loom.memory, which has no
     # verified column; the class and the attestation state must come across
-    for fn in ("_orphan_heads", "find_memories_to_reindex"):
+    for fn in ("_orphan_heads", "_memories_to_reindex"):
         assert "_EMBEDDING_MIRROR_COLUMNS" in _function_body(fn), fn
     assert "m.readers" in _EMBEDDING_MIRROR_COLUMNS
     assert "m.source_class" in _EMBEDDING_MIRROR_COLUMNS
@@ -138,7 +143,7 @@ def test_the_fill_carries_every_column_the_mirror_names():
     from server.memory.store.sweeps import EMBEDDING_MIRROR
 
     assert set(EMBEDDING_MIRROR) - set(_carry_signals(_stub())) == {"content_excerpt"}
-    stub_select = _function_body("_stub_rows")
+    stub_select = _stub_select()
     unread = [c for c in EMBEDDING_MIRROR if not re.search(rf"\b{c}\b", stub_select)]
     assert not unread, f"the stub read omits {unread}"
 
