@@ -30,7 +30,10 @@ A token never reaches an argument or a document: `run_command` refuses a
 command line or a request that holds one before the command starts. The module
 reads no environment variable by name; the caller passes the tokens it holds.
 
-Process groups and signals are POSIX: the module runs on Linux and macOS.
+A command runs as the leader of a process group of its own, with a guard in the group
+(`bench/agent_watch.py`) that kills the group once the calling process is gone, so a caller
+killed or out of memory leaves no command running. Process groups and signals are POSIX: the
+module runs on Linux and macOS.
 """
 
 from __future__ import annotations
@@ -41,9 +44,11 @@ import math
 import os
 import shlex
 import signal
+import sys
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 CONTRACT = 1
@@ -62,6 +67,9 @@ CONFIGURATION_VALUE_MAX_CHARS = 200
 # A descendant that left the process group can hold a pipe open: the wait for the
 # pipes to end after the group is killed stops here.
 PIPE_DRAIN_S = 5.0
+# Starts the command with the guard beside it. It imports the standard library alone, and
+# runs by path under `-I -S`: no PYTHON* variable, site package or package path reaches it.
+WATCH = str(Path(__file__).resolve().with_name("agent_watch.py"))
 _READ_CHUNK = 65536
 _ENDPOINT_REQUIRED = ("base_url", "org", "run_id")
 _REDACTED = "***"
@@ -321,41 +329,65 @@ async def run_command(
 ) -> CommandResult:
     """Run `cmd` once on `request` and answer its reply, an `agent_error` or `over_budget`.
 
-    `cmd` is split without a shell and runs in a process group of its own, with
-    `env` as its whole environment. `secrets` are the caller's tokens and the
-    agent's: a command line or a request that holds one raises `ValueError`
-    before anything runs, and each is replaced in the kept end of standard error.
-    A request with no UTF-8 encoding raises `ValueError` before anything runs too.
-    At `max_seconds` the group gets the termination signal and, `grace_seconds`
-    later, the kill signal. Whatever the outcome, the group is killed before the
-    function returns.
+    `cmd` is split without a shell and runs as the leader of a process group of its own,
+    with `env` as its whole environment, and a guard in the group kills the group once this
+    process is gone. `secrets` are the caller's tokens and the agent's: a command line, a
+    request or an `LC_CTYPE` of `env` that holds one raises `ValueError` before anything
+    runs, and each is replaced in the kept end of standard error. A request with no UTF-8
+    encoding raises `ValueError` before anything runs too. At `max_seconds` the group gets
+    the termination signal and, `grace_seconds` later, the kill signal. Whatever the
+    outcome, the group is killed before the function returns.
     """
     argv = shlex.split(cmd)
     if not argv:
         raise ValueError("the agent command is empty")
     held = [secret for secret in secrets if secret]
     payload = json.dumps(request, ensure_ascii=False)
+    # The start passes LC_CTYPE as an argument (bench/agent_watch.py).
+    ctype = f"={env['LC_CTYPE']}" if "LC_CTYPE" in env else "-"
     for secret in held:
         if secret in cmd or any(secret in argument for argument in argv):
             raise ValueError("the agent command holds a token: a token is never an argument")
         if secret in payload:
             raise ValueError("the request holds a token: a token is never in a document")
+        if secret in ctype:
+            raise ValueError("LC_CTYPE holds a token: the command's start passes it as an argument")
     stdin_bytes = payload.encode()  # raises here, before the command starts
 
     program = os.path.basename(argv[0])
     started = time.monotonic()
+    # The guard reads the end of this pipe, whose write end only this process holds, as this
+    # process's death.
+    life_r, life_w = os.pipe()
     try:
         process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-S",
+            WATCH,
+            str(life_r),
+            str(os.getpid()),
+            ctype,
+            "--",
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=dict(env),
             start_new_session=True,
+            pass_fds=(life_r,),
         )
     except OSError as e:
+        os.close(life_w)
         detail = f"the command did not start: {type(e).__name__}"
         return CommandResult("agent_error", program, time.monotonic() - started, detail=detail)
+    except BaseException:
+        # Anything else, an argument refused before any fork or a cancel included: closing
+        # the write end lets a guard that started end what did.
+        os.close(life_w)
+        raise
+    finally:
+        os.close(life_r)
     assert process.stdin and process.stdout and process.stderr
 
     output, errors = bytearray(), bytearray()
@@ -388,10 +420,11 @@ async def run_command(
             _signal_group(process.pid, signal.SIGTERM)
             await asyncio.wait({ended}, timeout=grace_seconds)
     finally:
-        # The leader cannot leave its group, so the kill signal always ends it. The pipes
-        # end once every process that holds them has: what is left of standard output is
-        # read and dropped, and the wait is bounded.
+        # The leader cannot leave its group, so the kill signal always ends it, and the
+        # guard with it. The pipes end once every process that holds them has: what is left
+        # of standard output is read and dropped, and the wait is bounded.
         _signal_group(process.pid, signal.SIGKILL)
+        os.close(life_w)
         tasks.append(asyncio.ensure_future(_discard_rest(reading, process.stdout)))
         await asyncio.wait(tasks, timeout=PIPE_DRAIN_S)
         for task in tasks:
