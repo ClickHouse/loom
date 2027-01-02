@@ -49,8 +49,9 @@ _BUILDER = (
 )
 _STATISTICS = "a corpus statistic or a namespace-wide fact a reply reports: no row is served"
 _SHARED_COUNT = (
-    "a count kept once per namespace and served to each of its readers: it counts only "
-    "rows that carry no removal entry, which every reader of the namespace reads"
+    "a count, or a source's fields, kept once per namespace and served to each of its "
+    "readers: it reads only rows that carry no removal entry, which every reader of the "
+    "namespace reads"
 )
 _SHARED_REPORT = (
     "the clean-up report's groups, kept once per namespace and served to each of its "
@@ -546,6 +547,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:ranked",
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
+            "server.memory.store.past_time:_heads_taken",
+            "server.memory.store.past_time:_newest_per_asked",
+            "server.memory.store.past_time:_readable_per_key",
             "server.memory.store.past_time:_with_hidden_keys",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
@@ -586,12 +590,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.insights.store.ops:embedding_stub_count",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
-            "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search_bm25:_read",
@@ -752,6 +754,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.restore_backlog:_retire",
             "server.memory.store.restore_backlog:_slot_documents",
             "server.memory.store.restore_backlog:republish",
+            "server.memory.store.sensitivity_sweep_sql:high_with_embedding_keys_sql",
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
             "server.memory.store.sweeps:_orphan_heads",
@@ -778,7 +781,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:copies_marks",
-            "server.knowledge.store.catalog:copy_fields",
             "server.knowledge.store.catalog:copy_page",
             "server.knowledge.store.catalog:count_rows",
             "server.knowledge.store.catalog:source_link_hosts",
@@ -1367,6 +1369,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.catalog:copy_fields",
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
             "server.memory.store.names_replaced:_live_rows_sql",
@@ -1439,6 +1442,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a narrowing's read of what every memory version of an extractor's decision key at "
         "the mirror cites, whatever its labels, which tells a mining's review records from a "
         "copy's: it serves no row"
+    ),
+    "server.memory.store.decision_moves:redacted_keys": (
+        "a move's removal's read of which extractor's decision keys at its source hold a "
+        "redacted version, under either name and whatever their labels: a read with no "
+        "caller's scope, which returns keys and serves no row, and a key a label condition "
+        "left out would have a change request a redaction deleted there carried back"
+    ),
+    "server.memory.store.decision_sources:shadow_keys": (
+        "the lineage worker's read of the extractor's keys under a namespace's derived shadow "
+        "with their edges under the namespace, whatever their labels: a worker's read with no "
+        "caller, which finds the rows a purge of the namespace's name alone left there; it "
+        "returns keys, memory ids, versions and edge causes, never text, and a key it left "
+        "out would keep a purged decision's text in the shadow"
     ),
     "server.memory.store.decision_purge:versions_stating": (
         "the decision cascade's read of the memory versions of an extractor's decision key "

@@ -2434,7 +2434,7 @@ that drives them are in [entity identity](entity-identity.md).
 | `projection_repair`       | `memory_projection_failures` (Postgres: its jobs)            | The failed chunk, evidence and graph projections, triple follow-up and expiry mirror left over                | No  |
 | `orphan_vector_reconcile` | Live embedding rows whose memory is tombstoned or gone       | Tombstones on `memory_embeddings` and `entity_vectors` (no mutation)                                          | No  |
 | `memory_expiry_sweep`     | Rows past `expires_at`                                       | The `on_expire` action, and a projection failure for a search mirror that failed                              | No  |
-| `sensitivity_sweep`       | Recent rows from paths that skip detection                   | A labelled version; `high` rows' embedding rows tombstoned                                                    | No  |
+| `sensitivity_sweep`       | Recent rows that skipped detection; embedded `high` rows     | A labelled version; `high` rows' embedding rows tombstoned, and an embedded `high` row's chunks               | No  |
 | `profile_consolidation`\* | A user's preference and decision memories (namespace opt-in) | One non-searchable `profile` section, loaded by `profile.render` / `context.pack`                             | Yes |
 | `structured_profile`      | Users' facts in namespaces with a profile schema             | A new version of each user's `structured_profile` row, held to the schema                                     | Yes |
 | `reflection_distill`\*    | Recent sessions without an outcome                           | Outcome labels, then `reflection` memories hidden from unfiltered recall                                      | Yes |
@@ -3398,8 +3398,11 @@ live through admission and insertion. A failed later batch leaves earlier insert
 place; retrying the restore writes the snapshot again.
 An Undo checks before recording its acceptance. Tombstone-only copies remain allowed.
 
-Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head
-at T is the largest version at or before T. The cutoff is computed with integer
+Rollback restores heads, not exact state. `version` is a wall-clock stamp, so the head at
+T is the largest version at or before T. Where a version of the key above T, stored under
+the same name, carries an `anonymize` expiry's `redaction_reason`, it is the newest such
+version, since a read of the past withholds every version at or below that one; a key
+that was a delete at T then has no version at T. The cutoff is computed with integer
 epoch arithmetic, preserving each datetime microsecond without floating-point rounding.
 Naive datetimes are UTC; equivalent timezone representations have the same cutoff.
 With a retention window in force (`window_days` in `memory/app/past_time.py`), a T before

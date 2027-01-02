@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import inspect
 import os
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from xml.etree import ElementTree
 
 import clickhouse_connect
 import pytest
+from clickhouse_connect.datatypes.numeric import BFloat16
 from clickhouse_connect.driver.exceptions import DatabaseError, ProgrammingError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import ValidationError
@@ -26,6 +28,7 @@ from server.core import bm25, ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
 from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
+from tests.unit.test_ch_bfloat16_writes import ROUND_TRIP, stored_bits
 from tests.unit.test_word_split import TEXTS
 
 
@@ -789,6 +792,50 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
             assert refused_by_its_guard(refused.value), refused.value
         result = await client.query("SELECT k, s FROM t WHERE k >= 10 ORDER BY k")
         assert result.result_rows == [(10, "fenced"), (11, "fenced")]
+    finally:
+        await client.close()
+
+
+@_REAL_ENGINE
+async def test_a_bfloat16_column_round_trips_through_the_engine_bit_for_bit(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The numpy writer (`ch._encode_bfloat16_with_numpy`) stores the bits the driver's own
+    writer stores, through an insert and through a guarded batch's staged insert. Fails
+    when either path stores other bits, or empty vectors come back with values."""
+    columns = ["k", "i", "v"]
+
+    def rows(k: int) -> list[list[Any]]:
+        return [[k, i, v] for i, v in enumerate(ROUND_TRIP)]
+
+    client = chdb.AsyncChdbClient(size=2, client_settings={"session_timezone": "UTC"})
+    try:
+        await client.command(
+            "CREATE TABLE bf16 (k UInt8, i UInt8, v Array(BFloat16)) "
+            "ENGINE = MergeTree ORDER BY (k, i)"
+        )
+        await client.insert("bf16", rows(1), column_names=columns)
+        with monkeypatch.context() as patch:
+            own = inspect.unwrap(BFloat16._write_column_binary)
+            assert own is not BFloat16._write_column_binary
+            patch.setattr(BFloat16, "_write_column_binary", own)
+            await client.insert("bf16", rows(2), column_names=columns)
+        await client.fenced_insert(
+            "bf16",
+            rows(3),
+            column_names=columns,
+            column_type_names=["UInt8", "UInt8", "Array(BFloat16)"],
+            condition="1 = 1",
+            settings={},
+        )
+        result = await client.query(
+            "SELECT k, arrayMap(x -> reinterpretAsUInt32(toFloat32(x)), v) FROM bf16 ORDER BY k, i"
+        )
+        stored = {
+            k: [list(bits) for key, bits in result.result_rows if key == k] for k in (1, 2, 3)
+        }
+        expected = stored_bits(ROUND_TRIP)
+        assert stored == {1: expected, 2: expected, 3: expected}
     finally:
         await client.close()
 

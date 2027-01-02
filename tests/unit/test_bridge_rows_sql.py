@@ -28,7 +28,17 @@ def _local_ch(*rows: str) -> LocalCH:
 
 
 def _ask(**kw: Any) -> Any:
-    return SimpleNamespace(org="o", namespace="n", agent="a", user_id="u", session_id=None, **kw)
+    return SimpleNamespace(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        user_id="u",
+        session_id=None,
+        session_ids=[],
+        run_id=None,
+        **kw,
+    )
 
 
 @pytest.mark.parametrize(

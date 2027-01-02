@@ -352,7 +352,15 @@ def test_note_closer_from_request_uses_the_named_consumer() -> None:
 
 def _ctx(**overrides: Any) -> SimpleNamespace:
     inp = SimpleNamespace(
-        org="o", namespace="n", agent="clickgap", auto_touch=True, run_id=None, session_id=None
+        org="o",
+        namespace="n",
+        agent="clickgap",
+        scope="private",
+        auto_touch=True,
+        run_id=None,
+        user_id=None,
+        session_id=None,
+        session_ids=[],
     )
     for k, v in overrides.items():
         setattr(inp, k, v)
@@ -388,6 +396,12 @@ def _run_auto_touch(
         ns_keys: dict[str, list[str]],
         *,
         event_type: str,
+        scope: Any,
+        read_agent: str | None,
+        user_id: str | None,
+        session_id: str | None,
+        session_ids: list[str],
+        run_id: str | None,
         agent: str = "",
         consumer: str | None = None,
         label: Any = None,

@@ -178,7 +178,7 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert (row["source_uri"], row["source_id"]) == (URI, DIRECT)
     assert first.group is not None and bytes(row["access_group"]) == first.group.id
     assert (row["revision"], row["content_sha256"]) == (1, first.content_sha256)
-    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == b""
+    assert row["key_no"] >= 1 and row["wrapped_key"] and row["enc"] == ""
     assert (row["agent"], row["user_id"], row["session_id"]) == ("-", "-", "-")
     version = head.content_version
     [log] = await _logs(entry)

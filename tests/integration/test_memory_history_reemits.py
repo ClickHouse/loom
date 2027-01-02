@@ -99,7 +99,8 @@ async def test_reemits_are_left_out_and_edits_stay(control_plane_url, mint_test_
         assert first and second and first != second, reviewed
 
         # Verify, edit, verify again within one second: the same verifier and timestamp,
-        # a new attested hash.
+        # a new attested hash. The edit carries the attestation of the text it replaced,
+        # and the history serves a hash on the version whose text it names.
         await a.memory.set("e", "draft")
         await _history(a, "e", 1)
         assert (await a.memory.verify("e")).get("changed")
@@ -107,8 +108,12 @@ async def test_reemits_are_left_out_and_edits_stay(control_plane_url, mint_test_
         assert (await a.memory.verify("e")).get("changed")
         edited = await _history(a, "e", 4)
         assert edited[0]["verified_sha256"] == edited[0]["content_sha256"], edited
+        assert (edited[1]["verified_sha256"], edited[1]["verified_by"]) == (
+            "",
+            edited[2]["verified_by"],
+        ), edited
         assert (
-            edited[1]["verified_sha256"]
+            edited[2]["verified_sha256"]
             == edited[2]["content_sha256"]
             != edited[0]["content_sha256"]
         ), edited

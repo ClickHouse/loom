@@ -125,7 +125,15 @@ async def usage(
     ch = RecordedCH(*USAGE_TABLES, *rows)
     monkeypatch.setattr(payload, "get_client", lambda: ch)
     asked = SimpleNamespace(
-        include_usage=True, org=ORG, namespace=NS, user_id=None, session_id=None
+        include_usage=True,
+        org=ORG,
+        namespace=NS,
+        scope="namespace",
+        agent="",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        run_id=None,
     )
     await payload._fill_hit_usage(hits, asked)
     return [vars(h) for h in hits], len(ch.answers)

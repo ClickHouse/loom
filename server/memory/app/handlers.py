@@ -443,10 +443,19 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
     # The passage is built from several chunks: it takes the strictest of their classes,
-    # each read with its parent key's rows under any identity of the namespace.
+    # each read with its parent key's rows under any agent, session and run of the
+    # namespace, inside the read's user bound: a row of another user classes no chunk.
     copied = chunk_class(
         *await with_parent_classes(
-            rows, org=input.org, namespace=input.namespace, session_id=None, session_ids=[], ch=ch
+            rows,
+            org=input.org,
+            namespace=input.namespace,
+            agent="*",
+            user_id=bound,
+            session_id=None,
+            session_ids=[],
+            run_id=None,
+            ch=ch,
         )
     )
 
@@ -3562,6 +3571,8 @@ async def _memory_get_by_id_at(
     )
     if collection and not item:
         return missing()
+    if collection:
+        decision_mirror.note_admitted_item(input.org, collection, namespace, key[3], item)
     read = await past_time.read_keys(
         input.org,
         namespace,
@@ -3827,10 +3838,16 @@ async def handle_memory_get_by_id(
 
 async def _per_item_admitted(org: str, collection: str, mirror: str, row: Any) -> str:
     """The item `row`, read by id in `collection`'s mirror, governs from when it is a
-    per-item decision the list of that item admits the caller to now; '' otherwise."""
+    per-item decision the list of that item admits the caller to now; '' otherwise. An
+    admitted decision's key and item then ride the call's access rows under the collection
+    (`decision_mirror.note_admitted_item`)."""
     if row.memory_type != "decision":
         return ""
-    return await decision_mirror.admitted_item(org, collection, mirror, str(row.memory_key))
+    key = str(row.memory_key)
+    item = await decision_mirror.admitted_item(org, collection, mirror, key)
+    if item:
+        decision_mirror.note_admitted_item(org, collection, mirror, key, item, row)
+    return item
 
 
 def _as_per_item(out: MemoryGetByIdOutput, collection: str) -> None:

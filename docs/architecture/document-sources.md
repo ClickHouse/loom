@@ -334,8 +334,13 @@ listing, the write rate and the counts of the last good passes of a source with 
 connection or assigned to a worker subject whose copies every reader of the namespace
 reads. Any other source's counts describe copies only some readers may read: every caller
 gets `scope: admitted` with only the documents they may read, which the catalogue counts
-from its card. A source's last good passes go only to a caller shown its `sync` block,
-read from the passes of the last seven days
+from its card. A document of a source with a shared connection can carry a removal entry,
+and a copy of an assigned source whose copies live in the namespace carries its upload's
+label; a pass counts each for every reader, so a caller whose labels may hide a document
+of the namespace, or could not be read, gets `scope: admitted` with no figure, as the card
+counts every document too (`source_passes.counts_shown_to`, [counts over every
+document](labels.md#counts-over-every-document)). A source's last good passes go only to a
+caller shown its `sync` block, read from the passes of the last seven days
 ([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
 
 ### What Loom has not read
@@ -397,7 +402,10 @@ chat channels: `all_private`); only such a source lists private items.
 alone (`answers`): the shared part, byte-identical whether or not the listing noted private
 entries, so nothing an admin receives is computed from one. For a source whose every item is
 private the admin gets `private_only: true` with no counts, from the source's configuration
-and with no read, so it is never told that the listing read everything. List and inspect
+and with no read, so it is never told that the listing read everything. Of a source
+assigned with namespace access, an admin whose labels may hide a document of the namespace,
+or could not be read, gets the listing alone with every reason in `uncounted`
+([labels](labels.md#reading-labelled-rows)). List and inspect
 both carry the keep-out lines in `items`, and inspect adds the sampled rows of the source's
 namespace, which holds the shared part's rows alone. A failed read answers `unread: null`
 and names `unread_failed` in `degraded`.
@@ -1514,16 +1522,20 @@ it, and a trust never makes an agent's namespace over a name that holds an activ
 which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included. That
-subject sends the assignment again from the API, with `loom knowledge source assign`,
-or with **Edit assignment** on the dashboard's Sources list, which edits the items and
+subject sends the assignment again from the API, with `loom knowledge source assign`, or
+with **Edit assignment** on the dashboard's Sources list, which edits the items and
 `max_documents` and saves only an assignment the preview answered.
-`knowledge.source.list` and `inspect` show it to every reader of the namespace, since
-it holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
+`knowledge.source.list` and `inspect` show it to every reader of the namespace, since it
+holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
 `worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
-and its `sync`. `add`, `update`, `check`, `rotate`, the push ops and the sealed
-registration's ops refuse it as they refuse any worker source. An assignment names no
-owner, so no owner's deletion can have removed it: no restore check counts it, and a
-restore leaves it as the backup held it.
+and its `sync`. A copy carries its upload's label, so a reader whose labels may hide a
+document of the namespace, or could not be read, is shown none of the turn's counts, held
+puts, `profile_changed`, `copies_expired_at` or `last_full_at` in `sync`, as for a mirrored
+assignment, and its entry says `counts_withheld`
+([labels](labels.md#reading-labelled-rows)). `add`, `update`,
+`check`, `rotate`, the push ops and the sealed registration's ops refuse it as they
+refuse any worker source. An assignment names no owner, so no owner's deletion can have
+removed it: no restore check counts it, and a restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
@@ -2049,8 +2061,9 @@ recorded under, the suite, its revision and what its results say. The entry is b
 from the refusal as the server holds it, so it carries the state and the counts
 whatever the caller was served. `knowledge.source.list` and `inspect` serve the record
 as `sync.checks_held` (the first 20 by address) and `sync.checks_held_total`, to every
-reader of the namespace; a token narrowed below the namespace reads no state and no
-counts.
+reader of the namespace but, of a source whose copies live in the namespace, one whose
+labels may hide a document of the namespace, or could not be read; a token narrowed below
+the namespace reads no state and no counts.
 
 - **The key.** An entry is keyed by the 64 hex characters that end the copy's address.
   It holds no document id and no upstream revision, each of which may be 2,048 bytes:
@@ -2214,19 +2227,22 @@ and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names
 resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
 writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
-The subject that assigned the source pauses and resumes it with
-`knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
-else, a platform admin included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value
-the assignment already holds writes nothing. A pause needs the writer role. A resume
-restarts the worker subject's writes, so it needs namespace administration, the role
-`worker_assign` needs: the assigning subject without it is answered `AUTH_INSUFFICIENT`
-(403). Nothing verifies a paused source, so the copies it holds
-[expire](#copies-of-a-connection-nobody-verified): the pause answers `copies: expiring`
-with `copies_withheld_at` and `copies_delete_at`, the two times the source's list entry
-shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
-`inspect` answers the assignment's `ref`, `generation`,
-`profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
-`assignment`.
+The subject that assigned the source pauses and resumes it with `knowledge.source.update`
+(`paused`), under the rule a re-sent assignment has: anyone else, a platform admin
+included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value the assignment already
+holds writes nothing. A pause needs the writer role. A resume restarts the worker subject's
+writes, so it needs namespace administration, the role `worker_assign` needs: the assigning
+subject without it is answered `AUTH_INSUFFICIENT` (403). Nothing verifies a paused source,
+so the copies it holds [expire](#copies-of-a-connection-nobody-verified): the pause answers
+`copies: expiring` with `copies_withheld_at` and `copies_delete_at`, the two times the
+source's list entry shows, or `copies: none` when it holds no copy the caller's labels let
+it read. The pause decides what it answers before it is stored, and to a caller whose
+labels may hide a document of the namespace, or could not be read
+(`served_counts.counts_whole`), it answers `expiring` with the two times and
+`counts_withheld` true, with no count read, as a removal answers `retiring`; it never
+refuses for the label scope. A resume answers `copies: kept`. `inspect` answers the assignment's `ref`,
+`generation`, `profile_digest`, `selection` and `changed_since` to the subject that
+assigned it, in `assignment`.
 
 The seven ops have their own rate classes, apart from the knowledge buckets a reader
 draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
@@ -2262,17 +2278,20 @@ Under the namespace's source lease the request writes the row inactive and queue
 retirement entry with `reason` `removed`, filed under the namespace itself. It then takes
 the source's turn lease and retires the copies in pages of up to 500, the bound of
 `knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
-`knowledge.delete` audit row that carries the source id, the count and the reason. Under the
-Postgres authority the copies also include those a sync turn committed whose publication to
-ClickHouse is still owed or parked: each is retired from its newest commit, in pages after
-the ones ClickHouse lists. The answer's `documents_pending` is the number of copies still
-live. Under the Postgres authority it adds the owed copies left: it can count a copy twice
-or count one whose tombstone is not yet published, and past 500 owed copies it is a lower
-bound. A sync turn in flight holds the turn lease, so the request retires nothing and
-the worker finishes. A lease or a page that fails in the request is logged and the request
-still answers the count: the row is already inactive and the entry queued, so the removal
-stands and the worker finishes. The op's latency budget prices this request as its
-`assigned` shape, apart from every other removal.
+`knowledge.delete` audit row that carries the source id, the count and the reason. Under
+the Postgres authority the copies also include those a sync turn committed whose
+publication to ClickHouse is still owed or parked: each is retired from its newest commit,
+in pages after the ones ClickHouse lists. The answer's `documents_pending` is the number of
+copies still live. Under the Postgres authority it adds the owed copies left: it can count
+a copy twice or count one whose tombstone is not yet published, and past 500 owed copies it
+is a lower bound. A caller whose labels may hide a document of the namespace is answered
+null with `documents_withheld`: the pages go in address order, hidden copies included, so
+which copies it reads are left depends on the hidden ones
+([labels](labels.md#counts-over-every-document)). A sync turn in flight holds the turn lease, so
+the request retires nothing and the worker finishes. A lease or a page that fails in the
+request is logged and the request still answers the count: the row is already inactive and
+the entry queued, so the removal stands and the worker finishes. The op's latency budget
+prices this request as its `assigned` shape, apart from every other removal.
 
 The `knowledge_source_retire` worker retires the rest the same way, under the turn lease and
 inside its pass bound. It clears the entry only when the entry is older than a sync turn's
@@ -2723,7 +2742,10 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
-list shows, beside `copy_counts.withheld_sources`.
+list shows, beside `copy_counts.withheld_sources`. The pass writes `copies_expired_at` and
+clears `last_full_at` only where the source holds a copy, so both go only where the list
+shows the source's turn counts: never for a mirrored assignment, and for a namespace
+assignment only to a caller whose labels hide no document of the namespace.
 
 ### What differs from a source read through the operator's worker
 
@@ -6545,8 +6567,13 @@ still passes the gate, and removes it when the re-read shows the reaction.
 **Threads no person wrote in.** With the source's bot thread rule on
 (`Controls.bot_threads`, set with `knowledge.source.update` and `bot_threads`), a thread
 the gate admits is not written when every turn of its render has author kind `bot`, unless
-the rule keeps its channel or one of its messages is by an author it keeps, named as
-`exclude_authors` names one (`_bot_only`). The render is the copy's: without the messages
+the rule keeps its channel, by its id or because the channel's name starts with one of the
+rule's prefixes, or one of its messages is by an author it keeps, named as
+`exclude_authors` names one (`_bot_only`). The name is the one the turn's channel lookup
+stored in the channel's entry before any leg reads the channel (`_Turn.channel_name`), so
+the rule follows a rename from the next turn; a channel whose entry holds no name (an
+archive import's channel the source does not read) matches no prefix, never through the
+channel id a title falls back to. The render is the copy's: without the messages
 past the retention cut-off, unless a legal hold covers the thread, and without those of
 the excluded authors. A reply round checks the opt-out reaction first. The turn counts
 each such thread in `skipped` and in `bot_threads_left_out`. A stored copy of one is
@@ -6555,11 +6582,16 @@ round, with cause `excluded_author` and the entry `bot_thread`
 (`slack_domain.BOT_THREAD_MARK`) as its rule id. No pass removes the stored copies when
 the rule changes. A thread left out with no copy is kept in the sync state at its
 revision (`slack_bot_threads_left_out`, a map keyed by document, so under the Postgres
-authority a turn writes only the entries it changed), under a digest of the rule's lists,
-`exclude_authors` and the retention days (`slack_bot_threads_lists`). A later listing at
-that revision, by leg 1 or by the daily walk, leaves it out again unread; a reply moves
-the revision, so the thread is read and written once a person replies, and a listing at
-another revision or of a stored copy drops the entry. So does a listing of a thread a
+authority a turn writes only the entries it changed), under a digest of the rule's
+channel and author lists, `exclude_authors` and the retention days
+(`slack_bot_threads_lists`). The digest leaves the prefixes out: whether one keeps a
+channel turns on the channel's current name, which a rename changes with no change to the
+rule, so every listing checks the rule's channel keep again instead
+(`_left_out_unchanged`), and that check is also what takes a thread back once a prefix is
+added. A later listing at that revision, by leg 1 or by the daily walk, leaves the thread
+out again unread unless the rule keeps its channel by then; a reply moves the revision, so
+the thread is read and written once a person replies, and a listing at another revision or
+of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
 messages the cut would remove, unless the rule left the thread out while a hold kept
 those messages in its render: that entry is stored as `{"revision": ..., "uncut": true}`
@@ -6572,7 +6604,12 @@ whose follow listing failed) are kept as they were. The map holds at most
 `knowledge_source_max_documents` entries, the threads that started first dropped first and
 counted in `bot_threads_forgotten`. The turn applies the rule only once every live process
 runs migration 415 (`BOT_THREADS_MIGRATION`), and until then a released hold keeps
-(`keep`) the copies it deferred under the rule.
+(`keep`) the copies it deferred under the rule. It applies the prefixes only once every
+live process runs migration 561 (`BOT_THREAD_PREFIXES_MIGRATION`), and a released hold
+judges a deferred copy by the same rule, reading the channel's name from the source's
+own sync state, a mirrored source's under its mirror and id, and keeps the copy (`keep`)
+while that state or its channel map cannot be read; a mirror's copy is judged by the rule
+of the source in the namespace the mirror serves.
 
 **Retention returns.** A thread removed for retention that gets a new reply is new
 content, but the walk never lists the days before the cut-off again. With retention set,
@@ -6738,7 +6775,8 @@ Each planned document meets, in order:
   rules (`rule`), the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote) and its bot thread rule
   (`bot_thread`, a thread whose every message left is a bot's, unless the rule keeps its
-  channel or one of its authors);
+  channel, by its id or by the name the source's sync holds for it, or one of its
+  authors);
 - the namespace's keep-out entries (`excluded: person`, by the message);
 - the source's refuse policy on the text the write would store, without the boilerplate
   the source's profile strips (`secret_refused`); a detector failure holds the text, as a
@@ -8116,7 +8154,9 @@ projects only. The turn is `source_sync_linear_teams`.
   streams' stamps and cursors, and `linear_removals` the page each removal reads next.
   `list` and `inspect` answer `teams` (at most 500, in name order) and `teams_total`,
   each team and its item judged as a channel is ([a private container in
-  listings](#a-private-container-in-listings)). A turn logs counts only.
+  listings](#a-private-container-in-listings)). A source with a shared connection
+  answers each team's `documents`, its turn's count over every issue, only to a caller
+  whose labels may hide no document of the namespace. A turn logs counts only.
 - **The probe.** An add or check refuses a team the credential does not see, samples
   one page of issues over the public teams, and answers how many private teams it
   withholds.

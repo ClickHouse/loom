@@ -398,7 +398,7 @@ export interface AssistantChart {
   receipt: string;
   /** The rows plotted, nulls included. */
   points: number;
-  /** True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown. */
+  /** True when a document set or dataset the result read was cut, a composite's query part's included, and y counts rows or values: its counts are at least those… */
   lower_bound: boolean;
   /** A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform. */
   spec: Record<string, unknown>;
@@ -407,8 +407,8 @@ export interface AssistantChart {
 export interface ChartDropped {
   /** The title it was declared with. */
   title: string;
-  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, or screened (the outbound… */
-  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "screened";
+  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts, rows_cut, counts_misassigned (a set the… */
+  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut" | "counts_misassigned" | "partial_values" | "screened";
 }
 
 export interface Clarification {
@@ -4259,7 +4259,7 @@ export interface CodeSearchInput {
   omit_pick_cause?: boolean;
   expand?: boolean;
   annotate?: boolean;
-  /** paths or preview lines. auto gives source, none cards. MCP defaults to places. */
+  /** paths or preview lines. auto gives source, none cards. */
   bodies?: "auto" | "none" | "preview" | "paths" | null;
   kind_prior?: "off" | "default" | "flat" | "structural" | "functions_first" | null;
   pr_leg_before?: string | null;
@@ -9813,6 +9813,7 @@ export interface InsightsQueryInput {
 export interface AnalysisColumn {
   name: string;
   type: string;
+  counts?: boolean;
 }
 
 export interface DocSetReport {
@@ -9822,6 +9823,7 @@ export interface DocSetReport {
   form?: "external" | "parameter";
   truncated?: boolean;
   cut?: DocSetCut | null;
+  tested?: boolean;
   resolve_ms?: number;
 }
 
@@ -10321,6 +10323,7 @@ export interface CatalogCard {
   tags?: string[];
   date_kind?: string;
   documents?: number | null;
+  counts_withheld?: boolean;
   facet_prefixes?: string[];
   mode?: ModeView | null;
   quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
@@ -15375,7 +15378,7 @@ export interface KnowledgeSourceSync {
   status?: string;
   reason?: string;
   verified_at?: string;
-  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
+  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never, and where the last turn's… */
   copies_expired_at?: string;
   /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and for a source assigned to a worker subject while such a… */
   last_full_at?: string;
@@ -16028,6 +16031,8 @@ export interface KnowledgeSourceBotThreads {
   keep_channels?: string[];
   /** Bot and member ids, as `exclude_authors` names them, whose threads are kept in any channel; none by default. */
   keep_authors?: string[];
+  /** Channel name prefixes, such as `alerts-` (1-80 characters once casefolded, no whitespace or `#`, matched case-insensitively), whose channels' bot-only threads… */
+  keep_channel_prefixes?: string[];
 }
 
 export interface RuleOut {
@@ -16124,7 +16129,7 @@ export interface KnowledgeSourceUnread {
   at: string;
   /** Items not read, by reason, only of the reasons counted: exact, except where a listing spans many turns (a Slack source's, a `notion` workspace's, a `github`… */
   counts?: Record<string, number>;
-  /** The reasons whose count could not be read. */
+  /** The reasons whose count could not be read, or is withheld from you. */
   uncounted?: string[];
   /** Whether the sample leaves out an address the listing noted, or on inspect its rows expired; counts with no address never set it. */
   truncated?: boolean;
@@ -16319,7 +16324,7 @@ export interface KnowledgeSourceInspectOutput {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
@@ -16339,7 +16344,7 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
@@ -16373,11 +16378,11 @@ export interface KnowledgeSourceInspectOutput {
   unread?: KnowledgeSourceUnread | null;
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins… */
   archive_imports?: KnowledgeSourceArchiveImport[];
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source… */
   withheld_n1?: number | null;
   /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a… */
   profile?: SourceProfile | null;
@@ -16499,7 +16504,7 @@ export interface KnowledgeSourceEntry {
   secret_allow_pattern_count?: number;
   /** Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. */
   exclude_authors?: string[] | null;
-  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null… */
+  /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels, channel name prefixes and authors whose such… */
   bot_threads?: KnowledgeSourceBotThreads | null;
   /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role… */
   disclosure?: string;
@@ -16517,7 +16522,7 @@ export interface KnowledgeSourceEntry {
   rules?: RuleOut[] | null;
   /** Decisions mined from this source's documents that were retired, deleted for good or kept after their document was removed; null when the counts could not be… */
   cascade?: CascadeCounts | null;
-  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's retention, store check, exclusion rules and turn… */
+  /** True when your labels may hide a document of the namespace, or could not be read, so the counts the source's sync turns, decision mining, retirements… */
   counts_withheld?: boolean | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
@@ -16547,11 +16552,11 @@ export interface KnowledgeSourceEntry {
   last_good_pass?: KnowledgeSourcePass[];
   /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or… */
   unread?: KnowledgeSourceUnread | null;
-  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only, and none of a source assigned with… */
   access_missing?: number | null;
-  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and… */
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, left… */
   access_stale?: number | null;
-  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only. */
+  /** Documents the worker kept back in its last turn because the server stored no access lists or took no files; namespace admins only, and none of a source… */
   withheld_n1?: number | null;
   /** Every reference extractor the source's profile runs, with its origin, version and counters since that version first ran; the counters read zero where the… */
   extractors?: SourceExtractor[];
@@ -16623,7 +16628,7 @@ export interface KnowledgeSourcePresentable {
 }
 
 export interface KnowledgeSourceCopyCounts {
-  /** Assigned sources whose copies were retired for their age (`sync.copies_expired_at`) within the last seven days. */
+  /** Assigned sources whose copies were retired for their age within the last seven days, counted over those whose `sync.copies_expired_at` you are shown. */
   expired_sources_week?: number;
   /** Assigned sources for which `sync.silent` holds. */
   silent_sources?: number;
@@ -16694,7 +16699,7 @@ export interface OrgSourceRow {
   detail?: string;
   rate?: KnowledgeSourceRate | null;
   can_retry?: boolean;
-  /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, and before a turn that read its… */
+  /** The source's failed items by class, as knowledge.source.list shows them; null for a source a worker syncs, a mirrored source, before a turn that read its waits… */
   failed_counts?: FailedCountsOut | null;
   /** The last turn's sync status, as knowledge.source.list shows it: ok, failed, rate_limited, upstream_disabled and the others; empty before any turn. */
   status?: string;
@@ -16708,7 +16713,7 @@ export interface OrgSourceRow {
   last_success_age_s?: number | null;
   /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose… */
   first_full_at?: string;
-  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose… */
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, for a source whose… */
   last_full_at?: string;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
@@ -17020,7 +17025,7 @@ export interface KnowledgeSourceRemoveOutput {
   name: string;
   documents_pending?: number | null;
   documents_on_hold?: number | null;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   documents_withheld?: boolean;
   change_id?: string;
@@ -17259,7 +17264,7 @@ export interface KnowledgeSourceSyncNowOutput {
   enabled?: boolean;
   /** The earliest time the request worker starts this source's sync pass, ISO UTC; empty when the request waits for the sync worker's next round (a source that is… */
   starts_after?: string;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   /** With `retry`: the items of each class asked for that get one more try, counted when the request was recorded. A class asked for while a retry request for… */
   requeued?: Record<string, number> | null;
@@ -17652,12 +17657,14 @@ export interface KnowledgeSourceUpdateOutput {
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
   author_tag_types?: string[] | null;
   probe?: KnowledgeSourceProbe;
-  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a… */
+  /** What the call does to the source's stored copies: a worker source's `kept`, `retiring`, `expiring` or `none`, of an assigned source's copies in the namespace… */
   copies?: string;
   /** With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_withheld_at?: string;
   /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_delete_at?: string;
+  /** True where your labels may hide a document of the namespace, or could not be read, so a count over every document was not made: with `copies` `expiring`… */
+  counts_withheld?: boolean;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   read_floor_days?: number | null;
@@ -18693,7 +18700,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   permission_lag_bound_default_s?: number;
   /** How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is… */
   switch?: "" | "narrow" | "widen";
-  /** With a switch: the source's live copies now, where they live now. */
+  /** With a switch: the source's live copies now, where they live now; in the namespace, those the caller's labels let it read. */
   copies?: number;
   /** With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. */
   access_stale?: number;

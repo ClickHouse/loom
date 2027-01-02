@@ -2530,11 +2530,11 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   a run that was cut short, or in which a case skipped or none ran, writes no section; the
   run names the file whole and runs without xdist. The cases need what CI's
   `tenant-isolation` job gives its server and the suite in a Postgres mode
-  (`.github/workflows/ci.yml`), among them auth on, `LOOM_TRUSTED_CALLERS=gateway`, a code
-  repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`, and the test end-user issuer's
-  variables (`python -m tests.end_user_issuer <dir>`). The server also needs delegation on
-  (`LOOM_AUTH_DELEGATION_ENABLED=true`), which that job leaves off: the delegated read case
-  (`test_a_delegated_read_labels_an_item_as_its_person_reads_it`) skips without it. The
+  (`.github/workflows/ci.yml`), among them auth on, delegation on
+  (`LOOM_AUTH_DELEGATION_ENABLED=true`, without which the delegated read case
+  `test_a_delegated_read_labels_an_item_as_its_person_reads_it` skips),
+  `LOOM_TRUSTED_CALLERS=gateway`, a code repo at `LOOM_CODE_ORG` and `LOOM_CODE_NAMESPACE`,
+  and the test end-user issuer's variables (`python -m tests.end_user_issuer <dir>`). The
   command deselects the cases that skip under the Postgres authority, which
   `LEAKAGE_LEFT_OUT` in `bench/content_scale_gates.py` lists by test function with the
   reason; the gate fails any other case left out.
@@ -3087,17 +3087,20 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   10^5 chunks, on writer replicas of 2 × 32 vCPU, with
   `knowledge_content_recount_now_concurrency` and `knowledge_content_recount_range_postings`
   at their defaults, 8 and 5 × 10^7. Each namespace is then one term range, so its recount
-  gains only from the restore bringing 8 namespaces back at once. The figures record how the
-  run was set up: the shard's chunks (`chunks`), its namespaces (`namespaces`), its largest
-  namespace's word postings (`largest_namespace_postings`, the namespace's `sum(postings)`
-  in `term_df` where `term` is not 0, which the recount plans its ranges from), the vCPU the
-  recount ran on in all (`recount_vcpu`) and the two settings' values (`range_postings`,
-  `concurrency`). A run with fewer than 10^9 chunks, a namespace of more than 5 × 10^7 word
-  postings, which would read more than one range, fewer than 64 vCPU, or other namespaces or
-  settings fails the check that the shard was restored as the runbook says, and its remedy
-  is the run done again as the runbook says. They record how it went: the shard's seconds
-  from its restore's start to its serving again (`serving_s`), the seconds each of its
-  `term_df` recount's ranges ran, summed over them (`recount_range_s`), its word postings
+  gains only from the restore bringing 8 namespaces back at once. The restore brings back no
+  more namespaces at once than its process's Postgres pool holds, so the restoring process's
+  `pg_pool_max_size` must be at least 8. The figures record how the run was set up: the
+  shard's chunks (`chunks`), its namespaces (`namespaces`), its largest namespace's word
+  postings (`largest_namespace_postings`, the namespace's `sum(postings)` in `term_df` where
+  `term` is not 0, which the recount plans its ranges from), the vCPU the recount ran on in
+  all (`recount_vcpu`), the restoring process's Postgres pool (`pg_pool_max_size`) and the
+  two settings' values (`range_postings`, `concurrency`). A run with fewer than 10^9 chunks,
+  a namespace of more than 5 × 10^7 word postings, which would read more than one range,
+  fewer than 64 vCPU, a Postgres pool below `concurrency`, or other namespaces or settings
+  fails the check that the shard was restored as the runbook says, and its remedy is the run
+  done again as the runbook says. They record how it went: the shard's seconds from its
+  restore's start to its serving again (`serving_s`), the seconds each of its `term_df`
+  recount's ranges ran, summed over them (`recount_range_s`), its word postings
   (`recount_postings`) and one range statement's postings a second over the threads it ran
   on (`recount_thread_postings_per_s`). The pooled shard must serve within the 4 hours. Its
   recount's ranges share the restore's `concurrency` slots with its namespaces' other steps,
@@ -3107,9 +3110,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
   the 4 hours, and the vCPU in all the needed rate takes at that rate a thread. A late
   shard's remedy names what overran. When the vCPU the recount ran on give the needed rate,
   it is more statements at once on the same vCPU, through a higher default
-  `knowledge_content_recount_now_concurrency`, since the check holds the run to the default.
-  Otherwise no recount on the recovery compute makes up for the time, and the remedy names
-  the shard's other steps: its copy and each namespace's own.
+  `knowledge_content_recount_now_concurrency` with a `pg_pool_max_size` at least as high,
+  since the check holds the run to the default. Otherwise no recount on the recovery compute
+  makes up for the time, and the remedy names the shard's other steps: its copy and each
+  namespace's own.
 
 #### Rung H3
 

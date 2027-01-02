@@ -11,9 +11,12 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from bench import memoryagentbench  # noqa: E402
 from bench.memoryagentbench import (  # noqa: E402
     CHUNK_TOKENS,
     SPLITS,
@@ -30,6 +33,13 @@ from bench.memoryagentbench import (  # noqa: E402
     summarize,
     task_of,
 )
+
+
+@pytest.fixture(autouse=True)
+def _chars_per_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gpt-4o-mini encoding is a file tiktoken fetches at first use, and a unit test
+    reaches no network, so these count four characters a token."""
+    monkeypatch.setattr(memoryagentbench, "_encoder", lambda: None)
 
 
 def test_protocol_constants_match_the_paper() -> None:
