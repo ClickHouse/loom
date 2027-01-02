@@ -148,6 +148,7 @@ def _uses(node: Any, source: bytes, field: str) -> bool:
             "argument_list",
             "parenthesized_expression",
             "binary_expression",
+            "unary_expression",
             "return_statement",
             "ternary_expression",
         }:
@@ -204,7 +205,10 @@ def _readers(setting: _Setting, source: bytes) -> list[Symbol]:
     private = stored = False
     lines = set()
     for node in members[0].named_children:
-        if node.type == "field_declaration" and _modifiers(node) == {"private"}:
+        if node.type == "field_declaration":
+            mods = _modifiers(node)
+            if "private" not in mods or mods.intersection({"static", "final"}):
+                continue
             private |= any(
                 part.type == "variable_declarator"
                 and node_text(part.child_by_field_name("name"), source) == field

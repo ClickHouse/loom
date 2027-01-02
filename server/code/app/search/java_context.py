@@ -79,7 +79,7 @@ def matches_receiver(text: str, receiver: str, owner: str) -> bool:
     if not _receiver(receiver, owner):
         return False
     # In "Does reader.read()" the word before the call is not a type declaration.
-    declarations = re.sub(rf"\b{receiver}(?= *\. *[a-z]\w* *\()", "", text.replace("`", ""))
+    declarations = re.sub(rf"\b{receiver}(?= *\. *[a-z]\w* *\()", "", text)
     return _variable_type(declarations, receiver, implied=owner) == owner
 
 

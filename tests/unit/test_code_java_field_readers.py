@@ -106,6 +106,43 @@ def _case(
     return repo, state, [*ranked, setter]
 
 
+@pytest.mark.parametrize(
+    "modifier",
+    [
+        "@Nullable private",
+        "private @Nullable",
+        "@Check(value = 1) private",
+        "private volatile",
+        "private transient",
+    ],
+)
+async def test_a_private_field_can_have_other_modifiers(
+    monkeypatch: pytest.MonkeyPatch, modifier: str
+) -> None:
+    code = _CODE.replace("private String", f"{modifier} String")
+    repo, st, rows = _case(monkeypatch, code)
+    order = await _order(repo, st, rows, _QUERY, 5)
+    assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
+
+
+@pytest.mark.parametrize("name", ["replacement", "this.replacement"])
+async def test_a_negated_setting_selects_the_branch(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    code = (
+        _CODE.replace("String replacement;", "boolean replacement;")
+        .replace("char ch", "boolean ch")
+        .replace("String.valueOf(ch)", "ch")
+        .replace("'z'", "false")
+        .replace("value.isEmpty()) return clean(replacement)", f'!{name}) return "none"')
+        .replace("public String current", "public boolean current")
+    )
+    repo, st, rows = _case(monkeypatch, code)
+    query = _QUERY.replace("'x'", "false")
+    order = await _order(repo, st, rows, query, 5)
+    assert [u.unit_id for u in order[:3]] == ["1", "replaceWith", "apply"]
+
+
 @pytest.mark.parametrize("prefix", ["What does", "Does"])
 async def test_setting_and_consumer_fit_beside_the_leading_result(
     monkeypatch: pytest.MonkeyPatch,
@@ -292,6 +329,7 @@ async def test_a_shared_prefix_is_not_the_whole_configuration(
     [
         ("private String replacement;", "public String replacement;"),
         ("private String replacement;", "private static String replacement;"),
+        ("private String replacement;", "private final String replacement;"),
         ("String apply(", "static String apply("),
         ("String apply(String value)", "String apply(String value, String replacement)"),
         ("if (value.isEmpty())", 'String replacement = "local"; if (value.isEmpty())'),
