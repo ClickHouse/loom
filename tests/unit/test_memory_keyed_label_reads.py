@@ -1109,13 +1109,16 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     """Fails when a set's chunks lack its row's label columns, which a read of the chunks
     alone applies, or when the writer's check that the key's head still serves reads
     through the caller's label scope: the head the set wrote above would read as absent,
-    and the set would retire the chunks it just wrote."""
+    and the set would retire the chunks it just wrote. The check's second read, of its
+    writer's `high` heads of the key under any session, finds none here."""
     from server.memory.app import set_chunks
 
     head = _hidden_head(memory_type="semantic")
     ch = RecordingCH(strict=False).on(
         "FROM loom.memory FINAL",
-        lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
+        lambda sql, _p: (
+            [] if "hasAny(reach_removed" in sql or "sensitivity = 'high'" in sql else [head]
+        ),
     )
 
     class Embedder:
@@ -1140,6 +1143,10 @@ async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
     assert written == len(rows) > 0
     assert all((r["reach_removed"], r["label_set_id"]) == ([ENTRY], 0) for r in rows)
     assert hiding == []
+    # Both reads of the check name the namespace alone, with no label condition.
+    heads = [c for c in ch.calls if "FROM loom.memory FINAL" in c.sql]
+    assert len(heads) == 2 and not any("hasAny(reach_removed" in c.sql for c in heads)
+    assert heads[1].params["writers"] == [(NS, "bot", "-", "k")]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])

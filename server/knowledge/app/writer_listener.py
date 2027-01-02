@@ -64,7 +64,7 @@ def _refused(status: int, code: str, message: str) -> JSONResponse:
 
 
 # What the codecs raise for a body they cannot read.
-_MALFORMED: Final = (KeyError, TypeError, ValueError)
+_MALFORMED: Final = (AttributeError, KeyError, TypeError, ValueError)
 
 
 async def _held[T](

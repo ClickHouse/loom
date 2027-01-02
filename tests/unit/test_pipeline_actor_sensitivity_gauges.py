@@ -436,13 +436,15 @@ class _Row(NamedTuple):
 def _local_memory(rows: list[_Row], *later: list[_Row]) -> _LocalCH:
     """loom.memory on clickhouse-local holding `rows`, then each list in `later` inserted
     as its own part, as a later write would be (no merge runs between them)."""
-    # the CLI's closing invariant reads memory_embeddings, whose vector column is quantized,
-    # and the pass reads the integrity census's walk in worker_status, which holds none
+    # the CLI's closing invariants read memory_embeddings and memory_chunks, whose vector
+    # columns are quantized, and the pass reads the integrity census's walk in
+    # worker_status, which holds none
     setup = [
         "SET enable_quantized_codec = 1",
         "SET optimize_on_insert = 0",
         ddl("memory"),
         ddl("memory_embeddings"),
+        ddl("memory_chunks"),
         ddl("worker_status"),
     ]
     params: dict[str, Any] = {}
@@ -1297,6 +1299,7 @@ async def test_integrity_counts_and_the_dim0_repair(monkeypatch) -> None:
         "tombstone_status_drift": 1957,
         "active_past_valid_to": 23,
         "high_with_embedding": 0,
+        "high_with_chunk": 0,
     }
     assert "embedding_dim = 0 AND embedding.size0 > 0" in ch.calls[0][0]
     inserted: list[list[dict[str, Any]]] = []
@@ -1343,7 +1346,7 @@ def test_the_census_reads_the_row_level_keys_from_one_slice_statement() -> None:
     sql = integrity_census.slice_sql(
         " AND org = {slice_org:String}", bounded_below=False, bounded_above=False
     )
-    # One slice statement computes all four; the integration equivalence test holds
+    # One slice statement computes every one; the integration equivalence test holds
     # each equal to its shared statement (`repo.*_SQL`, what `integrity-repair` runs).
     assert repo.GAUGES and all(f"AS {g}" in sql for g in repo.GAUGES)
     assert set(repo.GAUGES) <= set(integrity_census.SLICE_COUNTS)
@@ -1361,6 +1364,7 @@ async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch,
         "tombstone_status_drift": 0,
         "active_past_valid_to": 0,
         "high_with_embedding": 0,
+        "high_with_chunk": 0,
     }
 
     async def _counts(*, ch=None):
@@ -1401,7 +1405,7 @@ async def test_integrity_repair_cli_dry_run_lists_and_apply_reemits(monkeypatch,
 async def test_sensitivity_sweep_cli_gates_on_the_high_sensitivity_invariant(monkeypatch) -> None:
     from server.cli import ops as cli_ops
 
-    state = {"high_live": 1}
+    state = {"high_live": 1, "high_chunked": 0}
 
     async def _scan(**kw):
         return sweep.SweepReport(
@@ -1416,9 +1420,13 @@ async def test_sensitivity_sweep_cli_gates_on_the_high_sensitivity_invariant(mon
     async def _high(*, org=None, namespace=None, ch=None):
         return state["high_live"]
 
+    async def _chunked(*, org=None, namespace=None, ch=None):
+        return state["high_chunked"]
+
     monkeypatch.setattr(sweep, "scan", _scan)
     monkeypatch.setattr(sweep, "apply", _apply)
     monkeypatch.setattr(sweep, "high_with_embedding_count", _high)
+    monkeypatch.setattr(sweep, "high_with_chunk_count", _chunked)
     args = SimpleNamespace(
         org="o", namespace="n", since_days=0, limit=100, show=5, dry_run=True, only_shape=None
     )
@@ -1428,6 +1436,9 @@ async def test_sensitivity_sweep_cli_gates_on_the_high_sensitivity_invariant(mon
     args.dry_run = False
     # applied, invariant 0; the client lists no key for the retire that follows the labels
     assert await cli_ops._sensitivity_sweep_run(_CH(), args) == 0
+    # a `high` row with a live chunk and no embedding row keeps the command red
+    state["high_chunked"] = 1
+    assert await cli_ops._sensitivity_sweep_run(_CH(), args) == 1
 
 
 @pytest.mark.asyncio
@@ -2004,7 +2015,7 @@ def _key(org: str, key: str) -> tuple[str, str, str, str, str, str]:
 class _HighLeftovers:
     """Live `high` heads that still have a live embedding row, and a client over them.
 
-    `listed` is what the invariant's statement reads (each key with the version of the head
+    `listed` is what the invariants' key list reads (each key with the version of the head
     it read, one embedding row a key) and `heads` what the strong head read answers. A
     retire of a key's vectors takes the key out of `listed`; one of a key in `failing`
     raises, as does the fence of a key in `unfenced`, whose drop is kept in `drops`.
@@ -2013,8 +2024,8 @@ class _HighLeftovers:
     of each page of keys; the page numbered `unread_page`, from 1, cannot be read.
     `on_chunks` is called once a key's chunks are tombstoned. `census` is what the
     integrity census's stored walk reads for `high_with_embedding` (None: no walk is
-    stored), the listed keys' rows unless a case sets it, in a row `census_age` seconds
-    old."""
+    stored), the listed keys' rows unless a case sets it, and `census_chunk` what it reads
+    for `high_with_chunk`, in a row `census_age` seconds old."""
 
     def __init__(self, monkeypatch: Any, keys: list[Any], *, version: int = 7) -> None:
         from server.memory import store as memory_repo
@@ -2038,6 +2049,7 @@ class _HighLeftovers:
         self.unread_page: int | None = None
         self.on_chunks: Callable[[str], None] | None = None
         self.census: int | None = len(keys)
+        self.census_chunk = 0
         self.census_age = 0
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", self._read_heads)
         monkeypatch.setattr(memory_repo, "retire_vectors_for_keys", self._retire)
@@ -2071,7 +2083,8 @@ class _HighLeftovers:
         if sql is self._census_sql:
             if self.census is None:
                 return None
-            walk = {"started": 0, "last": {"high_with_embedding": self.census}}
+            last = {"high_with_embedding": self.census, "high_with_chunk": self.census_chunk}
+            walk = {"started": 0, "last": last}
             return {"detail": json.dumps(walk), "age_s": self.census_age}
         return {"n": len(self._in_scope(params or {}))}
 
@@ -2151,6 +2164,7 @@ async def test_the_cli_sweep_apply_retires_what_live_high_rows_still_have(
         '"left": 0, "retired": 2}'
     ) in out
     assert "invariant: high rows with a live embedding row = 0" in out
+    assert "invariant: high rows with a live chunk = 0" in out
 
 
 @pytest.mark.asyncio
@@ -2292,9 +2306,10 @@ async def test_the_pass_reads_no_key_under_high_heads_without_a_count_from_the_c
     monkeypatch, caplog, census, age, reading
 ) -> None:
     """The pass lists the keys only for a count the integrity census made. While its
-    stored walk reads 0 for `high_with_embedding` the pass reads no key and retires
-    nothing. With no reading (no walk is stored, or the census has stopped) it reads none
-    either, its outcome says so and its log names the command as the repair."""
+    stored walk reads 0 for `high_with_embedding` and for `high_with_chunk` the pass reads
+    no key and retires nothing. With no reading (no walk is stored, or the census has
+    stopped) it reads none either, its outcome says so and its log names the command as
+    the repair."""
     from server.memory.workers import sensitivity_sweep as w
 
     state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
@@ -2313,6 +2328,22 @@ async def test_the_pass_reads_no_key_under_high_heads_without_a_count_from_the_c
     }
     assert out["under_high_census"] is reading and out["under_high_truncated"] is False
     assert ("`loom sensitivity-sweep --apply` is the repair" in caplog.text) is not reading
+
+
+@pytest.mark.asyncio
+async def test_the_pass_reads_the_keys_for_a_census_count_of_chunks_alone(monkeypatch) -> None:
+    """A stored walk that counted no live `high` row with an embedding row and one with a
+    live chunk is a reading above 0: the pass lists the keys and retires what they have."""
+    from server.memory.workers import sensitivity_sweep as w
+
+    state = _HighLeftovers(monkeypatch, [_key("o", "k1")])
+    state.census, state.census_chunk = 0, 1
+    _nothing_to_label(monkeypatch)
+    out = await w.run_pass(ch=state)  # type: ignore[arg-type]
+    assert len(state.key_reads) == 1
+    assert state.events[0] == ("chunks", "k1")
+    assert state.writes() == [("retire", "k1", 99), ("fence", "k1", 7)]
+    assert (out["under_high_retired"], out["under_high_census"]) == (1, True)
 
 
 @pytest.mark.asyncio
@@ -2534,8 +2565,9 @@ def _vector(ident: tuple[str, ...], model: str, version: int, *, live: bool = Tr
 async def test_the_key_read_of_the_invariant_pages_distinct_keys_in_sort_order() -> None:
     """The repair's read lists each live `high` head that has a live embedding row once,
     with its head's version, in the sort key's order, past the last key of the page before
-    and within the org and namespace given; the invariant's count is of embedding rows."""
-    from server.memory.store.sensitivity_sweep_sql import high_with_embedding_keys_sql
+    and within the org and namespace given; the invariant's count is of embedding rows.
+    No chunk is stored, so the chunk invariant adds no key."""
+    from server.memory.store.sensitivity_sweep_sql import under_high_keys_sql
     from tests.unit.clickhouse_local import ddl_less_vector_codec
 
     memory = [
@@ -2566,6 +2598,7 @@ async def test_the_key_read_of_the_invariant_pages_distinct_keys_in_sort_order()
             "SET optimize_on_insert = 0",
             ddl("memory"),
             ddl_less_vector_codec("memory_embeddings"),
+            ddl_less_vector_codec("memory_chunks"),
             insert,
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
             "scope, embedding_model, memory_key, version, tombstoned_at) VALUES "
@@ -2575,7 +2608,7 @@ async def test_the_key_read_of_the_invariant_pages_distinct_keys_in_sort_order()
     )
 
     async def page(lim: int, after: dict[str, str] | None = None, **scope: Any) -> list[Any]:
-        sql = high_with_embedding_keys_sql(
+        sql = under_high_keys_sql(
             org=scope.get("org"), namespace=scope.get("ns"), after=tuple(after or ())
         )
         bound = {f"after_{col}": value for col, value in (after or {}).items()}
@@ -2597,3 +2630,4 @@ async def test_the_key_read_of_the_invariant_pages_distinct_keys_in_sort_order()
     # the count is of embedding rows: two under `k1`, one under each other listed key
     assert await sweep.high_with_embedding_count(org="o", namespace="n", ch=ch) == 3  # type: ignore[arg-type]
     assert await sweep.high_with_embedding_count(ch=ch) == 5  # type: ignore[arg-type]
+    assert await sweep.high_with_chunk_count(ch=ch) == 0  # type: ignore[arg-type]

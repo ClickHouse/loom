@@ -239,7 +239,10 @@ def test_a_quota_refusal_answers_409_with_its_unit_limit_usage_and_what_it_adds(
         usage,
         adding,
     )
-    assert f"holds {usage} live {unit}" in refused.message
+    assert refused.message == (
+        f"adding {adding} more to the {usage} this org holds would pass its limit of {limit} "
+        f"{unit}: delete some, or ask a platform admin to raise the limit"
+    )
 
 
 @pytest.mark.usefixtures("_quotas")
