@@ -12,6 +12,7 @@ from server.code.app.search.private_result import fit_private
 from server.code.app.search.resolved_method import fit_resolved_method
 from server.code.app.search.routes import _scoped_route
 from server.code.app.search.script_assignments import fit_assignments
+from server.code.app.search.script_declarations import fit_declaration
 from server.code.app.search.script_evidence import factory_page
 from server.code.app.search.shared import fill_page
 from server.code.app.search.state import _FIRST_PAGE, DeferredBody, _model_name, _SearchState
@@ -264,9 +265,11 @@ async def _serve_page(
             if alternative:
                 result.units, result.tokens_returned = alternative
         elif prefer and preferred is None and not group:
-            if alternative := fit_resolved_method(
-                st, ranked, question, token_budget
-            ) or await fit_assignments(st, ranked, question, token_budget):
+            if (
+                alternative := fit_resolved_method(st, ranked, question, token_budget)
+                or await fit_assignments(st, ranked, question, token_budget)
+                or await fit_declaration(st, ranked, question, token_budget)
+            ):
                 result.units, result.tokens_returned = alternative
         result.deferred_body = (
             _deferred_body(st, ranked, question, preferred, group, top_k)
