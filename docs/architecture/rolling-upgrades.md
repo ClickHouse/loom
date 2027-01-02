@@ -40924,7 +40924,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ledger_label_readers.py` and `tests/unit/test_ledger_scrub_args.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1498. **A listed copy of an assigned or mirrored source counts every live chunk of its
+1499. **A listed copy of an assigned or mirrored source counts every live chunk of its
       revision under the Postgres authority, whatever chunk version its head records** (no
       migration, no setting, no stored form, no wire field;
       `source_documents.list_chunk_count`). N's `knowledge.list` counts in such a copy's
