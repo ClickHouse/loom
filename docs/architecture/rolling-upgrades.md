@@ -40763,6 +40763,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A listed copy of an assigned or mirrored source counts every live chunk of its
+      revision under the Postgres authority, whatever chunk version its head records** (no
+      migration, no setting, no stored form, no wire field;
+      `source_documents.list_chunk_count`). N's `knowledge.list` counts in such a copy's
+      `chunk_count` the distinct embedding-model and section-index pairs among every chunk
+      of the copy's revision that ClickHouse reads as live, as both builds count it under
+      the ClickHouse authority and as both count an ordinary row under either. Under the
+      Postgres authority N-1 counts 0 for a copy whose head records no chunks for that
+      revision (a migrated head, or one whose commits recorded none), and otherwise only
+      the chunks of the version the head records. N sends under the Postgres authority the
+      statement both builds send under the ClickHouse authority, and N-1 adds a
+      `doc_version` bound to it. During the upgrade a listing's count is that of the build
+      of the replica that serves it, so N-1 can count 0, or fewer chunks, for a copy N
+      counts in full. Both builds read the same stored rows and the change stores nothing,
+      so a rollback needs no step. `tests/unit/test_source_list_counts.py` and
+      `tests/unit/test_source_listing.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
