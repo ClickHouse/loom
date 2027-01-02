@@ -2,8 +2,8 @@ use std::fmt;
 
 use super::{outside_runtime, Client};
 use crate::{
-    CallOptions, CallResult, RunBeginInput, RunBeginOutput, RunCompleteInput, RunCompletion,
-    RunFinishError, RunFinishOptions, RunStartError, RunState,
+    CallOptions, CallResult, MemorySearchHit, RunBeginInput, RunBeginOutput, RunCompleteInput,
+    RunCompletion, RunFinishError, RunFinishOptions, RunStartError, RunState,
 };
 
 /// Owns a synchronous run using the async handle's lifecycle and accounting.
@@ -82,6 +82,11 @@ impl RunHandle {
         keys: impl IntoIterator<Item = impl AsRef<str>>,
     ) -> Result<(), RunFinishError> {
         self.inner.used(keys)
+    }
+
+    /// See [`crate::RunHandle::used_hit`].
+    pub fn used_hit(&self, hit: &MemorySearchHit) -> Result<(), RunFinishError> {
+        self.inner.used_hit(hit)
     }
 
     /// Even an empty call activates the delivered constraint.

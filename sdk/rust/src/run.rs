@@ -10,9 +10,9 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    CallFailure, CallOptions, CallResult, Client, Error, Integer, RunBeginInput, RunBeginOutput,
-    RunCompleteInput, RunCompleteInputOutcome, RunCompleteInputRetain, RunCompleteInputStatus,
-    RunCompleteOutput, RunReflection,
+    CallFailure, CallOptions, CallResult, Client, Error, Integer, MemorySearchHit, RunBeginInput,
+    RunBeginOutput, RunCompleteInput, RunCompleteInputOutcome, RunCompleteInputRetain,
+    RunCompleteInputStatus, RunCompleteInputUsedVersionsItem, RunCompleteOutput, RunReflection,
 };
 
 /// Local lifecycle state, not the server's stored status.
@@ -49,6 +49,7 @@ struct Ledger {
     state: RunState,
     in_flight: usize,
     used: OrderedKeys,
+    used_versions: HashMap<String, u64>,
     delivered: Option<OrderedKeys>,
 }
 
@@ -65,6 +66,7 @@ impl RunContext {
                 state: RunState::Active,
                 in_flight: 0,
                 used: OrderedKeys::default(),
+                used_versions: HashMap::new(),
                 delivered: None,
             }),
         }
@@ -515,6 +517,32 @@ impl RunHandle {
         Ok(())
     }
 
+    /// Record a search hit the run relied on, keeping the first known version per key.
+    /// A passage names its parent memory without a version, if it has a parent.
+    ///
+    /// Use hits from the run's bound client. A hit with an empty namespace is
+    /// treated as local. An explicit namespace must match the run's namespace.
+    pub fn used_hit(&self, hit: &MemorySearchHit) -> Result<(), RunFinishError> {
+        let mut ledger = self.context.ledger();
+        require_active(&ledger)?;
+        if !hit.namespace.is_empty() && hit.namespace != self.lifecycle.namespace() {
+            return Err(Error::Input("search hit belongs to a different namespace".into()).into());
+        }
+        let (key, version) = if !hit.parent_memory_key.is_empty() || hit.source == "chunk" {
+            (hit.parent_memory_key.trim(), 0)
+        } else {
+            (hit.memory_key.trim(), hit.version)
+        };
+        ledger.used.extend([key]);
+        if !key.is_empty() && version != 0 {
+            ledger
+                .used_versions
+                .entry(key.to_owned())
+                .or_insert(version);
+        }
+        Ok(())
+    }
+
     /// Even an empty call activates the delivered constraint.
     pub fn delivered(
         &self,
@@ -618,6 +646,19 @@ impl RunHandle {
                 }
                 _ => None,
             };
+        }
+        if used
+            .iter()
+            .any(|key| ledger.used_versions.contains_key(key))
+        {
+            input.used_versions = Some(
+                used.iter()
+                    .map(|key| {
+                        let version = ledger.used_versions.get(key).copied().unwrap_or_default();
+                        RunCompleteInputUsedVersionsItem::Variant1(version.to_string())
+                    })
+                    .collect(),
+            );
         }
         input.memories_used = Some(used);
         input.memories_misled = (!misled.order.is_empty()).then_some(misled.order);
