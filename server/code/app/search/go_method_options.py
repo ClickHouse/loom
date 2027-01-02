@@ -382,8 +382,14 @@ def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) ->
                 or node.parent.parent.type != "return_statement"
             ):
                 return set()
-        # A call in an initializer can fill a field through its address.
-        if node.type == "unary_expression" and _text(node, "operator") == "&":
+        # An indexed callback such as functions[i](raw) can parse as a
+        # generic conversion. Only a slice conversion is unambiguous here.
+        if node.type == "type_conversion_expression" and _text(node, "type") not in {
+            "[]byte",
+            "[]rune",
+        }:
+            return set()
+        if node.type == "unary_expression" and _text(node, "operator") in {"&", "<-"}:
             return set()
         # Type switches and channel operations can introduce aliases
         # without an ordinary assignment. Accept only understood control flow.
@@ -400,8 +406,6 @@ def _slice_writes(block: Any, steps: list[Any], field: str, destination: str) ->
                 "continue_statement",
             }
         ):
-            return set()
-        if node.type == "unary_expression" and _text(node, "operator") == "<-":
             return set()
         if node.type == "call_expression" and node != call:
             function = _field(node, "function")

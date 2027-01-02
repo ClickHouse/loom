@@ -617,6 +617,26 @@ async def test_a_callback_from_a_collection_can_update_the_record(setup: str) ->
     assert "decode([]byte(raw))" in got[0].body
 
 
+@pytest.mark.parametrize("index", ["i", "0"])
+async def test_an_indexed_call_can_look_like_a_type_conversion(index: str) -> None:
+    page = _page()
+    data = (
+        "func (r *Reader) read(target reflect.Value, decoders []DecodeFunc, values []string) {\n"
+        "    t := target.Type()\n"
+        "    if t.Kind() == reflect.Slice {\n"
+        "        items := reflect.MakeSlice(t, 0, 1)\n"
+        "        for i, raw := range values {\n"
+        f"            if err := decoders[{index}](raw); err != nil {{ return }}\n"
+        + "            items = reflect.Append(items, next())\n" * 50
+        + "        }\n        target.Set(items)\n    }\n}\n"
+    )
+    page[0] = _unit("Reader::read", data, 10)
+    budget = _budget(page)
+    got = await _reply(page, budget)
+    assert got == budget_units(page, budget)[0]
+    assert f"decoders[{index}](raw)" in got[0].body
+
+
 @pytest.mark.parametrize("kind", ["DecodeFunc", "func([]byte) error"])
 async def test_a_callback_parameter_can_update_the_requested_record(kind: str) -> None:
     page = _page()
