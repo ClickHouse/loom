@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from typing import Any, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from server.code.app.search.python_protocols import place_python_protocols
 from server.code.app.search.serve import _serve_page
 from server.code.app.search.state import _SearchState
+from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit, budget_units
 from tests.unit.test_code_python_operations import _other, _type
 from tests.unit.test_code_related_methods import _order, _state
@@ -113,7 +114,7 @@ async def test_both_results_keep_source_and_cursor_order(query: str, target: str
 @pytest.mark.parametrize(
     ("symbol", "name"), [("+", "add"), ("-", "sub"), ("&", "and"), ("|", "or"), ("^", "xor")]
 )
-def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
+async def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
     rows = _rows(True)
     decl = rows[0]
     text = decl.body.replace("__or__", f"__{name}__")
@@ -129,11 +130,18 @@ def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
     decl.body = header
     query = _BINARY.replace("|", symbol)
     st = _named()
-    ranked = place_python_protocols(st, rows, query, [decl])
+    ranked = await place_python_protocols(
+        cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, query, [decl]
+    )
     assert ranked[2].unit_id == "Bag.combine"
     assert st.body_group == ("tail", "Bag.position", "Bag.combine")
     decl.end_line -= 1
-    assert place_python_protocols(_named(), rows, query, [decl]) is rows
+    assert (
+        await place_python_protocols(
+            cast(Any, Mock(spec_set=[])), "o", "ns", _named(), rows, query, [decl]
+        )
+        is rows
+    )
 
 
 @pytest.mark.parametrize(
@@ -164,10 +172,13 @@ def test_class_alias_in_a_contiguous_outline(symbol: str, name: str) -> None:
         _MEMBER.replace("Is 'lime'", "Is 1 < 'lime'"),
     ],
 )
-def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -> None:
+async def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -> None:
     rows = _rows("left" in query)
     st = _named()
-    assert place_python_protocols(st, rows, query, []) is rows
+    assert (
+        await place_python_protocols(cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, query, [])
+        is rows
+    )
     assert not st.body_group and not st.group_question
 
 
@@ -182,9 +193,12 @@ def test_the_operations_must_identify_one_receiver_and_two_results(query: str) -
         ("self.build()", "self.items = list(x for x in ())", True),
         ("self.build()", "", False),
         ("self.build()", "self.position = noop", False),
+        ("self[0] = data", "self.position = noop", False),
+        ("self.prepare()", "alias = self; alias.reset()", False),
+        ("self.prepare()", "run(self)", False),
     ],
 )
-def test_a_constructor_needs_the_source_of_its_local_helper(
+async def test_a_constructor_needs_the_source_of_its_local_helper(
     invocation: str, source: str, allowed: bool
 ) -> None:
     rows = _rows()
@@ -193,11 +207,117 @@ def test_a_constructor_needs_the_source_of_its_local_helper(
     _, helper = _type("Bag", cls.end_line, ("prepare", f"(self): {source}"))
     cls.body += "    def prepare(self):\n    build = prepare\n"
     cls.end_line += 2
+    if invocation.startswith("self["):
+        cls.body = cls.body.replace("prepare(self)", "__setitem__(self, key, value)")
+        helper.symbol = cls.symbol + "::__setitem__"
+        helper.body = helper.body.replace("prepare(self)", "__setitem__(self, key, value)")
     if source:
         rows.append(helper)
     st = _named()
-    place_python_protocols(st, rows, _MEMBER, [])
+    await place_python_protocols(cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _MEMBER, [])
     assert bool(st.body_group) == allowed
+
+
+@pytest.mark.parametrize("write", ["self.position = noop", "self.data = []", ""])
+async def test_follow_local_helpers_across_multiple_calls(write: str) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = "    def __init__(self, data): self.setup()\n"
+    _, setup, reset = _type(
+        "Bag", cls.end_line, ("setup", "(self): self.reset()"), ("reset", f"(self): {write}")
+    )
+    cls.body += "    def setup(self):\n    def reset(self):\n"
+    cls.end_line += 2
+    rows.append(setup)
+    if write:
+        rows.append(reset)
+    st = _named()
+    await place_python_protocols(cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _MEMBER, [])
+    assert bool(st.body_group) == (write == "self.data = []")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clean",
+        "override",
+        "incomplete",
+        "another path",
+        "outside",
+        "duplicate",
+        "cut",
+        "stale",
+        "moved",
+        "retry",
+        "constrained",
+        "other call",
+    ],
+)
+async def test_one_missing_helper_can_verify_the_existing_ranking(case: str) -> None:
+    rows = _rows()
+    cls, init = rows[1], rows[-1]
+    init.body = "    def __init__(self, data): self.setup()\n"
+    _, setup = _type("Bag", cls.end_line, ("setup", "(self): self.data = []"))
+    cls.body += "    def setup(self):\n"
+    cls.end_line += 1
+    st = _named()
+    st.scope = SearchScope()
+    anchors = [rows[0], *rows[-3:]]
+    st.ranked_symbols = {u.unit_id: [u.symbol] for u in anchors}
+    chunks = [
+        dict(
+            chunk_id=u.unit_id,
+            path=u.path,
+            start_line=u.start_line,
+            end_line=u.end_line,
+            scope=u.symbol,
+            content=u.body,
+            symbol_ids=[u.symbol],
+            kind=u.kind,
+        )
+        for u in [*anchors, setup]
+    ]
+    head = {"git_head": {"value": "a" * 40, "version": 1}}
+    after = head
+    match case:
+        case "override":
+            chunks[-1]["content"] = "    def setup(self): self.position = noop\n"
+        case "incomplete":
+            chunks.pop()
+        case "another path":
+            chunks[-1]["path"] = "other.py"
+        case "outside":
+            chunks[-1].update(start_line=40, end_line=40)
+        case "duplicate":
+            chunks.append(chunks[-1])
+        case "cut":
+            chunks.extend([chunks[-1]] * 12)
+        case "stale":
+            chunks[-2]["content"] = "    def __init__(self, data): pass\n"
+        case "moved":
+            after = {"git_head": {"value": "a" * 40, "version": 2}}
+        case "retry":
+            st.work["called_helpers_ms"] = 1
+        case "constrained":
+            st.scope = SearchScope(exact_path=cls.path)
+        case "other call":
+            chunks[-1]["content"] = "    def setup(self): self.clear()\n"
+            cls.body += "    def clear(self):\n"
+            cls.end_line += 1
+    repo = Mock(spec_set=["state_with_clock", "function_chunks_in_files"])
+    repo.state_with_clock = AsyncMock(side_effect=[({"ns": head}, 1), ({"ns": after}, 2)])
+    repo.function_chunks_in_files = AsyncMock(return_value=chunks)
+    placed = await place_python_protocols(repo, "o", "ns", st, rows, _MEMBER, [])
+    assert bool(st.body_group) == (case == "clean")
+    assert sorted(u.unit_id for u in placed) == sorted(u.unit_id for u in rows)
+    if case in {"retry", "constrained"}:
+        repo.function_chunks_in_files.assert_not_called()
+    else:
+        repo.function_chunks_in_files.assert_awaited_once()
+        args, kw = repo.function_chunks_in_files.await_args
+        assert args[:4] == ("o", "ns", "m", [cls.path])
+        assert set(args[4]) == {"__new__", "__init__", "position", "__contains__", "setup"}
+        assert kw == dict(limit=17, scope=st.scope)
 
 
 @pytest.mark.parametrize(
@@ -220,7 +340,7 @@ def test_a_constructor_needs_the_source_of_its_local_helper(
         "init",
     ],
 )
-def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None:
+async def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None:
     rows = _rows(True)
     st = _named()
     decl = rows[0]
@@ -290,7 +410,12 @@ def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None
             decl.end_line += 1 + factory
         case "init":
             init.body = "    def __init__(self, data): self.position = noop\n"
-    assert place_python_protocols(st, rows, _BINARY, hidden) is rows
+    assert (
+        await place_python_protocols(
+            cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _BINARY, hidden
+        )
+        is rows
+    )
     assert not st.body_group and not st.group_question
 
 
@@ -314,7 +439,7 @@ def test_the_declaration_and_the_selected_methods_must_agree(fault: str) -> None
         "low recall",
     ],
 )
-def test_incomplete_or_pinned_results_preserve_order(fault: str) -> None:
+async def test_incomplete_or_pinned_results_preserve_order(fault: str) -> None:
     rows = _rows(True)
     st = _named()
     decl, peer = rows[:2]
@@ -351,5 +476,10 @@ def test_incomplete_or_pinned_results_preserve_order(fault: str) -> None:
             st.definition_rows[0]["chunk_id"] = peer.unit_id
         case "low recall":
             st.result.retrieval_risk = "high"
-    assert place_python_protocols(st, rows, _BINARY, hidden) is rows
+    assert (
+        await place_python_protocols(
+            cast(Any, Mock(spec_set=[])), "o", "ns", st, rows, _BINARY, hidden
+        )
+        is rows
+    )
     assert not st.body_group and not st.group_question

@@ -7,25 +7,27 @@ import re
 from typing import NamedTuple
 
 from server.code.api.models_search import SEARCH_MAX_RESULTS
+from server.code.app.search import called_helpers
+from server.code.app.search import connectivity as graph
 from server.code.app.search.priors import asks_for_implementation, is_generated_file
 from server.code.app.search.python_bindings import binding_counts, writes_attribute
 from server.code.app.search.python_operations import _methods, _names_owner
 from server.code.app.search.ranked_python import production_source, source_lines
 from server.code.app.search.receiver_methods import (
-    _calls,
     _Function,
     _method,
     _outline_class,
     _outline_source,
     _replaced,
-    _unchanged,
 )
 from server.code.app.search.related_methods import _eligible, _outline_declaration, _place
 from server.code.app.search.state import _FIRST_PAGE, _POOL, _POOL_KEEP, _SearchState
 from server.code.domain.anchor import bare_name, unnumbered
 from server.code.domain.extract.chunker import continuation_prefixes
+from server.code.domain.index.state import IndexState
 from server.code.domain.symbol_body import python_function
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CodeUnit, unit_from_chunk
+from server.code.store.index import CodeRepo
 
 _BINARY = {
     ast.BitXor: "__xor__",
@@ -358,6 +360,38 @@ def _consistent(
     return True
 
 
+def _dependencies(fn: _Function, owner: str) -> set[str] | None:
+    """An indirect operation can call another method and change the receiver."""
+    receiver = (fn.args.posonlyargs or fn.args.args)[0].arg
+    reads = set()
+    parents = {child: node for node in ast.walk(fn) for child in ast.iter_child_nodes(node)}
+    for node, parent in parents.items():
+        if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+            continue
+        if node.id == owner:
+            return None
+        if node.id != receiver:
+            continue
+        match parent:
+            case ast.Attribute(value=value, attr=name, ctx=ast.Load()) if value is node:
+                reads.add(name)
+            case ast.Attribute(value=value) if value is node:
+                pass
+            case ast.Return():
+                pass
+            case ast.Call(func=ast.Name(id="hasattr"), args=[obj, ast.Constant()]) if obj is node:
+                pass
+            case ast.Call(
+                func=ast.Attribute(value=ast.Name(id="object"), attr="__new__"), args=[arg]
+            ) if arg is node and receiver == "cls":
+                pass
+            case _:
+                # Passing the receiver to a call, aliasing it or indexing
+                # it can reach code outside the explicit method chain.
+                return None
+    return reads
+
+
 def _helpers(
     ranked: list[CodeUnit],
     hidden: list[CodeUnit],
@@ -365,56 +399,54 @@ def _helpers(
     methods: dict[str, int],
     indices: tuple[int, ...],
     names: set[str],
+    needed: dict[str, int | None],
 ) -> bool:
-    chain: list[_Function] = []
-    slots = {k: [v] for k, v in methods.items() if k != "__new__"}
+    # Resolve simple class aliases, including methods read into a local
+    # before the call. Bound the work even with recursive helpers.
+    local: dict[str, str] = {}
+    for stmt in cls.body:
+        match stmt:
+            case ast.FunctionDef(name=key) | ast.AsyncFunctionDef(name=key):
+                local[key] = key
+            case ast.Assign(targets=[ast.Name(id=key)], value=ast.Name(id=value)) if value in local:
+                local[key] = local[value]
     counts = binding_counts(ast.walk(cls))
-    for i in (*indices, *slots.get("__init__", [])):
-        fn = _method(ranked[i])
-        if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names):
+    pending = set(indices)
+    if "__init__" in methods:
+        pending.add(methods["__init__"])
+    seen: set[int] = set()
+    while pending:
+        if len(seen) >= 12:
             return False
-        # A call through the type may run the same helper as a bound
-        # method. Do not infer which implementation it selects.
-        for node in ast.walk(fn):
-            if not isinstance(node, ast.Attribute):
-                continue
-            match node.value:
-                case ast.Call(func=ast.Name(id="type" | "super")):
-                    return False
-                case ast.Name(id=owner) if owner == cls.name:
-                    return False
-        for call in _calls(fn, include_discarded=True) & counts.keys():
-            # If an outline names a helper, an absent body is unknown.
-            # A simple class alias can name that body indirectly.
-            target = call
-            for stmt in cls.body:
-                match stmt:
-                    case ast.Assign(targets=[ast.Name(id=key)], value=ast.Name(id=value)) if (
-                        key == call
-                    ):
-                        target = value
-            if (
-                target not in methods
-                or counts[call] != 1
-                or counts[target] != 1
-                or target in {"__new__", "__init__"}
-            ):
+        i = pending.pop()
+        seen.add(i)
+        fn = _method(ranked[i], for_writes=i not in indices and i != methods.get("__init__"))
+        if not isinstance(fn, ast.FunctionDef) or writes_attribute(ast.walk(fn), names | _LOOKUP):
+            return False
+        reads = _dependencies(fn, cls.name)
+        if reads is None:
+            return False
+        for key in reads & local.keys():
+            target = local[key]
+            if counts[key] != 1 or counts[target] != 1 or target in names | {"__new__", "__init__"}:
                 return False
-            slots[call] = [methods[target]]
-        if fn.name != "__init__":
-            chain.append(fn)
-    return _unchanged(
-        ranked,
-        slots,
-        chain,
-        hidden,
-        settings=frozenset(names),
-        read_method=lambda unit: _method(unit, for_writes=True),
-    )
+            if target not in methods:
+                needed[target] = None
+                continue
+            if methods[target] not in seen:
+                pending.add(methods[target])
+    for i in seen:
+        needed[bare_name(ranked[i].symbol)] = i
+    checked = {unnumbered(ranked[i].symbol) for i in seen}
+    return not any(u.path == ranked[0].path and unnumbered(u.symbol) in checked for u in hidden)
 
 
 def _members(
-    ranked: list[CodeUnit], hidden: list[CodeUnit], outline: CodeUnit, usage: _Usage
+    ranked: list[CodeUnit],
+    hidden: list[CodeUnit],
+    outline: CodeUnit,
+    usage: _Usage,
+    needed: dict[str, int | None],
 ) -> tuple[int, ...]:
     info = _outline(outline, hidden)
     if not info or not (methods := _methods(ranked, outline.symbol)):
@@ -457,10 +489,15 @@ def _members(
         if name == "__new__":
             if not _allocates_self(u):
                 return ()
+            needed[name] = index
     indices = (methods[usage.method], methods[target])
     if any(index >= _POOL_KEEP or ranked[index].via != "both" for index in indices):
         return ()
-    if not _helpers(ranked, hidden, cls, methods, indices, names):
+    if not _helpers(ranked, hidden, cls, methods, indices, names, needed) or any(
+        not start < ranked[i].start_line <= ranked[i].end_line <= end
+        for i in needed.values()
+        if i is not None
+    ):
         return ()
     units = [u for u in (*ranked, *hidden) if u.path == outline.path]
     if not _consistent(cls, start, outline, units, checked, names):
@@ -468,8 +505,77 @@ def _members(
     return indices
 
 
-def place_python_protocols(
-    st: _SearchState, ranked: list[CodeUnit], query: str, hidden: list[CodeUnit]
+async def _read_helper(
+    repo: CodeRepo, org: str, ns: str, st: _SearchState, anchors: list[CodeUnit], name: str
+) -> list[CodeUnit]:
+    """Read one absent helper alongside the selected methods to check their version."""
+    root = anchors[0]
+    owner = root.symbol.rpartition("::")[0]
+    target = f"{owner}::{name}"
+    if (
+        (st.scope is not None and st.scope.constrained)
+        or "called_helpers_ms" in st.work
+        or not graph._eligible(org, ns, "", "")(root.path)
+        or any(len(st.ranked_symbols.get(u.unit_id, [])) != 1 for u in anchors)
+    ):
+        return []
+
+    async def build(pin: IndexState) -> tuple[list[CodeUnit], frozenset[str]]:
+        rows = await repo.function_chunks_in_files(
+            org,
+            ns,
+            st.model,
+            [root.path],
+            [name, *(bare_name(u.symbol) for u in anchors)],
+            limit=17,
+            scope=st.scope,
+        )
+        if len(rows) > 16:
+            return [], frozenset()
+        related = {target, *(u.symbol for u in anchors)}
+        relevant = [
+            row for row in rows if row["path"] == root.path and unnumbered(row["scope"]) in related
+        ]
+        match = {r["scope"]: r for r in relevant}
+        if len(relevant) != len(related) or match.keys() != related:
+            return [], frozenset()
+        for old in anchors:
+            row = match[old.symbol]
+            now = unit_from_chunk(row)
+            if row["symbol_ids"] != st.ranked_symbols[old.unit_id] or (
+                now.unit_id,
+                now.start_line,
+                now.end_line,
+                now.body,
+            ) != (old.unit_id, old.start_line, old.end_line, old.body):
+                raise graph._Gap("stale seed")
+        extra = unit_from_chunk(match[target])
+        if (
+            len(match[target]["symbol_ids"]) != 1
+            or not match[target]["symbol_ids"][0]
+            or extra.kind != "function"
+            or not extra.unit_id
+            or not 0 < extra.start_line <= extra.end_line
+        ):
+            return [], frozenset()
+        return [extra], frozenset()
+
+    try:
+        helpers, _ = await graph.bounded_walk(repo, org, ns, st, build, metric="called_helpers")
+    except graph._Gap as exc:
+        called_helpers.note_gap(st, exc)
+        return []
+    return helpers
+
+
+async def place_python_protocols(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    hidden: list[CodeUnit],
 ) -> list[CodeUnit]:
     from server.code.app.search.function_question import group_subject
 
@@ -516,8 +622,9 @@ def place_python_protocols(
     idx = outlines[0]
     outline = ranked[idx]
     resolved = str(st.definition_rows[0]["chunk_id"])
+    needed: dict[str, int | None] = {}
     if resolved not in (outline.unit_id, *parts) or not (
-        selected := _members(ranked, hidden, outline, usage)
+        selected := _members(ranked, hidden, outline, usage, needed)
     ):
         return ranked
     if (
@@ -528,6 +635,23 @@ def place_python_protocols(
         )
     ):
         return ranked
+    missing = [name for name, i in needed.items() if i is None]
+    if missing:
+        if len(missing) != 1:
+            return ranked
+        anchors = [ranked[i] for i in needed.values() if i is not None]
+        helpers = await _read_helper(repo, org, ns, st, anchors, missing[0])
+        if not helpers or any(u.unit_id == helpers[0].unit_id for u in (*ranked, *hidden)):
+            return ranked
+        # Verification never adds the helper to the result or moves a cursor.
+        needed[missing[0]] = len(ranked)
+        verified: dict[str, int | None] = {}
+        if (
+            _members([*ranked, *helpers], hidden, outline, usage, verified) != selected
+            or verified != needed
+            or (st.result.budget is not None and not st.result.budget.left_ms())
+        ):
+            return ranked
     names = set(re.findall(r"\b\w+\b", query))
     named = tuple(
         i

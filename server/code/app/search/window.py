@@ -365,7 +365,7 @@ async def _focus_window(
                 and not st.result.path_prefix
                 and calls[0].path.endswith(".py")
             ):
-                return place_python_protocols(st, calls, query, duplicates)
+                return await place_python_protocols(repo, org, ns, st, calls, query, duplicates)
             return calls
         if related[0].path.endswith(".go"):
             return await place_go_effect(repo, org, ns, st, related, query, duplicates)
