@@ -122,6 +122,20 @@ async def test_resolved_calls_stay_ahead_of_registered_handlers_and_their_helper
     assert await _order(small, short_rows, query, k=2) == order
 
 
+@pytest.mark.parametrize("callback", [True, False])
+async def test_a_cursor_retry_rebuilds_the_same_order_after_whitespace_changes(
+    callback: bool,
+) -> None:
+    query = _CALLBACK if callback else _QUERY
+    state, rows = _case(callback=callback)
+    original = await _order(state, rows, query)
+    retry, other = _case(callback=callback)
+    rebuilt = await _order(retry, other, "\t" + query.replace(" ", "  ") + "\n")
+    assert state.body_group and retry.body_group == state.body_group
+    assert retry.result.pool == state.result.pool
+    assert original[:5] + rebuilt[5:] == original
+
+
 @pytest.mark.parametrize(
     "query",
     [

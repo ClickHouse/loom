@@ -492,6 +492,8 @@ def place_factory_handlers(
         return ranked
     from server.code.app.search.function_question import asks_for_behavior_source, group_subject
 
+    # A cursor can rebuild its pool from a whitespace-equivalent question.
+    query = " ".join(query.split())
     budget = st.result.budget
     page = ranked[:_FIRST_PAGE]
     if (
