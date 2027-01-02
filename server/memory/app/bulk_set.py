@@ -1403,6 +1403,21 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
     )
 
 
+def _revert_row(state: _BulkWriteState, key: str) -> dict[str, Any] | None:
+    """The inserted undo row for `key`, not a later entry of the same key."""
+    undo_id = ""
+    for res in state.results:
+        if res.memory_key == key and res.conflict_verdict == "reverts" and res.memory_id:
+            undo_id = res.memory_id
+            break
+    if not undo_id:
+        return None
+    for row in state.memory_rows:
+        if str(row.get("memory_id") or "") == undo_id:
+            return row
+    return None
+
+
 def _clear_failed_revert(state: _BulkWriteState, key: str) -> None:
     """The undo text stayed stored: the result must not say the previous value is back."""
     for res in state.results:
@@ -1425,14 +1440,13 @@ async def _settle_reverts(
     from server.memory.app.conflicts import apply_revert
     from server.memory.domain.conflicts import ConflictPeer
 
-    inserted = {str(row.get("memory_key") or ""): row for row in state.memory_rows}
     for key, verdict in plan.reverts:
         peer = getattr(verdict, "restore_peer", None)
         if peer is None:
             _clear_failed_revert(state, key)
             continue
         retire = list(getattr(verdict, "refined_peers", None) or [])
-        undo = inserted.get(key)
+        undo = _revert_row(state, key)
         if undo is not None:
             retire.append(
                 ConflictPeer(

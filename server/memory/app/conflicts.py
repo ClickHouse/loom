@@ -1105,13 +1105,6 @@ def _pick_predecessor(
     return matches[0]
 
 
-def _peer_by_id(rows: Sequence[Mapping[str, Any]], memory_id: str) -> ConflictPeer | None:
-    for row in rows:
-        if str(row.get("memory_id") or "") == memory_id and "dist" in row:
-            return _peer_of(dict(row))
-    return None
-
-
 async def _predecessor_of(
     org: str,
     namespace: str,
@@ -1150,17 +1143,50 @@ async def _predecessor_of(
     ]
     if len(preds) != 1 or not preds[0].superseded_by:
         return None, []
-    live_peer = _peer_by_id(rows, preds[0].superseded_by)
-    if live_peer is None:
-        try:
-            loaded = await _conflicts_repo.memory_head(org, namespace, preds[0].superseded_by)
-        except Exception as e:  # noqa: BLE001 — an unread successor leaves the write stored
-            log.warning("conflict check: superseded successor unread: %s", e)
-            return None, []
-        live_peer = _peer_of(loaded) if loaded is not None else None
+    live_peer = await _live_successor(org, namespace, rows, preds[0].superseded_by)
     if live_peer is None:
         return None, []
     return preds[0], [live_peer]
+
+
+async def _live_successor(
+    org: str, namespace: str, rows: Sequence[Mapping[str, Any]], memory_id: str
+) -> ConflictPeer | None:
+    """The active row at the end of `memory_id`'s supersede chain, at most eight hops.
+
+    The id a predecessor names can itself have been superseded. Restoring behind that
+    dead row would leave the current value active beside the restored one.
+    """
+    current = memory_id
+    seen: set[str] = set()
+    for _ in range(8):
+        if not current or current in seen:
+            return None
+        seen.add(current)
+        raw = _raw_by_id(rows, current)
+        if raw is None:
+            try:
+                raw = await _conflicts_repo.memory_head(org, namespace, current)
+            except Exception as e:  # noqa: BLE001 — an unread successor leaves the write stored
+                log.warning("conflict check: superseded successor unread: %s", e)
+                return None
+        if not raw or raw.get("tombstoned_at"):
+            return None
+        status = str(raw.get("status") or "")
+        if status in ("", "active"):
+            return _peer_of(dict(raw))
+        nxt = str(raw.get("superseded_by") or "")
+        if status != "superseded" or not nxt:
+            return None
+        current = nxt
+    return None
+
+
+def _raw_by_id(rows: Sequence[Mapping[str, Any]], memory_id: str) -> dict[str, Any] | None:
+    for row in rows:
+        if str(row.get("memory_id") or "") == memory_id and "dist" in row:
+            return dict(row)
+    return None
 
 
 async def _superseded_behind(

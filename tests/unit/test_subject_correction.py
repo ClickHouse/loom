@@ -225,6 +225,57 @@ async def test_an_unnamed_undo_ignores_a_nearer_other_subject(
 
 
 @pytest.mark.asyncio
+async def test_an_unnamed_undo_follows_a_superseded_successor(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = _row("m-dead", "k-dead", "the cache region is malmo", dist=0.44)
+    dead["status"] = "superseded"
+    dead["superseded_by"] = "m-live"
+    env.rows.append(dead)
+    pred = _row("m-old", "k-old", "the cache region is osaka", dist=0.0)
+    pred["status"] = "superseded"
+    pred["superseded_by"] = "m-dead"
+    live = _row("m-live", "k-live", "the cache region is tokyo", dist=0.0)
+    live["status"] = "active"
+
+    async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [pred]
+
+    async def head(_org: str, _ns: str, memory_id: str, **k: Any) -> dict[str, Any] | None:
+        return live if memory_id == "m-live" else None
+
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_matching_value", history)
+    monkeypatch.setattr("server.memory.store.conflicts.memory_head", head)
+    res = await _check("undo that, it is osaka again")
+    assert res.verdict == "reverts"
+    assert [p.memory_id for p in res.refined_peers] == ["m-live"]
+
+
+@pytest.mark.asyncio
+async def test_an_unnamed_undo_stores_the_text_when_the_successor_is_gone(
+    env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pred = _row("m-old", "k-old", "the cache region is osaka", dist=0.0)
+    pred["status"] = "superseded"
+    pred["superseded_by"] = "m-gone"
+    gone = _row("m-gone", "k-gone", "the cache region is malmo", dist=0.0)
+    gone["status"] = "superseded"
+    gone["tombstoned_at"] = "2026-01-01 00:00:00"
+
+    async def history(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return [pred]
+
+    async def head(*a: Any, **k: Any) -> dict[str, Any]:
+        return gone
+
+    monkeypatch.setattr("server.memory.store.conflicts.superseded_matching_value", history)
+    monkeypatch.setattr("server.memory.store.conflicts.memory_head", head)
+    res = await _check("undo that, it is osaka again")
+    assert res.verdict == "clear"
+    assert res.restore_peer is None
+
+
+@pytest.mark.asyncio
 async def test_a_subject_floor_row_does_not_mark_the_cosine_verdict(env: NS) -> None:
     far = _row("m-old", "k-old", "the cache region is osaka", dist=0.44)
     far["subject_reach_only"] = True

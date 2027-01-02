@@ -74,8 +74,8 @@ class BulkVerdictPlan:
             named.append(key)
 
 
-# The verdicts that keep an entry's row out of the insert. `reverts` restores a
-# superseded row instead of storing the undo text.
+# The verdicts that keep an entry's row out of the insert. A `reverts` entry is
+# inserted and then retired when the previous value is restored.
 NOT_LANDING = ("merge", "rejected")
 
 # A restatement dated within this many days of its peer's first date keeps its own date.
@@ -156,7 +156,6 @@ def _fold_verdict(
         drop.add(idx)
         plan.file("rejected", key, apart=apart)
     elif verdict == "reverts":
-        drop.add(idx)
         plan.reverts.append((key, v))
     elif verdict == "duplicate":
         row["status"] = "duplicate"

@@ -1162,7 +1162,7 @@ def _pg_head(record: Any) -> dict[str, Any]:
 async def memory_head(
     org: str, namespace: str, memory_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """One live head in this namespace, for the row an undo's predecessor names."""
+    """The head of `memory_id` in this namespace, including one already superseded."""
     if not memory_id:
         return None
     if pg.enabled():
@@ -1186,7 +1186,7 @@ async def memory_head(
         found = await client.query_all(
             """
             SELECT memory_id, memory_key, value, namespace, agent, user_id, session_id,
-                   status, superseded_by, source_class, pinned, valid_at
+                   status, superseded_by, source_class, pinned, valid_at, tombstoned_at
             FROM loom.memory FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND memory_id = {mid:String}
