@@ -40286,16 +40286,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1485. **The platform-admin diagnostics leave out the namespaces whose default label the
-      caller does not hold** (no migration, no setting, no stored form, no wire field;
+      caller does not hold** (no migration, no setting, no wire field;
       `admin_routes.hidden_namespaces`, `anchor_pass.repository_rows`,
       `AnchorPassResult.as_dict`). N's `/v1/admin/events.tail`, `budget.violations`,
-      `consumers`, `fleet.cost`, `vector_search.report` and `audit.summary` naming a
-      namespace leave out, beside the restricted namespaces the caller may not read, each
-      namespace whose default label names a namespace the caller does not read, which in
-      another org than its token's a platform admin reads only through a platform grant
-      there, and answer 503 where an org's label state cannot be read; N-1 counts and lists
-      those namespaces and reads no label state. N's `workers.status` leaves out of
-      `code_doc_anchors.repositories` each repository those diagnostics leave out, a
+      `consumers`, `fleet.cost` and `vector_search.report` leave out, beside the restricted
+      namespaces the caller may not read, each namespace whose default label names a
+      namespace the caller does not read, which in another org than its token's a platform
+      admin reads only through a platform grant there, and answer 503 where an org's label
+      state cannot be read; N-1 counts and lists those namespaces and reads no label state
+      for them. `audit.summary` leaves them out on both builds. N's `workers.status` leaves
+      out of `code_doc_anchors.repositories` each repository those diagnostics leave out, a
       restricted one included, and leaves the repositories out where a restricted set or a
       label state cannot be read; N-1 lists every repository of the admitted orgs. So the
       same call can be answered more rows, larger counts and more repositories by N-1 than
