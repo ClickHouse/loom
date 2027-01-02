@@ -94,41 +94,44 @@ async def event_stream(
     wait: Waiter = task_wakeups.wait,
     clock: Callable[[], float] = time.monotonic,
 ) -> AsyncIterator[str]:
-    """The frames: ``retry`` once, then every event after the cursor, an ``id``
-    frame with no data past the events the reader is not served, a
-    ``: keepalive`` comment when nothing happened for ``heartbeat_seconds``,
-    and an end after ``max_seconds`` so the client reconnects with the last
-    id. ``read(since_seq)`` is the cursor read; ``wait(key, s)`` blocks until a
-    wake-up on ``key`` or ``s`` seconds (the helper caps it at its re-read
-    window, so a write on another process is caught by the next read)."""
+    """The frames: ``retry`` once, then every event after the cursor, a heartbeat when
+    nothing happened for ``heartbeat_seconds``, and an end after ``max_seconds`` so the
+    client reconnects with the last id. The heartbeat is an ``id`` frame with no data at
+    the bound the reads read to when that is past the client's last id, else a
+    ``: keepalive`` comment, and the end sends that ``id`` too: a reconnect resumes past
+    the events the reader is not served, and no frame tells of one. ``read(since_seq)``
+    is the cursor read; ``wait(key, s)`` blocks until a wake-up on ``key`` or ``s``
+    seconds (the helper caps it at its re-read window, so a write on another process is
+    caught by the next read)."""
     yield f"retry: {RETRY_MS}\n\n"
     started = clock()
     deadline = started + max_seconds
     last_frame = started
-    cursor = int(since_seq)
+    # Where the next read goes on from, what the stream may show the client, and the
+    # client's Last-Event-ID.
+    cursor = shown = sent = int(since_seq)
     while True:
-        rows, read_to = await read(cursor)
-        for row in rows:
-            cursor = max(cursor, int(row["seq"]))
+        page = await read(cursor)
+        for row in page.events:
+            sent = int(row["seq"])
             yield frame_event(row)
-        # Past the events the reader is not served too, so neither a wake nor a reconnect
-        # reads them again: an `id` alone sets the client's Last-Event-ID and dispatches
-        # no event. A read that moved past only such events reads on at once, since it
-        # may have stopped at its pages with served events still ahead.
-        passed = read_to > cursor
-        if passed:
-            cursor = read_to
-            yield f"id: {cursor}\n\n"
+        cursor, shown = max(cursor, page.read_to), max(shown, page.shown, sent)
         now = clock()
         if now >= deadline:
+            if shown > sent:
+                yield f"id: {shown}\n\n"
             return  # a busy inbox ends at max_seconds too; the client resumes from its cursor
-        if rows or passed:
+        if page.events:
             last_frame = now
             continue
         beat_in = heartbeat_seconds - (now - last_frame)
         if beat_in <= 0:
-            yield ": keepalive\n\n"
-            last_frame = now
+            # An `id` alone sets the client's Last-Event-ID and dispatches no event.
+            yield f"id: {shown}\n\n" if shown > sent else ": keepalive\n\n"
+            sent, last_frame = shown, now
+        # A read that stopped at its pages past events the reader is not served reads on
+        # at once: served events may be ahead.
+        if page.more or beat_in <= 0:
             continue
         await wait(key, min(beat_in, deadline - now))
 

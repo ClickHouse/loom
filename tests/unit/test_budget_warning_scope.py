@@ -16,10 +16,13 @@ from starlette.requests import Request
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.tasks.api.models_task import SEQ_MAX, TaskUpdatesInput
 from server.tasks.app import common, reads, watch_routes
+from server.tasks.domain import cursors
 from server.tasks.store import repo
 from tests.unit.principals import acting_as, principal
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
+# The bound a cursor read reads to, the server's clock less the lag, past every event.
+BOUND = 1_000_000
 
 
 class EventSQL:
@@ -74,13 +77,16 @@ class EventSQL:
             list(row.values()),
         )
 
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert "now64(6)" in sql  # the server's clock, which the read's bound lags
+        return {"v": BOUND + cursors.LAG_SECONDS * 1_000_000}
+
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert "FROM loom.task_events" in sql
-        # Only the driver parameter syntax and server-clock/settings syntax differ.
-        sql = sql.replace("now64(3) - toIntervalSecond({lag:Int32})", ":read_before")
+        # Only the driver parameter syntax and the settings differ.
         sql = re.sub(r"\{(\w+):[^}]+\}", r":\1", sql)
         sql = sql.removesuffix(" SETTINGS select_sequential_consistency = 1")
-        rows = self.db.execute(sql, {**params, "read_before": NOW.isoformat()}).fetchall()
+        rows = self.db.execute(sql, params).fetchall()
         return [dict(row) for row in rows]
 
 
@@ -118,7 +124,7 @@ async def test_pinned_updates_hide_other_users_and_namespace_warnings(event_sql:
         out = await updates()
     assert [event.seq for event in out.events] == [3]
     assert out.events[0].patch == {"user_id": "alice", "spent_24h_usd": 3.0}
-    assert out.next_seq == 3
+    assert out.next_seq == BOUND
 
 
 @pytest.mark.asyncio
@@ -176,7 +182,7 @@ async def test_hidden_warnings_do_not_starve_shared_task_cursor_pages(event_sql:
         end = await updates(since_seq=second.next_seq, limit=1)
     assert [event.seq for event in first.events] == [5]
     assert [event.seq for event in second.events] == [6]
-    assert (first.next_seq, second.next_seq, end.next_seq) == (5, 6, 6)
+    assert (first.next_seq, second.next_seq, end.next_seq) == (5, 6, BOUND)
     assert end.events == []
 
 
@@ -206,8 +212,7 @@ async def test_pinned_watch_filters_warning_payloads(
     )
 
     async def one_page(*, read, **_):
-        rows, _ = await read(0)
-        for row in rows:
+        for row in (await read(0)).events:
             yield watch_routes.frame_event(row)
 
     monkeypatch.setattr(watch_routes, "event_stream", one_page)

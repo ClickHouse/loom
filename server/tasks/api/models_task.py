@@ -722,7 +722,8 @@ class TaskUpdatesInput(_Caller, ReplyResume, PerItemInput, AudienceInput):
     inbox: str | None = None
     # At most this many events per call, 1-1000.
     limit: int = Field(default=200, ge=1, le=1000)
-    # Seconds to long-poll while no event is available, up to 30; 0 returns at once.
+    # Seconds to long-poll while no event is available, up to 30; 0 returns at once,
+    # though a call reads on past events the caller is not served for up to 30.
     wait_seconds: int = Field(default=0, ge=0, le=MAX_WAIT_SECONDS)
     # Dev mode only (no token): whose posts to follow; a token's subject wins.
     from_subject: str = Field(default="", max_length=POSTER_MAX_CHARS)
@@ -732,8 +733,9 @@ class TaskUpdatesOutput(AudienceEcho):
     # Events in seq order; the last few seconds are held back so a row still landing
     # on another replica is not skipped.
     events: list[TaskEventPayload]
-    # The cursor for the next call: the last event read, served or not, so a call moves
-    # past events the caller is not served; `since_seq` when none was read.
+    # The cursor for the next call: the server's clock less the lag when the call read
+    # every event up to it, else the last event returned, else `since_seq`. It never
+    # stands at an event the caller is not served.
     next_seq: int
     # Milliseconds the call spent, long-poll wait included.
     waited_ms: int

@@ -250,7 +250,11 @@ if upd["events"]:
 ```
 
 A crash between the read and the save replays events, so `reconcile` must tolerate repeats. The cursor stays about
-3 s behind the newest events so a row still landing on another replica is not skipped.
+3 s behind the newest events so a row still landing on another replica is not skipped: `next_seq` is that bound, the
+server's clock less 3 s, when the call read every event up to it, else the last event returned. It never stands at an
+event the caller is not served, which would tell when that event happened. A call reads on past such events for up
+to 30 s whatever its `wait_seconds`, and one that reaches neither an event it serves nor the bound answers its own
+`since_seq`.
 
 `task.history` reads one task's events, oldest first, at most 1000 a call. `truncated` says the task has more:
 `since_seq` set to the last event's `seq` reads the events after it. A page holds the events stored when it is read,

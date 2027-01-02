@@ -572,7 +572,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 | `since_seq` | `int` | `0` | Return events after this seq: pass the previous `next_seq`; 0 starts at the beginning. |
 | `inbox` | `str \| None` | `None` | Read every event of this inbox (one the caller can read) instead of the events on the caller's own posts. |
 | `limit` | `int` | `200` | At most this many events per call, 1-1000. |
-| `wait_seconds` | `int` | `0` | Seconds to long-poll while no event is available, up to 30; 0 returns at once. |
+| `wait_seconds` | `int` | `0` | Seconds to long-poll while no event is available, up to 30; 0 returns at once, though a call reads on past events the caller is not served for up to 30. |
 | `from_subject` | `str` | `''` | Dev mode only (no token): whose posts to follow; a token's subject wins. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -580,7 +580,7 @@ The sender's cursor: events on tasks this caller posted (or, with ``inbox``, eve
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `events` | `list[TaskEventPayload]` | Events in seq order; the last few seconds are held back so a row still landing on another replica is not skipped. |
-| `next_seq` | `int` | The cursor for the next call: the last event read, served or not, so a call moves past events the caller is not served; `since_seq` when none was read. |
+| `next_seq` | `int` | The cursor for the next call: the server's clock less the lag when the call read every event up to it, else the last event returned, else `since_seq`. |
 | `waited_ms` | `int` | Milliseconds the call spent, long-poll wait included. |
 
 ## `task.wont_do`

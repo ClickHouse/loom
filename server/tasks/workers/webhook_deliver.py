@@ -168,7 +168,7 @@ async def _deliver_inbox(
     secret = _secret_for(inbox_row, env)
     if secret is None:
         return "skipped"
-    rows, read_to = await repo.events_since(
+    page = await repo.events_since(
         org,
         since_seq=last_seq,
         lag_s=task_cursors.LAG_SECONDS,
@@ -180,14 +180,17 @@ async def _deliver_inbox(
         # no kept question reaches it.
         keep=functools.partial(per_item.unlabelled, org),
     )
+    rows = page.events
     if not rows:
-        if read_to > last_seq:
-            # Only events no notice carries: the cursor moves past them, nothing is sent.
+        if page.more:
+            # Only events no notice carries, past the read's pages: the cursor moves past
+            # them, nothing is sent. Read to its bound, the cursor stays, so a quiet inbox
+            # writes no row a pass; the next pass reads those events again.
             await repo.insert_webhook_cursor(
                 _cursor_row(
                     org,
                     inbox,
-                    last_seq=read_to,
+                    last_seq=page.read_to,
                     attempts=0,
                     next_try_at=now,
                     last_status=int(cursor["last_status"]) if cursor else 0,
@@ -207,11 +210,12 @@ async def _deliver_inbox(
         ack_timeout_seconds=ACK_TIMEOUT_SECONDS,
     )
     if delivery.ok:
+        # The next notice's `since_seq`: a bound the read read to or the last event sent.
         await repo.insert_webhook_cursor(
             _cursor_row(
                 org,
                 inbox,
-                last_seq=read_to,
+                last_seq=page.shown,
                 attempts=0,
                 next_try_at=now,
                 last_status=delivery.status,

@@ -13,6 +13,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -25,6 +26,9 @@ from tests.unit._hosts import resolves
 
 SECRET = "whsec_" + base64.b64encode(b"0123456789abcdef0123456789abcdef").decode()
 NOW = datetime(2026, 9, 20, 12, 0, tzinfo=UTC)
+# The bound the fake cursor read reads to: the server's clock less the lag, past every
+# event a test stores.
+BOUND = 900
 
 
 def _event(seq: int, event: str = "created") -> dict[str, Any]:
@@ -71,8 +75,9 @@ class FakeRepo:
         ]
         kept = (await keep(rows))[:limit]
         if len(kept) == limit:
-            return EventPage(kept, kept[-1]["seq"])
-        return EventPage(kept, rows[-1]["seq"] if rows else since_seq)
+            return EventPage(kept, kept[-1]["seq"], kept[-1]["seq"], more=True)
+        bound = max(since_seq, BOUND)
+        return EventPage(kept, bound, bound, more=False)
 
     async def task_line_sets(self, org: str, pairs: Any) -> dict[str, int]:
         return {tid: self.task_lines[tid] for _, tid in pairs if tid in self.task_lines}
@@ -176,8 +181,10 @@ async def test_a_2xx_advances_the_cursor_and_resets_attempts(fake: FakeRepo, cap
     assert req.headers["webhook-signature"] == webhooks.sign(
         webhooks.secret_bytes(SECRET), msg_id="102", timestamp=ts, body=req.content
     )
+    # The cursor stands at the bound the read read to, the next notice's `since_seq`.
     cursor = fake.cursors[("acme", "private-bot")]
-    assert cursor["last_seq"] == 102 and cursor["attempts"] == 0 and cursor["last_status"] == 204
+    assert cursor["last_seq"] == BOUND and cursor["attempts"] == 0
+    assert cursor["last_status"] == 204
     assert cursor["next_try_at"] == NOW.replace(tzinfo=None)
     # the secret is in no log line and in no cursor row
     assert SECRET not in caplog.text and "0123456789abcdef" not in caplog.text
@@ -284,10 +291,11 @@ async def test_nothing_new_makes_no_request(fake: FakeRepo) -> None:
 
 @pytest.mark.asyncio
 async def test_a_labelled_event_reaches_no_receiver_and_the_cursor_moves_past_it(
-    fake: FakeRepo,
+    fake: FakeRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A receiver is checked against no item's list: an event of a labelled line is left
-    # out of its notice. A kept line's event still goes; a notice holds no text.
+    # out of its notice. A kept line's event still goes; a notice holds no text. The
+    # cursor, the next notice's `since_seq`, never stands at a labelled event.
     fake.events[:] = [
         {**_event(101), "item_set_id": 7},
         {**_event(102), "item_set_id": 7, "kept_person": "ann@example.com"},
@@ -304,14 +312,20 @@ async def test_a_labelled_event_reaches_no_receiver_and_the_cursor_moves_past_it
         first = await wd.deliver_once(transport=client, now=NOW, env=env)
         assert first.delivered == 1
         assert [n["task_id"] for n in bodies[0]["events"]] == [_event(102)["task_id"]]
-        assert fake.cursors[("acme", "private-bot")]["last_seq"] == 103
-        # Only events no notice carries: no request, and the cursor moves past them.
-        fake.events.append({**_event(104), "item_set_id": 7})
+        assert fake.cursors[("acme", "private-bot")]["last_seq"] == BOUND
+        # Only events no notice carries, read to the bound: no request, and no cursor row,
+        # so a quiet inbox writes none a pass.
+        fake.events.append({**_event(BOUND + 1), "item_set_id": 7})
         second = await wd.deliver_once(transport=client, now=NOW, env=env)
-    assert second.skipped == 1 and len(bodies) == 1
+        assert second.skipped == 1 and len(bodies) == 1 and len(fake.writes) == 1
+        # Past a read's pages, the cursor moves past them, to where the read read to.
+        cut = EventPage([], BOUND + 50, 0, more=True)
+        monkeypatch.setattr(fake, "events_since", AsyncMock(return_value=cut))
+        third = await wd.deliver_once(transport=client, now=NOW, env=env)
+    assert third.skipped == 1 and len(bodies) == 1
     cursor = fake.cursors[("acme", "private-bot")]
-    assert cursor["last_seq"] == 104 and cursor["last_status"] == 204
-    assert fake.reads == [0, 103]
+    assert cursor["last_seq"] == BOUND + 50 and cursor["last_status"] == 204
+    assert fake.reads == [0, BOUND]
 
 
 @pytest.mark.asyncio
@@ -335,7 +349,7 @@ async def test_no_event_of_a_task_whose_line_is_labelled_reaches_a_receiver(
         result = await wd.deliver_once(transport=client, now=NOW, env=env)
     assert result.delivered == 1
     assert [n["task_id"] for n in bodies[0]["events"]] == [_event(102)["task_id"]]
-    assert fake.cursors[("acme", "private-bot")]["last_seq"] == 102
+    assert fake.cursors[("acme", "private-bot")]["last_seq"] == BOUND
 
 
 @pytest.mark.asyncio
@@ -461,7 +475,7 @@ async def test_one_broken_inbox_does_not_stop_the_next(fake: FakeRepo) -> None:
         r = await wd.deliver_once(transport=client, now=NOW, env=env)
     assert seen == ["good.example.invalid"]
     assert r.delivered == 1 and r.failed == 1
-    assert fake.cursors[("acme", "good-bot")]["last_seq"] == 103
+    assert fake.cursors[("acme", "good-bot")]["last_seq"] == BOUND
     bad = fake.cursors[("acme", "private-bot")]
     assert bad["attempts"] == 1 and bad["last_seq"] == 0 and bad["last_status"] == 0
     assert bad["next_try_at"] == NOW.replace(tzinfo=None)
@@ -508,7 +522,7 @@ async def test_a_failure_row_that_cannot_be_written_does_not_stop_the_next(
             },
         )
     assert r.delivered == 1 and r.failed == 1
-    assert fake.cursors[("acme", "good-bot")]["last_seq"] == 103
+    assert fake.cursors[("acme", "good-bot")]["last_seq"] == BOUND
 
 
 async def test_a_pass_posts_at_most_the_cap_and_the_rest_go_first_next_pass(

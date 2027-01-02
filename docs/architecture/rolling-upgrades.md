@@ -40942,6 +40942,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A task event cursor answers no seq of an event its reader is not served** (no
+      migration, no setting, no stored form, no wire field; `repo.events_since`,
+      `rows.EventPage`). N's cursor read bounds its statement by `seq <= upto`, the
+      ClickHouse server's clock less the lag read just before it (under the Postgres
+      authority no later than that lag behind Postgres's clock), where N-1 bounds it by
+      `ts` against the server's clock in the statement: the same rows, since every event's
+      `ts` is its `seq` in milliseconds. N's `task.updates` answers as `next_seq` that
+      bound when the call read every event up to it, else the last event it returns, else
+      the `since_seq` it was sent; a call reads on past events its caller is not served
+      for up to 30 seconds whatever its `wait_seconds`. N-1 answers the last event it
+      read, served or not, and moves past such events at most five pages a call. N's
+      `task.watch` sends an `id` frame with no data at the bound on its heartbeat, in
+      place of the `: keepalive` comment, and at its end; N-1 sends one at the last event
+      it read, served or not. N's webhook delivery stores that bound after a notice and
+      stores no cursor after a pass that read to the bound with nothing to send; N-1
+      stores the last event read. Either build takes the other's cursor: each is a seq,
+      and each build reads the events after it, so a client polling replicas of both
+      builds misses and repeats no event a build serves it. A cursor N-1 answered can
+      stand at an event its reader is not served, and N reads on from it. Neither build
+      stores anything the other does not read, so a rollback needs no step.
+      `tests/unit/test_task_lines.py`, `tests/unit/test_task_event_outbox.py` and
+      `tests/unit/test_task_watch.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

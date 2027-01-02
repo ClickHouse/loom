@@ -38,7 +38,7 @@ from server.tasks.app import common, per_item, reads, watch_routes
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.store import pg_task_outbox, repo
-from server.tasks.store.pg_task_outbox import Claimed
+from server.tasks.store.pg_task_outbox import Claimed, PageEnd
 from server.tasks.workers import task_event_send, webhook_deliver
 from tests.unit.ch_fake import RecordingCH, server_error
 
@@ -228,15 +228,17 @@ async def test_a_page_end_is_the_scopes_oldest_unsent_or_the_lag_behind_postgres
     fake.rows = [{"oldest": None, "now_us": now_us}]
     assert await pg_task_outbox.page_end(
         ORG, inbox="work", from_subject=None, since=5, lag_s=LAG_SECONDS
-    ) == (now_us - lag_us + 1)
+    ) == PageEnd(now_us - lag_us + 1, unsent=False)
     fake.rows = [{"oldest": 40, "now_us": now_us}]
-    assert (
-        await pg_task_outbox.page_end(
-            ORG, inbox="work", from_subject="alice", since=5, lag_s=LAG_SECONDS
-        )
-        == 40
-    )
-    (one, one_args), (both, both_args) = fake.sent
+    assert await pg_task_outbox.page_end(
+        ORG, inbox="work", from_subject="alice", since=5, lag_s=LAG_SECONDS
+    ) == PageEnd(40, unsent=True)
+    # An unsent event past the lag's end stops no page before the lag does.
+    fake.rows = [{"oldest": now_us, "now_us": now_us}]
+    assert await pg_task_outbox.page_end(
+        ORG, inbox="work", from_subject=None, since=5, lag_s=LAG_SECONDS
+    ) == PageEnd(now_us - lag_us + 1, unsent=False)
+    (one, one_args), (both, both_args), _ = fake.sent
     assert one.count("SELECT seq FROM loom.task_outbox") == 1 and "inbox = $3" in one
     assert both.count("SELECT seq FROM loom.task_outbox") == 2 and "from_subject = $4" in both
     # Each probe starts past the cursor and passes over a parked row.
@@ -586,7 +588,21 @@ async def _all(rows: list[Any]) -> list[Any]:
     return rows
 
 
+# The ClickHouse server's clock of the cursor reads below, in seq's microseconds.
+CH_NOW_US = 1_900_000_000_000_000
+
+
+def _bound(lag_s: int) -> int:
+    """The bound a cursor read reads to: the server's clock less the lag."""
+    return CH_NOW_US - lag_s * 1_000_000
+
+
+def _clock_route(ch: RecordingCH) -> None:
+    ch.on("now64(6)", lambda sql, params: [{"v": CH_NOW_US}])
+
+
 def _page_route(ch: RecordingCH, rows: list[dict[str, Any]]) -> None:
+    _clock_route(ch)
     ch.on(
         "FROM loom.task_events",
         lambda sql, params: [r for r in rows if r["seq"] > params.get("since", 0)][
@@ -608,28 +624,47 @@ async def test_a_cursor_page_stops_before_its_bound_read_first(
         return [r for r in rows if r["seq"] > params["since"]]
 
     ch.on("FROM loom.task_events", serve_page)
+    _clock_route(ch)
+    end = [PageEnd(9, unsent=True)]
 
-    async def page_end(org: str, **kw: Any) -> int:
+    async def page_end(org: str, **kw: Any) -> PageEnd:
         order.append("bound")
         assert kw == {"inbox": "work", "from_subject": None, "since": 2, "lag_s": 2}
-        return 9
+        return end[0]
 
     monkeypatch.setattr(pg_task_outbox, "page_end", page_end)
-    got, read_to = await repo.events_since(
-        ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
-    )
-    assert [r["seq"] for r in got] == [3, 4] and read_to == 4
+
+    async def read() -> Any:
+        return await repo.events_since(
+            ORG, since_seq=2, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
+        )
+
+    # Stopped before an unsent event: the read answers its last event, not that one's seq.
+    page = await read()
+    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (4, 4, False)
     assert order == ["bound", "page"]
-    [page] = ch.statements("FROM loom.task_events")
-    assert "seq < {end:UInt64}" in page.sql and page.params["end"] == 9
+    [stopped] = ch.statements("FROM loom.task_events")
+    assert "seq < {end:UInt64}" in stopped.sql and stopped.params["end"] == 9
+    # The lag behind Postgres's clock is a bound as the server's clock is: the read
+    # answers it.
+    end[0] = PageEnd(9, unsent=False)
+    page = await read()
+    assert [r["seq"] for r in page.events] == [3, 4] and page[1:] == (8, 8, False)
+    bounded = ch.statements("FROM loom.task_events")[-1]
+    assert "{end:UInt64}" not in bounded.sql and bounded.params["upto"] == 8
+    # An unsent event past the server's bound stops nothing before it.
+    end[0] = PageEnd(_bound(2) + 1, unsent=True)
+    page = await read()
+    assert page[1:] == (_bound(2), _bound(2), False)
+    assert "{end:UInt64}" not in ch.statements("FROM loom.task_events")[-1].sql
 
 
 async def test_a_cursor_names_a_scope_under_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = RecordingCH()
+    _clock_route(ch)
     with pytest.raises(ValueError):
-        await repo.events_since(
-            ORG, since_seq=0, lag_s=2, warning_scope=None, keep=_all, ch=RecordingCH()
-        )
+        await repo.events_since(ORG, since_seq=0, lag_s=2, warning_scope=None, keep=_all, ch=ch)
 
 
 async def test_clickhouse_only_reads_send_nothing_to_postgres(
@@ -645,11 +680,11 @@ async def test_clickhouse_only_reads_send_nothing_to_postgres(
     ch = RecordingCH()
     rows = [_event(3), _event(3)]
     _page_route(ch, rows)
-    got, _ = await repo.events_since(
+    page = await repo.events_since(
         ORG, since_seq=0, lag_s=2, warning_scope=None, inbox="work", limit=10, keep=_all, ch=ch
     )
-    assert [r["seq"] for r in got] == [3, 3]  # as before: no dedup, no bound
-    assert "{end:UInt64}" not in ch.calls[0].sql
+    assert [r["seq"] for r in page.events] == [3, 3]  # as before: no dedup, no bound
+    assert "{end:UInt64}" not in ch.statements("FROM loom.task_events")[0].sql
     history = await repo.task_history(ORG, str(uuid.UUID(int=3)), inbox="work", keep=_all, ch=ch)
     assert [r["seq"] for r in history] == [3, 3]
 
@@ -667,28 +702,33 @@ async def test_a_page_whose_events_its_reader_is_not_served_reads_past_them(
     async def none(rows: list[Any]) -> list[Any]:
         return []
 
-    # Every event dropped: nothing served, and the cursor moves past what was read.
+    # Every event dropped: nothing served, and the read answers the bound it read to,
+    # which tells nothing of them; its second page reads `EVENT_PAGE_ROWS` rows.
     page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
     )
-    assert page == ([], 6)
+    assert page == ([], _bound(2), _bound(2), False)
+    limits = [c.params["limit"] for c in ch.statements("FROM loom.task_events")]
+    assert limits == [2, repo.EVENT_PAGE_ROWS]
     # A page cut at its limit reads to its last event served, not to the last one read.
-    got, read_to = await repo.events_since(
+    page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=1, keep=odd, ch=ch
     )
-    assert [r["seq"] for r in got] == [3] and read_to == 3
-    got, read_to = await repo.events_since(
+    assert [r["seq"] for r in page.events] == [3] and page[1:] == (3, 3, True)
+    page = await repo.events_since(
         ORG, since_seq=3, lag_s=2, warning_scope=None, limit=2, keep=odd, ch=ch
     )
-    assert [r["seq"] for r in got] == [5] and read_to == 6
+    assert [r["seq"] for r in page.events] == [5] and page[1:] == (_bound(2), _bound(2), False)
 
 
 async def test_a_read_its_reader_is_served_nothing_of_stops_after_its_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reader refused a long run of events reads a bounded number of pages per call; its
-    cursor moves to the last event read, and the next read goes on from there."""
+    """A reader refused a long run of events reads a bounded number of pages per call: the
+    server's cursor moves to the last event read, and the next read goes on from there,
+    while the read answers no position, which would be the seq of an event it drops."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2)
     ch = RecordingCH()
     _page_route(ch, [_event(seq) for seq in range(3, 30)])
 
@@ -698,7 +738,7 @@ async def test_a_read_its_reader_is_served_nothing_of_stops_after_its_pages(
     page = await repo.events_since(
         ORG, since_seq=2, lag_s=2, warning_scope=None, limit=2, keep=none, ch=ch
     )
-    assert page == ([], 2 + 2 * repo.EVENT_PAGES_MAX)
+    assert page == ([], 2 + 2 * repo.EVENT_PAGES_MAX, 0, True)
     assert len(ch.statements("FROM loom.task_events")) == repo.EVENT_PAGES_MAX
 
 
@@ -709,6 +749,7 @@ async def test_updates_read_on_past_pages_their_caller_is_not_served(
     it is: the long poll reads on at once and serves it, with no wait for a wake. Each
     cursor read checks the items' lists with an item memo of its own."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2)
     ch = RecordingCH()
     _page_route(ch, [_event(seq) for seq in range(3, 40)])
     monkeypatch.setattr(repo, "_default_client", lambda: ch)
@@ -734,7 +775,7 @@ async def test_updates_read_on_past_pages_their_caller_is_not_served(
         )
     finally:
         namespace_labels.items_memo.reset(bound)
-    assert [e.seq for e in out.events] == [39] and out.next_seq == 39
+    assert [e.seq for e in out.events] == [39] and out.next_seq == _bound(LAG_SECONDS)
     assert len(ch.statements("FROM loom.task_events")) > repo.EVENT_PAGES_MAX
     # The pages of one cursor read share a memo; the next read starts its own.
     one_read = [m[1] for m in memos[: repo.EVENT_PAGES_MAX]]

@@ -94,8 +94,11 @@ EVENT_COLS = (
 )
 
 # The pages one cursor read takes when its reader is not served the events it reads: then
-# it answers what it has and the seq it read to, and the cursor's next read goes on from it.
+# it answers what it has, and the cursor's next read goes on from where it read to.
 EVENT_PAGES_MAX = 5  # not a setting: a bound on the statements of one read
+# The rows of a cursor read's pages after its first, which read on past the events its
+# reader is not served, so a small limit passes them as fast as a large one.
+EVENT_PAGE_ROWS = 1000  # not a setting: the largest limit `task.updates` takes
 
 # The rows a `task_waits` slice answers, one a pair: a slice holds at most about 1,400
 # pairs of an inbox name and a UUID, so a slice is never cut short.
@@ -1060,47 +1063,24 @@ async def events_since(
     an event; a read names an inbox or a poster. `keep` drops the events its reader is
     not served (`per_item.events_served` for a reader its check runs for,
     `per_item.unlabelled` for one it cannot), read on as a dropped second creation is,
-    for at most `EVENT_PAGES_MAX` pages; the page's `read_to` moves a cursor past them."""
+    for at most `EVENT_PAGES_MAX` pages. The page's `read_to` moves the server's cursor
+    past them; its `shown`, what a reader is answered, tells nothing of them."""
     ch = ch or _default_client()
-    end = None
-    if pg.enabled():
-        end = await pg_task_outbox.page_end(
-            org, inbox=inbox, from_subject=from_subject, since=since_seq, lag_s=lag_s
-        )
-    where = [
-        "org = {org:String}",
-        "seq > {since:UInt64}",
-        "ts <= now64(3) - toIntervalSecond({lag:Int32})",
-    ]
+    upto, unsent = await _read_bound(
+        org, inbox=inbox, from_subject=from_subject, since=since_seq, lag_s=lag_s, ch=ch
+    )
     params: dict[str, Any] = {
         "org": org,
         "since": int(since_seq),
-        "lag": int(lag_s),
+        "upto": upto,
         "limit": int(limit),
     }
-    if inbox:
-        where.append("inbox = {inbox:String}")
-        params["inbox"] = inbox
-    if from_subject:
-        where.append("from_subject = {subj:String}")
-        params["subj"] = from_subject
-    if end is not None:
-        where.append("seq < {end:UInt64}")
-        params["end"] = end
-    if warning_scope is None:
-        where.append("event != 'budget.warning'")
-    else:
-        warning_where = scope_where(warning_scope, params)
-        if warning_where:
-            where.append(f"(event != 'budget.warning' OR ({' AND '.join(warning_where)}))")
-    sql = (
-        f"SELECT {EVENT_COLS} FROM loom.task_events WHERE {' AND '.join(where)} "
-        "ORDER BY seq LIMIT {limit:UInt32} SETTINGS select_sequential_consistency = 1"
-    )
+    sql = _cursor_sql(params, inbox, from_subject, unsent, warning_scope)
     # A dropped second creation, or an event `keep` drops, is read but not returned. A
     # page that lost rows to them is read on from its last seq, up to `EVENT_PAGES_MAX`
-    # pages, and `read_to` is the last seq read, so a cursor that sits before one moves
-    # past it; a page cut at `limit` reads to its last row returned.
+    # pages of at least `EVENT_PAGE_ROWS` after the first. The read answers a position of
+    # an event it serves, or the bound when it read every event up to it: the seq of an
+    # event it drops would tell that the event happened, and when.
     kept: list[TaskEventRow] = []
     read_to = int(since_seq)
     for _ in range(EVENT_PAGES_MAX):
@@ -1109,13 +1089,83 @@ async def events_since(
         kept += _first_copies(page) if pg.enabled() else page
         if len(kept) >= int(limit):
             kept = kept[: int(limit)]
-            return EventPage(kept, int(kept[-1]["seq"]))
+            last = int(kept[-1]["seq"])
+            return EventPage(kept, last, last, more=True)
         if rows:
             read_to = int(rows[-1]["seq"])
-        if len(rows) < int(limit):
+        if len(rows) < params["limit"]:
             break
         params["since"] = read_to
-    return EventPage(kept, read_to)
+        params["limit"] = max(int(limit), EVENT_PAGE_ROWS)
+    else:
+        return EventPage(kept, read_to, _last_seq(kept), more=True)
+    if unsent is not None:
+        return EventPage(kept, read_to, _last_seq(kept), more=False)
+    mark = max(int(since_seq), upto)
+    return EventPage(kept, mark, mark, more=False)
+
+
+async def _read_bound(
+    org: str,
+    *,
+    inbox: str | None,
+    from_subject: str | None,
+    since: int,
+    lag_s: int,
+    ch: _CHClient,
+) -> tuple[int, int | None]:
+    """The newest seq a cursor read of the scope serves, the server's clock less `lag_s`
+    (under the Postgres authority, no later than that on Postgres's clock), and the seq of
+    the scope's oldest event not yet sent that it stops before, or None. The bound is no
+    event's: a read that reads every event up to it answers it."""
+    row = await ch.query_one("SELECT toUnixTimestamp64Micro(now64(6)) AS v")
+    upto = int((row or {})["v"]) - int(lag_s) * 1_000_000
+    end = None
+    if pg.enabled():
+        end = await pg_task_outbox.page_end(
+            org, inbox=inbox, from_subject=from_subject, since=since, lag_s=lag_s
+        )
+    if end is None or (end.unsent and end.before > upto):
+        return upto, None
+    if end.unsent:
+        return upto, end.before
+    return min(upto, end.before - 1), None
+
+
+def _cursor_sql(
+    params: dict[str, Any],
+    inbox: str | None,
+    from_subject: str | None,
+    unsent: int | None,
+    warning_scope: ReadFilters | None,
+) -> str:
+    """The cursor read's statement over `params` (its org, cursor, bound and limit), which
+    it adds the scope's values to."""
+    where = ["org = {org:String}", "seq > {since:UInt64}", "seq <= {upto:UInt64}"]
+    if inbox:
+        where.append("inbox = {inbox:String}")
+        params["inbox"] = inbox
+    if from_subject:
+        where.append("from_subject = {subj:String}")
+        params["subj"] = from_subject
+    if unsent is not None:
+        where.append("seq < {end:UInt64}")
+        params["end"] = unsent
+    if warning_scope is None:
+        where.append("event != 'budget.warning'")
+    else:
+        warning_where = scope_where(warning_scope, params)
+        if warning_where:
+            where.append(f"(event != 'budget.warning' OR ({' AND '.join(warning_where)}))")
+    return (
+        f"SELECT {EVENT_COLS} FROM loom.task_events WHERE {' AND '.join(where)} "
+        "ORDER BY seq LIMIT {limit:UInt32} SETTINGS select_sequential_consistency = 1"
+    )
+
+
+def _last_seq(events: list[TaskEventRow]) -> int:
+    """The seq of the last of `events`, 0 for none."""
+    return int(events[-1]["seq"]) if events else 0
 
 
 # ---------------------------------------------------------------- webhooks

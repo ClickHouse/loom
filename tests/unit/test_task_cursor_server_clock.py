@@ -49,8 +49,10 @@ async def test_server_version_reads_the_server_clock_and_beats_the_row() -> None
 
 @pytest.mark.asyncio
 async def test_the_cursor_read_is_sequential_and_lags_the_server_clock() -> None:
+    """The read's bound is the server's clock less the lag, read first; a read that reads
+    every event up to it answers it, whatever events it passed."""
     ch = _RecordingCH()
-    await repo.events_since(
+    page = await repo.events_since(
         "acme",
         since_seq=5,
         lag_s=cursors.LAG_SECONDS,
@@ -59,10 +61,13 @@ async def test_the_cursor_read_is_sequential_and_lags_the_server_clock() -> None
         keep=functools.partial(per_item.unlabelled, "acme"),
         ch=ch,  # type: ignore[arg-type]
     )
+    assert "now64(6)" in ch.sql[0][0]
     sql, params = ch.sql[-1]
     assert "select_sequential_consistency = 1" in sql
-    assert "ts <= now64(3) - toIntervalSecond({lag:Int32})" in sql
-    assert params["lag"] == cursors.LAG_SECONDS and params["since"] == 5
+    assert "seq <= {upto:UInt64}" in sql and "now64" not in sql
+    bound = SERVER_NOW_US - cursors.LAG_SECONDS * 1_000_000
+    assert params["upto"] == bound and params["since"] == 5
+    assert page == (page.events, bound, bound, False) and page.events == []
 
 
 @pytest.mark.asyncio

@@ -5,19 +5,22 @@ lines for a reader (`server.tasks.app.per_item`, `rows.per_item_candidates`)."""
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
 from server.auth import context as auth_context
 from server.auth import namespace_labels
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import instances, label_scope, pg, request_work
+from server.core import instances, label_scope, pg, request_work, webhooks
 from server.core.errors import (
     DerivationPendingError,
     OverloadedError,
@@ -39,6 +42,7 @@ from server.memory.domain.run_reads import BeginRow
 from server.settings import settings
 from server.tasks.api import models_task as wire
 from server.tasks.api.models_run import RunCompleteInput, RunGetInput, RunReflection, RunSummary
+from server.tasks.api.models_task import SEQ_MAX
 from server.tasks.app import (
     common,
     per_item,
@@ -47,10 +51,13 @@ from server.tasks.app import (
     run_intent,
     run_progress,
     transitions,
+    watch_routes,
 )
+from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.store import repo, rows
 from server.tasks.store.rows import LeftOut
+from server.tasks.workers import webhook_deliver
 from tests.unit import clickhouse_local
 from tests.unit import test_per_item_write as written
 from tests.unit import test_run_ledger as run_ledger
@@ -625,13 +632,7 @@ async def test_a_cursor_read_whose_item_sets_cannot_be_read_keeps_its_cursor(
     labelled."""
     task_lines[_event(2)["task_id"]] = ADMITTED
     page: list[dict[str, Any]] = []
-    ch = RecordingCH()
-    ch.on("FROM loom.task_events", lambda sql, params: page)
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(repo, "_default_client", lambda: ch)
-    inbox = {"org": ORG, "inbox": "ops", "owner_namespace": "team"}
-    monkeypatch.setattr(repo, "fetch_inbox_row", AsyncMock(return_value=inbox))
-    monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+    _cursor_store(monkeypatch, page, [CLOCK_US])
     stored = labels.namespace_labels.item_sets
 
     async def down(org: str, ids: Any) -> Any:
@@ -645,7 +646,178 @@ async def test_a_cursor_read_whose_item_sets_cannot_be_read_keeps_its_cursor(
             await reads.handle_task_updates(updates)
         monkeypatch.setattr(labels.namespace_labels, "item_sets", stored)
         out = await reads.handle_task_updates(updates)
-        assert [e.seq for e in out.events] == [3, 4] and out.next_seq == 4
+        assert [e.seq for e in out.events] == [3, 4] and out.next_seq == _cursor_mark()
+
+
+# The ClickHouse server's clock in the cursor reads below, in seq's microseconds.
+CLOCK_US = 1_800_000_000_000_000
+
+
+def _cursor_mark(clock_us: int = CLOCK_US) -> int:
+    """The bound a cursor read reads to at `clock_us`: the server's clock less the lag."""
+    return clock_us - task_cursors.LAG_SECONDS * 1_000_000
+
+
+def _cursor_store(
+    monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]], clock: list[int]
+) -> None:
+    """A ClickHouse-only store of `events` whose cursor read answers as the server would:
+    the events after its cursor and up to its bound in seq order, at most its limit, with
+    the server's clock at `clock[0]`."""
+
+    def page(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        upto = int(params.get("upto", SEQ_MAX))
+        after = [e for e in events if int(params["since"]) < e["seq"] <= upto]
+        return after[: int(params["limit"])]
+
+    ch = RecordingCH()
+    ch.on("FROM loom.task_events", page)
+    ch.on("now64(6)", lambda sql, params: [{"v": clock[0]}])
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo, "_default_client", lambda: ch)
+    inbox = {"org": ORG, "inbox": "ops", "owner_namespace": "team"}
+    monkeypatch.setattr(repo, "fetch_inbox_row", AsyncMock(return_value=inbox))
+    monkeypatch.setattr(common, "_in_scope", AsyncMock(return_value=True))
+
+
+_UPDATES = wire.TaskUpdatesInput(org=ORG, namespace="team", inbox="ops", since_seq=2)
+
+
+async def test_next_seq_tells_nothing_of_an_event_its_reader_is_not_served(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A seq is the server's clock when its event was stored, so a `next_seq` at an event
+    the reader is not served would tell that it happened, and when. A read that reads to
+    its bound answers the bound, whatever events it passed."""
+    events = [_cursor_event(3, 1), _cursor_event(4, 1, REFUSED)]
+    _cursor_store(monkeypatch, events, [CLOCK_US])
+    out = await reads.handle_task_updates(_UPDATES)
+    assert [e.seq for e in out.events] == [3] and out.next_seq == _cursor_mark()
+    for since in (3, 4):
+        out = await reads.handle_task_updates(_UPDATES.model_copy(update={"since_seq": since}))
+        assert out.events == [] and out.next_seq == _cursor_mark()
+
+
+def _unserved_run(first: int, n: int) -> list[dict[str, Any]]:
+    """`n` events from seq `first` on whose line the check refuses."""
+    return [_cursor_event(first + i, 1, REFUSED) for i in range(n)]
+
+
+async def test_a_call_reads_on_past_events_its_reader_is_not_served(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Events the reader is not served past a read's pages: the call reads on past them,
+    whatever its wait, and answers the event after them with the bound it read to."""
+    monkeypatch.setattr(repo, "EVENT_PAGES_MAX", 2)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2, raising=False)
+    events = [*_unserved_run(3, 20), _cursor_event(23, 1)]
+    _cursor_store(monkeypatch, events, [CLOCK_US])
+    out = await reads.handle_task_updates(_UPDATES.model_copy(update={"limit": 1}))
+    assert [e.seq for e in out.events] == [23] and out.next_seq == 23
+    out = await reads.handle_task_updates(_UPDATES.model_copy(update={"since_seq": 23}))
+    assert out.events == [] and out.next_seq == _cursor_mark()
+
+
+async def test_a_call_out_of_time_past_events_it_is_not_served_keeps_its_cursor(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call that reads past events its reader is not served for the longest wait and
+    reaches neither an event it serves nor its bound answers the cursor it was sent:
+    any position past it would tell of those events."""
+    monkeypatch.setattr(repo, "EVENT_PAGES_MAX", 2)
+    monkeypatch.setattr(repo, "EVENT_PAGE_ROWS", 2, raising=False)
+    _cursor_store(monkeypatch, _unserved_run(3, 200), [CLOCK_US])
+    ticks = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(reads, "time", SimpleNamespace(monotonic=lambda: float(next(ticks))))
+    out = await reads.handle_task_updates(_UPDATES.model_copy(update={"limit": 1}))
+    assert out.events == [] and out.next_seq == _UPDATES.since_seq
+
+
+async def test_the_watch_stream_sends_no_id_of_an_event_its_reader_is_not_served(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A frame's `id` is a seq too: the stream frames the events its reader is served, and
+    a reconnect resumes past the rest at the bound a read read to, on the heartbeat."""
+    events = [_cursor_event(3, 1), _cursor_event(4, 1, REFUSED)]
+    _cursor_store(monkeypatch, events, [CLOCK_US])
+    now = [100.0]
+
+    async def read(cursor: int) -> rows.EventPage:
+        return await repo.events_since(
+            ORG,
+            since_seq=cursor,
+            lag_s=task_cursors.LAG_SECONDS,
+            inbox="ops",
+            warning_scope=None,
+            keep=partial(per_item.events_streamed, ORG),
+        )
+
+    async def wait(key: str, seconds: float) -> float:
+        now[0] += seconds
+        return seconds
+
+    frames = [
+        frame
+        async for frame in watch_routes.event_stream(
+            key="inbox:acme:ops",
+            since_seq=2,
+            heartbeat_seconds=3,
+            max_seconds=5,
+            read=read,
+            wait=wait,
+            clock=lambda: now[0],
+        )
+    ]
+    ids = [f.split("\n", 1)[0] for f in frames if f.startswith("id: ")]
+    assert ids == ["id: 3", f"id: {_cursor_mark()}"]
+    assert frames[1].startswith("id: 3\ndata: ") and frames[2] == f"id: {_cursor_mark()}\n\n"
+
+
+async def test_a_webhook_notice_tells_nothing_of_an_event_no_notice_carries(
+    checked: Any, task_lines: dict[str, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A notice's `since_seq` is where the delivery's cursor stood: after a notice whose
+    read passed a labelled event, it is the bound that read read to, not that event's
+    seq."""
+    base = CLOCK_US - 10_000_000
+    events = [_cursor_event(base + 1, 1), _cursor_event(base + 2, 1, ADMITTED)]
+    clock = [CLOCK_US]
+    _cursor_store(monkeypatch, events, clock)
+    stored: list[dict[str, Any]] = []
+
+    async def insert_webhook_cursor(row: dict[str, Any]) -> None:
+        stored.append(dict(row))
+
+    monkeypatch.setattr(repo, "insert_webhook_cursor", insert_webhook_cursor)
+    monkeypatch.setattr(webhooks, "vet_host", AsyncMock(return_value=("", "93.184.215.14")))
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    ref = "LOOM_WEBHOOK_SECRET_ACME__OPS"
+    inbox = {
+        "org": ORG,
+        "inbox": "ops",
+        "owner_namespace": "team",
+        "webhook_url": "https://bot.example.invalid/hook",
+        "webhook_secret_ref": ref,
+    }
+    env = {ref: "whsec_" + base64.b64encode(b"k" * 32).decode()}
+    async with httpx.MockTransport(handler) as client:
+        sent = datetime(2026, 1, 1, tzinfo=UTC)
+        assert await webhook_deliver._deliver_inbox(client, inbox, None, now=sent, env=env) == (
+            "delivered"
+        )
+        events.append(_cursor_event(CLOCK_US + 1, 1))
+        clock[0] += 10_000_000
+        cursor = cast(Any, stored[-1])
+        assert await webhook_deliver._deliver_inbox(client, inbox, cursor, now=sent, env=env) == (
+            "delivered"
+        )
+    assert [b["since_seq"] for b in bodies] == [0, _cursor_mark()]
+    assert [[e["seq"] for e in b["events"]] for b in bodies] == [[base + 1], [CLOCK_US + 1]]
 
 
 async def test_the_watch_stream_frames_a_line_with_items_without_its_texts(
