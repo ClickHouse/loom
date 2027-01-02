@@ -2629,6 +2629,55 @@ async def test_a_generated_base_can_receive_the_first_positional_argument(
         assert order[:5] == rows[:5]
 
 
+def _job_with_outline() -> tuple[_SearchState, list[CodeUnit]]:
+    state, rows = _case(callback=True)
+    rows.append(
+        _unit("api", "Job", "class Job:\n    def apply_rules(self, data): ...", 9, "class_skeleton")
+    )
+    return state, rows
+
+
+@pytest.mark.parametrize("parent", ["Job", "Other", "Job, Other", ""])
+@pytest.mark.parametrize("outline", ["absent", "pass", "ancestor", "partial"])
+async def test_a_generated_job_needs_the_base_fields_for_its_positional_input(
+    parent: str, outline: str
+) -> None:
+    state, rows = _case(callback=True)
+    rows[0] = _loop_entry()
+    rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
+    rows[3] = _unit(
+        "plans",
+        "build",
+        "def build(handlers):\n"
+        "    @dataclass\n"
+        f"    class Runner({parent}):\n"
+        "        RULES = dict(handlers)\n"
+        "        data: dict = field(default_factory=dict)\n"
+        "        meter: Meter = field(kw_only=True)\n"
+        "    return Runner",
+        5,
+    )
+    rows[6].start_line = rows[6].end_line = 18
+    if outline != "absent":
+        base = "(Parent)" if outline == "ancestor" else ""
+        unit = _unit(
+            "api",
+            "Job",
+            f"class Job{base}:\n    def apply_rules(self, data): ...",
+            9,
+            "class_skeleton",
+        )
+        unit.elided = outline == "partial"
+        rows.append(unit)
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if not parent or (parent == "Job" and outline == "pass"):
+        assert order[2].unit_id == "round_off"
+    else:
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+
+
 @pytest.mark.parametrize("copy", [True, False])
 @pytest.mark.parametrize("filtered", [True, False])
 @pytest.mark.parametrize(
@@ -2782,7 +2831,7 @@ async def test_only_a_filter_on_the_iterated_argument_can_skip_items(
 async def test_only_a_known_iterator_can_preserve_a_mapping(
     nested: bool, config: str, present: bool
 ) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     default = ", pairs=read('values')" if config == "values" else ", pairs=read('items')"
     if config == "unknown":
         default = ""
@@ -2997,7 +3046,7 @@ async def test_a_copy_must_dispatch_through_the_factory_entry(
 async def test_a_generated_job_can_copy_fields_around_the_nested_input(
     change: str, replacement: str
 ) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     rows[6].start_line = rows[6].end_line = 40
     rows[3] = _unit(
         "plans",
@@ -3399,7 +3448,7 @@ async def test_a_module_can_replace_the_helper_called_by_the_receiver(
 async def test_the_first_positional_field_receives_the_mapping(
     mapping: str, decorator: str, field: str, slot: str
 ) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     rows[0] = _loop_entry(f"self.{mapping}.items()")
     rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
     rows[3] = _unit(
@@ -4447,7 +4496,7 @@ async def test_an_empty_collection_or_an_outer_guard_can_skip_dispatch(
     ],
 )
 async def test_a_generated_cache_can_skip_the_first_collection(setup: str, matches: bool) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     rows[6].start_line = rows[6].end_line = 25
     rows[3] = _unit(
         "plans",
@@ -4568,7 +4617,7 @@ async def test_a_factory_closure_can_change_the_mapping_before_construction(
 async def test_a_generated_initializer_can_change_the_mapping_before_dispatch(
     decorator: str, hook: str, change: str, matches: bool
 ) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     rows[0] = _loop_entry()
     rows[0].body = rows[0].body.replace("self.handlers", "self.RULES")
     rows[3] = _unit(
@@ -4708,7 +4757,7 @@ async def test_nested_dispatch_must_keep_the_original_mapping(
 
 @pytest.mark.parametrize("change", ["pass", "selected['base'] = selected.pop('round')"])
 async def test_a_generated_copy_can_change_the_mapping_returned_by_setdefault(change: str) -> None:
-    state, rows = _case(callback=True)
+    state, rows = _job_with_outline()
     rows[6].start_line = rows[6].end_line = 35
     rows[6].body = rows[6].body.replace("ops.round_off", "ops.round_off, 'base': ops.fixed_round")
     rows[4] = _unit("ops", "fixed_round", "def fixed_round(job, value): return 7", 3)

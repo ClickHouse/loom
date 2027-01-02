@@ -519,14 +519,14 @@ def _handoff(
 def _inherited_position(units: list[CodeUnit], job: str) -> bool:
     # A generated constructor orders inherited fields before local fields.
     # The outline can omit the decorator, so check potential fields directly.
-    for unit in units:
-        if unit.kind == "class_skeleton" and unnumbered(unit.symbol) == job:
-            if unit.elided or len(unit.body) > MAX_BODY_CHARS:
-                return True
-            parent = _outline_class(_outline_source(unit), bare_name(job))
-            if parent is None or _first_positional(parent, False) != "":
-                return True
-    return False
+    outlines = [u for u in units if u.kind == "class_skeleton" and unnumbered(u.symbol) == job]
+    if not job or len(outlines) != 1:
+        return True
+    unit = outlines[0]
+    if unit.elided or unit.symbol != job or len(unit.body) > MAX_BODY_CHARS:
+        return True
+    parent = _outline_class(_outline_source(unit), bare_name(job))
+    return parent is None or bool(parent.bases) or _first_positional(parent, False) != ""
 
 
 def _class_inputs(
@@ -560,7 +560,7 @@ def _class_inputs(
             return None
         return initializers[0], set(), job
     forwarded = _generated_fields(owner)
-    if forwarded is None or (forwarded and job and _inherited_position(units, job)):
+    if forwarded is None or (forwarded and owner.bases and _inherited_position(units, job)):
         return None
     return None, forwarded, job
 
