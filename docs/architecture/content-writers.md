@@ -346,6 +346,7 @@ maps sends them alone (`sync_turn`). The turn writes its cursor head with `shard
 once the batch answered ([sync state](content-shards.md#sync-state)). A batch of sync
 entries alone raises when their insert fails, as nothing else of it landed; a batch with
 heads logs the failure, being committed.
+
 `shard_heads.head_lists` and `head_lists_with_metadata` answer `documents.committed_lists`
 and `committed_lists_with_parts` with the same signatures. `loom authority migrate` writes
 a ClickHouse-authority deployment's documents onto shards through these batches once the
@@ -377,7 +378,10 @@ entry again. The writer counts a batch's deletions before its additions, and eac
 bucket checks its own part of the call, so an addition that a deletion in another bucket
 makes room for carries it as `retiring`: a call at the org's documents limit that deletes
 as many documents as it adds is written whole, as on main. A deletion its writer then
-refuses, its head or hold changed since the reads, leaves that addition written.
+refuses, its head or hold changed since the reads, leaves that addition written. A deletion
+whose batch commits before that addition is checked is counted twice, in the org's usage and
+as `retiring`: until the addition's batch commits, another addition of the org is admitted
+past the limit, one document for each such deletion, where main's transaction refuses it.
 
 `content_ingest.publish` is an ingest run's publish, and that of a hidden-text recheck that
 cuts the text again: the document row, the run's cut with each chunk's mark

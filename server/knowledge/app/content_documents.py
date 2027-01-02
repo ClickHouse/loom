@@ -314,10 +314,12 @@ async def insert_many(
 
     Main reads the erasure, the heads, the holds and the count in one transaction; here the
     writer checks them again in its batch, so a head, a hold or a quota that changes after
-    these reads refuses its own row alone, and the others are written. Each writer bucket
-    checks its own part of the call, so an addition a deletion in another bucket makes room
-    for carries it as `retiring` (`_freed_elsewhere`). The error of each row so refused, by
-    source address."""
+    these reads refuses its own row alone, and the others are written: the error of each row
+    so refused, by source address. Each writer bucket checks its own part of the call, so an
+    addition a deletion in another bucket makes room for carries it as `retiring`
+    (`_freed_elsewhere`). A deletion its writer refuses leaves that addition written, and
+    one whose batch commits before the addition is checked is counted twice, so another
+    addition can take the org past its documents limit where main refuses it."""
     if not rows:
         return {}
     entry, docs = await _placed(rows, texts, carried)
