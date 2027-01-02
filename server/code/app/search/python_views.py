@@ -451,5 +451,5 @@ def place_python_views(
     placed = _place(st, ranked, query, hidden, selected, priority=(0, *selected), reserved=reserved)
     if placed is not ranked:
         st.direct_sources = ranked, frozenset((head.unit_id, ranked[selected[0]].unit_id))
-        st.go_result_windows = windows
+        st.result_windows = dict(windows)
     return placed

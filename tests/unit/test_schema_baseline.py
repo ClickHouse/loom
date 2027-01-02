@@ -697,6 +697,7 @@ def test_the_journal_files() -> None:
         "561_bot_thread_channel_prefixes.sql",
         "562_sql_views_leave_out_label_removals.sql",
         "563_memory_seq.sql",
+        "564_ledger_row_labels.sql",
     ]
 
 

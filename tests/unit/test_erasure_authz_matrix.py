@@ -114,6 +114,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def _rows(*a: Any, **kw: Any) -> list[Any]:
         return []
 
+    async def _events(*a: Any, **kw: Any) -> tuple[list[Any], None]:
+        return [], None
+
     async def _noop(*a: Any, **kw: Any) -> None:
         return None
 
@@ -133,11 +136,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     for name in (
         "export_memory",
         "export_knowledge",
-        "export_agent_events",
         "export_audit_namespaces",
         "export_audit_by_subject_substring",
     ):
         monkeypatch.setattr(erasure_exports, name, _rows)
+    monkeypatch.setattr(erasure_exports, "export_agent_events", _events)
     monkeypatch.setattr("server.observability.audit.emit", _noop)
     monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", _none_hidden)
     monkeypatch.setattr("server.auth.context.resolve_my_namespaces", _mine)
