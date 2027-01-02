@@ -123,31 +123,20 @@ def can_change(
 def kept_caller(principals: Collection[str]) -> str | None:
     """One id to leave on a first grant of a shared row.
 
-    A user id, unprefixed, when the caller has one. The spelling after `agent:`
-    or `group:` is that agent, not a user, so it is not chosen while a user id
-    is present. With no user id the prefixed agent id is kept, which does not
-    collide with a person of the same spelling."""
+    A colon-free user id when the caller has one. The spelling after `agent:`
+    or `group:` is that agent, not a user. With no user id the prefixed agent
+    id is kept, so it does not collide with a person of the same spelling."""
     real = [ident for ident in principals if ident and ident not in _OPEN]
     derived: set[str] = set()
     for ident in real:
         for prefix in ("agent:", "group:"):
             if ident.startswith(prefix) and len(ident) > len(prefix):
                 derived.add(ident[len(prefix) :])
-    users = [
-        ident
-        for ident in real
-        if ident not in derived and not ident.startswith(("agent:", "group:", "user:"))
-    ]
-    from_user = [
-        ident[len("user:") :]
-        for ident in real
-        if ident.startswith("user:") and len(ident) > len("user:")
-    ]
-    chosen = [ident for ident in users if ident in from_user] or users or from_user
-    if chosen:
-        return sorted(set(chosen))[0]
-    agents = [ident for ident in real if ident.startswith("agent:")]
-    return sorted(agents)[0] if agents else None
+    plain = sorted(ident for ident in real if ":" not in ident and ident not in derived)
+    if plain:
+        return plain[0]
+    agents = sorted(ident for ident in real if ident.startswith("agent:"))
+    return agents[0] if agents else None
 
 
 def grant_list(
