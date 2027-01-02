@@ -1938,19 +1938,19 @@ path calls either yet. For a namespace it:
    names; each version the copy wrote of the document for a namespace's or a list's; and
    for a speaker erasure's derived document, those up to the revision judged, or at the
    revisions a scrub deletes with the head kept. A speaker erasure's row for the person's
-   own document carries the keys of the decisions its release purges. A version written on
-   the shard after the copy is no erasure's and stays. The rows go in by document address,
-   `content_cutover_page_documents` documents at a time. Main's row stays `waiting` until
-   step 9, so a shard rebuilt before its backup verified reads it again. A waiting row no
-   shard's release leg would finish raises `CutoverMismatch` before step 1 places the
-   namespace, since step 9 would write it done with its erasure never run on the shard's
-   copy: a row that names no hold, which a restore's record writes for a document no active
-   hold covers; and a label reach's at an address with held drafts (`label_reached_drafts`),
-   whose drafts stay in main but whose row also names the held versions, which move to the
-   shard. The namespace is copied once the cell's release has run the row on main, which for
-   a row that names no hold is its next pass and otherwise the hold's release; until then
-   the copy's end is not recorded and the deployment does not serve
-   ([the run](#the-cutover-run));
+   own document carries the keys of the decisions its release purges. Where a row names
+   versions, one written on the shard after the copy is no erasure's and stays. The rows go
+   in by document address, `content_cutover_page_documents` documents at a time. Main's row
+   stays `waiting` until step 9, so a shard rebuilt before its backup verified reads it
+   again. A waiting row no shard's release leg would finish raises `CutoverMismatch` before
+   step 1 places the namespace, since step 9 would write it done with its erasure never run
+   on the shard's copy: a row that names no hold, which a restore's record writes for a
+   document no active hold covers; and a label reach's at an address with held drafts
+   (`label_reached_drafts`), whose drafts stay in main but whose row also names the held
+   versions, which move to the shard. The namespace is copied once the cell's release has
+   run the row on main, which for a row that names no hold is its next pass and otherwise
+   the hold's release; until then the copy's end is not recorded and the deployment does not
+   serve ([the run](#the-cutover-run));
 7. verifies the shard against main, whose rows the copy counts by reads of their own: the
    heads by state, a checksum of each live and deleted head's key, version, state and main's
    hash of its title and text, the documents, the segments (each copied version's chunks),

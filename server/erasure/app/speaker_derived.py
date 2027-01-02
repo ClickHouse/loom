@@ -71,7 +71,12 @@ from server.erasure.app import speaker_saga as saga
 from server.erasure.app.speaker_saga import Source
 from server.erasure.domain import per_item_rows, scopes
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.held_scope import DERIVED_ERASE, DERIVED_SCRUB
+from server.erasure.domain.held_scope import (
+    DERIVED_ERASE,
+    DERIVED_SCRUB,
+    REVISION_KEY,
+    named_revisions,
+)
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import Basis, DerivedKind
 from server.erasure.store import derived_rows, outside_rows, speaker_items
@@ -127,9 +132,6 @@ FROM_COPIES: Final = "from_copies"
 # of a row marked FROM_COPIES does) leaves the requester's added row to be erased whatever
 # lines the confirmation includes.
 NOT_COVERING: Final = (HIDDEN_PER_ITEM, MIRRORED)
-# A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
-# revisions a scrub deletes.
-REVISION_KEY: Final = "revision:"
 # On a done erase wait row: its document was revised during the hold, so the release
 # deleted only the revisions up to the one judged and the receipt counts it nowhere.
 KEPT_KEY: Final = "kept"
@@ -1442,8 +1444,8 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
             for table, n in found.items():
                 out[f"derived:{table.removeprefix('versions:')}"] += n
         if pg.enabled():
-            for scope_type, picks in _shard_picks(rows).items():
-                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, scope_type, picks)
+            for picks in _shard_picks(rows).values():
+                out[SHARD_RESIDUE] += await saga.shard_documents_left(run, picks)
         for ns, by_uri in sorted(scrubbed_docs.items()):
             for page in saga.pages(sorted(by_uri)):
                 plan = docs.revision_plan_of(
@@ -1583,15 +1585,6 @@ async def status_fields(
 # ============================================================
 
 
-def named_revisions(row: Mapping[str, Any]) -> list[int]:
-    """The revisions the wait row `row` names (`REVISION_KEY`)."""
-    return [
-        int(str(k).removeprefix(REVISION_KEY))
-        for k in row.get("decision_keys") or ()
-        if str(k).startswith(REVISION_KEY)
-    ]
-
-
 def _named_revisions(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
     """address -> the revisions each wait row of `rows` names (`named_revisions`)."""
     return {str(r["source_uri"]): named_revisions(r) for r in rows}
@@ -1692,7 +1685,6 @@ __all__ = [
     "holds_derived",
     "holds_per_item",
     "line_counts",
-    "named_revisions",
     "ran",
     "release_erase",
     "release_scrub",

@@ -81,8 +81,13 @@ from server.core import (
 from server.core.content_directory import Entry
 from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_masking, label_reach, speaker_derived
-from server.erasure.domain.held_scope import DERIVED_ERASE, DERIVED_SCRUB, SPEAKER_WAIT
+from server.erasure.app import content_masking, label_reach
+from server.erasure.domain.held_scope import (
+    DERIVED_ERASE,
+    DERIVED_SCRUB,
+    SPEAKER_WAIT,
+    named_revisions,
+)
 from server.knowledge.app import (
     content_holds,
     content_recount,
@@ -1032,7 +1037,7 @@ def _wait_rows(
     the decisions it records, which the shard's release purges."""
     who = {"agent": str(row["agent"]), "session_id": str(row["session_id"])}
     versions = _carried_versions(row, copied)
-    decisions = row.get("decision_keys") or () if row["scope_type"] == SPEAKER_WAIT else ()
+    decisions = (row.get("decision_keys") or ()) if row["scope_type"] == SPEAKER_WAIT else ()
     rows = []
     for hold in sorted({int(h) for h in row["hold_ids"]}):
         wait = content_holds.wait_row(
@@ -1063,10 +1068,10 @@ def _carried_versions(
     if scope in _WHOLE_SCOPES:
         return versions
     if scope == DERIVED_ERASE:
-        judged = max(speaker_derived.named_revisions(row), default=-1)
+        judged = max(named_revisions(row), default=-1)
         return [v for v in versions if revision[v] <= judged]
     if scope == DERIVED_SCRUB:
-        named = set(speaker_derived.named_revisions(row))
+        named = set(named_revisions(row))
         return [v for v in versions[:-1] if revision[v] in named]
     if scope == label_reach.WAIT_SCOPE:
         return label_reach.named_versions(row)
