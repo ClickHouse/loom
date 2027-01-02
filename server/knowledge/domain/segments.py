@@ -11,16 +11,16 @@ segments after it up to window i's end (`window_text`), and embedded with its ch
 context (`window`): the same characters the write embeds, so the input's digest is the same.
 
 A segment's row (`seal`) holds its text sealed under its version's document key with its
-heading path, level and index, its section's noise label, its speakers, its chunk's exact
-lookup keys, which a restore and a recheck index again, the hidden passages that start in it
-and its chunk's embedding context, so any one segment's text opens alone and a read of a
-whole version cuts each passage by its exact span, and plain: its window's start and end, so
-a read picks the segments a window reaches into without opening any, where its text ends, so
-a read sizes its version's text by the last one, its version's chunk count, so a read knows
-whether its shard holds them all (`whole`), and its chunk's hidden-text mark. The embedding
-drain rebuilds a chunk's embedding input from the segments its window reaches (`reach`,
-`stored_input`): the window text and the context the write embedded, without the window spec
-the write's context came from.
+heading path, level and index, its section's noise label, its speakers, the hidden passages
+that start in it and its chunk's embedding context, so any one segment's text opens alone
+and a read of a whole version cuts each passage by its exact span, and plain: its window's
+start and end, so a read picks the segments a window reaches into without opening any, where
+its text ends, so a read sizes its version's text by the last one, its version's chunk
+count, so a read knows whether its shard holds them all (`whole`), and its chunk's
+hidden-text mark. The sealed payload also holds the chunk's exact lookup keys, so a restore
+and a recheck can index them again. The embedding drain rebuilds a chunk's embedding input
+from the segments its window reaches (`reach`, `stored_input`): the window text and the
+context the write embedded, without the window spec the write's context came from.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class ChunkWindow:
     """One chunk's window as its chunker cut it: its span of the document's text, its
     heading path, the speakers of its turns, its hidden-text mark, its heading's level and
     index (`Chunk.section_depth` and `section_idx`), whether its section is noise and its
-    exact lookup keys (`Chunk.keys`)."""
+    exact lookup keys (`Chunk.keys`, or an extracted block's `StructuralChunk.keys`)."""
 
     start: int
     end: int

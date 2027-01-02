@@ -143,8 +143,9 @@ plain, under its bloom filter index, so a speaker erasure finds its rows in SQL.
 `person_keys` stay plain under their bloom filter too: they are keyed hashes already
 (`keyed_hash.person_key`), and a speaker preview finds the turn maps that name a person with
 `hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
-value, which `value_enc` holds sealed. `chunk_terms.keys` holds one under the same key of
-each of a chunk's exact lookup keys ([postings and term counts](#postings-and-term-counts)).
+value, which `value_enc` holds sealed. `chunk_terms.keys` holds one of each of a chunk's
+exact lookup keys under a subkey of the same key ([postings and term
+counts](#postings-and-term-counts)).
 
 A head's `state` is `live`, `superseded` once a later version replaced it, `deleted`,
 `taken_back` once its writer took it back, which leaves the document with no head,
@@ -421,8 +422,8 @@ sealed column plain, under its `_enc` name, and its writer seals it under the ve
 document key at the row's place (`content_batch.seal_carried`), so the batch log holds it
 sealed too. A column keyed by an HMAC, a turn's `speaker_keys` or a text facet's value,
 comes from the caller as it is stored. A chunk's keys reach the writer plain with its
-segment, and the writer hashes them for its `chunk_terms` row under the org's speaker key,
-which its batch reads in its key statement when a chunk holds keys.
+segment, and the writer hashes them for its `chunk_terms` row under a subkey of the org's
+speaker key, which its batch reads in its key statement when a chunk holds keys.
 
 A reader reads the source keys its heads name by number in one Postgres statement, a deleted
 key an active legal hold keeps included, unwraps each document key it needs and opens the
@@ -436,7 +437,8 @@ The vectors of record, their codes and the centres are plaintext, since ClickHou
 their distances in the search statement; the erasure passes remove them as they remove
 postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
-matches nothing. `chunk_terms.keys` holds a chunk's keys the same way.
+matches nothing. `chunk_terms.keys` holds a chunk's keys the same way, under a subkey of
+that key.
 
 ## Segments
 
@@ -466,15 +468,16 @@ chunk's input from the rows its window reaches alone (`segments.reach`,
 `enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
 zlib-compressed JSON of the segment's text, its heading path, the heading's level and its
 index among the document's sections (`Chunk.section_depth` and `section_idx`), whether its
-section is noise (`section_value.is_noise`), its speakers, its chunk's exact lookup keys
-(`Chunk.keys`), which a restore and a hidden-text recheck index again, the spans of marker
-lines its windows read as spaces, the hidden passages that start in it and its chunk's
-embedding context, each left out when empty or false (`content_seal.seal_bytes`). A segment
-takes 28 bytes over its compressed JSON. Each segment carries its own heading path, level
-and index, so one opens without the segments before it, and an outline groups the chunks
-into main's sections: by path and index, each at its heading's level (`chunking.outline`).
-An extracted file's block holds its path's length as its level and index 0, as its chunk row
-records them. The cutover copy reads all three from main's chunk metadata.
+section is noise (`section_value.is_noise`), its speakers, the spans of marker lines its
+windows read as spaces, the hidden passages that start in it and its chunk's embedding
+context, each left out when empty or false (`content_seal.seal_bytes`). The payload also
+holds the chunk's exact lookup keys, so a restore and a hidden-text recheck can index them
+again. A segment takes 28 bytes over its compressed JSON. Each segment carries its own
+heading path, level and index, so one opens without the segments before it, and an outline
+groups the chunks into main's sections: by path and index, each at its heading's level
+(`chunking.outline`). An extracted file's block holds its path's length as its level and
+index 0, as its chunk row records them. The cutover copy reads all three from main's chunk
+metadata.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
@@ -560,13 +563,17 @@ length. Completion reads a candidate's row by its key to score the query terms i
 ranges did not reach. It is keyed, partitioned and deleted with its version as `vectors` is,
 at the same granularity. Its `keys` hold the chunk's exact lookup keys (`Chunk.keys`: what
 its blocks define or read, such as a SQL statement's objects or a TOML key path), each as
-its HMAC-SHA-256 under the org's speaker key (`content_seal.speaker_hmacs`), never the key,
-which the chunk's segment holds sealed. A bloom filter index over them, a block of 64 rows,
-finds the chunks that hold one of a set of keys within a namespace's partition. A chunk that
-holds a held value's placeholder keeps no keys, as the cell's chunk row keeps none, and a
-chunk with keys and no term takes a row of no term and length 0, which no posting names and
-so no completion reads. The rows go where the chunk's other rows go: in the batch and its
-log, the cutover copy (from `loom.chunks.keys`), a move, a restore and the erasure passes.
+its HMAC-SHA-256 under a subkey of the org's speaker key (`content_seal.lookup_key_hmacs`),
+never the key, which the chunk's segment holds sealed. The subkey's label is its own, so a
+key spelled as a speaker key, such as `email:ann@example.com`, never matches that person's
+turns. A bloom filter index over them, a block of 64 rows, finds the chunks that hold one of
+a set of keys within a namespace's partition. A chunk that holds a held value's placeholder
+keeps no keys, as the cell's chunk row keeps none, and a chunk with keys and no term takes a
+row of no term and length 0, which no posting names, so no completion reads it and the
+postings report does not count it. The rows go where the chunk's other rows go: in the batch
+and its log, the cutover copy (from `loom.chunks.keys`), a move, a restore and the erasure
+passes. Nothing backfills the column: no deployment writes a shard before the full-stop
+upgrade that adds it, so every row a shard holds was written with its chunk's keys.
 
 `term_df` sums signed counts per (term, level):
 

@@ -97,7 +97,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_cutover import CHECKED_STATES
-from server.knowledge.domain.content_seal import DocumentKey, SourceKey
+from server.knowledge.domain.content_seal import DocumentKey, SourceKey, SpeakerKey
 from server.knowledge.domain.hidden_text import spans_of
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER
 from server.knowledge.store import access_groups as group_store
@@ -249,8 +249,10 @@ async def copy_namespace(
     """Steps 2-7 of one namespace onto `shard`, behind `c`, with main's waiting erasures of
     it `waiting` (`carried_waits`)."""
     expected = Expected()
-    await _copy_documents(c, entry, expected)
-    await _carry(c, entry, expected)
+    async with pg.connection() as conn:
+        speaker = await source_keys.speaker_key(conn, entry.org)
+    await _copy_documents(c, entry, speaker, expected)
+    await _carry(c, entry, _hmacs(entry.org, speaker), expected)
     expected.sync_entries = await _copy_sync_state(c, entry)
     await _code(c, entry, expected)
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, "cutover")
@@ -315,11 +317,13 @@ async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
     return entry, bool(made)
 
 
-async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
-    """Copy the namespace's documents a page at a time, in address order. CutoverMismatch,
-    once every page is copied, when a head's segments would not hold main's text."""
+async def _copy_documents(
+    c: ch.ContentShardClient, entry: Entry, speaker: SpeakerKey | None, expected: Expected
+) -> None:
+    """Copy the namespace's documents a page at a time, in address order, their chunks' keys
+    hashed under the org's `speaker` key. CutoverMismatch, once every page is copied, when a
+    head's segments would not hold main's text."""
     sources = await store.sources(entry.org, entry.namespace)
-    hmacs = await _hmacs(entry.org)
     groups = _Groups()
     count = 0
     named: list[str] = []
@@ -328,7 +332,7 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
         limit = settings.content_cutover_page_documents
         page = await store.head_page(entry.org, entry.namespace, after, limit)
         if page:
-            left_out = await _copy_page(c, entry, page, sources, hmacs, groups, expected)
+            left_out = await _copy_page(c, entry, page, sources, speaker, groups, expected)
             count += len(left_out)
             named += [quoted_name(uri) for uri in left_out[: _NAMED - len(named)]]
             after = page[-1].source_uri
@@ -347,12 +351,12 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
 @dataclass
 class _Page:
     """A page's or one document's rows by table, the namespace's identity they carry, and
-    the keyed HMAC its chunks' keys are kept as (`_hmacs`)."""
+    the org's speaker key its chunks' keys are hashed under."""
 
     entry: Entry
     model: str
     dims: int
-    hmacs: Callable[[Sequence[str]], list[str]]
+    speaker: SpeakerKey | None
     rows: defaultdict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
 
     def ids(self) -> dict[str, Any]:
@@ -377,14 +381,14 @@ async def _copy_page(
     entry: Entry,
     page: Sequence[store.PageHead],
     sources: cc.Sources,
-    hmacs: Callable[[Sequence[str]], list[str]],
+    speaker: SpeakerKey | None,
     groups: _Groups,
     expected: Expected,
 ) -> list[str]:
     """Copy one page of documents: their text, kept chunks and the live and deleted heads'
     vectors read from main, their sources' keys made or read, and each table's rows
-    inserted, the heads last, the chunks' keys kept as `hmacs` gives them; then count what
-    main holds of the page (`_expect`). The documents left out, whose heads' segments would
+    inserted, the heads last, the chunks' keys hashed under `speaker`; then count what main
+    holds of the page (`_expect`). The documents left out, whose heads' segments would
     not hold main's text, by address."""
     org, namespace = entry.org, entry.namespace
     model, dims, served = _models(entry)
@@ -402,7 +406,7 @@ async def _copy_page(
         keys = await source_keys.writer_keys(
             conn, org, {(namespace, s) for s, _ in addressed.values()}, registered=True
         )
-    out = _Page(entry, model, dims, hmacs)
+    out = _Page(entry, model, dims, speaker)
     doc_groups = {}
     for h in page:
         source_id, classified = addressed[h.source_uri]
@@ -418,7 +422,7 @@ async def _copy_page(
         versions = kept.get(h.source_uri, {})
         row = {**h.row, **texts.get(h.source_uri, {}), "revision": h.revision}
         doc = _Document(h, row, source_id, key, group, indexes[group.id])
-        built = _Page(entry, model, dims, hmacs)
+        built = _Page(entry, model, dims, speaker)
         held = True
         for cv, (state, holds) in sorted(plans[h.source_uri].items()):
             old = None if holds is None else versions.get(holds)
@@ -623,8 +627,7 @@ def _index(
     out.rows["postings"] += [p._asdict() for p in postings]
     out.rows["pair_postings"] += [p._asdict() for p in pairs]
     ident = {**out.ids(), "doc_key": doc_key, "content_version": cv}
-    keys = cb.chunk_keys(found, out.hmacs)
-    out.rows["chunk_terms"] += cb.chunk_terms(ident, postings, keys)
+    out.rows["chunk_terms"] += cb.chunk_terms(ident, postings, found, out.speaker)
 
 
 def _head(
@@ -734,14 +737,18 @@ async def _code(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> N
 # -- step 2: the per-document tables -------------------------------------------------------
 
 
-async def _carry(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
+async def _carry(
+    c: ch.ContentShardClient,
+    entry: Entry,
+    hmacs: Callable[[Sequence[str]], list[str]],
+    expected: Expected,
+) -> None:
     """Copy the namespace's rows of each table of `CARRIED_TABLES`, a page of
     `content_cutover_page_members` at a time in the table's sort key order, each under the
     copied version it belongs to (`content_cutover.carried_version`) with its text sealed
     under that version's document key (`content_batch.seal_carried`). A row of a document
     with no copied head is left out, and the count the verify expects leaves it out too."""
     tables = await store.cell_tables(CARRIED_TABLES)
-    hmacs = await _hmacs(entry.org)
     limit = settings.content_cutover_page_members
     org, namespace = entry.org, entry.namespace
     for name in CARRIED_TABLES:
@@ -793,11 +800,9 @@ async def _dataset_pages(
             yield rows
 
 
-async def _hmacs(org: str) -> Callable[[Sequence[str]], list[str]]:
+def _hmacs(org: str, key: SpeakerKey | None) -> Callable[[Sequence[str]], list[str]]:
     """The keyed HMAC a shard keeps of a turn's speaker keys and a text facet's value, under
-    the org's speaker key."""
-    async with pg.connection() as conn:
-        key = await source_keys.speaker_key(conn, org)
+    the org's speaker key `key`."""
 
     def hmacs(values: Sequence[str]) -> list[str]:
         if key is None:

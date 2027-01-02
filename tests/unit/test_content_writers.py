@@ -83,8 +83,8 @@ from server.knowledge.domain.content_seal import (
     SourceKey,
     SpeakerKey,
     doc_address,
+    lookup_key_hmacs,
     place,
-    speaker_hmacs,
     subkeys,
     unseal,
     unwrap,
@@ -525,6 +525,16 @@ def test_a_forwarded_segment_and_span_read_past_a_newer_builds_fields() -> None:
     assert cb.entry_from_wire(wire) == entry
 
 
+def test_a_segment_an_older_build_forwarded_without_keys_reads_as_keyless() -> None:
+    """The build before chunk keys sends a segment with no `keys`: the write is taken, its
+    chunk holding none, not refused as malformed."""
+    entry = _forwarded_write()
+    wire = cb.entry_to_wire(entry)
+    del wire["d"]["segments"][0]["d"]["keys"]
+    [segment] = cb.entry_from_wire(wire).segments
+    assert segment == replace(entry.segments[0], keys=())
+
+
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:
     new = _head_row(200, "live")
     superseded = _head_row(100, "superseded")
@@ -661,7 +671,7 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
         chunks=[cp.Chunk(0, "alpha beta alpha")],
     )
     ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": 5}
-    [row] = cb.chunk_terms(ident, postings, {})
+    [row] = cb.chunk_terms(ident, postings, (), None)
     assert row["doc_key"] == KEY and row["chunk_length"] == 3 and row["keys"] == []
     counts = dict(zip(row["terms"], row["tfs"], strict=True))
     assert counts == {cp.term_id("alpha") & 0xFFFFFFFF: 2, cp.term_id("beta") & 0xFFFFFFFF: 1}
@@ -669,7 +679,8 @@ def test_chunk_terms_keep_each_chunks_terms_counts_and_length() -> None:
 
 def test_a_chunks_terms_row_keeps_its_keys_hmacs_and_a_keyed_chunk_with_no_term_its_own() -> None:
     """A chunk's row keeps the keyed HMACs of its keys, so a search by key finds it, and a
-    chunk whose words hold no term still takes a row for its keys."""
+    chunk whose words hold no term still takes a row for its keys. Keys and no speaker key
+    fail the version."""
     segments = (
         Segment(chunk=0, chunk_count=3, window_start=0, window_end=6, text="alpha ", keys=("a",)),
         Segment(chunk=1, chunk_count=3, window_start=6, window_end=11, text="beta ", keys=()),
@@ -684,23 +695,19 @@ def test_a_chunks_terms_row_keeps_its_keys_hmacs_and_a_keyed_chunk_with_no_term_
         segments=segments,
         contexts=("", "", ""),
     )
-    keys = cb.chunk_keys(segments, lambda found: [f"h({k})" for k in found])
-    assert keys == {0: ["h(a)"], 2: ["h(b)"]}
+    speaker = SpeakerKey(os.urandom(32))
     ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": 5}
-    rows = cb.chunk_terms(ident, postings, keys)
+    rows = cb.chunk_terms(ident, postings, segments, speaker)
+    [a] = lookup_key_hmacs(speaker, ["a"])
+    [b] = lookup_key_hmacs(speaker, ["b"])
     assert [(r["chunk"], r["keys"], len(r["terms"])) for r in rows] == [
-        (0, ["h(a)"], 1),
+        (0, [a], 1),
         (1, [], 1),
-        (2, ["h(b)"], 0),
+        (2, [b], 0),
     ]
-    assert rows[2] == {
-        **ident,
-        "chunk": 2,
-        "terms": [],
-        "tfs": [],
-        "chunk_length": 0,
-        "keys": ["h(b)"],
-    }
+    assert rows[2] == {**ident, "chunk": 2, "terms": [], "tfs": [], "chunk_length": 0, "keys": [b]}
+    with pytest.raises(ValueError, match="no speaker key"):
+        cb.chunk_terms(ident, postings, segments, None)
 
 
 def test_a_versions_segments_give_its_postings_and_pairs_with_their_passages() -> None:
@@ -1233,7 +1240,7 @@ async def test_a_writes_pairs_sit_beside_its_postings_and_count_in_no_term_stati
     assert {(p.org_id, p.ns_id, p.doc_key8, p.content_version, p.group_index) for p in pairs} == ids
     [version] = {p.content_version for p in words}
     ident = {"org_id": 7, "ns_id": NS_ID, "doc_key": KEY, "content_version": version}
-    assert inserted["chunk_terms"] == cb.chunk_terms(ident, words, {})
+    assert inserted["chunk_terms"] == cb.chunk_terms(ident, words, (), None)
     counts = cp.term_counts(words, chunk_sign=1, posting_sign=1)
     assert inserted["term_df"] == [c._asdict() for c in counts]
 
@@ -1242,14 +1249,14 @@ async def test_a_writes_keyed_chunks_keep_their_keys_hmacs_and_a_restore_indexes
     fakes: _Fakes,
 ) -> None:
     """A write whose chunks hold keys reads the org's speaker key in its key statement and
-    keeps each key's HMAC under it on its chunk's `chunk_terms` row, never the key; a batch
-    with no keyed chunk asks for none. A restore indexes the keys of the segments it carries
-    again, and the batch log carries the rows as inserted."""
+    keeps each key's HMAC under a subkey of it on its chunk's `chunk_terms` row, never the
+    key. A restore indexes the keys of the segments it carries again, and the batch log
+    carries the rows as inserted."""
     keyed = replace(_segment(), keys=("sql:orders", "sql:items"))
     b = _bucket()
     assert await cw.run(b, [replace(_write(), segments=(keyed,))]) == [None]
     [row] = _inserted(fakes)["chunk_terms"]
-    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
+    assert row["keys"] == lookup_key_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
     assert not {"sql:orders", "sql:items"} & set(row["keys"])
     [log] = _logs(fakes)
     assert cb.rows_of(log.payload)["chunk_terms"] == [row]
@@ -1269,7 +1276,7 @@ async def test_a_writes_keyed_chunks_keep_their_keys_hmacs_and_a_restore_indexes
     assert await cw.run(b, [restore]) == [None]
     [row] = _inserted(fakes)["chunk_terms"]
     assert row["content_version"] == 100
-    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
+    assert row["keys"] == lookup_key_hmacs(fakes.speaker, ["sql:orders", "sql:items"])
 
 
 async def test_a_batch_with_no_keyed_chunk_reads_no_speaker_key(
@@ -1288,7 +1295,7 @@ async def test_a_batch_with_no_keyed_chunk_reads_no_speaker_key(
     assert await cw.run(_bucket(), [replace(_write(), segments=(keyed,))]) == [None]
     assert asked == [False, True]
     [_, row] = [r for n, rows in fakes.calls if n == "chunk_terms" for r in rows]
-    assert row["keys"] == speaker_hmacs(fakes.speaker, ["sql:orders"])
+    assert row["keys"] == lookup_key_hmacs(fakes.speaker, ["sql:orders"])
 
 
 async def test_a_metadata_change_writes_one_head_and_no_segment_vector_or_posting(

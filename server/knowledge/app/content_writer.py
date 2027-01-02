@@ -1692,8 +1692,8 @@ def _index(
 ) -> None:
     """The postings, pairs, `chunk_terms` rows and `term_df` deltas of version
     `content_version` of `e`'s document, from `e`'s segments and contexts, under its group's
-    `index`, each chunk's keys hashed under the org's `speaker` key. `chunk_terms` and
-    `term_df` count words alone."""
+    `index`, each chunk's keys hashed under the org's `speaker` key, which a batch whose
+    chunks hold keys reads (`_keys`). `chunk_terms` and `term_df` count words alone."""
     postings, pairs = cb.postings_and_pairs(
         org_id=b.entry.org_id,
         ns_id=b.entry.ns_id,
@@ -1706,22 +1706,13 @@ def _index(
     built.rows["postings"] += [p._asdict() for p in postings]
     built.rows["pair_postings"] += [p._asdict() for p in pairs]
     ident = {**b.ids(), "doc_key": e.doc_key, "content_version": content_version}
-    keys = cb.chunk_keys(e.segments, lambda found: _hmacs(b, speaker, found))
-    built.rows["chunk_terms"] += cb.chunk_terms(ident, postings, keys)
+    built.rows["chunk_terms"] += cb.chunk_terms(ident, postings, e.segments, speaker)
     counted = group.namespace_wide and not e.head.get("label_set_id")
     token = content_postings.dedup_token(
         b.entry.org_id, b.entry.ns_id, e.doc_key, content_version, operation
     )
     counts = content_postings.term_counts(postings, chunk_sign=int(counted), posting_sign=1)
     built.counts[token] = [c._asdict() for c in counts]
-
-
-def _hmacs(b: Bucket, speaker: content_seal.SpeakerKey | None, keys: Sequence[str]) -> list[str]:
-    """`keys` hashed under the org's speaker key, which a batch whose chunks hold keys reads
-    (`_keys`), and which every org with a directory row has."""
-    if speaker is None:
-        raise RuntimeError(f"content writer {b.name}: the org has no speaker key")
-    return content_seal.speaker_hmacs(speaker, keys)
 
 
 async def _new_version(

@@ -1,10 +1,11 @@
-"""A chunk's exact lookup keys on a content shard, on a Postgres database and content shards
-of the test's own (LOOM_PG_DSN, LOOM_CH_*)
+"""A chunk's exact lookup keys on a content shard, on a Postgres database and content shards of
+the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#postings-and-term-counts): a write whose chunks hold
-keys keeps on each chunk's `chunk_terms` row the keyed HMAC of each under the org's speaker
-key, never the key, and a chunk that holds a held value's placeholder keeps none; a deleted
-version's rows go at the masking pass and a restore brings them back; an erased user's go at
-the masking pass; and the cutover copy keeps the keys main's chunk rows hold."""
+keys keeps on each chunk's `chunk_terms` row the keyed HMAC of each under a subkey of the
+org's speaker key, never the key, and a chunk that holds a held value's placeholder keeps
+none; a deleted version's rows go at the masking pass and a restore brings them back; an
+erased user's go at the masking pass; and the cutover copy keeps the keys main's chunk rows
+hold."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from server.knowledge.app.content_documents import Text
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_seal import doc_address
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.hidden_text import (
     HELD,
     VISIBLE,
@@ -125,7 +127,7 @@ async def _hmacs(org: str, keys: Sequence[str]) -> list[str]:
     async with pg.connection() as conn:
         speaker = await source_keys.speaker_key(conn, org)
     assert speaker is not None
-    return content_seal.speaker_hmacs(speaker, keys)
+    return content_seal.lookup_key_hmacs(speaker, keys)
 
 
 async def _mask(entry: content_directory.Entry) -> None:
@@ -158,7 +160,10 @@ async def test_a_deleted_versions_keys_go_at_the_masking_pass_and_a_restore_brin
     await _mask(entry)
     assert await _keyed(entry) == {}
 
-    await content_documents.restore(entry.org, entry.namespace, URI, version)
+    back = _row(entry)
+    pairs = frozenset({(URI, str(back["content_sha256"]))})
+    admitted = DocumentAdmission(entry.org, entry.namespace, pairs)
+    await content_documents.restore(back, admission=admitted, over=version)
     assert await _keyed(entry) == {(version, 0): await _hmacs(entry.org, KEYS), (version, 1): []}
 
 

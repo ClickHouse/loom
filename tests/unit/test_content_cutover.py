@@ -62,7 +62,14 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_postings, segments
 from server.knowledge.domain.content_holds import ShardHolds
-from server.knowledge.domain.content_seal import DIRECT, HoldKey, SourceKey, doc_address
+from server.knowledge.domain.content_seal import (
+    DIRECT,
+    HoldKey,
+    SourceKey,
+    SpeakerKey,
+    doc_address,
+    lookup_key_hmacs,
+)
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 from server.knowledge.store import content_cutover as cutover_store
@@ -78,6 +85,7 @@ from server.settings import settings
 ROOT = Path(__file__).resolve().parents[2]
 AT = datetime(2026, 3, 4, 5, 6, 7)
 KEY = doc_address("doc://a")
+SPEAKER = SpeakerKey(bytes(range(32)))
 
 
 def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
@@ -200,10 +208,10 @@ def test_the_copy_keeps_mains_chunk_keys_on_their_segments_and_their_hmacs_on_ch
     chunks[0] = replace(chunks[0], keys=("sql:orders",))
     for found in (cc.version_segments(chunks, text), cc.version_segments(chunks)):
         assert [s.keys for s in found] == [("sql:orders",), ()]
-    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, _hmacs)
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, SPEAKER)
     content_cutover._index(out, KEY, 5, cc.version_segments(chunks, text), ["", ""], 3)
     assert [(r["chunk"], r["keys"]) for r in out.rows["chunk_terms"]] == [
-        (0, ["h(sql:orders)"]),
+        (0, lookup_key_hmacs(SPEAKER, ["sql:orders"])),
         (1, []),
     ]
 
@@ -263,7 +271,7 @@ def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
     found = cc.version_segments(chunks, text, [span])
     passage = found[1].hidden_passage
     assert passage
-    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, _hmacs)
+    out = content_cutover._Page(_row((RUN_MODEL,)), RUN_MODEL, 1024, SPEAKER)
     content_cutover._index(out, KEY, 5, found, ["", ""], 3)
     term_id = content_postings.term_id
     assert {
@@ -280,7 +288,8 @@ def test_a_live_version_gets_its_pairs_with_its_postings() -> None:
         *(term_id(w) for w in ("quarterly", "numbers", "the", "vault", "code")),
     }
     ident = {"org_id": out.entry.org_id, "ns_id": out.entry.ns_id, "doc_key": KEY}
-    assert out.rows["chunk_terms"] == cb.chunk_terms({**ident, "content_version": 5}, words, {})
+    version = {**ident, "content_version": 5}
+    assert out.rows["chunk_terms"] == cb.chunk_terms(version, words, found, SPEAKER)
 
 
 def test_the_vector_of_record_is_the_renormalised_prefix_as_int8() -> None:

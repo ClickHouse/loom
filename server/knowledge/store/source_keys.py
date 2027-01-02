@@ -14,7 +14,7 @@ this module.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -238,23 +238,22 @@ async def batch_keys(
         holds_namespace,
         speaker,
     )
-    found = BatchKeys({}, {}, [])
+    sealing: dict[Address, tuple[int, SourceKey]] = {}
+    read: dict[SourceKeyRef, SourceKey] = {}
+    holds: list[dict[str, Any]] = []
     speaker_key = None
     for r in rows:
         if r["kind"] == "hold":
-            found.holds.append(row_from_json(str(r["hold"])))
-            continue
-        key = _unwrapped(org, r)
-        if r["kind"] == "speaker":
-            speaker_key = SpeakerKey(key)
+            holds.append(row_from_json(str(r["hold"])))
+        elif r["kind"] == "speaker":
+            speaker_key = SpeakerKey(_unwrapped(org, r))
         elif r["kind"] == "seal":
-            found.sealing[(str(r["namespace"]), r["source_id"])] = (
-                int(r["key_no"]),
-                SourceKey(key),
-            )
+            address = (str(r["namespace"]), r["source_id"])
+            sealing[address] = (int(r["key_no"]), SourceKey(_unwrapped(org, r)))
         else:
-            found.read[(str(r["namespace"]), r["source_id"], int(r["key_no"]))] = SourceKey(key)
-    return replace(found, speaker=speaker_key)
+            ref = (str(r["namespace"]), r["source_id"], int(r["key_no"]))
+            read[ref] = SourceKey(_unwrapped(org, r))
+    return BatchKeys(sealing, read, holds, speaker=speaker_key)
 
 
 def _addresses(addresses: Iterable[Address]) -> list[list[Any]]:

@@ -231,10 +231,11 @@ async def ranked(
 
 # -- the postings report ------------------------------------------------------------------
 
-# Each namespace's chunk rows of live versions in `chunk_terms` and the live chunks of its
-# heads that hold text and a vector of record under the served model (`served`, each
-# namespace's serving model when it is that model cut to the content width), as
-# `chunk_terms`' report counts them on the cell; 0 for none (`placed`'s join_use_nulls 0).
+# Each namespace's chunk rows of live versions in `chunk_terms` that hold a term and the
+# live chunks of its heads that hold text and a vector of record under the served model
+# (`served`, each namespace's serving model when it is that model cut to the content
+# width), as `chunk_terms`' report counts them on the cell, which keeps no row of a chunk
+# with no term; 0 for none (`placed`'s join_use_nulls 0).
 REPORT_SQL = f"""
 WITH h AS (
     SELECT ns_id, doc_key, argMax(content_version, {shard_reads.NEWEST}) AS content_version,
@@ -248,7 +249,7 @@ SELECT 1 AS found, n.ns_id AS ns_id, t.chunk_rows AS chunk_rows,
     v.rankable_chunks AS rankable_chunks
 FROM (SELECT arrayJoin({{ns:Array(UInt64)}}) AS ns_id) AS n
 LEFT JOIN (
-    SELECT ns_id, count() AS chunk_rows FROM chunk_terms
+    SELECT ns_id, countIf(notEmpty(terms)) AS chunk_rows FROM chunk_terms
     WHERE org_id = {{org_id:UInt64}}
         AND (content_version, ns_id, doc_key) IN (SELECT content_version, ns_id, doc_key FROM h)
     GROUP BY ns_id
@@ -265,16 +266,17 @@ LEFT JOIN (
 async def postings(org: str, namespace: str | None, *, model: str) -> list[dict[str, Any]]:
     """`chunk_terms.postings` of one content namespace, or of every one of the org for None,
     the largest first, in the row main's Postgres-mode report answers: its live versions'
-    chunk rows and its rankable chunks, those with a vector of record under `model`, the
-    served model's label, which a shard holds cut to the content width under the
-    namespace's serving model (`Entry.models[0]`, `prefix:<dims>:<model>`), so a namespace
-    serving another model has none (a chunk with no text has no segment with postings, and
-    none is written a vector); state `complete`, since a batch writes a version's postings
-    with its chunks, and no check or reset, which a shard never runs. An access list's
-    namespace is counted as any other, since a shard keeps its postings, where main's
-    report counts none of its chunks. No row for a namespace that holds neither. A namespace
-    left out (restoring, or one an erasure is dropping) refuses the report of it alone, and
-    the org's report answers without it."""
+    chunk rows that hold a term (a keyed chunk with no term keeps a row for its keys alone)
+    and its rankable chunks, those with a vector of record under `model`, the served model's
+    label, which a shard holds cut to the content width under the namespace's serving model
+    (`Entry.models[0]`, `prefix:<dims>:<model>`), so a namespace serving another model has
+    none (a chunk with no text has no segment with postings, and none is written a vector);
+    state `complete`, since a batch writes a version's postings with its chunks, and no
+    check or reset, which a shard never runs. An access list's namespace is counted as any
+    other, since a shard keeps its postings, where main's report counts none of its chunks.
+    No row for a namespace that holds neither. A namespace left out (restoring, or one an
+    erasure is dropping) refuses the report of it alone, and the org's report answers
+    without it."""
     entries = await content_directory.org_entries(org, None if namespace is None else [namespace])
     served = [
         (e.ns_id, e.models[0])
