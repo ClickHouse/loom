@@ -96,7 +96,7 @@ def _checks_table(unit: CodeUnit, names: set[str]) -> bool:
     )
 
 
-def _direct_calls(pieces: list[CodeUnit], *, required: str = "") -> set[str]:
+def _direct_calls(pieces: list[CodeUnit], *, required: str) -> set[str]:
     if not pieces or len({u.symbol for u in pieces}) != 1:
         return set()
     first, *rest = sorted(pieces, key=lambda u: u.start_line)
@@ -111,6 +111,21 @@ def _direct_calls(pieces: list[CodeUnit], *, required: str = "") -> set[str]:
     if not (head := _FUNCTION_HEAD.match(code)):
         return set()
     body = code[head.end() :].removesuffix(";").rstrip()
+    # The options object must reach the check. A sibling can receive a
+    # different object even in a straight sequence of calls.
+    params = head[0].strip().removesuffix("=>").strip().removesuffix(")")
+    param = re.search(r"(?:^|[(,=])\s*([a-zA-Z_$][\w$]*)\s*$", params)
+    if not param:
+        return set()
+    argument = re.escape(param[1])
+    straight = re.split(
+        r"\b(?:if|else|switch|try|for|while|do|throw)\b|[?{}]|&&|\|\||=>",
+        body.removeprefix("{"),
+        maxsplit=1,
+    )[0]
+    callsite = re.search(rf"(?<![\w$.]){re.escape(required)}\s*\(\s*{argument}\s*\)", straight)
+    if not callsite or re.search(rf"(?<![\w$]){argument}\s*=(?!=|>)", straight[: callsite.start()]):
+        return set()
     # A parameter or local binding can shadow the file's helper.
     names = Counter(re.findall(r"[\w$]+", code))
     if not body.startswith("{"):
@@ -121,15 +136,6 @@ def _direct_calls(pieces: list[CodeUnit], *, required: str = "") -> set[str]:
     # Only simple branches and loops share the caller's scope. A returned
     # object or callback can contain calls that run later.
     body = body[1:-1]
-    if required:
-        # A shared export can dispatch to mutually exclusive operations.
-        # Require the check on the straight path into the function, before
-        # any condition can send control away from it.
-        straight = re.split(
-            r"\b(?:if|else|switch|try|for|while|do|throw)\b|[?{}]|&&|\|\||=>", body, maxsplit=1
-        )[0]
-        if required not in _DIRECT_CALL.findall(straight):
-            return set()
     for _ in range(8):
         body, count = _INNER_BLOCK.subn(lambda m: f";{m[2]};" if m[1] else " ", body)
         if not count:
@@ -163,7 +169,7 @@ def _checks_named_call(
             exports.append(other)
     if not named:
         return True
-    if check in _direct_calls(named):
+    if check in _direct_calls(named, required=check):
         return True
     # A default export can check the options before calling a private worker.
     calls = _direct_calls(exports, required=check)

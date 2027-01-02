@@ -451,8 +451,12 @@ def test_checks_in_a_different_class_cannot_replace_an_option_table() -> None:
     [
         "return { ...options, ...opts };",
         "return { ...options, ...opts }; // write(opts)",
+        "if (opts.save) return write(opts); return { ...options, ...opts };",
+        "if (opts.save) { return write(opts); } return { ...options, ...opts };",
         "log('write(opts)'); return { ...options, ...opts };",
         "audit.write(opts); return { ...options, ...opts };",
+        "write(auditOptions); return { ...options, ...opts };",
+        "opts = auditOptions; write(opts); return { ...options, ...opts };",
         "const write = audit.log; write(opts); return { ...options, ...opts };",
         "return { ...options, ...opts, save: () => { write(opts); } };",
         "return function save() { write(opts); };",
@@ -472,6 +476,7 @@ def test_a_named_reader_keeps_its_options_ahead_of_a_separate_writer(use: str) -
         "What does api.read({limit: 3, fast: true}) return?",
         "I call read with {limit: 3, fast: true}. What does it return?",
         "I call read with {limit: getLimit(), fast: true}. What does it return?",
+        "What does read({limit: 3, fast: true, save: false}) return?",
     ):
         assert _first_script_hit([table, reader, writer], query).body == table.body
 
