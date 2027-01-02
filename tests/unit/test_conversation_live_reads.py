@@ -33,7 +33,7 @@ from server.knowledge.store import conversation_batches as batches
 from server.knowledge.store import conversations as repo
 from server.knowledge.store import session_lexical, thread_turns
 from server.memory.store import term_freq
-from tests.unit.session_reach_fakes import everyone
+from tests.unit.session_reach_fakes import everyone, mine_only
 
 ROOT = Path(__file__).resolve().parents[2]
 REACH = everyone("ns")
@@ -133,7 +133,11 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
         lambda ch: repo.live_turns("o", "ns", ["t"], ["m"], reach=REACH, ch=ch),
         {},
     ),
-    "live_messages": (lambda ch: repo.live_messages("o", "ns", "a", "t", ch=ch), {}),
+    "live_messages": (lambda ch: repo.live_messages("o", "ns", "a", "t", reach=None, ch=ch), {}),
+    "live_messages.reach": (
+        lambda ch: repo.live_messages("o", "ns", "a", "t", reach=mine_only("ns"), ch=ch),
+        {},
+    ),
     "removed_msg_ids": (
         lambda ch: repo.removed_msg_ids("o", "ns", "a", "t", ["m"], ["w"], ch=ch),
         {},
@@ -278,6 +282,7 @@ DIGESTS = {
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
     "live_messages": "5ec97043fe3e7734",
+    "live_messages.reach": "fe325ff3ce312791",
     "live_threads": "8a3a6aff736237ad",
     "live_turns": "8a942bcac23aca28",
     "message_exists": "3a67416dd7e94817",

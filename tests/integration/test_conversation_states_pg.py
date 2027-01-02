@@ -1081,7 +1081,7 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=reach)
     assert [r.msg_id for r in thread] == ["m2", "m3"]
     assert await conversation_repo.count_thread_msgs(org, NS, "a", "t", reach=reach) == 2
-    live = await conversation_repo.live_messages(org, NS, "a", "t")
+    live = await conversation_repo.live_messages(org, NS, "a", "t", reach=None)
     assert [r["msg_id"] for r in live] == ["m2", "m3"]
     every_agent = await conversation_repo.list_thread(org, NS, None, "t", reach=reach)
     assert sorted(r.msg_id for r in every_agent) == ["m0", "m2", "m3"]
@@ -1153,7 +1153,7 @@ async def test_a_turn_saved_after_the_window_was_read_is_not_tombstoned(
         ch_client,
         [{"org": org, "msg_id": f"m{i}", "ts": t0 + timedelta(seconds=i)} for i in range(4)],
     )
-    window = await conversation_repo.live_messages(org, NS, "a", "t")
+    window = await conversation_repo.live_messages(org, NS, "a", "t", reach=None)
     assert await _save(org, ("t", "a", "m1"), "u")
     read = [("t", "a", str(r["msg_id"]), r["ts"]) for r in window[:2]]
     async with conversation_repo.saved_message_write_lock(org, NS, "t"):

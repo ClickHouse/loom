@@ -727,8 +727,9 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
-    # conversation.compact: every live turn, with whether a summary may take it.
-    await R.live_messages(ORG, NS, AGENT, "t1", ch=ch)
+    # conversation.compact: every live turn, with whether a summary may take it; filtered,
+    # only the caller's own, as for one who reads only their own sessions.
+    await R.live_messages(ORG, NS, AGENT, "t1", reach=reach if f else None, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
     # conversation.undo_import: the batch's size, its next page, that page tombstoned, and

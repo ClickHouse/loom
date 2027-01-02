@@ -40942,6 +40942,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1500. **A write that names a conversation thread acts inside the caller's session reach**
+      (no migration, no setting, no stored form, no wire field;
+      `conversations._write_reach`). Where the caller reads only their own sessions and is
+      no admin of the namespace, N answers a thread that holds none of their live turns as
+      a missing one and writes nothing: `conversation.update` answers `updated: false`,
+      `conversation.compact` reads only the caller's turns and answers
+      `nothing-to-compact` with no summarizer call, and `conversation.create` over such a
+      thread that holds a head or any writer's row answers as a fresh create. On a thread
+      shared with other members, N's compaction summarizes and tombstones only the caller's
+      turns. N-1 judges no reach on these writes: it updates and replaces the thread's head,
+      and compacts every writer's turns. While both builds serve, the same call can change
+      another member's thread on an N-1 replica and leave it alone on N, and a thread the
+      caller created and has not written to answers an update on N as missing, as
+      `conversation.get` answers it on both. N stores nothing new, so a rollback needs no
+      step; a head or a turn N-1 changed during the upgrade stays as N-1 left it.
+      `tests/unit/test_conversation_write_reach.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
