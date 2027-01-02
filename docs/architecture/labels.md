@@ -7575,8 +7575,12 @@ caller counts every row. Where the caller's label scope cannot be read,
   in a mirror under each item's list, which no label state vouches a caller reads, so while
   one of them is read per item the counts go, as every count of a mirror's copies does,
   only to a request that reads every copy (`context.reads_every_copy`: no principal, not
-  narrowed to an audience); any other is answered `read_per_item: true`, and its confirm
-  answers `VALIDATION_FAILED` with `reason` `read_per_item`. Otherwise it answers the
+  narrowed to an audience); any other is answered `read_per_item: true`. Its confirm with
+  neither `extend` nor `keep_reason` retires the registrations without reading a count,
+  decided from the registrations' access alone, and re-points the labels citing every
+  copy, as the registrations' admin asked; with an option it answers `VALIDATION_FAILED`
+  with `reason` `read_per_item`, and for a registration read per item retiring into a
+  collection-wide survivor `per_item_into_collection_wide`. Otherwise it answers the
   counts, and the outcome and refusals they decide, only to a caller whose label scope
   read the removals and holds every lapsed entry of each of their namespaces
   (`served_counts.copies_served`, `LabelScope.leaves_out`); the shadows' label sets decide
