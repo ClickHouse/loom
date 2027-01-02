@@ -862,7 +862,8 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from, and a decision's lineage links rebuilt from the decision"
+            "come from, a decision's lineage links rebuilt from the decision, and the edges "
+            "of a decision an erasure removed, which the erasure's own record covers"
         ),
     ),
     "authority.move": PathRule(
