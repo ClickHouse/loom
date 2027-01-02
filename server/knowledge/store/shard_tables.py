@@ -101,6 +101,16 @@ def addressed(params: dict[str, Any], uris: Iterable[str]) -> str:
     return " AND doc_key IN {d_keys:Array(FixedString(16))}"
 
 
+def at_keys(params: dict[str, Any], keys: Iterable[tuple[str, str]]) -> tuple[str, str]:
+    """The terms that keep the rows of the documents `keys` name, (namespace, source_uri)
+    each: the row term, by their shard key, and the head term (over `h`), by name; values
+    bound in `params`."""
+    wanted = sorted(set(keys))
+    params["d_pairs"] = wanted
+    rows = addressed(params, [uri for _, uri in wanted])
+    return rows, " AND (h.namespace, h.source_uri) IN {d_pairs:Array(Tuple(String, String))}"
+
+
 def by_id(found: Read) -> dict[int, Entry]:
     """The namespaces a read read, by id."""
     return {e.ns_id: e for e in found.entries.values()}
@@ -384,6 +394,7 @@ __all__ = [
     "Joined",
     "LiveHead",
     "addressed",
+    "at_keys",
     "by_id",
     "joined",
     "joined_sql",

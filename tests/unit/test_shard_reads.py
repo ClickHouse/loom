@@ -62,6 +62,7 @@ from server.knowledge.domain.shard_reads import Window
 from server.knowledge.store import shard_heads, shard_parses
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.document_parses import PageParses
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.observability import metrics
 from server.settings import settings
@@ -1016,7 +1017,15 @@ class _Reads:
         self.rows: dict[int, list[dict[str, Any]]] = {}
         self.answer: Answer | None = None
         self.keys = 0
+        # What a list page's parse records add, and the heads each page asked them for.
+        self.parsed = PageParses()
+        self.parsed_for: list[dict[tuple[str, str], tuple[str, int]]] = []
         search_app.reset()
+
+        async def page_parses(org: str, heads: Any, *, warnings: bool) -> PageParses:
+            assert warnings
+            self.parsed_for.append(dict(heads))
+            return self.parsed
 
         async def shard_scope(org: str, asked: Any, principals: Any, **kw: Any) -> AccessScope:
             return AccessScope(
@@ -1055,6 +1064,7 @@ class _Reads:
         monkeypatch.setattr(app, "_source_keys", source_keys)
         monkeypatch.setattr(app, "_document_key", lambda head, source, held: source)
         monkeypatch.setattr(app, "_opened", opened)
+        monkeypatch.setattr(shard_parses, "page_parses", page_parses)
 
     def placement(self, shard: int, ns: int) -> tuple[int, str]:
         """A namespace's generation and state on `shard`: `on`'s for that shard, else
@@ -1287,6 +1297,32 @@ async def test_a_list_sends_one_statement_a_shard_and_ends_at_a_full_windows_las
     page = await app.list_page("acme", "docs", frozenset({ANA}), limit=2)
     assert [d.source_uri for d in page.documents] == ["doc://1", "doc://2"]
     assert page.after == _doc(2)
+
+
+async def test_a_list_row_carries_its_live_records_properties_and_warning_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As main's list reads them (`document_reads.list_parses`): asked for the page's live
+    documents alone, each by its text's hash and version; a document with no current
+    record has no properties, and a deleted one none of either."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.rows[1] = [_row(NS, 1), _row(NS, 2), _row(NS, 3, state="deleted")]
+    fakes.parsed = PageParses(
+        anchor_warnings={("docs", "doc://1"): 2, ("docs", "doc://2"): 1},
+        properties={("docs", "doc://1"): {"team": "a"}},
+        decision_warnings={("docs", "doc://2"): 1},
+    )
+    page = await app.list_page("acme", "docs", frozenset({ANA}), include_superseded=True)
+    found = {
+        d.source_uri: (d.properties, d.anchor_warnings, d.decision_warnings) for d in page.documents
+    }
+    assert found == {
+        "doc://1": ({"team": "a"}, 2, 0),
+        "doc://2": (None, 1, 1),
+        "doc://3": (None, 0, 0),
+    }
+    live = {("docs", f"doc://{d}"): (str(_row(NS, d)["content_sha256"]), 100 + d) for d in (1, 2)}
+    assert fakes.parsed_for == [live]
 
 
 def _newest(

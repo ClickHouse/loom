@@ -324,7 +324,16 @@ async def test_the_term_counts_sum_a_namespaces_slices(shard: TwinShard) -> None
     assert found == {postings.CORPUS_TERM: (3, 25), ALPHA: (1, 1)}
 
 
-_TWINS = ("shard_tables", "shard_terms", "shard_turns", "shard_parses", "shard_links")
+_TWINS = (
+    "shard_tables",
+    "shard_terms",
+    "shard_turns",
+    "shard_parses",
+    "shard_links",
+    "shard_marks",
+    "shard_facets",
+    "shard_items",
+)
 _NAMES = ("content_collect", "content_source_states")
 
 

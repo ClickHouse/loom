@@ -1958,8 +1958,17 @@ the head's revision, a parse record current for its text) and a page's address i
 those on a sealed one, such as a map's recording link, a parse record's sections or a
 document's metadata, in the process, where main filters in ClickHouse: such a read opens
 every row past its page's address. `shard_turns` holds the twins of `discussion_turns`'
-reads, `shard_parses` those of `document_parses` and `shard_links` those of
-`document_links`. Three answer in another form than main's:
+reads, `shard_parses` those of `document_parses`, `shard_links` those of `document_links`,
+`shard_marks` those of the open marks, `shard_facets` those of an item's facet values, its
+derivation record and the masking pass's values (`field_classes.item_values`), and
+`shard_items` the witness candidates and a writer's derivation records. A read by key that
+main runs whatever its document's state (a get's marks, edges, maps, facets and parse
+records, a list page's records) reads documents whose newest head is live or deleted, so an
+erased document's rows are in none of them. A list row carries the properties and warning
+counts of its live record as main's list reads them (`shard_parses.page_parses`, then
+`anchor_views.warning_counts`). `tests/unit/test_shard_read_ledger.py` lists every public
+read of the modules that read these tables, each with its twin or the reason it has none,
+and fails on a new one with neither. These answer in another form than main's:
 
 - A source's change mark (`shard_turns.source_max_version`) is a number of its documents'
   head rows, their count and their hashes summed, not their highest version: copied heads
@@ -1978,6 +1987,17 @@ reads, `shard_parses` those of `document_parses` and `shard_links` those of
   text as main's do, and the postings report counts an access list's namespace, whose
   postings a shard keeps, where main's counts none of its chunks. The org's report passes
   over a namespace it leaves out, which refuses only a report of that namespace alone.
+- A shard's copy of a mark episode carries neither its version's label nor `withheld`
+  ([the tables](#the-tables)), so `shard_marks.open_reads` serves no open mark at a derived
+  shadow's address, where main serves those whose episode the caller's label condition
+  admits; a target's open marks are served whole, as main serves them.
+- A head carries no mirror's access keys, so `shard_items.witness_candidates` does not
+  narrow a read of mirrors by the reader's keys: it keeps more candidates, which the
+  reader's check decides, as a filter the candidates answer more widely does. Each shard
+  answers its first page in key order and the twin keeps the first of theirs.
+- A text facet's value is a keyed HMAC on a shard, with the value sealed beside it, so a
+  facet read opens every value of the items it reads and orders them in the process, and
+  `shard_items.derivation_totals` sums the records it reads where main aggregates.
 
 `server/knowledge/store/shard_terms.py` answers `knowledge.app.bm25`'s corpus size, average
 length and document frequencies, `chunk_terms.ranked` with its keys, and

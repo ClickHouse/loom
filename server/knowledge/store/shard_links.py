@@ -16,7 +16,7 @@ to leave out.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, cast
 
 from server.core import content_directory, label_scope, request_work
@@ -24,10 +24,12 @@ from server.core.naming import shadow_name_sql
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import Kind
 from server.knowledge.store import shard_tables
-from server.knowledge.store.document_links import DerivedSource, LinkRow
+from server.knowledge.store.document_links import Declaring, DerivedSource, LinkRow
 from server.knowledge.store.shard_tables import Joined
 
 _TABLE = "document_links"
+_TARGETS = "document_link_targets"
+_DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
 _LIVE_EDGE = " AND tombstoned_at IS NULL"
 # A `LinkRow`'s columns, which a shard's row holds as main's does.
 _LINK_COLUMNS = tuple(LinkRow.__annotations__)
@@ -196,4 +198,170 @@ async def replaced(org: str, scope: label_scope.LabelScope) -> set[tuple[str, st
     return {(str(e.row["target_namespace"]), str(e.row["target_uri"])) for e in edges}
 
 
-__all__ = ["derived_sources", "naming", "replaced"]
+async def of_documents(
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    *,
+    kinds: Collection[Kind] = _DERIVED_FROM,
+    include_ended: bool = False,
+) -> list[LinkRow]:
+    """`document_links.of_documents`: the edges of `kinds` that `docs` declare (their live
+    ones, or every edge's newest version with `include_ended`), read by key, of documents
+    whose newest landed head is live or deleted."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return []
+    params: dict[str, Any] = {"kinds": sorted(kinds)}
+    rows, head = shard_tables.at_keys(params, wanted)
+    live = "" if include_ended else _LIVE_EDGE
+    edges = await shard_tables.joined(
+        org,
+        sorted({ns for ns, _ in wanted}),
+        _TABLE,
+        _LINK_COLUMNS,
+        where=" AND kind IN {kinds:Array(String)}" + live + rows,
+        head_where=head,
+        params=params,
+        deleted=True,
+    )
+    return [_link(e) for e in edges]
+
+
+# A reverse row's declaring key past the cursor, compared column by column.
+_PAST_KEY = " AND (namespace, source_uri, edge_id) > ({a_ns:String}, {a_uri:String}, {a_edge:UUID})"
+
+
+async def reverse_keys(
+    org: str,
+    targets: Sequence[tuple[str, str]],
+    *,
+    kind: Kind,
+    per_target: int,
+    after: Declaring | None = None,
+) -> dict[tuple[str, str], list[Declaring]]:
+    """`document_links.reverse_keys`: of each of `targets`, the first `per_target` keys of
+    `kind` the reverse rows file under its target key, in key order (past `after` when
+    given), decided on the reverse rows' own live versions, of declaring documents whose
+    newest landed head is live or deleted. Two addresses with one target key take the same
+    keys. Every shard answers its first `per_target` of each target key; the keys of one
+    declaring document sit on one shard, in its order."""
+    named: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    for t in sorted(set(targets)):
+        named.setdefault((t[0], rules.target_key(org, *t)), []).append(t)
+    out: dict[tuple[str, str], list[Declaring]] = {t: [] for ts in named.values() for t in ts}
+    if not named:
+        return out
+    params: dict[str, Any] = {"keys": sorted(named), "kind": kind, "each": int(per_target)}
+    past = ""
+    if after is not None:
+        past = _PAST_KEY
+        params["a_ns"], params["a_uri"], params["a_edge"] = after
+    rows = await shard_tables.joined(
+        org,
+        await _org_namespaces(org),
+        _TARGETS,
+        ("target_namespace", "target_key", "namespace", "source_uri", "edge_id"),
+        where=" AND (target_namespace, target_key) IN {keys:Array(Tuple(String, UInt64))}"
+        " AND kind = {kind:String}" + _LIVE_EDGE + past,
+        tail="ORDER BY target_namespace, target_key, namespace, source_uri, edge_id "
+        "LIMIT {each:UInt32} BY target_namespace, target_key",
+        params=params,
+        deleted=True,
+        needed={ns for ns, _ in named},
+    )
+    # A stable sort by document keeps each shard's edge order within a document.
+    by_key: dict[tuple[str, int], list[Declaring]] = {}
+    ordered = sorted(rows, key=lambda r: (str(r.row["namespace"]), str(r.row["source_uri"])))
+    for r in ordered:
+        key = (str(r.row["target_namespace"]), int(r.row["target_key"]))
+        found = by_key.setdefault(key, [])
+        if len(found) < per_target:
+            found.append((str(r.row["namespace"]), str(r.row["source_uri"]), str(r.row["edge_id"])))
+    for key, ts in named.items():
+        for t in ts:
+            out[t] = list(by_key.get(key, ()))
+    return out
+
+
+async def edges_at(
+    org: str, keys: Mapping[tuple[str, str], Sequence[Declaring]], *, kind: Kind
+) -> list[LinkRow]:
+    """`document_links.edges_at`: the live edges of `kind` at the keys `reverse_keys` took
+    for each target whose newest version names that target by its exact address, read by
+    the declaring documents' keys."""
+    wanted = {(t, k) for t, ks in keys.items() for k in ks}
+    if not wanted:
+        return []
+    docs = sorted({(ns, uri) for _, (ns, uri, _) in wanted})
+    params: dict[str, Any] = {"kind": kind, "edges": sorted({e for _, (_, _, e) in wanted})}
+    rows, head = shard_tables.at_keys(params, docs)
+    edges = await shard_tables.joined(
+        org,
+        sorted({ns for ns, _ in docs}),
+        _TABLE,
+        _LINK_COLUMNS,
+        where=" AND kind = {kind:String} AND edge_id IN {edges:Array(UUID)}" + _LIVE_EDGE + rows,
+        head_where=head,
+        params=params,
+        deleted=True,
+    )
+    found = [_link(e) for e in edges]
+    return [
+        e
+        for e in found
+        if (
+            (e["target_namespace"], e["target_uri"]),
+            (e["namespace"], e["source_uri"], e["edge_id"]),
+        )
+        in wanted
+    ]
+
+
+async def resting_pages(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    limit: int,
+    after: tuple[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    """`document_links.resting_pages`: (namespace, source_uri) of the documents with a live
+    rests_on edge to any of the decisions `keys` of `namespace`, in that order, at most
+    `limit`, past `after` when given: decided on the reverse rows' live versions, of
+    declaring documents whose newest landed head is live or deleted."""
+    if not keys:
+        return []
+    params: dict[str, Any] = {
+        "ns_t": namespace,
+        "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
+        "lim": int(limit),
+    }
+    past = ""
+    if after is not None:
+        past = " AND (namespace, source_uri) > ({a_ns:String}, {a_uri:String})"
+        params["a_ns"], params["a_uri"] = after
+    rows = await shard_tables.joined(
+        org,
+        await _org_namespaces(org),
+        _TARGETS,
+        ("namespace", "source_uri"),
+        where=" AND target_namespace = {ns_t:String} AND target_key IN {tk:Array(UInt64)}"
+        " AND kind = 'rests_on'" + _LIVE_EDGE + past,
+        tail="ORDER BY namespace, source_uri LIMIT 1 BY namespace, source_uri LIMIT {lim:UInt32}",
+        params=params,
+        deleted=True,
+        needed={namespace},
+    )
+    found = sorted({(str(r.row["namespace"]), str(r.row["source_uri"])) for r in rows})
+    return found[:limit]
+
+
+__all__ = [
+    "derived_sources",
+    "edges_at",
+    "naming",
+    "of_documents",
+    "replaced",
+    "resting_pages",
+    "reverse_keys",
+]

@@ -16,10 +16,11 @@ shard. A read of one document reads it by key.
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from server.core import label_scope, request_work
 from server.knowledge.domain.sections import SectionCol
@@ -29,10 +30,15 @@ from server.knowledge.store.document_parses import (
     IDENTICAL_PLACES,
     LINK_FIELDS,
     REPOS_OF_NAMESPACES_MAX,
+    Bounds,
     IdenticalBody,
     MdLinkRow,
     OverBudgetRow,
+    PageParses,
     ParseCoverage,
+    SectionIndexRow,
+    TextStamp,
+    is_current,
 )
 from server.knowledge.store.shard_tables import Joined, LiveHead
 
@@ -394,13 +400,180 @@ async def identical_bodies(
     return bodies[:IDENTICAL_BODIES_MAX], len(bodies) > IDENTICAL_BODIES_MAX
 
 
+# -- reads by document ---------------------------------------------------------------------
+
+
+async def _live_records(
+    org: str,
+    keys: Sequence[tuple[str, str]],
+    columns: Sequence[str],
+    *,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+) -> list[Joined]:
+    """The live record of each document of `keys` (namespace, source_uri) that has one and
+    that `where` keeps, with `columns` beside its address: read by key, of documents whose
+    newest landed head is live or deleted, as main reads a record whatever its document's
+    state."""
+    bound = dict(params or {})
+    rows, head = shard_tables.at_keys(bound, keys)
+    return await shard_tables.joined(
+        org,
+        sorted({ns for ns, _ in keys}),
+        _TABLE,
+        ("source_uri", *columns),
+        where=_LIVE_RECORD + where + rows,
+        head_where=head,
+        params=bound,
+        deleted=True,
+    )
+
+
+def _json_list(text: Any) -> list[Any]:
+    """The elements of a JSON array held as text; [] for anything else, as
+    `JSONExtractArrayRaw` reads it."""
+    try:
+        found = json.loads(str(text or ""))
+    except ValueError:
+        return []
+    return found if isinstance(found, list) else []
+
+
+def _raw(value: Any) -> str:
+    """A JSON value as `JSONExtractArrayRaw` returns it: compact."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _current_for(r: Joined, heads: Mapping[tuple[str, str], tuple[str, int]]) -> bool:
+    """`document_parses.is_current` for a live record, against the (content_sha256, version)
+    `heads` maps its document to."""
+    sha, version = heads[r.entry.namespace, str(r.row["source_uri"])]
+    stamp = cast(TextStamp, {**r.row, "tombstoned_at": None})
+    return is_current(stamp, content_sha256=sha, version=version)
+
+
+async def page_parses(
+    org: str, heads: Mapping[tuple[str, str], tuple[str, int]], *, warnings: bool
+) -> PageParses:
+    """`document_parses.page_parses`: what the live records of the documents of `heads`,
+    each mapped to its (content_sha256, version), add to their list rows: the properties of
+    a record current for the document, and with `warnings` the anchor warnings of any live
+    one, counted, with the bounds among them (each as compact JSON) and its `decisions`
+    link warnings counted."""
+    if not heads:
+        return PageParses()
+    columns = ["doc_version", "content_sha256", "properties_enc"]
+    if warnings:
+        columns += ["repo_ids", "anchor_warnings_enc", "link_warnings_enc"]
+    records = await _live_records(org, list(heads), columns)
+    counts: dict[tuple[str, str], int] = {}
+    decision_counts: dict[tuple[str, str], int] = {}
+    current: dict[tuple[str, str], dict[str, str]] = {}
+    bounds: dict[tuple[str, str], Bounds] = {}
+    for r in records:
+        key = (r.entry.namespace, str(r.row["source_uri"]))
+        if warnings:
+            found = _json_list(r.row["anchor_warnings"])
+            counts[key] = len(found)
+            links = _json_list(r.row["link_warnings"])
+            decision_counts[key] = sum(
+                isinstance(w, dict) and w.get("key") == "decisions" for w in links
+            )
+            met = [
+                _raw(w) for w in found if isinstance(w, dict) and w.get("code") == "limit_exceeded"
+            ]
+            if met:
+                bounds[key] = Bounds(met, list(r.row["repo_ids"]))
+        if _current_for(r, heads):
+            current[key] = dict(r.row["properties"] or {})
+    return PageParses(counts, current, bounds, decision_counts)
+
+
+async def link_targets(
+    org: str, heads: Mapping[tuple[str, str], tuple[str, int]], *, links_since: int
+) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+    """`document_parses.link_targets`: the local targets and their second addresses of the
+    record current for each document of `heads` (at `links_since` or later), each mapped to
+    its (content_sha256, version)."""
+    if not heads:
+        return {}
+    records = await _live_records(
+        org,
+        list(heads),
+        ("doc_version", "content_sha256", "md_links_enc"),
+        where=" AND parse_version >= {since:UInt16}",
+        params={"since": int(links_since)},
+    )
+    found: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    for r in records:
+        if not _current_for(r, heads):
+            continue
+        links = [_named(value, LINK_FIELDS) for value in r.row["md_links"]]
+        found[r.entry.namespace, str(r.row["source_uri"])] = [
+            (str(link["target_namespace"]), str(link["target_uri"]), str(link["alt_uri"]))
+            for link in links
+        ]
+    return found
+
+
+def _sections(value: Sequence[Any]) -> list[SectionCol]:
+    """A record's sealed sections as main reads them."""
+    return [SectionCol(**_named(s, SectionCol._fields)) for s in value]
+
+
+async def sections_of_many(
+    org: str, keys: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], list[SectionCol]]:
+    """`document_parses.sections_of_many`: (namespace, source_uri) -> the sections of the
+    live record of each of `keys`."""
+    if not keys:
+        return {}
+    records = await _live_records(org, keys, ("sections_enc",))
+    return {
+        (r.entry.namespace, str(r.row["source_uri"])): _sections(r.row["sections"]) for r in records
+    }
+
+
+async def section_index(
+    org: str, docs: Sequence[tuple[str, str]], *, links: bool = False
+) -> dict[tuple[str, str], SectionIndexRow]:
+    """`document_parses.section_index`: (namespace, source_uri) -> the live record of each
+    of `docs` that has one, its frontmatter links and link warnings only with `links`."""
+    if not docs:
+        return {}
+    columns = ["content_sha256", "doc_version", "repo_ids", "scope_via", "scope_ref_enc"]
+    columns.append("sections_enc")
+    if links:
+        columns += ["fm_links_enc", "link_warnings_enc"]
+    out: dict[tuple[str, str], SectionIndexRow] = {}
+    for r in await _live_records(org, docs, columns):
+        row = SectionIndexRow(
+            content_sha256=str(r.row["content_sha256"]),
+            doc_version=int(r.row["doc_version"]),
+            repo_ids=list(r.row["repo_ids"]),
+            scope_via=str(r.row["scope_via"]),
+            scope_ref=str(r.row["scope_ref"]),
+            sections=_sections(r.row["sections"]),
+        )
+        if links:
+            named = [_named(link, ("kind", "address")) for link in r.row["fm_links"]]
+            row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in named]
+            row["link_warnings"] = str(r.row["link_warnings"])
+        out[r.entry.namespace, str(r.row["source_uri"])] = row
+    return out
+
+
 __all__ = [
     "cross_links",
     "identical_bodies",
+    "link_targets",
     "over_budget",
+    "page_parses",
     "parse_coverage",
     "records_of",
     "repos_of_namespaces",
+    "section_index",
+    "sections_of_many",
     "unresolved_links",
     "warned",
 ]

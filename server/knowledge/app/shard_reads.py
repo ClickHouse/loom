@@ -25,7 +25,7 @@ from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
 from server.core.read_envelope import LegCoverage
 from server.core.tag_sql import list_tag_filter
-from server.knowledge.app import access_scope, document_rules, hidden_reads
+from server.knowledge.app import access_scope, anchor_views, document_rules, hidden_reads
 from server.knowledge.app.content_search import hedged
 from server.knowledge.app.grep import GREP_DEADLINE_S, passage_lines
 from server.knowledge.app.restore import RESTORE_WINDOW
@@ -44,6 +44,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.store import shard_heads, shard_holds, shard_parses, shard_tables, source_keys
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
+from server.knowledge.store.document_parses import PageParses
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
@@ -94,8 +95,11 @@ class ContentGet:
 @dataclass(frozen=True)
 class ListedDocument:
     """A document as a list serves it: its newest head's plain columns, its version's chunk
-    count, when a deleted one's deleting head landed and, for a list of deleted documents,
-    the fields its head seals that main's list of them reads (`_deleted_fields`)."""
+    count, what a live document's parse record adds as main's list reads it
+    (`document_reads.list_parses`: its frontmatter properties, None until its text is
+    parsed, and its anchor and decision warning counts), when a deleted one's deleting head
+    landed and, for a list of deleted documents, the fields its head seals that main's list
+    of them reads (`_deleted_fields`)."""
 
     source_uri: str
     source_link: str
@@ -113,6 +117,9 @@ class ListedDocument:
     dated_at: datetime
     deleted_at: datetime | None = None
     fields: Mapping[str, Any] = field(default_factory=dict)
+    properties: dict[str, str] | None = None
+    anchor_warnings: int = 0
+    decision_warnings: int = 0
 
 
 @dataclass(frozen=True)
@@ -544,8 +551,11 @@ def _deleted_fields(sealed: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _listed(row: Mapping[str, Any], fields: Mapping[str, Any] | None = None) -> ListedDocument:
+def _listed(
+    row: Mapping[str, Any], parsed: PageParses, fields: Mapping[str, Any] | None = None
+) -> ListedDocument:
     deleted = row["state"] != "live"
+    key = (str(row["namespace"]), str(row["source_uri"]))
     return ListedDocument(
         source_uri=str(row["source_uri"]),
         source_link=str(row["source_link"]),
@@ -563,7 +573,27 @@ def _listed(row: Mapping[str, Any], fields: Mapping[str, Any] | None = None) -> 
         dated_at=row["dated_at"],
         deleted_at=row["deleted_at"] if deleted else None,
         fields=fields or {},
+        properties=parsed.properties.get(key),
+        anchor_warnings=parsed.anchor_warnings.get(key, 0),
+        decision_warnings=parsed.decision_warnings.get(key, 0),
     )
+
+
+async def _parsed(org: str, rows: Sequence[Mapping[str, Any]]) -> PageParses:
+    """What the parse records of the live documents of `rows` add to them, as main's list
+    reads it (`document_reads.list_parses`): the properties of a record current for the
+    document's text and the warning counts of its live record, of the warnings its outline
+    serves the caller (`anchor_views.warning_counts`)."""
+    heads = {
+        (str(r["namespace"]), str(r["source_uri"])): (
+            str(r["content_sha256"]),
+            int(r["content_version"]),
+        )
+        for r in rows
+        if r["state"] == "live"
+    }
+    parsed = await shard_parses.page_parses(org, heads, warnings=True)
+    return await anchor_views.warning_counts(org, parsed)
 
 
 def _window(
@@ -806,11 +836,12 @@ async def list_page(
     page = page[:limit]
     if len(page) == limit:
         cut = _doc_key(page[-1]) if order == "key" else _place(page[-1])
+    parsed = await _parsed(org, page)
     if not deleted_only:
-        return ContentListing([_listed(r) for r in page], cut, coverage)
+        return ContentListing([_listed(r, parsed) for r in page], cut, coverage)
     opened = await _sealed_rows(org, entry, page)
     return ContentListing(
-        [_listed(r, _deleted_fields(opened.get(str(r["doc_key_hex"]), {}))) for r in page],
+        [_listed(r, parsed, _deleted_fields(opened.get(str(r["doc_key_hex"]), {}))) for r in page],
         cut,
         coverage,
     )
