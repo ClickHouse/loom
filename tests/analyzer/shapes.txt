@@ -6404,7 +6404,6 @@ a2dd5b4353e8	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stem
 a2e086bfc0e6	SELECT org, namespace, agent, user_id, thread_id, msg_id, role, content, reasoning, metadata, tokens, run_id, ts, is_saved, saved_at, tombstoned_at, length(content) + length(reasoning) + length(metada
 a2e2af9313cb	SELECT toUnixTimestamp(minOrNull(applied_at)) AS at FROM loom._migrations WHERE startsWith(filename, ?)
 a2ee404b7618	SELECT DISTINCT toString(memory_id) AS id FROM loom.decision_sources FINAL WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)} AND state = ? LIMIT {n:UInt32}
-a2f002745825	SELECT uniqExact(embedding_model, chunk_idx) AS chunk_count FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} AND JSONExtractUInt(chunk_metadata, ?) =
 a2f552c6259d	SELECT count() AS n FROM loom.document_marks WHERE org = {org:String} AND namespace = {ns:String} AND version < toUnixTimestamp64Nano({cut:DateTime64(?)}) AND NOT ((namespace, source_uri) IN ( SELECT
 a2f858d79ab3	SELECT memory_id, fingerprint, count() AS keys, countIf(newest.?) AS asked, maxIf(newest.?, newest.?) AS last_asked, anyIf(newest.?, requester = ?) AS decision, maxIf(newest.?, requester = ?) AS decid
 a2fd7cdaba22	SELECT countIf(n > ?) / greatest(count(), ?) AS reused_share FROM ( SELECT memory_key, count() AS n FROM loom.memory_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstone

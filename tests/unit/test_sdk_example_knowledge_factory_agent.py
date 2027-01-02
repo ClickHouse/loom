@@ -285,7 +285,9 @@ async def test_the_task_and_the_answer_match_the_contracts_sample_files(
     assert [d["task"]["task"]["turn"] for d in documents] == list(TURN_STAGES)
     for document in documents:
         task, answer = document["task"], document["answer"]
-        assert set(task) == set(request) and task["contract"] == request["contract"] == 1
+        # The usage file is optional, and the example asks for none.
+        assert set(task) == set(request) - {"usage_file"}
+        assert task["contract"] == request["contract"] == 1
         # The example sends no MCP address, and no list of ops or fields.
         required = {"base_url", "org", "run_id"}
         assert required <= set(task["endpoint"]) <= set(request["endpoint"]) - {"mcp_url"}

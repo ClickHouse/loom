@@ -151,7 +151,6 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
     from server.core import pg
     from server.core.ch import get_client, set_query_tag
     from server.core.naming import new_mirror_name
-    from server.knowledge.domain.serving import Serving
     from server.knowledge.store import documents, pg_documents, source_documents
 
     org, mirror, uri = unique_org("checked-list"), new_mirror_name(), "gdrive:file#" + str(uuid4())
@@ -202,15 +201,11 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
             "loom.chunks",
             [*chunks, {**chunks[0], "chunk_idx": 99, "chunk_metadata": '{"revision":1}'}],
         )
-        serving = None
         if pg.enabled():
             assert await source_documents.list_projection(org, mirror, uri, 10, 0) is None
             await pg_documents.commit([row], over={}, targets={uri: 1}, chunked={uri})
-            # A metadata-only commit keeps the recorded chunks at version 10.
             row = {**row, "version": 11, "title": "Current head title"}
             await pg_documents.commit([row], over={uri: 10}, targets={uri: 1})
-            await ch.insert("loom.chunks", [{**chunks[0], "chunk_idx": 98, "doc_version": 11}])
-            serving = Serving(False, 0, 0, 10)
         got = await source_documents.list_projection(org, mirror, uri, row["version"], 0)
         assert got == {
             key: row[key]
@@ -250,7 +245,7 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
             "hidden_visible_by": "",
             "hidden_reviewed": [],
         }
-        assert await source_documents.list_chunk_count(org, mirror, uri, 0, serving) == 2
+        assert await source_documents.list_chunk_count(org, mirror, uri, 0) == 2
         assert (
             await source_documents.list_projection(org + "-other", mirror, uri, row["version"], 0)
             is None
