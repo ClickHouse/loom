@@ -101,10 +101,17 @@ def test_entry_point_stacks_double_encoded_and_oversized() -> None:
     assert value_shape_advisories("plain fact", "semantic") == []
 
 
+_SMALL_ALERT = {
+    "excerpt": "CPU steal time above 40% on three nodes for eleven minutes " * 4,
+    "severity": "page",
+    "symbol": "cpu_steal_high",
+}
+
+
 def test_entry_point_keeps_the_base64_advisory() -> None:
     import base64
 
-    blob = base64.b64encode(json.dumps(_ALERT).encode()).decode()
+    blob = base64.b64encode(json.dumps(_SMALL_ALERT).encode()).decode()
     lines = value_shape_advisories(blob, "semantic")
     assert len(lines) == 1 and "base64" in lines[0]
 
@@ -114,7 +121,7 @@ def test_base64_envelope_sent_as_a_string_earns_the_base64_line_alone() -> None:
     names the root cause, so it wins (exactly one line)."""
     import base64
 
-    blob = base64.b64encode(json.dumps(_ALERT).encode()).decode()
+    blob = base64.b64encode(json.dumps(_SMALL_ALERT).encode()).decode()
     envelope = json.dumps({"encoding": "x-base64", "payload": blob})
     lines = value_shape_advisories(envelope, "semantic")
     assert len(lines) == 1 and "base64" in lines[0] and "double-encoded" not in lines[0]
@@ -168,3 +175,95 @@ async def test_a_string_of_nested_brackets_is_a_string_and_the_write_answers(
     )
     assert out.version > 0 and not out.noop
     assert not any("double-encoded" in line for line in out.advisories)
+
+
+def test_oversized_advisory_fires_past_excerpt_limit_by_default() -> None:
+    assert settings.memory_value_advisory_chars == 1200
+    assert oversized_value_advisory("a" * 1198, "semantic") is None  # 1,200 serialized
+    adv = oversized_value_advisory("a" * 1500, "semantic")
+    assert adv is not None
+    assert "first 1200 are embedded" in adv
+    assert "split the value" in adv and "knowledge.add" in adv
+
+
+def test_bulk_response_attaches_non_searchable_and_shape_advisories_and_count() -> None:
+    from server.memory.api.models_bulk import (
+        LOCKED,
+        MemoryBulkSetInput,
+        _BulkSetEntry,
+        _BulkSetResult,
+    )
+    from server.memory.app.bulk_rows import _BulkWriteState, _Step
+    from server.memory.app.bulk_set import _bulk_output
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+    from server.memory.domain.memory_types import NOT_SEARCHABLE_ADVISORIES
+
+    entries = [
+        _BulkSetEntry(memory_key="ep", value="USER: rented 101 chairs", memory_type="episodic"),
+        _BulkSetEntry(memory_key="long", value="x" * 1500, memory_type="semantic"),
+        _BulkSetEntry(memory_key="dbl", value=json.dumps(_SMALL_ALERT), memory_type="semantic"),
+        _BulkSetEntry(memory_key="ok", value="short fact", memory_type="semantic"),
+        _BulkSetEntry(memory_key="refused", value="x" * 1500, memory_type="episodic"),
+    ]
+    state = _BulkWriteState()
+    for i, entry in enumerate(entries):
+        verdict = LOCKED if entry.memory_key == "refused" else ""
+        res = _BulkSetResult(
+            memory_key=entry.memory_key,
+            version=0 if verdict else 1,
+            memory_id="" if verdict else f"m{i}",
+            conflict_verdict=verdict,
+        )
+        state.results.append(res)
+        if not verdict:
+            state.steps.append(
+                _Step(result=res, entry=entry, row={"memory_type": entry.memory_type, "tags": []})
+            )
+    batch = MemoryBulkSetInput(org="t", namespace="n", agent="a", entries=entries)
+    out = _bulk_output(batch, state, BulkVerdictPlan(), {})
+    by_key = {r.memory_key: r for r in out.written}
+    assert by_key["ep"].advisories == [NOT_SEARCHABLE_ADVISORIES["episodic"]]
+    assert len(by_key["long"].advisories) == 1 and "knowledge.add" in by_key["long"].advisories[0]
+    assert len(by_key["dbl"].advisories) == 1 and "double-encoded" in by_key["dbl"].advisories[0]
+    assert by_key["ok"].advisories == []
+    assert by_key["refused"].advisories == []
+    assert out.advisories_count == 3
+    assert out.model_dump(mode="json")["advisories_count"] == 3
+
+    clean_entry = _BulkSetEntry(memory_key="ok", value="short fact", memory_type="semantic")
+    clean_state = _BulkWriteState()
+    clean_res = _BulkSetResult(memory_key="ok", version=1, memory_id="m0")
+    clean_state.results.append(clean_res)
+    clean_state.steps.append(
+        _Step(result=clean_res, entry=clean_entry, row={"memory_type": "semantic", "tags": []})
+    )
+    clean_out = _bulk_output(
+        MemoryBulkSetInput(org="t", namespace="n", agent="a", entries=[clean_entry]),
+        clean_state,
+        BulkVerdictPlan(),
+        {},
+    )
+    assert clean_out.advisories_count == 0
+    assert "advisories_count" not in clean_out.model_dump(mode="json")
+
+
+def test_append_batch_skips_episodic_not_searchable_advisory() -> None:
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+    from server.memory.app.bulk_rows import _BulkWriteState, _Step
+    from server.memory.app.bulk_set import _bulk_output
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+
+    entry = _BulkSetEntry(memory_key="turn-1", value="USER: hello", memory_type="episodic")
+    state = _BulkWriteState(strict_append=True)
+    res = _BulkSetResult(memory_key="turn-1", version=1, memory_id="m0")
+    state.results.append(res)
+    state.steps.append(_Step(result=res, entry=entry, row={"memory_type": "episodic", "tags": []}))
+    out = _bulk_output(
+        MemoryBulkSetInput(org="t", namespace="n", agent="a", entries=[entry]),
+        state,
+        BulkVerdictPlan(),
+        {},
+    )
+    assert out.written[0].advisories == []
+    assert out.advisories_count == 0
+    assert "advisories_count" not in out.model_dump(mode="json")

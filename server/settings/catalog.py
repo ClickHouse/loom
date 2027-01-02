@@ -5881,11 +5881,11 @@ class MemorySettings(BaseModel):
     # when memory_capture_structured_answers is on, so an enumerated answer
     # is not clipped mid-list; every other fact keeps EXCERPT_LIMIT (1,200 chars).
     memory_structured_answer_excerpt_limit: int = 4096
-    # A searchable memory.set value serializing longer than this many chars
-    # gets one advisory line (the write still lands): only the first
-    # EXCERPT_LIMIT chars are embedded, and past the embedder's 8,191-token cap
-    # nothing is. 30,000 chars ≈ 8k tokens. 0 disables.
-    memory_value_advisory_chars: int = 30_000
+    # A searchable memory.set / memory.bulk_set value serializing longer than this
+    # many chars gets one advisory line (the write still lands): only the first
+    # EXCERPT_LIMIT (1,200) chars are embedded and lexically indexed for search.
+    # 0 disables.
+    memory_value_advisory_chars: int = 1200
 
     # ---- conflict detection ----
     # memory.set flags a write `conflicted` when an active peer in the same

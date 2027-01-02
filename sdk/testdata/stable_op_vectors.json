@@ -6879,6 +6879,7 @@
         },
         "labels_applied": 1,
         "types_resolved": 1,
+        "advisories_count": 1,
         "stage_ms": {
           "k": 1.0
         }

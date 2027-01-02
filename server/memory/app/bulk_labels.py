@@ -281,6 +281,7 @@ async def write_labelled(
             typed = sum(a._types_resolved for a in answers if isinstance(a, MemorySetOutput))
             out.types_resolved = (out.types_resolved or 0) + typed
         out.written = [r for r in results if r is not None]
+        out.advisories_count = sum(1 for r in out.written if r.advisories)
         out.applied = labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
         out.labels_applied = sum(
             e.labels is not None and isinstance(f, LabelSet)
@@ -661,6 +662,7 @@ def _answer_alone(
         memory_id=memory_id,
         conflict_verdict=done.conflict_verdict,
         peers=done.peers,
+        advisories=list(done.advisories),
         ontology_notes=done.ontology_notes,
         next=" ".join(n for n in (done.next, note) if n),
         **labels.row_fields(done._label or label, stored=not done.noop),

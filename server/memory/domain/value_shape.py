@@ -34,9 +34,9 @@ DOUBLE_ENCODED_ADVISORY = (
 )
 
 OVERSIZED_ADVISORY = (
-    "value is {size:,} characters: only the first {excerpt} are embedded as the fact, and a "
-    "value over the embedder's input cap is not embedded at all — write the claim as the "
-    "value and put the document in knowledge.add (chunked, hybrid-searchable)"
+    "value is {size:,} characters: only the first {excerpt} are embedded and indexed for "
+    "search — split the value into shorter entries or put the long text in knowledge.add "
+    "(chunked, hybrid-searchable)"
 )
 
 

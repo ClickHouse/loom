@@ -36842,6 +36842,7 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     identity_duplicates: NotRequired[dict[str, str]]
     labels_applied: NotRequired[int]
     types_resolved: NotRequired[Optional[int]]
+    advisories_count: NotRequired[int]
     stage_ms: NotRequired[dict[str, float]]
 
 

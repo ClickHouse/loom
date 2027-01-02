@@ -69,6 +69,7 @@ from server.memory.app.bulk_rows import (
     _BulkWriteState,
     _Step,
     advise_branches,
+    advise_entries,
     entry_outcomes,
     holds_protected,
     settle_steps,
@@ -2446,6 +2447,7 @@ def _bulk_output(
     """The response: each entry's result, with its notes once its row states its facts,
     the verdict lists and the write's phase times."""
     advise_branches(state, input.entries)
+    advise_entries(state, input.entries)
     _answer_retired(input, state)
     if any(state.notes):
         # One result per entry, in order.
@@ -2486,6 +2488,7 @@ def _bulk_output(
         types_resolved=(
             state.types_resolved if any(e.entity_types is not None for e in input.entries) else None
         ),
+        advisories_count=sum(1 for r in state.results if r.advisories),
         stage_ms=dict(work.get("stage_ms", {})),
     )
 

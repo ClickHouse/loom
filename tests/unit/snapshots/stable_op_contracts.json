@@ -30492,6 +30492,12 @@
       "object"
      ]
     },
+    "advisories_count": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
     "applied": {
      "required": false,
      "type": [

@@ -19363,6 +19363,7 @@ type MemoryBulkSetOutput struct {
 	IdentityDuplicates    *map[string]string  `json:"identity_duplicates,omitempty"`
 	LabelsApplied         *int64              `json:"labels_applied,omitempty"`
 	TypesResolved         Optional[int64]     `json:"types_resolved,omitempty"`
+	AdvisoriesCount       *int64              `json:"advisories_count,omitempty"`
 	StageMs               *map[string]float64 `json:"stage_ms,omitempty"`
 }
 

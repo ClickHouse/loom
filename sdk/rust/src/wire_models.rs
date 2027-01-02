@@ -104305,6 +104305,8 @@ pub struct MemoryBulkSetOutput {
     pub labels_applied: Integer,
     #[serde(default = "default_memory_bulk_set_output_types_resolved")]
     pub types_resolved: Option<Integer>,
+    #[serde(default = "default_memory_bulk_set_output_advisories_count")]
+    pub advisories_count: Integer,
     #[serde(default = "default_memory_bulk_set_output_stage_ms")]
     pub stage_ms: std::collections::HashMap<String, f64>,
 }

@@ -699,7 +699,9 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
     # What the writer should know about the entry: `branch_unknown: ...` for one with
-    # `only_for: "branch"` kept for its session, as memory.set says it. Left out when empty.
+    # `only_for: "branch"` kept for its session, `not_searchable` for non-searchable
+    # memory types, and value-shape advisories (base64, double-encoded JSON, oversized),
+    # as memory.set says them. Left out when empty.
     advisories: list[str] = Field(default_factory=list, exclude_if=operator.not_)
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
@@ -817,6 +819,9 @@ class MemoryBulkSetOutput(AudienceEcho, PerItemApplied):
     # count. A pair of such a row that did not resolve has a note on its entry. 0 on a dry
     # run, which resolves, stores and notes none. Left out when no entry sent entity_types.
     types_resolved: int | None = Field(default=None, exclude_if=lambda n: n is None)
+    # Entries in `written` that carry at least one advisory (non-searchable type,
+    # value-shape warning, or unknown branch). Left out when zero.
+    advisories_count: int = Field(default=0, exclude_if=operator.not_)
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.

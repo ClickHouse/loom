@@ -20641,6 +20641,7 @@ export interface MemoryBulkSetOutput {
   identity_duplicates?: Record<string, string>;
   labels_applied?: number;
   types_resolved?: number | null;
+  advisories_count?: number;
   stage_ms?: Record<string, number>;
 }
 

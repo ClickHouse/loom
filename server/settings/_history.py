@@ -357,4 +357,16 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "the interval, or every bound is refused."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="memory_value_advisory_chars",
+        old=30000,
+        new=1200,
+        why=(
+            "Search embeds and lexically indexes only the first EXCERPT_LIMIT (1,200) "
+            "characters of a memory value, so the oversized advisory now fires past 1,200 "
+            "characters instead of waiting until 30,000. A deployment that wants the older "
+            "threshold or none can set LOOM_MEMORY_VALUE_ADVISORY_CHARS (0 disables)."
+        ),
+    ),
 )

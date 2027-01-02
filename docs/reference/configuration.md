@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_MEMORY_VALUE_ADVISORY_CHARS` | `30000` | `1200` | Search embeds and lexically indexes only the first EXCERPT_LIMIT (1,200) characters of a memory value, so the oversized advisory now fires past 1,200 characters instead of waiting until 30,000. A deployment that wants the older threshold or none can set LOOM_MEMORY_VALUE_ADVISORY_CHARS (0 disables). |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
 | 1.5.0 | `LOOM_CURATOR_ENABLED` | `False` | `'findings'` | Schedule team findings without opting a deployment into model calls. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
@@ -1781,7 +1782,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_DIGEST_LISTING_PAGE_SIZE` | `int` | `256` |  | Raw digest candidates per query while filling listing, outline and export rows. |
 | `LOOM_MEMORY_DIGEST_LISTING_MAX_PAGES` | `int` | `256` |  | Queries allowed to find enough proven digests; exhaustion answers BACKEND_UNAVAILABLE. |
 | `LOOM_MEMORY_STRUCTURED_ANSWER_EXCERPT_LIMIT` | `int` | `4096` |  | content_excerpt ceiling for answer-bearing facts (question_topic set) when memory_capture_structured_answers is on, so an enumerated answer is not clipped mid-list; every other fact keeps EXCERPT_LIMIT (1,200 chars). |
-| `LOOM_MEMORY_VALUE_ADVISORY_CHARS` | `int` | `30000` |  | A searchable memory.set value serializing longer than this many chars gets one advisory line (the write still lands): only the first EXCERPT_LIMIT chars are embedded, and past the embedder's 8,191-token cap nothing is. 30,000 chars ≈ 8k tokens. 0 disables. |
+| `LOOM_MEMORY_VALUE_ADVISORY_CHARS` | `int` | `1200` |  | A searchable memory.set / memory.bulk_set value serializing longer than this many chars gets one advisory line (the write still lands): only the first EXCERPT_LIMIT (1,200) chars are embedded and lexically indexed for search. 0 disables. |
 
 ### Conflict detection
 

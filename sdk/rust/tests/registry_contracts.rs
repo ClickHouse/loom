@@ -2096,6 +2096,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:types_resolved"
     );
     assert_eq!(
+        encoded["advisories_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.bulk_set:advisories_count"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -2207,6 +2212,11 @@ fn memory_append_batch() {
         encoded["types_resolved"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.append_batch:types_resolved"
+    );
+    assert_eq!(
+        encoded["advisories_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.append_batch:advisories_count"
     );
     assert_eq!(
         encoded["stage_ms"],

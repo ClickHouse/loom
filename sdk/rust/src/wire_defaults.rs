@@ -18034,6 +18034,9 @@ fn default_memory_bulk_set_output_labels_applied() -> Integer {
 fn default_memory_bulk_set_output_types_resolved() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_bulk_set_output_advisories_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_bulk_set_output_stage_ms() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }

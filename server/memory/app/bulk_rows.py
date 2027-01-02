@@ -35,6 +35,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetInput,
     _BulkSetEntry,
     _BulkSetResult,
+    is_refused,
 )
 from server.memory.api.models_common import ChecksHeld, set_next_hint
 from server.memory.app import pin_guard
@@ -55,11 +56,16 @@ from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
-from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.memory_types import (
+    NOT_SEARCHABLE_ADVISORIES,
+    is_embedded,
+    judged_alone,
+)
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.domain.temporal_sql import past_end
+from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.pg_memory import policy_part
@@ -1159,6 +1165,24 @@ def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) ->
         tags = settled.get(id(result)) or _stored_held(state, entry.memory_key).tags
         if fact_scope.fact_scope_of(tags) != "branch":
             result.advisories = [entry._branch_unknown]
+
+
+def advise_entries(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
+    """Attach the same per-entry value-shape and non-searchable advisories that `memory.set`
+    returns, using each entry's resolved memory type (e.g. after procedural retyping).
+    Refused entries earn none; `memory.append_batch` (`state.strict_append`) skips the
+    non-searchable advisory because episodic rows are its purpose."""
+    settled_type = {id(step.result): str(step.row["memory_type"]) for step in state.steps}
+    for entry, result in zip(entries, state.results, strict=True):
+        if is_refused(result):
+            continue
+        memory_type = settled_type.get(id(result), entry.memory_type)
+        advice = value_shape_advisories(entry.value, memory_type)
+        if not state.strict_append and (unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type)):
+            advice.append(unsearchable)
+        for line in advice:
+            if line not in result.advisories:
+                result.advisories.append(line)
 
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:
