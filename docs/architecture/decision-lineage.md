@@ -2836,7 +2836,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   offset pager without `mirror_cursor` folds none, so its offsets keep meaning the
   collection's rows, and its answer names `mirror_cursor` in `applied` (reason
   `per_item_not_folded`) in a collection with a mirror. A list without `include_per_item`
-  reads the same bounded leg and counts the admitted rows in `applied` as left out. A
+  reads every matching decision from the same position up to 1,000, whatever its
+  `limit`, in one statement and one admission check, and counts the admitted ones in
+  `applied` as left out, so no refused decision takes an admitted one's place in the
+  count; an admitted decision past that read is not counted. A
   row whose item's copy is past its source's recheck age, with no live answer from that
   source, is neither admitted nor refused, so the entry then names no count
   (`left_out: null`), as after a failed read. The two reads run side by side. The

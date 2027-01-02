@@ -1298,7 +1298,8 @@ change neither the entries of a page nor `truncated`. A decision you are admitte
 comes on a later page after older collection rows, or not at all once the collection's rows end first, and a narrower
 filter reaches it. A list that sends `include_per_item: true` with no `mirror_cursor` folds none in, and names
 `mirror_cursor` in `applied` (reason `per_item_not_folded`) in a collection with per-item sources. A list without
-`include_per_item` leaves them out and counts in `applied` those of the same first read that you are admitted to.
+`include_per_item` leaves them out and counts in `applied` those you are admitted to among the first 1,000 that match,
+whatever its `limit`, so the decisions you are not admitted to do not change the count; one past them is not counted.
 `memory.timeline` reads the first 1,000 of them in its order, whatever its `top_k`, merges in those you are admitted to
 and adds them to `total_matching`, and never leaves out a collection event for them, so the decisions you are not
 admitted to change neither its events nor its count; an admitted decision past that read is neither served nor

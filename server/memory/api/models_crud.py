@@ -1562,8 +1562,8 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # filters by the same caller. Unset folds none in: in a namespace with per-item
     # sources, the answer then names `mirror_cursor` in `applied` with reason
     # `per_item_not_folded`. Without the option, a list whose `applied` counts the per-item
-    # content it leaves out counts the decisions from the same place. Ignored by any other
-    # list.
+    # content it leaves out counts, from the same place, the decisions you read among the
+    # first 1,000 that match, whatever `limit`. Ignored by any other list.
     mirror_cursor: str | None = Field(default=None, max_length=4096)
     # The two counts (`total`, `today`) and the
     # namespace version, no rows — for a caller that shows a number (the

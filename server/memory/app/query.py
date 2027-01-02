@@ -1153,13 +1153,15 @@ async def _per_item_leg(
     input: MemoryListInput, mode: _PerItemMode | None, filters: Mapping[str, Any], start: int
 ) -> _Leg | None:
     """The leg of a recency list of the present (`mode`) over its namespace's per-item
-    decisions: at most `leg_size(limit)` of them, read with the list's `filters` from the
-    position `start` and admitted in one check (`decision_mirror.read_leg`). Under a scope
-    that counts, the decisions of the leg the caller is admitted to are counted as left
-    out (`per_item_scope.note_left_out`), so a caller admitted to none answers as for a
-    namespace without them. None for a list of no mode, and for one that does not fold
-    in a namespace with no live mirror read through its items. A list that folds none in
-    never fails on the leg: a failed read leaves its count unstated
+    decisions, read with the list's `filters` from the position `start` and admitted in
+    one check (`decision_mirror.read_leg`): at most `leg_size(limit)` of them for a list
+    that folds, every matching one up to `decision_mirror.MIRROR_FETCH_MAX` for one that
+    counts. Under a scope that counts, the decisions of the leg the caller is admitted to
+    are counted as left out (`per_item_scope.note_left_out`), so the count depends on no
+    decision the caller is refused below that many, and a caller admitted to none
+    answers as for a namespace without them. None for a list of no mode, and for one that
+    does not fold in a namespace with no live mirror read through its items. A list that
+    folds none in never fails on the leg: a failed read leaves its count unstated
     (`per_item_scope.note_uncounted`), as does a copy its check could not confirm now
     (`decision_mirror.read_leg`)."""
     if mode is None:
@@ -1219,11 +1221,13 @@ async def _read_leg(
     def key_of(row: Any) -> str:
         return str(row.memory_key)
 
+    # A list that counts reads every matching decision up to the cap, whatever its limit
+    # (`leg_size` of the cap is it), so no refused decision takes an admitted one's place.
     leg = await decision_mirror.read_leg(
         input.org,
         input.namespace,
         mirror,
-        input.limit,
+        input.limit if folds else decision_mirror.MIRROR_FETCH_MAX,
         partial(read, 0),
         key_of,
         counting=not folds,

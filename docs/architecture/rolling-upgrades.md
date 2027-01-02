@@ -40966,9 +40966,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-1501. **A `memory.list` page that folds in per-item decisions, and a `memory.timeline`,
-      depend on no per-item decision their caller is refused** (no migration, no setting,
-      no stored form, no wire field; `decision_mirror.fold`, `decision_mirror.reads_on`,
+1501. **A `memory.list` page that folds in per-item decisions, the `applied` count of one
+      that leaves them out, and a `memory.timeline` depend on no per-item decision their
+      caller is refused** (no migration, no setting, no stored form, no wire field;
+      `decision_mirror.fold`, `decision_mirror.reads_on`, `query._read_leg`,
       `curation._per_item_events`). A page of N that reaches past a full read of the
       collection's mirror, or would end the list short of it, reads the mirror on until it
       no longer does, the decisions end or it read 1,000 of them, where N-1 ends a page at
@@ -40979,8 +40980,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decision once, in order below 1,000 a page. N's timeline reads the first 1,000
       matching decisions of the mirror whatever its `top_k`, where N-1 reads twice
       `top_k`: N can serve an admitted decision N-1 leaves out and count it in
-      `total_matching`. Both builds read the same stored rows and store nothing, so a
-      rollback needs no step. `tests/unit/test_decision_mirror_fold.py` and
+      `total_matching`. A list that leaves them out and counts them in its `applied` entry
+      counts the admitted decisions among the first 1,000 that match, where N-1 counts
+      those among twice its `limit`: N can count more. Both builds read the same stored
+      rows and store nothing, so a rollback needs no step.
+      `tests/unit/test_decision_mirror_fold.py` and
       `tests/unit/test_per_item_decision_reads.py` check N's side; the mixed-version gate
       does not check this rule.
 

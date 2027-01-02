@@ -817,13 +817,39 @@ async def test_a_list_that_counts_counts_the_admitted_decisions_of_one_bounded_r
     reads = _mirror_rows(monkeypatch, rows)
     per_item_scope.bind(scope)
     assert await _per_item_leg(_list(limit=5), mode, {}, 0) == _Leg(folds=False)  # type: ignore[arg-type]
-    # Twice the limit of decisions alone, and one more to tell a full read.
-    assert reads == [{"namespace": MIRROR, "limit": 11, "offset": 0, "type": "decision"}]
+    # Decisions alone, every one up to the cap whatever the limit, and one more to tell a
+    # full read.
+    fetched = decision_mirror.MIRROR_FETCH_MAX + 1
+    assert reads == [{"namespace": MIRROR, "limit": fetched, "offset": 0, "type": "decision"}]
     [(collection, mirror, keys, counting)] = calls
     assert (collection, mirror, counting) == (COLLECTION, MIRROR, True)
-    assert keys == [r.memory_key for r in decisions[:10]]
+    assert keys == [r.memory_key for r in decisions]
     entry = per_item_scope.applied_entry()
     assert entry is not None and entry.left_out == len(admitted) == 3
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+async def test_a_list_that_counts_counts_an_admitted_decision_behind_refused_ones(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str
+) -> None:
+    """Fails when the decisions a caller is refused change the count in `applied` of a list
+    that counts: refused decisions that took the places of a read sized by `limit` would
+    leave an admitted one behind them uncounted, so by varying `limit` a caller admitted
+    to it could count the refused decisions that match ahead of it."""
+    from server.memory.app.query import _per_item_leg
+
+    rows = _decisions(60)
+    behind = [r for r in rows if r.memory_type == "decision"][20]
+    counts = []
+    for held in (rows, [behind]):
+        _mirror_of(monkeypatch)
+        _admitting(monkeypatch, {behind.memory_key})
+        _mirror_rows(monkeypatch, held)
+        per_item_scope.bind(scope)
+        await _per_item_leg(_list(limit=5), mode, {}, 0)  # type: ignore[arg-type]
+        entry = per_item_scope.applied_entry()
+        counts.append(entry.left_out if entry is not None else None)
+    assert counts == [1, 1]
 
 
 @pytest.mark.parametrize(
