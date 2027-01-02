@@ -1165,6 +1165,10 @@ def test_a_run_resumes_only_a_dealt_load_of_the_same_stack_and_corpus(
     assert hosted.refusal(_args(*resume, "--texts", texts)) == (
         "h.json holds no dealt load to resume"
     )
+    # Results that hold no JSON object name the file, which `run` refuses with exit 2.
+    (tmp_path / "h.json").write_text("[]")
+    with pytest.raises(ValueError, match="^h.json: not a JSON object$"):
+        hosted.refusal(_args(*resume, "--texts", texts))
     args = _args(*resume, "--texts", texts)
     size = Path(texts).stat().st_size
     dealt = {"texts_sha256": loaders.prefix_digest(Path(texts), size), "texts_bytes": size}
