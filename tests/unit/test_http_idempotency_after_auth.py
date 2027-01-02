@@ -44,6 +44,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, dict[str, Any],
         ran.append(inp.memory_key)
         if inp.memory_key == "committed":  # answered from what an earlier send committed
             request_work.mark_replayed()
+        if inp.memory_key == "mirrored":  # a call whose work reads copies some readers read
+            request_work.mark_mirrored()
         return base.output_model.model_construct(unlocked=True)
 
     tokens = {"alice": _principal("alice"), "bob": _principal("bob"), "eve": _principal("eve", "p")}
@@ -170,6 +172,40 @@ def test_a_handler_that_answered_a_committed_replay_is_marked_one(client) -> Non
         assert replayed.headers["X-Idempotent-Replay"] == "true"
         assert replayed.headers["X-Loom-Idempotent-Replay"] == "committed"
     assert ran == ["k", "committed", "committed"] and len(rows) == 1
+
+
+def test_the_replay_of_a_marked_call_files_a_marked_row(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the resend of a call whose first send was marked files its ledger row
+    unmarked, with its timing, for every reader of the namespace's spend: no handler runs
+    on a replay to mark it, and the stored answer carries the mark's flag."""
+    from server.core import request_tail
+    from server.transport import http as http_mod
+
+    served, _, ran = client
+    # The server's request tail, which a marked call's required row rides.
+    c = TestClient(request_tail.RequestTailMiddleware(served.app))
+    marked: list[bool] = []
+
+    async def written() -> None:
+        """The marked row's write to the private ledger."""
+
+    def emitted(*_a: Any, **_k: Any) -> None:
+        # As the ledger files a marked request's row: a required step of the response.
+        marked.append(request_work.mirror_marked())
+        if request_work.mirror_marked() and request_work.claim_marked_event():
+            assert request_tail.defer_required(written)
+
+    monkeypatch.setattr(http_mod, "_emit_event", emitted)
+    headers = {"Idempotency-Key": "idem-m", "Authorization": "Bearer alice"}
+    body = {**BODY, "memory_key": "mirrored"}
+    first = c.post("/v1/memory.unlock", json=body, headers=headers)
+    again = c.post("/v1/memory.unlock", json=body, headers=headers)
+    assert first.status_code == again.status_code == 200, again.text
+    assert first.json()["mirrored"] is True and again.json()["mirrored"] is True
+    assert again.headers.get("X-Idempotent-Replay") == "true" and ran == ["mirrored"]
+    assert marked == [True, True]
 
 
 def test_scoped_keys_differ_by_every_part() -> None:

@@ -1606,7 +1606,8 @@ CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     dataclasses.replace(
         _content_row("pair_postings", _OF_USER_HEADS_KEY8), user_step=CONTENT_DAILY_MASK
     ),
-    # Each chunk version's term ids and counts, derived from its text, as its vectors are.
+    # Each chunk version's term ids and counts, derived from its text, as its vectors are,
+    # and the keyed HMACs of its exact lookup keys, which go with its row.
     _content_row("chunk_terms", _OF_USER_HEADS),
     # Sealed originals, whose rows every upload of the same bytes shares, so no user
     # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.

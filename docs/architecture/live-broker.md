@@ -840,7 +840,12 @@ whether or not anything was admitted. These mark it:
 - a `search.query` live leg, a native search of a connected source, and a fresh re-read
   of a mirrored copy or of a connected account;
 - connecting an account, and the MCP source worker's resource setup and protected reads;
-- a source worker's upload whose copy lands in the namespace's mirror;
+- a source worker's upload whose copy lands in the namespace's mirror, and each of its
+  calls that proves a turn of a source whose copies live there, from the proof on:
+  `knowledge.source.worker.*` of a source assigned with mirrored access, and a file sent
+  to `POST /v1/knowledge.upload` with the turn's claim;
+- the replay of a stored answer whose first call was marked, which carries the mark's
+  `mirrored` flag (`gates.idempotency_check`), as no handler runs to mark it;
 - an operation on a connected, crawl or worker source that checks its owner or operator,
   such as adding, checking, updating, rotating, pausing, removing or syncing it;
 - `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
@@ -858,10 +863,31 @@ host labels that check gates, and a span that ends after the mark, the request's
 included, is not exported, nor is a Langfuse score posted. A log line or metric written
 before the mark is kept.
 
+A marked request's ledger row is a required write to `agent_events_private`
+(`request_tail.defer_required`): the request's answer waits on it, and is an error when it
+fails, though what the handler wrote has landed. So a source worker's call that proves a
+turn of a mirrored source waits on that write as an upload into the mirror does, and a
+commit whose turn state was written answers an error when the write fails. A claim that
+started a turn gives its turn lease and its budget share back when its response ends
+undelivered (`source_worker_turns._given_back_untold`): that write failed, the status is
+not 2xx, or the server cancelled the response before its last frame. A claim carries no
+idempotency key, so no worker holds a claim nobody received. A client that drops the
+connection reads as delivered, and so does a handler error the MCP tool channel answers in
+a response of status 200: such a claim keeps both until they lapse. A claim that takes a
+per-item source's turn lease is marked from then on, whichever source's turn it answers.
+In an MCP batch of more than one entry the transport refuses every call of a turn before
+it runs, answering that it must be sent alone: a claim, a `put`, a `put_batch` and a
+`put_identities` page retain no payload, and a `commit`, a `renew` and a `stored` are sent
+alone (`Operation.sent_alone`). Any of them may prove a per-item source's turn and be
+marked, and a marked entry's result never goes out in a batch, so refusing them first
+means nothing of a turn lands there: a claim takes no lease, and a worker that sends a
+call again alone repeats no write.
+
 The decision mining worker books each run of a per-item source, mirrored or observed, as a
-marked row as well, so its spend goes where a marked request's goes
-([cost and usage](../features/observability/cost-and-usage.md)). The run is not private
-work: only its ledger row is marked.
+marked row as well, and the re-derivation worker each call it books to such a source, so
+their spend goes where a marked request's goes
+([cost and usage](../features/observability/cost-and-usage.md)). The run or call is not
+private work: only its ledger row is marked.
 
 ## Fresh reads
 
