@@ -68,8 +68,9 @@ blind judge are separate measurements; authored tests do not establish success.
 [Harbor reports](../../harbor/README.md) retain hidden success, blind fixed judgments,
 full-suite regressions, agent and end-to-end time, agent plus Loom provider cost,
 tokens, test runs, Loom selections and persisted memory writes. Setup, judging and
-unpriced infrastructure are reported separately. Failed attempts remain included;
-unknown values remain unknown. Zero optional Loom calls is valid.
+unpriced infrastructure are reported separately. Failed attempts remain included, except
+a failed treatment, which is counted apart; unknown values remain unknown. Zero optional
+Loom calls is valid.
 
 The targets are 9/9 hidden successes per arm and at least 20% lower agent time and
 provider cost than the paired baseline. They are hypotheses, not measured claims.

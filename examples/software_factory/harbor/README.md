@@ -65,13 +65,13 @@ and formats its tools. For a batched grep followed by a local source read, repla
 the recorded pattern list on the same index revision. Check whether the indexed
 definition was absent or appeared on a later page.
 
-Each attempt report also lists the context the Loom plugin's hooks added: per
-injection its hook event, characters, the memory keys its item lines cite and the
-repository files it names. `COMPARISON.md` has one Loom engagement table for the
-primary cohort, with a row per arm: Loom tool calls, hook-added characters, attempts
-with no Loom use and failed treatments. It names a Loom arm with no Loom use in any
-attempt as uninformative about Loom, and a Loom attempt whose session shows no
-loaded plugin as a failed treatment, not a result.
+Each attempt report also lists the context the Loom plugin's hooks added: per injection
+its hook event (`unknown` when the transcript row names none), characters, the memory
+keys its item lines cite and the repository files it names. `COMPARISON.md` has one Loom
+engagement table for the primary cohort, with a row per arm: Loom tool calls, hook-added
+characters, attempts with no Loom use and failed treatments. It names a Loom arm with no
+Loom use in any attempt as uninformative about Loom, and a Loom attempt whose session
+shows no loaded plugin as a failed treatment, not a result.
 
 `diagnostics/attempt-NN-code-traces.json` preserves the existing code-search trace
 rows named by that attempt's returned trace ids, scoped to its source namespace.
@@ -125,10 +125,12 @@ is saved before adding the navigation script.
 ## Native views
 
 By default, the reporter creates `no-loom`, `loom-treesitter`, `loom-treesitter-memory`,
-`loom-scip` and `loom-scip-memory` under the study's `jobs` directory. Each finalized trial's assets
-are copied once. Subsequent exports update aggregates and add newly finalized
-trials. Temporary copies are staged outside native job directories and recovered
-after an interrupted export. JSON and Markdown writes replace files atomically.
+`loom-scip` and `loom-scip-memory` under the study's `jobs` directory. Each finalized
+trial's assets are copied once. Subsequent exports update aggregates and add newly
+finalized trials. A failed treatment's trial is copied for its attempt's links, but the
+view's aggregates leave it out and the view stays unfinished. Temporary copies are
+staged outside native job directories and recovered after an interrupted export. JSON
+and Markdown writes replace files atomically.
 
 The measured `jobs/live` directory is never modified. Copies preserve original
 trial UUIDs, configuration, metrics, costs and timestamps. Only the derived task

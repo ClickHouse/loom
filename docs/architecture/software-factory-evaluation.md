@@ -151,16 +151,16 @@ injection, and none is estimated. An attempt with no Loom tool call and no hook-
 text is no Loom use; a Loom arm whose every attempt is no Loom use is reported as
 uninformative about Loom, whatever its reward.
 
-A Loom attempt whose session shows no loaded plugin, including one whose session
-never started, is a failed treatment, not a result. The paired analysis lists it apart
-and computes no contrast while one stands; the reports, summaries and charts count it
-but leave it out of every result total, rate and mean, and its spend shows in its own
-attempt rows and the run's spending summary. One failed treatment also fails the
-fairness audit's plugin row, and the primary study replays no attempt, so no later
-attempt can make the run qualify: before the next attempt, before a cache wait, or,
-after the last attempt, before the audits, the live run stops once a Loom attempt was a
-failed treatment. It exits with status 3 and the reason, as a spend stop does, and does
-not resume.
+A Loom attempt whose session shows no loaded plugin, including one whose session never
+started, is a failed treatment, not a result. The paired analysis lists it apart and
+computes no contrast while one stands; the reports, summaries, charts and derived Harbor
+views count it but leave it out of every result total, rate and mean, a public bundle
+marks it and is not complete, and its spend shows in its own attempt rows and the run's
+spending summary. One failed treatment also fails the fairness audit's plugin row, and
+the primary study replays no attempt, so no later attempt can make the run qualify:
+before the next attempt, before a cache wait, or, after the last attempt, before the
+audits, the live run stops once a Loom attempt was a failed treatment. It exits with
+status 3 and the reason, as a spend stop does, and does not resume.
 
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope

@@ -242,7 +242,7 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
         else:
             destination.mkdir()
             _atomic(marker, owner)
-        results, locks, origins = [], [], []
+        results, counted, records, locks, origins = [], [], [], [], []
         for slot in slots:
             entry = observed.get(slot["order"])
             if entry is None:
@@ -258,9 +258,14 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
             )
             copied += fresh
             results.append(TrialResult.model_validate(derived))
+            # A failed treatment is copied for its attempt's links, but no view total
+            # counts it, and the view stays unfinished.
+            if entry["result"].get("failed_treatment") is not True:
+                counted.append(results[-1])
+                records.append(entry["result"])
             locks.append(lock)
             origins.append(provenance)
-        stats = JobStats.from_trial_results(results, n_total_trials=len(slots))
+        stats = JobStats.from_trial_results(counted, n_total_trials=len(slots))
         for evaluation in stats.evals.values():
             values = [
                 reward
@@ -268,9 +273,8 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
                 for _ in trials
             ]
             evaluation.metrics = [{"mean": fmean(values)}] if values else []
-        records = [observed[s["order"]]["result"] for s in slots if s["order"] in observed]
         stats.cost_usd = _known_sum(records, "generation_cost_usd")
-        complete = len(results) == len(slots)
+        complete = len(counted) == len(slots)
         started = min(
             (r.started_at for r in results),
             default=datetime.fromisoformat(source_result["started_at"]),
@@ -298,7 +302,8 @@ def _native_views(protocol, observed, groups, jobs, names, job_name):
             "job_name": name,
             "derived_job_id": str(aggregate.id),
             "expected": len(slots),
-            "observed": len(results),
+            "observed": len(counted),
+            "failed_treatments": len(results) - len(counted),
             "pending": len(slots) - len(results),
             "trials": origins,
         }

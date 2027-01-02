@@ -129,6 +129,7 @@ class NativePublicExport(TestCase):
         self.assertEqual(row["model_total_tokens"], 12)
         self.assertEqual(row["solver_token_source"], "anthropic-reported")
         self.assertIs(row["budget_stopped"], False)
+        self.assertIs(row["failed_treatment"], False)
         self.assertEqual(row["tool_total_requests"], 0)
         # The session's stream has no SessionStart hook, so no primer reached it.
         self.assertIs(row["loom_primer_delivered"], False)
@@ -143,6 +144,17 @@ class NativePublicExport(TestCase):
             public["native_artifact_sha256"]["0/agent/claude-code.txt"],
             hashlib.sha256((self.trial / "agent/claude-code.txt").read_bytes()).hexdigest(),
         )
+
+    def test_a_loom_attempt_without_the_plugin_is_a_failed_treatment_not_a_complete_run(self):
+        self.protocol["schedule"][0].update(mode="natural", arm="loom-scip")
+        self.protocol["schedule_sha256"] = digest(self.protocol["schedule"])
+        result = export_public(self.protocol, self.root / "public")
+        self.assertFalse(result["complete"])
+        public = json.loads((self.root / "public/results.json").read_text())
+        self.assertIs(public["complete"], False)
+        self.assertIs(public["attempts"][0]["failed_treatment"], True)
+        with self.assertRaisesRegex(PermissionError, "incomplete"):
+            export_public(self.protocol, self.root / "public", require_complete=True)
 
     def test_a_run_with_the_judge_off_says_so(self):
         self.protocol["judge"] = {"enabled": False}

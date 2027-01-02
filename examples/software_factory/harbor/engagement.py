@@ -99,7 +99,9 @@ def injections(trial: Path) -> list[dict] | None:
                 continue
             found.append(
                 {
-                    "event": row["attachment"].get("hookEvent"),
+                    # A string key even when the row names no event: a record's
+                    # digest sorts its keys, and None does not sort beside a string.
+                    "event": row["attachment"].get("hookEvent") or "unknown",
                     "chars": len(text),
                     "memory_keys": memory_keys(text),
                     "code_paths": code_paths(text),
@@ -135,7 +137,7 @@ def engagement(trial: Path, loom_tool_calls: int | None) -> dict:
         "loom_hook_chars": total,
         "loom_hook_by_event": {
             event: {"injections": counts[event], "chars": chars[event]}
-            for event in (*HOOK_EVENTS, *sorted(set(counts) - set(HOOK_EVENTS), key=str))
+            for event in (*HOOK_EVENTS, *sorted(set(counts) - set(HOOK_EVENTS)))
         },
         "loom_hook_memory_keys": sorted({key for item in found for key in item["memory_keys"]}),
         "loom_hook_code_paths": sorted({path for item in found for path in item["code_paths"]}),

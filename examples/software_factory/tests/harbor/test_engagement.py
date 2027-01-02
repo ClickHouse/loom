@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
+from examples.software_factory.factory.model import digest
 from examples.software_factory.harbor import one_shot, study
 from examples.software_factory.harbor.engagement import (
     code_paths,
@@ -194,6 +195,14 @@ class HookContext(TestCase):
         unknown = engagement(self.folder / "none", 0)
         self.assertTrue(all(value is None for value in unknown.values()))
 
+    def test_a_hook_row_naming_no_event_counts_as_unknown_and_the_record_digests(self):
+        context = attachment({"type": "hook_additional_context", "content": ["src/a/b.py"]})
+        found = engagement(trial_with(self.folder, [context]), 0)
+        self.assertEqual(found["loom_hook_by_event"]["unknown"], {"injections": 1, "chars": 10})
+        self.assertEqual(list(found["loom_hook_by_event"])[-1], "unknown")
+        # The live export digests every result record with its keys sorted.
+        self.assertEqual(len(digest(found)), 64)
+
     def test_no_loom_use_needs_no_tool_call_and_no_hook_context(self):
         empty = trial_with(self.folder / "empty", [])
         with_context = trial_with(self.folder / "context", FIXTURE)
@@ -320,7 +329,7 @@ class LiveTreatmentStop(TestCase):
         self.wait = mock.AsyncMock()
         self.audit = mock.Mock()
 
-    def run_job(self, attempts, *, cache=False):
+    def run_job(self, attempts, *, cache=False, spend_check=lambda: None):
         """A live job over `attempts` of (mode, failed treatment); the export lists the
         attempts whose intent the start hook wrote, as the real export would."""
         protocol = {
@@ -380,7 +389,7 @@ class LiveTreatmentStop(TestCase):
             mock.patch(harbor + ".trace_capture.capture_or_report"),
             redirect_stdout(io.StringIO()),
         ):
-            return asyncio.run(study.run(path, "live", spend_check=lambda: None))
+            return asyncio.run(study.run(path, "live", spend_check=spend_check))
 
     def intents(self):
         return len(list(self.output.glob("live-intent-*.json")))
@@ -409,6 +418,20 @@ class LiveTreatmentStop(TestCase):
         # The one wait is before the first attempt; none follows the failed treatment.
         self.assertEqual(self.wait.await_count, 1)
         self.assertEqual(self.intents(), 1)
+
+    def test_the_treatment_stop_comes_before_the_spend_stop(self):
+        def spend_check():
+            # The cap refuses every attempt after the first, so only the order decides.
+            if json.loads((self.output / "live-attempts.json").read_text()):
+                raise one_shot.SpendCapReached("cap")
+
+        for cache in (False, True):
+            for path in self.output.glob("live-intent-*.json"):
+                path.unlink()
+            with self.subTest(cache=cache), self.assertRaises(study.TreatmentFailed):
+                self.run_job(
+                    [("natural", True), ("baseline", False)], cache=cache, spend_check=spend_check
+                )
 
 
 class EngagementAnalysis(TestCase):

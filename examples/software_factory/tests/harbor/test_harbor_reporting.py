@@ -388,6 +388,19 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual((memory["observed"], memory["pending"]), (8, 0))
         self.assertEqual((memory["no_loom_use"], memory["failed_treatments"]), (8, 1))
         self.assertIsNone(memory["success_rate"])
+        # Its Harbor view copies the trial for its links and counts it in no total.
+        info = report["native_views"]["views"]["loom-scip-memory"]
+        self.assertEqual((info["observed"], info["failed_treatments"], info["pending"]), (8, 1, 0))
+        view = read(self.root / "jobs" / info["job_name"] / "result.json")
+        self.assertEqual(view["stats"]["n_completed_trials"], 8)
+        self.assertIsNone(view["finished_at"])
+        counted = [
+            e["result"]["generation_cost_usd"]
+            for e in self.entries
+            if e["result"]["arm"] == "loom-scip-memory" and not e["result"]["failed_treatment"]
+        ]
+        self.assertAlmostEqual(view["stats"]["cost_usd"], sum(counted))
+        self.assertEqual(len(info["trials"]), 9)
         self.assertIs(report["complete"], False)
         self.assertIs(read(self.root / "reporting-manifest.json")["evaluation_complete"], False)
         comparison = (self.root / "reports/COMPARISON.md").read_text()
