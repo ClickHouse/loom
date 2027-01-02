@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.ask import pool
 from server.memory.app.ask.supersession import (
     StaleMask,
@@ -349,7 +350,8 @@ def _masked_from_store(monkeypatch, rows, current, text, *, before=()):
     chunk = _hit("hit", text, source="chunk", status="")
     hits = [*before, _hit("k", current), chunk]
     _store(monkeypatch, rows)
-    retired = asyncio.run(superseded_rows_for_pool(SimpleNamespace(org="o", namespace="n"), hits))
+    search_input = MemorySearchInput(org="o", namespace="n", query="q")
+    retired = asyncio.run(superseded_rows_for_pool(search_input, hits))
     masks = stale_masks(hits, retired, "n")
     out, n = mask_stale_sentences(hits, masks)
     # The masks hold for a window the current fact is left out of.
@@ -475,7 +477,7 @@ async def _settled(monkeypatch, rows, ranked, *, first=(), window=2, gone=(), re
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
     monkeypatch.setattr(pool.read_receipts, "note_window", lambda *_: None)
     run = pool._AskRun(
-        search_input=SimpleNamespace(org="o", namespace="n"),
+        search_input=MemorySearchInput(org="o", namespace="n", query="which port?"),
         question="which port?",
         settings=SimpleNamespace(
             memory_ask_code_namespace="",
