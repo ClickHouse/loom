@@ -58,6 +58,12 @@ def test_versions_sorting_key_ends_in_version_so_distinct_writes_never_collapse(
     assert engine("memory_versions") == "ReplacingMergeTree"
 
 
+def test_seq_is_a_nullable_position() -> None:
+    """A position is optional: an unnumbered row and a build that omits the column store NULL."""
+    assert columns("memory")["seq"].startswith("Nullable(Int64)")
+    assert columns("memory_versions")["seq"].startswith("Nullable(Int64)")
+
+
 def test_versions_table_has_no_ttl() -> None:
     # The history exists to be rolled back to; erasure removes it, time must not.
     assert ttl("memory_versions") is None

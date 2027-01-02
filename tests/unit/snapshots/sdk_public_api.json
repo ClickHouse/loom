@@ -5005,6 +5005,7 @@
           "user_id",
           "session_id",
           "run_id",
+          "seq",
           "agent_id",
           "confidence",
           "ttl_seconds",
