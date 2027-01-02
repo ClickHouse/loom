@@ -2494,3 +2494,126 @@ def test_no_key_is_named_preview_hash() -> None:
 
     assert "preview_hash" not in names(CodeRepoSetAccessInput)
     assert "preview_hash" not in names(CodeRepoSetAccessOutput)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
+async def test_keyed_audience_retry_keeps_retained_public_write_and_skips_first_public_preview(
+    world: World, audiences: Audiences, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a keyed first-`public` preview stores its listing or becomes a write on
+    retry after an intervening edit makes the repository `public`, or when a keyed edit
+    that retains `public` fails to store its replay answer and a later retry undoes a
+    subsequent audience edit."""
+    from server.core import idempotency
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import _common, gates, post_rows
+
+    _signed_in(monkeypatch)
+    world.org_admin = True
+    op = OPERATIONS_BY_NAME["code.repo.set_access"]
+    target = gates.Target(org=ORG, namespace=TRUNK, named_namespace=TRUNK, register_namespace=TRUNK)
+    stored: dict[str, tuple[str, idempotency.CacheHit]] = {}
+
+    async def _check(key: str, body_hash: str) -> idempotency.CacheResult:
+        entry = stored.get(key)
+        if entry is None:
+            return idempotency.CacheResult(hit=None, conflict=False)
+        saved_hash, answer = entry
+        if saved_hash != body_hash:
+            return idempotency.CacheResult(hit=None, conflict=True)
+        return idempotency.CacheResult(hit=answer, conflict=False)
+
+    async def _store(
+        *,
+        idempotency_key: str,
+        body_hash: str,
+        status_code: int,
+        response_body: Any,
+        response_headers: dict[str, str],
+        **_kw: Any,
+    ) -> None:
+        stored[idempotency_key] = (
+            body_hash,
+            idempotency.CacheHit(
+                status_code=status_code, body=response_body, headers=response_headers
+            ),
+        )
+
+    async def _noop_audit(**_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(idempotency, "check", _check)
+    monkeypatch.setattr(idempotency, "store", _store)
+    monkeypatch.setattr(_common, "emit_op_audit", _noop_audit)
+
+    async def send(key: str, grants: list[str]) -> tuple[gates.Replay, dict[str, Any]]:
+        inp = CodeRepoSetAccessInput(org=ORG, namespace=TRUNK, audience_grants=grants)
+        with request_work.bind(request_work.RequestWork()):
+            replay = await gates.idempotency_check(op, None, target, key, inp, transport="http")
+            if replay.conflict:
+                return replay, {}
+            if replay.hit is not None:
+                return replay, replay.hit.body
+            out = await h.handle_code_repo_set_access(inp)
+            body = out.model_dump(mode="json")
+            await post_rows.post_handler_rows(
+                op,
+                transport="http",
+                request_id="req-1",
+                org=ORG,
+                namespace=TRUNK,
+                agent="tester",
+                actor="tester",
+                input_obj=inp,
+                elapsed_ms=1,
+                response_body=body,
+                idem=(replay.scope, replay.body_hash),
+                replay_headers={},
+            )
+            return replay, body
+
+    # 1. First-public preview: handler returns a preview without writing and stores only a
+    # body-less preview marker (no listing/counts), so retrying the same key runs again as
+    # a preview — even after an intervening edit makes the repository `public`.
+    audiences.store(TRUNK, ["group:one"])
+    r1, b1 = await send("k-first-public", ["public", "group:two"])
+    assert r1.hit is None and b1["audience_preview"] is not None
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:one"]
+    assert len(stored) == 1
+    ((_, marker),) = stored.values()
+    assert marker.body == {} and idempotency.is_preview_only(marker)
+
+    r2, b2 = await send("k-first-public", ["public", "group:two"])
+    assert r2.hit is None and b2["audience_preview"] is not None
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:one"]
+
+    # Intervening edit makes the repository public with `group:three`; retrying the
+    # preview key stays read-only and does not overwrite `group:three` with `group:two`.
+    audiences.store(TRUNK, ["public", "group:three"])
+    r_after, b_after = await send("k-first-public", ["public", "group:two"])
+    assert r_after.hit is None and not r_after.conflict
+    assert b_after["audience_preview"] is not None
+    assert b_after["audience_grants"] == ["group:three", "public"]
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:three", "public"]
+
+    # Reusing the preview key with different arguments still reports a conflict.
+    r_conflict, _ = await send("k-first-public", ["public", "group:four"])
+    assert r_conflict.conflict
+
+    # 2. Retained-public write: `public` is already stored, so no preview is returned, the
+    # write is applied and stored under the key, and retrying after a later edit replays
+    # instead of overwriting `group:three` back to `group:two`.
+    audiences.store(TRUNK, ["public", "group:one"])
+    r3, b3 = await send("k-retained", ["public", "group:two"])
+    assert r3.hit is None and b3["audience_preview"] is None
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:two", "public"]
+    assert len(stored) == 2
+
+    r4, b4 = await send("k-next-edit", ["public", "group:three"])
+    assert r4.hit is None and b4["audience_preview"] is None
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:three", "public"]
+
+    r5, b5 = await send("k-retained", ["public", "group:two"])
+    assert r5.hit is not None and b5 == b3
+    assert audiences.rows[TRUNK]["audience_grants"] == ["group:three", "public"]

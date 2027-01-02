@@ -95,6 +95,17 @@ _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
 # sent before with another body or other tool arguments, or for another audience.
 CONFLICT_MESSAGE = "Idempotency key reused with different arguments"
+# Stored in `response_headers` on an empty-body replay row when a keyed call returned a
+# read-only preview without writing (`request_work.note_unkept_answer`): retries under the
+# same key run the handler read-only (`request_work.note_preview_replay`) without storing
+# any preview listing.
+PREVIEW_ONLY_HEADER = "X-Loom-Preview-Only"
+
+
+def is_preview_only(hit: CacheHit) -> bool:
+    """Whether `hit` marks a key whose first send returned a read-only preview without
+    storing its listing."""
+    return hit.headers.get(PREVIEW_ONLY_HEADER) == "1"
 
 
 @dataclass(frozen=True)

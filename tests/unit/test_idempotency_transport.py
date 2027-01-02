@@ -780,6 +780,84 @@ def test_a_dry_run_of_a_source_update_never_replays(reads: list[Any]) -> None:
     assert applied.scope is not None and reads == [(applied.scope.key, applied.body_hash)]
 
 
+def test_lapse_preview_dry_runs_and_unconfirmed_public_previews_never_replay(
+    reads: list[Any],
+) -> None:
+    """Dry runs of `grants.revoke`, `grants.create` and `code.repo.set_access` — plus
+    unconfirmed `public` previews of `grants.create` and `code.repo.set_access` — list the
+    places the caller reads now and write nothing, so a keyed resend must run again rather
+    than serve a stored preview after the caller loses read on one of those places."""
+    from server.code.api.models_repos import CodeRepoSetAccessInput
+    from server.identity.api.models_grants import GrantsCreateInput, GrantsRevokeInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    revoke_op = OPERATIONS_BY_NAME["grants.revoke"]
+    assert revoke_op.replays and revoke_op.keeps_answer is no_dry_run
+    revoke_dry = GrantsRevokeInput(org="acme", namespace="n", subject="everyone", dry_run=True)
+    assert (
+        asyncio.run(
+            gates.idempotency_check(revoke_op, None, TARGET, "k", revoke_dry, transport="http")
+        )
+        == gates.Replay()
+    )
+
+    create_op = OPERATIONS_BY_NAME["grants.create"]
+    assert create_op.replays and create_op.keeps_answer is not None
+    create_dry = GrantsCreateInput(
+        org="acme", namespace="n", subject="public", role="viewer", dry_run=True
+    )
+    create_preview = GrantsCreateInput(org="acme", namespace="n", subject="public", role="viewer")
+    for inp in (create_dry, create_preview):
+        assert (
+            asyncio.run(
+                gates.idempotency_check(create_op, None, TARGET, "k", inp, transport="http")
+            )
+            == gates.Replay()
+        )
+
+    access_op = OPERATIONS_BY_NAME["code.repo.set_access"]
+    assert access_op.replays and access_op.keeps_answer is no_dry_run
+    access_dry = CodeRepoSetAccessInput(
+        org="acme", namespace="n", audience_grants=["public"], dry_run=True
+    )
+    assert (
+        asyncio.run(
+            gates.idempotency_check(access_op, None, TARGET, "k", access_dry, transport="http")
+        )
+        == gates.Replay()
+    )
+    assert reads == []
+
+    # Confirmed writes and non-dry-run audience updates (including retained-public writes,
+    # whose handler skips storing only on an actual first-public preview) still use the
+    # replay cache at the gate.
+    revoke_real = GrantsRevokeInput(org="acme", namespace="n", subject="everyone")
+    create_real = GrantsCreateInput(org="acme", namespace="n", subject="alice", role="viewer")
+    create_confirmed = GrantsCreateInput(
+        org="acme",
+        namespace="n",
+        subject="public",
+        role="viewer",
+        preview_sha256="0" * 64,
+    )
+    access_retained_or_preview = CodeRepoSetAccessInput(
+        org="acme", namespace="n", audience_grants=["public", "group:two"]
+    )
+    access_confirmed = CodeRepoSetAccessInput(
+        org="acme", namespace="n", audience_grants=["public"], preview_sha256="0" * 64
+    )
+    for op, inp in (
+        (revoke_op, revoke_real),
+        (create_op, create_real),
+        (create_op, create_confirmed),
+        (access_op, access_retained_or_preview),
+        (access_op, access_confirmed),
+    ):
+        kept = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+        assert kept.scope is not None
+    assert len(reads) == 5
+
+
 class _Dry(_In):
     dry_run: bool = False
 

@@ -307,6 +307,8 @@ def _ops_the_gate_reads_the_replay_cache_for(monkeypatch: pytest.MonkeyPatch) ->
 
     class _Input(BaseModel):
         text: str = ""
+        dry_run: bool = False
+        subject: str = "group:reviewers"
 
     reads: list[str] = []
 

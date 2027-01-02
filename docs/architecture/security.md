@@ -1591,11 +1591,22 @@ What this leaves:
   resolution: its answer holds the report's id, state and version, so a repeat by a
   caller the view no longer admits is served those, and the update is not written
   again.
+- A keyed repeat of a write whose answer carries a caller-filtered listing — `erasure.request`
+  (`memories_written_left`), a confirmed `grants.create` of `public` (`applied.lapsed_withheld`),
+  and shadow rows admitted by `namespace_labels._gate_check` — repeats to the same caller
+  what the first answer held without re-checking those per-target read filters, so the write
+  is not run again.
 
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
-`knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+`knowledge.source.update`, `grants.revoke` or `code.repo.set_access` answers what its
+caller may read then, so it keeps none either (`keeps_answer`), while the op's other calls
+keep theirs; so does a dry run or unconfirmed `public` preview of `grants.create`, and
+`code.repo.set_access` records only a body-less preview marker when it returns an
+unconfirmed first-`public` preview (`request_work.note_unkept_answer`), so retries stay
+read-only without storing a preview listing (even if an intervening edit makes the
+repository `public`), while preserving keyed replay for applied writes (including edits
+that retain `public`). `knowledge.synthesize` answers
 from the documents its caller may read then and keeps none (`replays=False`).
 `skill.review` and `memory.change_request_decide` admit only a person's own call, which
 their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,

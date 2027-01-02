@@ -195,35 +195,55 @@ async def post_handler_rows(
     # (`content_writes.writes`): running its resend would apply the write a second time,
     # which costs more than a replay that records less than the call read (the call
     # marked its own run incomplete).
+    preview_marker = request_work.answer_unkept()
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
-        and not request_tail.retains_publication()
-        and (writes(op.name, input_obj) or not request_work.served_unknown())
-        and recorded is not None
-        and checks is not None
+        and (
+            preview_marker
+            or (
+                not request_tail.retains_publication()
+                and (writes(op.name, input_obj) or not request_work.served_unknown())
+                and recorded is not None
+                and checks is not None
+            )
+        )
     ):
         from server.core import idempotency as _idempotency
 
-        rows.append(
-            (
-                "idempotency store",
-                _idempotency.store(
-                    idempotency_key=idem_scope.key,
-                    org=idem_scope.org,
-                    subject=idem_scope.subject,
-                    body_hash=idem_body_hash,
-                    operation=op.name,
-                    status_code=200,
-                    response_body=response_body,
-                    response_headers=replay_headers,
-                    row_namespace=recorded,
-                    handler_checks=checks,
-                    served_namespaces=request_work.served_namespaces(),
-                    served_items=request_work.served_items(),
-                    touched_labelled=request_work.touched_labelled(),
-                ),
+        if preview_marker:
+            store_call = _idempotency.store(
+                idempotency_key=idem_scope.key,
+                org=idem_scope.org,
+                subject=idem_scope.subject,
+                body_hash=idem_body_hash,
+                operation=op.name,
+                status_code=200,
+                response_body={},
+                response_headers={_idempotency.PREVIEW_ONLY_HEADER: "1"},
+                row_namespace="",
+                handler_checks={},
+                served_namespaces=(),
+                served_items=(),
+                touched_labelled=False,
             )
-        )
+        else:
+            assert recorded is not None and checks is not None
+            store_call = _idempotency.store(
+                idempotency_key=idem_scope.key,
+                org=idem_scope.org,
+                subject=idem_scope.subject,
+                body_hash=idem_body_hash,
+                operation=op.name,
+                status_code=200,
+                response_body=response_body,
+                response_headers=replay_headers,
+                row_namespace=recorded,
+                handler_checks=checks,
+                served_namespaces=request_work.served_namespaces(),
+                served_items=request_work.served_items(),
+                touched_labelled=request_work.touched_labelled(),
+            )
+        rows.append(("idempotency store", store_call))
     await gather_best_effort(rows, op_name=op.name, transport=transport)

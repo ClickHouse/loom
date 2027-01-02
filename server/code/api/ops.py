@@ -232,7 +232,7 @@ from server.code.app.symbol import (
 )
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.core import per_item_scope
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 
 # A checkout's edited files are what the session wrote: the fields of an op whose other
@@ -784,6 +784,7 @@ OPERATIONS: list[Operation] = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=repo_set_access_audit_subject,
+        keeps_answer=no_dry_run,
         maturity="experimental",
     ),
     Operation(

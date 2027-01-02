@@ -182,6 +182,8 @@ def test_an_audited_read_above_viewer_whose_answer_must_not_be_stored_is_safe_to
 # Each op whose dry run keeps no replay while its other calls keep one, and what the dry
 # run answers.
 NO_REPLAY_DRY_RUNS = {
+    "code.repo.set_access": "the places an audience grant dry run would withhold under the caller's access now",
+    "grants.revoke": "the places a revoke of everyone or public would withhold under the caller's access now",
     "knowledge.source.update": "a read under the caller's access now",
     "skill.decide": "what its handler alone judges of its caller",
 }
@@ -230,9 +232,24 @@ def test_a_call_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     assert op.keeps_answer(op.input_model.model_construct(disclosure=None, dry_run=True))
 
 
+# Each op whose dry run or unconfirmed `public` preview keeps no replay while confirmed
+# writes keep one, and what the preview answers.
+NO_REPLAY_PREVIEWS = {
+    "grants.create": "the places and counts a public grant would open or withhold under the caller's access now",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_PREVIEWS))
+def test_a_preview_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
+    op = OPERATIONS_BY_NAME[name]
+    assert op.replays and not op.read_only
+    assert op.keeps_answer is not None and op.keeps_answer is not no_dry_run
+    assert not op.keeps_answer(op.input_model.model_construct(dry_run=True))
+
+
 def test_every_other_op_keeps_a_replay_of_each_call() -> None:
     named = {op.name for op in ALL_OPERATIONS if op.keeps_answer is not None}
-    assert named == set(NO_REPLAY_DISCLOSURES) | set(NO_REPLAY_DRY_RUNS)
+    assert named == set(NO_REPLAY_DISCLOSURES) | set(NO_REPLAY_DRY_RUNS) | set(NO_REPLAY_PREVIEWS)
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:

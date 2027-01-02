@@ -1702,6 +1702,9 @@ async def idempotency_check(
             idempotency.note(op.name, "refused")
             raise
     request_work.note_key_read()
+    if cached.hit is not None and idempotency.is_preview_only(cached.hit):
+        request_work.note_preview_replay()
+        return Replay()
     if cached.hit is not None and cached.hit.touched_labelled:
         request_work.note_labelled_repeat()
     if cached.hit is not None and not await _stored_answer_admitted(

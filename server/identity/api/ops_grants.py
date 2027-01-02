@@ -51,13 +51,21 @@ from server.identity.app.invites import (
     handle_grants_list_invites,
     invite_audit_subject,
 )
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 
 
 def _public_person_fields(input: GrantsCreateInput) -> tuple[str, ...]:
     """A grant to `public` opens a collection outside the org: only a person decides it,
     on any transport but MCP."""
     return ("subject",) if is_public(input.subject) else ()
+
+
+def _keeps_grants_create_answer(input: GrantsCreateInput) -> bool:
+    """A dry run, or a grant to `public` without its confirmation hash, previews what the
+    caller reads now without writing a grant: a resend under its key runs again."""
+    if input.dry_run:
+        return False
+    return not (is_public(input.subject) and not input.preview_sha256)
 
 
 grants_create = Operation(
@@ -71,6 +79,7 @@ grants_create = Operation(
     audit_subject=grants_create_audit_subject,
     person_fields=_public_person_fields,
     administers_access=True,
+    keeps_answer=_keeps_grants_create_answer,
 )
 
 grants_list = Operation(
@@ -134,6 +143,9 @@ grants_revoke = Operation(
     required_role=Role.ADMIN,
     audit=True,
     administers_access=True,
+    # A dry run previews the places a revoke of `everyone` or `public` would withhold under
+    # what the caller reads now and writes nothing: a retry sent with its key runs again.
+    keeps_answer=no_dry_run,
 )
 
 grants_approve = Operation(
