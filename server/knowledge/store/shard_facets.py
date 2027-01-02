@@ -12,13 +12,12 @@ orders them in the process; main orders in ClickHouse.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core.ch import decision_reads
 from server.knowledge.store import shard_tables
-from server.knowledge.store.document_facets import FacetsRecord, ItemFacet
+from server.knowledge.store.document_facets import FacetsRecord, ItemFacet, explain_of
 from server.knowledge.store.field_classes import ItemValue
 from server.knowledge.store.shard_tables import Joined
 
@@ -27,15 +26,6 @@ _RECORDS = "item_derivations"
 # `value` (the HMAC its sort key places a sealed value by) comes before `value_enc`, which
 # opens over it under the plain name.
 _FACET = ("source_uri", "field", "value", "value_enc", "value_type", "rule_id", "revision")
-
-
-def _explain(raw: Any) -> Mapping[str, Any]:
-    """A value's explanation as main's read parses it: {} for anything but an object."""
-    try:
-        value = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
 
 
 async def _facets(
@@ -85,7 +75,7 @@ async def item_facets(org: str, namespace: str, source_uri: str, *, limit: int) 
             str(f.row["value_type"]),
             str(f.row["rule_id"]),
             int(f.row["revision"]),
-            _explain(f.row["explain"]),
+            explain_of(f.row["explain"]),
         )
         for f in found[:limit]
     ]

@@ -23,12 +23,14 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from server.core import label_scope, request_work
+from server.knowledge.domain.content_cutover import SEALED_COLUMNS
 from server.knowledge.domain.sections import SectionCol
 from server.knowledge.store import shard_tables
 from server.knowledge.store.document_parses import (
     IDENTICAL_BODIES_MAX,
     IDENTICAL_PLACES,
     LINK_FIELDS,
+    RECORDS_MAX,
     REPOS_OF_NAMESPACES_MAX,
     Bounds,
     IdenticalBody,
@@ -36,6 +38,7 @@ from server.knowledge.store.document_parses import (
     OverBudgetRow,
     PageParses,
     ParseCoverage,
+    ParseRow,
     SectionIndexRow,
     TextStamp,
     is_current,
@@ -135,9 +138,11 @@ def _checked(sealed: Mapping[str, Any]) -> bool:
 async def records_of(
     org: str, namespace: str, doc_keys: Sequence[bytes], columns: Sequence[str]
 ) -> dict[str, Joined]:
-    """The record current for each live document of `namespace` among `doc_keys`, with
-    `columns` opened under their plain names, by address: a read of some documents, judged
-    for no label scope beyond the caller's own read of them (a list's `property_equals`)."""
+    """`document_parses.current_semi_join` as knowledge.list's `property_equals` nests it
+    (`documents.property_equals_sql`): the record current for each live document of
+    `namespace` among `doc_keys`, with `columns` opened under their plain names, by address,
+    for the list to judge: a read of some documents, judged for no label scope beyond the
+    caller's own read of them."""
     if not doc_keys:
         return {}
     found = await shard_tables.joined(
@@ -521,6 +526,44 @@ def _sections(value: Sequence[Any]) -> list[SectionCol]:
     return [SectionCol(**_named(s, SectionCol._fields)) for s in value]
 
 
+# A record's columns as `ParseRow` holds them, a sealed one by its stored name.
+_RECORD_COLUMNS = tuple(
+    f"{c}_enc" if c in SEALED_COLUMNS[_TABLE] else c for c in ParseRow.__annotations__
+)
+
+
+async def records(org: str, namespace: str, uris: Sequence[str]) -> dict[str, ParseRow]:
+    """`document_parses.records`: source_uri -> the record of each of `uris` that has one,
+    tombstones included, read by key of documents whose newest landed head is live or
+    deleted, as main reads a record whatever its document's state; at most main's bound of
+    addresses."""
+    wanted = sorted(set(uris))[:RECORDS_MAX]
+    if not wanted:
+        return {}
+    params: dict[str, Any] = {}
+    rows, head = shard_tables.at_keys(params, [(namespace, uri) for uri in wanted])
+    found = await shard_tables.joined(
+        org,
+        [namespace],
+        _TABLE,
+        _RECORD_COLUMNS,
+        where=rows,
+        head_where=head,
+        params=params,
+        deleted=True,
+    )
+    out: dict[str, ParseRow] = {}
+    for r in found:
+        row = dict(r.row)
+        row["sections"] = _sections(row["sections"])
+        links = [_named(link, ("kind", "address")) for link in row["fm_links"]]
+        row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in links]
+        named = [_named(link, LINK_FIELDS) for link in row["md_links"]]
+        row["md_links"] = [tuple(link[k] for k in LINK_FIELDS) for link in named]
+        out[str(row["source_uri"])] = cast(ParseRow, row)
+    return out
+
+
 async def sections_of_many(
     org: str, keys: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], list[SectionCol]]:
@@ -541,8 +584,14 @@ async def section_index(
     of `docs` that has one, its frontmatter links and link warnings only with `links`."""
     if not docs:
         return {}
-    columns = ["content_sha256", "doc_version", "repo_ids", "scope_via", "scope_ref_enc"]
-    columns.append("sections_enc")
+    columns = [
+        "content_sha256",
+        "doc_version",
+        "repo_ids",
+        "scope_via",
+        "scope_ref_enc",
+        "sections_enc",
+    ]
     if links:
         columns += ["fm_links_enc", "link_warnings_enc"]
     out: dict[tuple[str, str], SectionIndexRow] = {}
@@ -570,6 +619,7 @@ __all__ = [
     "over_budget",
     "page_parses",
     "parse_coverage",
+    "records",
     "records_of",
     "repos_of_namespaces",
     "section_index",

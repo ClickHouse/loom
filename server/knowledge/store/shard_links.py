@@ -18,21 +18,27 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, cast
+from uuid import UUID
 
 from server.core import content_directory, label_scope, request_work
 from server.core.naming import shadow_name_sql
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import Kind
 from server.knowledge.store import shard_tables
-from server.knowledge.store.document_links import Declaring, DerivedSource, LinkRow
+from server.knowledge.store.document_links import DERIVED_FROM, Declaring, DerivedSource, LinkRow
 from server.knowledge.store.shard_tables import Joined
 
 _TABLE = "document_links"
 _TARGETS = "document_link_targets"
-_DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
 _LIVE_EDGE = " AND tombstoned_at IS NULL"
 # A `LinkRow`'s columns, which a shard's row holds as main's does.
 _LINK_COLUMNS = tuple(LinkRow.__annotations__)
+
+
+def _uuid_order(value: Any) -> tuple[int, int]:
+    """A UUID's place in ClickHouse's order, which compares its second half first."""
+    n = UUID(str(value)).int
+    return n & (2**64 - 1), n >> 64
 
 
 def _link(j: Joined) -> LinkRow:
@@ -202,7 +208,7 @@ async def of_documents(
     org: str,
     docs: Sequence[tuple[str, str]],
     *,
-    kinds: Collection[Kind] = _DERIVED_FROM,
+    kinds: Collection[Kind] = DERIVED_FROM,
     include_ended: bool = False,
 ) -> list[LinkRow]:
     """`document_links.of_documents`: the edges of `kinds` that `docs` declare (their live
@@ -243,8 +249,9 @@ async def reverse_keys(
     `kind` the reverse rows file under its target key, in key order (past `after` when
     given), decided on the reverse rows' own live versions, of declaring documents whose
     newest landed head is live or deleted. Two addresses with one target key take the same
-    keys. Every shard answers its first `per_target` of each target key; the keys of one
-    declaring document sit on one shard, in its order."""
+    keys. Every shard answers its first `per_target` of each target key, and the twin keeps
+    the first of theirs in main's order: by declaring document, then edge id as ClickHouse
+    orders a UUID."""
     named: dict[tuple[str, int], list[tuple[str, str]]] = {}
     for t in sorted(set(targets)):
         named.setdefault((t[0], rules.target_key(org, *t)), []).append(t)
@@ -269,9 +276,16 @@ async def reverse_keys(
         deleted=True,
         needed={ns for ns, _ in named},
     )
-    # A stable sort by document keeps each shard's edge order within a document.
+    # Main's order within a target: by declaring document, then edge id.
     by_key: dict[tuple[str, int], list[Declaring]] = {}
-    ordered = sorted(rows, key=lambda r: (str(r.row["namespace"]), str(r.row["source_uri"])))
+    ordered = sorted(
+        rows,
+        key=lambda r: (
+            str(r.row["namespace"]),
+            str(r.row["source_uri"]),
+            _uuid_order(r.row["edge_id"]),
+        ),
+    )
     for r in ordered:
         key = (str(r.row["target_namespace"]), int(r.row["target_key"]))
         found = by_key.setdefault(key, [])

@@ -1371,9 +1371,99 @@ async def test_a_list_newest_first_merges_the_shards_windows_up_to_the_newest_fu
     page = await app.list_page("acme", "docs", frozenset({ANA}), limit=10, order="ingested")
     assert [d.source_uri for d in page.documents] == ["doc://2"]
     assert page.after == app.ListPlace(jan + timedelta(days=6), "doc://9")
-    for order in ("stale_since", "deleted"):
-        with pytest.raises(ValueError, match="serves no"):
-            await app.list_page("acme", "docs", frozenset({ANA}), order=order)
+    with pytest.raises(ValueError, match="serves no"):
+        await app.list_page("acme", "docs", frozenset({ANA}), order="deleted")
+
+
+def _stale(doc: int, day: int, *, last: int = 0, listed: int = 1, **columns: Any) -> dict[str, Any]:
+    """A stale list's place: document `doc`, its oldest open mark on `day`, `last` when
+    every open mark sorts last, and `listed` when the list lists its head."""
+    since = datetime(2026, 1, 1) + timedelta(days=day)
+    return _row(NS, doc, sorts_last=last, since=since, listed=listed, **columns)
+
+
+def _bound(doc: int, day: int, last: bool = False) -> tuple[bool, datetime, str, str]:
+    return (last, datetime(2026, 1, 1) + timedelta(days=day), "docs", f"doc://{doc}")
+
+
+async def test_a_stale_list_pages_the_oldest_open_mark_first_as_mains_keyset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each shard sends one place past the page in main's keyset order, in whatever order
+    its rows come; a marked document the list does not list keeps its place and no row,
+    so the page is short while a cursor follows; and the cursor is main's keyset of the
+    page's last place, sent back as the statement's bound. The last page has none."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    fakes.rows[1] = [_stale(3, 4, last=1), _stale(1, 2), _stale(5, 1, listed=0)]
+    fakes.rows[2] = [_stale(2, 3), _stale(4, 1)]
+    page = await app.list_page("acme", "docs", frozenset({ANA}), limit=3, order="stale_since")
+    assert sorted(fakes.statements(store.LIST_STALE)) == [1, 2]
+    assert {p["limit"] for _, sql, p, _ in fakes.sent} == {4}
+    assert "c_since" not in fakes.sent[0][2]
+    # doc://4 and doc://5 sort on day 1 by address; doc://5 is not listed.
+    assert [d.source_uri for d in page.documents] == ["doc://4", "doc://1"]
+    assert page.after == _bound(1, 2)
+    fakes.sent.clear()
+    fakes.rows[1] = [_stale(3, 4, last=1)]
+    fakes.rows[2] = [_stale(2, 3)]
+    page = await app.list_page(
+        "acme", "docs", frozenset({ANA}), limit=3, order="stale_since", after=_bound(1, 2)
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://2", "doc://3"]
+    assert page.after is None
+    params = fakes.sent[0][2]
+    assert (params["c_last"], params["c_since"], params["c_ns"], params["c_uri"]) == (
+        0,
+        datetime(2026, 1, 3),
+        "docs",
+        "doc://1",
+    )
+
+
+async def test_a_stale_list_with_a_property_reads_on_past_the_least_last_place_of_a_full_shard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a filter of the documents only listed documents take a place, as main's
+    documents term keeps them; a round the property thins ends at the last place of a full
+    shard, its rows sorted first, past which the next round reads; `repo` and `cause`
+    narrow the marks."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    monkeypatch.setattr(settings, "knowledge_content_list_scan_heads", 3)
+
+    def answer(shard: int, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        if "c_since" not in params:
+            return [_stale(1, 1), _stale(3, 3)] if shard == 1 else [_stale(d, d) for d in (6, 2, 4)]
+        assert params["c_uri"] == "doc://6"
+        return [_stale(7, 7)] if shard == 1 else [_stale(8, 8)]
+
+    teams = {1: "a", 2: "b", 3: "b", 4: "b", 6: "b", 7: "a", 8: "a"}
+
+    async def records_of(org: str, namespace: str, keys: Any, columns: Any) -> dict[str, Any]:
+        docs = sorted(int.from_bytes(k, "big") for k in keys)
+        return {f"doc://{d}": SimpleNamespace(row={"properties": {"team": teams[d]}}) for d in docs}
+
+    fakes.answer = answer
+    monkeypatch.setattr(shard_parses, "records_of", records_of)
+    page = await app.list_page(
+        "acme",
+        "docs",
+        frozenset({ANA}),
+        limit=2,
+        order="stale_since",
+        property_equals={"team": "a"},
+        repo_id="r1",
+        cause="code",
+    )
+    assert [d.source_uri for d in page.documents] == ["doc://1", "doc://7"]
+    assert page.after == _bound(7, 7)
+    sql, params = fakes.sent[0][1], fakes.sent[0][2]
+    assert "h.state IN ('live', 'deleted')" not in sql
+    assert (params["repo"], params["cause"]) == ("r1", "code")
+    assert "has(repo_ids, {repo:String})" in sql
+    # No filter of the documents: a deleted or unlisted head takes its place.
+    fakes.answer = None
+    await app.list_page("acme", "docs", frozenset({ANA}), limit=2, order="stale_since")
+    assert "h.state IN ('live', 'deleted')" in fakes.sent[-1][1]
 
 
 async def test_a_list_with_a_property_reads_on_until_its_page_holds_the_limit(

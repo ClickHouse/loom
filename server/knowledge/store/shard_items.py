@@ -16,9 +16,8 @@ from collections.abc import Callable, Collection
 from typing import Any
 
 from server.core import label_scope, request_work
-from server.core.tag_sql import tag_where
-from server.knowledge.store import documents, shard_tables
-from server.knowledge.store.item_links import CandidateFilter, Derivation
+from server.knowledge.store import shard_tables
+from server.knowledge.store.item_links import CandidateFilter, Derivation, candidate_terms
 from server.knowledge.store.shard_reads import newest_heads
 
 _RECORDS = "item_derivations"
@@ -31,37 +30,6 @@ _CANDIDATE = (
     "label_set_id",
     "reach_removed",
 )
-
-
-def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
-    """`item_links._candidate_terms` over a live head: the head's write time, date,
-    creation time and source kind in place of main's row and metadata, and no mirror's
-    access keys."""
-    where: list[str] = []
-    if homes := documents.source_homes_term(params, f.source_homes):
-        where.append(homes)
-    if f.tags is not None:
-        where.append(tag_where(f.tags, params))
-    if prefixes := documents.prefix_term(params, f.uri_prefixes):
-        where.append(prefixes)
-    if f.source_tags:
-        where.append("hasAny(tags, {w_source_tags:Array(String)})")
-        params["w_source_tags"] = list(f.source_tags)
-    for side, op in (("since", ">="), ("until", "<=")):
-        if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
-            arms = [f"dated_at {op} {{w_dated_{side}:DateTime}}", "dated_at = ingested_at"]
-            if f.created_kinds:
-                arms.append(
-                    "(toString(source_kind) IN {w_kinds:Array(String)} "
-                    f"AND created_at {op} {{w_dated_{side}:DateTime}})"
-                )
-                params["w_kinds"] = list(f.created_kinds)
-            where.append(f"({' OR '.join(arms)})")
-            params[f"w_dated_{side}"] = bound
-        if f.created is not None and (bound := getattr(f.created, side)) is not None:
-            where.append(f"(created_at IS NULL OR created_at {op} {{w_created_{side}:DateTime}})")
-            params[f"w_created_{side}"] = bound
-    return where
 
 
 async def witness_candidates(
@@ -85,7 +53,10 @@ async def witness_candidates(
         "state = 'live'",
         label_scope.namespaces_sql(label, params, prefix="wl"),
         "(namespace, source_uri) > ({w_ns:String}, {w_uri:String})",
-        *_candidate_terms(f, params),
+        # A head holds the creation time and source kind plain, and no mirror's keys.
+        *candidate_terms(
+            f, params, created="created_at", source_kind="toString(source_kind)", access_keys=False
+        ),
     ]
     if exclude is not None and (withheld := exclude(params)):
         where.append(withheld)

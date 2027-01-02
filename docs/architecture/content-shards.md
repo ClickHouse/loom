@@ -1722,9 +1722,8 @@ every document instead, and a later statement past it ends the call at the last 
 The answer names where the next page resumes, by the namespace's id and the document key, so
 a grep resumes in place though a namespace it read is left out now.
 
-A list answers in key order, a hash of the address, or in `knowledge.list`'s `ingested` and
-`recent` orders ([filters and orders](#filters-and-orders)). It refuses the `stale_since`
-order, which sorts by a document's open marks, none of which a head holds, and keeps no
+A list answers in key order, a hash of the address, or in `knowledge.list`'s `ingested`,
+`recent` and `stale_since` orders ([filters and orders](#filters-and-orders)). It keeps no
 `delimiter`; a grep keeps no path order. The content tier's cutover names these as a wire
 break for content namespaces.
 
@@ -1783,6 +1782,19 @@ and 2.5 * 10^6 rows in 2.0 s with the default 5,000, of which the scan was 1.1 t
 10^6 rows and 0.35 to 0.65 s. The scan grows with the namespace: at 10^8 heads on a shard
 it is about 35 to 65 s a page on that server. A namespace of that size is listed in these
 orders from its shards only once a table the writer keeps in time order serves the window.
+
+The `stale_since` order lists the documents with an open mark, the oldest open mark first,
+as main's stale list does (`list_living.stale_since_page`): by main's keyset (whether every
+open mark sorts last, the oldest open alarm or opening, the address), with main's `repo` and
+`cause` filters of the marks. One statement a shard groups the namespace's open rows of
+`document_open_marks` past the cursor by document, beside each document's newest landed
+head, and sends one place more than the page, which says whether a cursor follows. A marked
+document takes its place when its head is live or deleted and passes the head check and the
+prefixes, and serves a row only when the list lists it, so a deleted document keeps its
+place with no row and the page is short while a cursor follows, as main's page drops an
+address with no live row. With a filter of the documents (tags, dates, protection or
+`property_equals`), as main's documents term keeps them, only a listed document takes a
+place. The cursor is main's keyset, which main's stale cursor encodes.
 
 `deleted_only` lists the deleted documents whose deleting head landed inside the restore
 window, newest deletion first (`deleted_at`, read through its skip index), no mirrored copy
@@ -1960,15 +1972,17 @@ document's metadata, in the process, where main filters in ClickHouse: such a re
 every row past its page's address. `shard_turns` holds the twins of `discussion_turns`'
 reads, `shard_parses` those of `document_parses`, `shard_links` those of `document_links`,
 `shard_marks` those of the open marks, `shard_facets` those of an item's facet values, its
-derivation record and the masking pass's values (`field_classes.item_values`), and
-`shard_items` the witness candidates and a writer's derivation records. A read by key that
+derivation record and the masking pass's values (`field_classes.item_values`),
+`shard_items` the witness candidates and a writer's derivation records, and `shard_anchors`
+an outline's anchor rows and a list's or a search's tracking sections. A read by key that
 main runs whatever its document's state (a get's marks, edges, maps, facets and parse
 records, a list page's records) reads documents whose newest head is live or deleted, so an
 erased document's rows are in none of them. A list row carries the properties and warning
 counts of its live record as main's list reads them (`shard_parses.page_parses`, then
 `anchor_views.warning_counts`). `tests/unit/test_shard_read_ledger.py` lists every public
-read of the modules that read these tables, each with its twin or the reason it has none,
-and fails on a new one with neither. These answer in another form than main's:
+read of the modules that read these tables, a function that runs a statement or builds one
+another module nests in its own, each with its twin or the reason it has none, and fails on
+a new one with neither. These answer in another form than main's:
 
 - A source's change mark (`shard_turns.source_max_version`) is a number of its documents'
   head rows, their count and their hashes summed, not their highest version: copied heads
@@ -1988,16 +2002,19 @@ and fails on a new one with neither. These answer in another form than main's:
   postings a shard keeps, where main's counts none of its chunks. The org's report passes
   over a namespace it leaves out, which refuses only a report of that namespace alone.
 - A shard's copy of a mark episode carries neither its version's label nor `withheld`
-  ([the tables](#the-tables)), so `shard_marks.open_reads` serves no open mark at a derived
-  shadow's address, where main serves those whose episode the caller's label condition
-  admits; a target's open marks are served whole, as main serves them.
+  ([the tables](#the-tables)), so `shard_marks.open_reads` and the `stale_since` list serve
+  no open mark at a derived shadow's address, where main serves those whose episode the
+  caller's label condition admits; a target's open marks are served whole, as main serves
+  them.
 - A head carries no mirror's access keys, so `shard_items.witness_candidates` does not
   narrow a read of mirrors by the reader's keys: it keeps more candidates, which the
   reader's check decides, as a filter the candidates answer more widely does. Each shard
   answers its first page in key order and the twin keeps the first of theirs.
 - A text facet's value is a keyed HMAC on a shard, with the value sealed beside it, so a
-  facet read opens every value of the items it reads and orders them in the process, and
-  `shard_items.derivation_totals` sums the records it reads where main aggregates.
+  facet read opens every value of the items it reads and orders them in the process.
+- A joined read returns rows, not aggregates (`shard_tables.joined`), so
+  `shard_items.derivation_totals` sums the records it reads and `shard_anchors.tracking_of`
+  groups a section's anchors in the process, where main aggregates in ClickHouse.
 
 `server/knowledge/store/shard_terms.py` answers `knowledge.app.bm25`'s corpus size, average
 length and document frequencies, `chunk_terms.ranked` with its keys, and

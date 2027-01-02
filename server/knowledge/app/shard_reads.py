@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, Awaitable, Collection, Mapping, Sequ
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.core import ch, ch_errors, content_directory, pg
 from server.core.content_directory import Entry, Resolution
@@ -49,6 +49,9 @@ from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
 from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.list_living import StaleBound
 
 # The hedging kinds of these reads' statements (`content_search.answer_times`).
 GET_KIND: Final = "get"
@@ -138,11 +141,13 @@ class ListPlace:
 @dataclass(frozen=True)
 class ContentListing:
     """A list's page, and where the next one starts (None: the namespace's last head was
-    read): past a document key in key order, or past a `ListPlace` newest first. A page
-    the caller's access or a property thinned is short with a next place."""
+    read): past a document key in key order, past a `ListPlace` newest first, or past
+    main's stale list keyset in the `stale_since` order. A page the caller's access, a
+    property or a marked document with no listed head thinned is short with a next
+    place."""
 
     documents: list[ListedDocument]
-    after: bytes | ListPlace | None
+    after: bytes | ListPlace | StaleBound | None
     coverage: list[LegCoverage]
 
 
@@ -631,7 +636,7 @@ def _newest_window(
 
 
 # The orders a content list serves. A list of deleted documents is newest deletion first.
-LIST_ORDERS: Final = ("key", "ingested", "recent")
+LIST_ORDERS: Final = ("key", "ingested", "recent", "stale_since")
 # The windows a list with `property_equals` reads at most to fill its page; past them it
 # answers short, with a next place.
 PROPERTY_WINDOWS: Final = 8  # not a setting: bounds one call's reads
@@ -660,7 +665,7 @@ async def _with_properties(
 
 # One read of a list's windows, one statement a shard: the read, its rows in the list's
 # order up to the cut, and the cut (`domain.merged`).
-type _Round = tuple[store.Read, list[dict[str, Any]], bytes | ListPlace | None]
+type _Round = tuple[store.Read, list[dict[str, Any]], bytes | ListPlace | StaleBound | None]
 
 
 async def _key_round(
@@ -738,6 +743,55 @@ async def _newest_round(
     return read, rows, cut
 
 
+def _stale_bound(row: Mapping[str, Any]) -> StaleBound:
+    """A stale list row's place: main's keyset (`list_living.StaleBound`)."""
+    return (bool(row["sorts_last"]), row["since"], str(row["namespace"]), str(row["source_uri"]))
+
+
+async def _stale_round(
+    org: str,
+    resolution: Resolution,
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    *,
+    after: StaleBound | None,
+    size: int,
+    repo_id: str,
+    cause: str,
+    listed_only: bool,
+) -> _Round:
+    """A stale list's places past `after`, the oldest open mark first, each shard sending up
+    to `size` (`store.list_stale_sql`). The statement's rows come in no order, so each
+    shard's are sorted here before its last place is taken."""
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        [entry] = held
+        sql, params = store.list_stale_sql(
+            entry.org_id,
+            [entry.ns_id],
+            scope,
+            check,
+            keep,
+            after=after,
+            limit=size,
+            repo_id=repo_id,
+            cause=cause,
+            listed_only=listed_only,
+            owned=content_directory.owned_keys(held, shard),
+        )
+        return await _listed_on(shard, held, sql, params, store.keyed())
+
+    read = await store.read_shards(org, resolution, statement)
+    windows = []
+    for found in read.answers.values():
+        rows = sorted(found, key=_stale_bound)
+        last = _stale_bound(rows[-1]) if rows else None
+        windows.append(Window(rows, last, len(rows) >= size))
+    rows, cut = domain.merged(windows, _stale_bound)
+    return read, rows, cut
+
+
 def _listed_on(
     shard: int, held: Sequence[Entry], sql: str, params: Mapping[str, Any], sent: dict[str, Any]
 ) -> Awaitable[ShardRows]:
@@ -755,7 +809,7 @@ async def list_page(
     principals: frozenset[bytes],
     *,
     limit: int = 50,
-    after: bytes | ListPlace | None = None,
+    after: bytes | ListPlace | StaleBound | None = None,
     prefixes: Sequence[str] = (),
     tags: Sequence[str] = (),
     tags_every: bool = False,
@@ -771,10 +825,13 @@ async def list_page(
     strict: bool = False,
     audience: Collection[str] = (),
     labels: LabelScope | None = None,
+    repo_id: str = "",
+    cause: str = "",
 ) -> ContentListing:
     """A page of `namespace`'s documents as a caller of `principals` reads them, filtered as
     main's list filters them, in one of `LIST_ORDERS`
-    (docs/architecture/content-shards.md#filters-and-orders). `until` before `since` raises
+    (docs/architecture/content-shards.md#filters-and-orders); `repo_id` and `cause` are
+    the `stale_since` order's filters of the open marks. `until` before `since` raises
     `DateRangeEmptyError`, another order ValueError."""
     if order not in LIST_ORDERS:
         raise ValueError(f"a content list serves no {order!r} order")
@@ -797,8 +854,25 @@ async def list_page(
     check = HeadCheck(labels, False, shared_only)
     # A property is judged here, so each shard passes every head its window reads.
     size = settings.knowledge_content_list_scan_heads if property_equals else limit
+    stale = order == "stale_since"
+    # A stale page reads one place past the page, which says whether a cursor follows, as
+    # main's does.
+    wanted = limit + 1 if stale else limit
 
-    async def read_round(place: bytes | ListPlace | None) -> _Round:
+    async def read_round(place: bytes | ListPlace | StaleBound | None) -> _Round:
+        if stale:
+            return await _stale_round(
+                org,
+                resolution,
+                scope,
+                check,
+                keep,
+                after=place if isinstance(place, tuple) else None,
+                size=max(size, wanted),
+                repo_id=repo_id,
+                cause=cause,
+                listed_only=keep.narrows or bool(property_equals),
+            )
         if order == "key":
             key = place if isinstance(place, bytes) else None
             return await _key_round(org, resolution, scope, check, keep, after=key, size=size)
@@ -827,15 +901,21 @@ async def list_page(
     entry = read.entries[namespace]
     page = await kept(rows)
     windows = 1
-    while property_equals and len(page) < limit and cut is not None and windows < PROPERTY_WINDOWS:
+    while property_equals and len(page) < wanted and cut is not None and windows < PROPERTY_WINDOWS:
         read, rows, further = await read_round(cut)
         if namespace not in read.entries:
             break
         page += await kept(rows)
         cut, windows = further, windows + 1
-    page = page[:limit]
-    if len(page) == limit:
-        cut = _doc_key(page[-1]) if order == "key" else _place(page[-1])
+    if stale:
+        # A marked document the list does not list keeps its place and serves no row.
+        if len(page) > limit:
+            cut = _stale_bound(page[limit - 1])
+        page = [r for r in page[:limit] if r["listed"]]
+    else:
+        page = page[:limit]
+        if len(page) == limit:
+            cut = _doc_key(page[-1]) if order == "key" else _place(page[-1])
     parsed = await _parsed(org, page)
     if not deleted_only:
         return ContentListing([_listed(r, parsed) for r in page], cut, coverage)

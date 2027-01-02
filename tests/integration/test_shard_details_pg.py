@@ -5,9 +5,10 @@ and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 fixture through main's Postgres-mode tables, copies it to its shard with `cutover_org`,
 erases one writer's documents there, and finds the twin's answer equal to main's for the
 same call with the erased documents left out. The turn maps and topics, the parse records
-of a page, the edges by document and by target, the open marks, the facet values and
-derivation records, the masking values, the witness candidates and the list rows'
-properties and warning counts answer as main's."""
+of a page and of the write path, the edges by document and by target, the open marks, the
+facet values and derivation records, the masking values, the witness candidates, an
+outline's anchor rows and a page's tracking sections, the list rows' properties and warning
+counts and the `stale_since` list's pages answer as main's."""
 
 from __future__ import annotations
 
@@ -20,21 +21,25 @@ from typing import Any
 import pytest
 
 from server.core import ch
+from server.core.datetimes import to_naive_utc
 from server.core.tag_sql import exact_tag_filter
 from server.knowledge.app import anchor_views, content_cutover, content_erasure
 from server.knowledge.app import shard_reads as shard_list
 from server.knowledge.domain import document_links as link_rules
 from server.knowledge.domain.access_groups import principals
+from server.knowledge.domain.anchor_rows import ANCHOR_COLS, KEY, anchor_row
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import (
     discussion_turns,
+    document_anchors,
     document_facets,
     document_links,
     document_marks,
     document_parses,
     field_classes,
     item_links,
+    shard_anchors,
     shard_facets,
     shard_items,
     shard_links,
@@ -42,6 +47,7 @@ from server.knowledge.store import (
     shard_parses,
     shard_turns,
 )
+from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.item_links import CandidateFilter
 from tests.integration import test_content_cutover_pg as cut
 from tests.integration._content_shards import Shards, writer_shards
@@ -222,6 +228,10 @@ async def test_the_parse_records_of_a_page_answer_as_mains(shards: Shards) -> No
             "sections": await reads.sections_of_many(org, keys),
             "index": await reads.section_index(org, keys),
             "linked": await reads.section_index(org, keys, links=True),
+            "records": {
+                uri: {k: record[k] for k in ParseRow.__annotations__}
+                for uri, record in (await reads.records(org, NS, [u for _, u in keys])).items()
+            },
         }
 
     with cut._person(org):
@@ -238,6 +248,7 @@ async def test_the_parse_records_of_a_page_answer_as_mains(shards: Shards) -> No
         ("rests_on", "p://a"),
         ("decisions", "dec://1"),
     ]
+    assert main["records"]["p://e"]["md_links"] == [("s1", 2, "[a](p://a)", "", "p://a", "p://alt")]
     await _copy_and_erase(org, f.mirror)
     with cut._person(org):
         assert await answers(shard_parses, heads) == main
@@ -369,6 +380,7 @@ def _mark(org: str, uri: str, section: str, cause: str, **columns: Any) -> dict[
         "changed_at": at,
         "version": 1,
         "sorts_last": 0,
+        "oldest_alarm_at": None,
         "tombstoned_at": None,
         **columns,
     }
@@ -581,3 +593,191 @@ async def test_the_list_rows_carry_mains_properties_and_warning_counts(shards: S
         d.source_uri: (d.properties, d.anchor_warnings, d.decision_warnings) for d in page.documents
     }
     assert found == main
+
+
+def _anchor(org: str, uri: str, key: str, section: str, cns: str, **columns: Any) -> Any:
+    """A tracking anchor of main's `loom.document_anchors` in `cns`, `columns` over it."""
+    fields = {
+        "org": org,
+        "namespace": NS,
+        "code_namespace": cns,
+        "path": "src/plan.py",
+        "qualified_name": f"plan.{key}",
+        "source_uri": uri,
+        "anchor_key": key,
+        "section_key": section,
+        "section_path": ["Plan", section],
+        "channel": "inline",
+        "declared": f"plan.{key}",
+        "cited_names": [f"plan.{key}"],
+        "repo_id": f"repo-{cns}",
+        "tracks": 1,
+        "checked_at": datetime(2026, 11, 2, 9, 30),
+    }
+    return anchor_row(version=1, **(fields | columns))
+
+
+def _anchor_rows(found: dict[str, list[Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Each document's anchor rows on `AnchorRow`'s columns, in key order."""
+    return {
+        uri: sorted(
+            ({k: r[k] for k in ANCHOR_COLS} for r in rows), key=lambda r: [r[k] for k in KEY]
+        )
+        for uri, rows in found.items()
+    }
+
+
+def _tracking(found: dict[tuple[str, str], list[dict[str, Any]]]) -> dict[Any, list[Any]]:
+    """Each document's tracking sections, their repositories sorted, in section order."""
+    return {
+        doc: sorted(
+            (
+                s["section_key"],
+                list(s["section_path"]),
+                sorted(s["repo_ids"]),
+                sorted(s["code_namespaces"]),
+            )
+            for s in sections
+        )
+        for doc, sections in found.items()
+    }
+
+
+async def test_the_anchor_rows_and_tracking_sections_answer_as_mains(shards: Shards) -> None:
+    """An outline's anchor rows, with and without tombstones and of a deleted document too,
+    and a page's tracking sections: one row a section holding a live, resolved,
+    code-following, unmuted anchor whose name is no wildcard, with its repositories."""
+    org = unique_org("twin-anchors")
+    f = await cut._populate(org)
+    v = f.v + 100
+    await _doc(org, "a://a", v, tags=["kb"])
+    await _doc(org, "a://d", v + 10, tags=["kb"], deleted=True)
+    await _doc(org, "a://eve", v + 20, tags=["kb"], user_id=EVE)
+    at = datetime(2026, 11, 2, 10, 0)
+    await ch.get_client().insert(
+        "document_anchors",
+        [
+            _anchor(org, "a://a", "k1", "s1", "code-1"),
+            _anchor(org, "a://a", "k2", "s1", "code-2"),
+            _anchor(org, "a://a", "k3", "s2", "code-1", tracks=0),
+            _anchor(org, "a://a", "k4", "s2", "code-1", muted_at=at),
+            _anchor(org, "a://a", "k5", "s3", "code-1", qualified_name="*"),
+            _anchor(org, "a://a", "k6", "s3", "code-1", tombstoned_at=at),
+            _anchor(org, "a://a", "k7", "s4", "", resolvable=0),
+            _anchor(org, "a://d", "k1", "s1", "code-1"),
+            _anchor(org, "a://eve", "k1", "s1", "code-1", user_id=EVE),
+        ],
+    )
+    uris = ["a://a", "a://d", "a://eve"]
+    cns = ["code-1", "code-2", ""]
+
+    async def answers(reads: Any) -> dict[str, dict[Any, Any]]:
+        return {
+            "all": _anchor_rows(await reads.for_documents(org, NS, uris, code_namespaces=cns)),
+            "live": _anchor_rows(
+                await reads.for_documents(org, NS, uris, code_namespaces=cns, with_tombstones=False)
+            ),
+            "one": _anchor_rows(
+                await reads.for_documents(org, NS, uris, code_namespaces=["code-2"])
+            ),
+            "tracking": _tracking(await reads.tracking_of(org, cns, [(NS, u) for u in uris])),
+        }
+
+    with cut._person(org):
+        main = await answers(document_anchors)
+    assert len(main["all"]["a://a"]) == 7 and len(main["live"]["a://a"]) == 6
+    assert "a://d" in main["all"] and "a://eve" in main["all"]
+    assert main["tracking"][NS, "a://a"] == [
+        ("s1", ["Plan", "s1"], ["repo-code-1", "repo-code-2"], ["code-1", "code-2"])
+    ]
+    assert (NS, "a://d") in main["tracking"]
+    await _copy_and_erase(org, f.mirror)
+    with cut._person(org):
+        found = await answers(shard_anchors)
+    assert found == {
+        read: {k: rows for k, rows in by_doc.items() if "a://eve" not in k}
+        for read, by_doc in main.items()
+    }
+
+
+async def _stale_pages(org: str) -> list[tuple[list[str], Any]]:
+    """Main's `stale_since` list of `NS` a page of two at a time through its cursors: each
+    page's addresses and its cursor read back (`list_living.StaleBound`)."""
+    from server.knowledge.api.models_knowledge import KnowledgeListInput
+    from server.knowledge.app import document_reads
+
+    pages: list[tuple[list[str], Any]] = []
+    cursor = None
+    while True:
+        asked = KnowledgeListInput(
+            org=org, namespace=NS, stale=True, order="stale_since", limit=2, cursor=cursor
+        )
+        out = await document_reads.handle_knowledge_list(asked)
+        cursor = out.next_cursor
+        bound = document_reads._read_stale_cursor(cursor, org, [NS], "") if cursor else None
+        pages.append(([r.source_uri for r in out.rows], bound))
+        if cursor is None:
+            return pages
+
+
+def _naive(bound: Any) -> Any:
+    """A keyset with its time naive in UTC, as main's cursor reads it back."""
+    if bound is None:
+        return None
+    last, since, namespace, uri = bound
+    return last, to_naive_utc(since), namespace, uri
+
+
+async def test_a_stale_list_pages_as_mains_beside_a_deleted_marked_document(
+    shards: Shards,
+) -> None:
+    """The oldest open mark first, every mark sorting last after the others: a deleted
+    document's open marks keep its place with no row, so its page is short while a
+    cursor follows; a closed mark lists nothing; and an erased document is gone."""
+    org = unique_org("twin-stale")
+    f = await cut._populate(org)
+    v = f.v + 100
+    for i, uri in enumerate(("s://a", "s://b", "s://d", "s://e", "s://f")):
+        await _doc(org, uri, v + 10 * i, tags=["kb"])
+    await _doc(org, "s://c", v + 60, tags=["kb"], deleted=True)
+    await _doc(org, "s://eve", v + 70, tags=["kb"], user_id=EVE)
+    day = datetime(2026, 11, 2, 9, 30)
+
+    def mark(uri: str, section: str, cause: str, **columns: Any) -> dict[str, Any]:
+        # No parts: the stale order reads none, and a page then renders none.
+        return _mark(org, uri, section, cause, parts="[]", **columns)
+
+    await ch.get_client().insert(
+        "document_open_marks",
+        [
+            mark("s://b", "s1", "code", opened_at=day.replace(hour=12)),
+            mark("s://b", "s2", "code", oldest_alarm_at=day.replace(hour=1)),
+            mark("s://c", "s1", "source", opened_at=day.replace(hour=2)),
+            mark("s://a", "s1", "code", opened_at=day.replace(hour=3)),
+            mark("s://d", "s1", "decision", opened_at=day.replace(hour=0), sorts_last=1),
+            mark("s://e", "s1", "code", tombstoned_at=day),
+        ],
+    )
+    with cut._person(org):
+        main = await _stale_pages(org)
+    assert [uris for uris, _ in main] == [["s://b"], ["s://a", "s://d"]]
+    assert main[0][1] is not None and main[0][1][3] == "s://c"
+    # Erased on the shard after the copy, so main's pages above do not hold it.
+    await ch.get_client().insert(
+        "document_open_marks", [mark("s://eve", "s1", "code", user_id=EVE)]
+    )
+    await _copy_and_erase(org, f.mirror)
+    found: list[tuple[list[str], Any]] = []
+    after = None
+    with cut._person(org):
+        while True:
+            page = await shard_list.list_page(
+                org, NS, principals(), limit=2, order="stale_since", after=after
+            )
+            after = page.after
+            found.append(([d.source_uri for d in page.documents], after))
+            if after is None:
+                break
+    assert [(uris, _naive(bound)) for uris, bound in found] == [
+        (uris, _naive(bound)) for uris, bound in main
+    ]

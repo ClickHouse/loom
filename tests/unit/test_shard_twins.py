@@ -30,7 +30,13 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import content_batch
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_seal import DocumentKey, doc_address
-from server.knowledge.store import shard_reads, shard_tables, shard_terms, shard_turns
+from server.knowledge.store import (
+    shard_links,
+    shard_reads,
+    shard_tables,
+    shard_terms,
+    shard_turns,
+)
 from server.memory.app import stack_knowledge
 from tests.unit.test_content_search import SearchShard, _head
 from tests.unit.test_shard_reads import PLACED
@@ -325,6 +331,7 @@ async def test_the_term_counts_sum_a_namespaces_slices(shard: TwinShard) -> None
 
 
 _TWINS = (
+    "shard_anchors",
     "shard_tables",
     "shard_terms",
     "shard_turns",
@@ -401,6 +408,25 @@ def test_no_op_worker_boot_step_or_cli_command_reaches_the_twins() -> None:
             "server/memory/app/stack_knowledge.py",
         },
     }
+
+
+def test_the_reverse_keys_order_an_edge_id_as_clickhouse_orders_a_uuid() -> None:
+    """By its second half, then its first, as a clickhouse-local `ORDER BY` of these
+    UUIDs answered: main's order of a target's keys within one declaring document."""
+    ids = [
+        "00000000-0000-0000-0000-000000000002",
+        "ff000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0100-000000000000",
+        "01000000-0000-0000-0000-000000000000",
+        "00000000-0000-0001-0000-000000000000",
+    ]
+    assert sorted(ids, key=shard_links._uuid_order) == [
+        "00000000-0000-0001-0000-000000000000",
+        "01000000-0000-0000-0000-000000000000",
+        "ff000000-0000-0000-0000-000000000001",
+        "00000000-0000-0000-0000-000000000002",
+        "00000000-0000-0000-0100-000000000000",
+    ]
 
 
 def test_a_carried_row_opens_as_it_was_sealed() -> None:

@@ -72,10 +72,14 @@ async def _open_rows(org: str, docs: Sequence[tuple[str, str]]) -> list[Joined]:
 
 def _mark(r: Joined) -> Mark:
     """The mark an open row holds, its enums and id as text."""
-    row = dict(r.row)
-    row |= {"namespace": r.entry.namespace, "cause": str(row["cause"])}
-    row["mark_id"] = str(row["mark_id"])
-    return mark_of(row)
+    return mark_of(
+        {
+            **r.row,
+            "namespace": r.entry.namespace,
+            "cause": str(r.row["cause"]),
+            "mark_id": str(r.row["mark_id"]),
+        }
+    )
 
 
 async def open_reads(

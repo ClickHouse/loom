@@ -50,7 +50,7 @@ COLUMNS = (
     "tombstoned_at",
     "version",
 )
-_DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
+DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
 BOTH_KINDS: tuple[Kind, ...] = ("derived_from", "replaces")  # the edges between documents
 RESTS_ON: tuple[Kind, ...] = ("rests_on",)
 # not a setting: the most derived_from, replaces and rests_on edges a document can hold,
@@ -157,7 +157,7 @@ async def of_documents(
     org: str,
     docs: Sequence[tuple[str, str]],
     *,
-    kinds: Collection[Kind] = _DERIVED_FROM,
+    kinds: Collection[Kind] = DERIVED_FROM,
     include_ended: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:

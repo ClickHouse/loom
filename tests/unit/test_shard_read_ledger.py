@@ -2,14 +2,15 @@
 main's per-document and term tables, each beside its shard twin or the reason it has none
 (docs/architecture/content-shards.md#the-twins-of-mains-other-reads).
 
-The covered reads are derived from the source tree: each public `async def` of a module
-under `server/` whose statements select from a table content shards hold
+The covered reads are derived from the source tree: each public function of a module under
+`server/` whose statements select from a table content shards hold
 (`shard_replaced_tables.GUARDED`), read with its module's helpers and the constants they
 name, imported ones too: of the modules of `NAMED`, a statement on any such table, and of
-every other module, one on a per-document or term table. A new read fails here until it
-gets a twin or a reason, and a read removed, or a twin gone, leaves its entry stale and
-fails too. Every public read of the twin modules is named here as a twin. The content
-tier's switch routes a read to its twin; its reference test reads this ledger.
+every other module, one on a per-document or term table. A read runs its statement (an
+`async def`) or builds one another module nests in its own (a `def`). A new read fails here
+until it gets a twin or a reason, and a read removed, or a twin gone, leaves its entry
+stale and fails too. Every public read of the twin modules is named here as a twin. The
+content tier's switch routes a read to its twin; its reference test reads this ledger.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ import ast
 import importlib
 import inspect
 import re
-from collections.abc import Iterator
+from collections import defaultdict
+from collections.abc import Iterator, Mapping
 from functools import cache
 from pathlib import Path
 from typing import Final
@@ -71,9 +73,17 @@ LEG: Final = (
     " (`content_search.search`)"
 )
 UNROUTED: Final = (
-    "a read of an op the content tier's switch does not route to the shards (inspect,"
-    " checks, worklist, living lists, mark pages, reviews, speakers, datasets, holds,"
-    " memory reads): it gets its twin with that op's route"
+    "a read of an op the content tier's switch does not route to the shards, which it does"
+    " for knowledge.get, list, grep, search and outline and the knowledge writes: it gets"
+    " its twin with that op's route"
+)
+NESTED: Final = (
+    "a term or subquery main nests in the statements of covered reads, whose entries here"
+    " stand for it"
+)
+UNSERVED: Final = (
+    "a filter of a routed op that no shard read serves: a call with it has no shard answer"
+    " until the filter gets its twin"
 )
 
 # Each covered read, `<module>.<function>`: its twin in `server/knowledge/store`, or the
@@ -86,6 +96,7 @@ LEDGER: Final = {
     "bm25.postings_namespaces": LEG,
     "bm25.pruned_namespaces": LEG,
     "chunk_terms.batch_end": PASS,
+    "chunk_terms.chunk_rows_held": NESTED,
     "chunk_terms.delete_version_ids": PASS,
     "chunk_terms.delete_versions": WRITE,
     "chunk_terms.fill": PASS,
@@ -102,6 +113,8 @@ LEDGER: Final = {
     "chunk_terms.states": PASS,
     "chunk_terms.unfinished_mutations": PASS,
     "chunk_terms.whole": PASS,
+    "credentials.sources": UNROUTED,
+    "dataset_query.compile_plan": UNROUTED,
     "datasets.at_version": UNROUTED,
     "datasets.copy_snapshot": WRITE,
     "datasets.forget": WRITE,
@@ -132,7 +145,9 @@ LEDGER: Final = {
     "document_anchors.follow_rows_for_commits": PASS,
     "document_anchors.follow_rows_for_paths": PASS,
     "document_anchors.follow_rows_in_namespace": PASS,
-    "document_anchors.for_documents": UNROUTED,
+    "docset.docset_sql": UNSERVED,
+    "docset.facet_sql": UNSERVED,
+    "document_anchors.for_documents": "shard_anchors.for_documents",
     "document_anchors.for_documents_many": PASS,
     "document_anchors.glob_rows": PASS,
     "document_anchors.holds_live": PASS,
@@ -140,7 +155,7 @@ LEDGER: Final = {
     "document_anchors.namespaces_of": UNROUTED,
     "document_anchors.owed_baselines": PASS,
     "document_anchors.totals": UNROUTED,
-    "document_anchors.tracking_of": UNROUTED,
+    "document_anchors.tracking_of": "shard_anchors.tracking_of",
     "document_anchors.uncovered_rows": PASS,
     "document_anchors.unresolved_names": PASS,
     "document_facets.context_facets": UNROUTED,
@@ -162,8 +177,10 @@ LEDGER: Final = {
     "document_links.of_documents": "shard_links.of_documents",
     "document_links.oldest_live_version": PASS,
     "document_links.page": PASS,
+    "document_links.replaced_targets_sql": "shard_links.replaced",
     "document_links.resting_pages": "shard_links.resting_pages",
     "document_links.rests_on_edges": PASS,
+    "document_links.resting_term": UNSERVED,
     "document_links.rests_on_namespaces": PASS,
     "document_links.reverse_keys": "shard_links.reverse_keys",
     "document_links.slice_end": PASS,
@@ -180,6 +197,7 @@ LEDGER: Final = {
     "document_marks.namespace_states": UNROUTED,
     "document_marks.open_count": UNROUTED,
     "document_marks.open_counts": UNROUTED,
+    "document_marks.open_documents_term": UNSERVED,
     "document_marks.open_key_pages": PASS,
     "document_marks.open_key_versions": WRITE,
     "document_marks.open_of_documents": "shard_marks.open_of_documents",
@@ -189,21 +207,25 @@ LEDGER: Final = {
     "document_marks.open_summary": UNROUTED,
     "document_marks.pages_naming": UNROUTED,
     "document_marks.precision_counts": UNROUTED,
-    "document_marks.repo_namespaces_page": UNROUTED,
+    "document_marks.repo_namespaces_page": UNSERVED,
     "document_marks.repo_open_count": UNROUTED,
     "document_marks.repository_counts": PASS,
     "document_marks.served_event_namespaces": UNROUTED,
-    "document_marks.served_mark_namespaces": UNROUTED,
-    "document_marks.stale_page": UNROUTED,
+    "document_marks.served_mark_namespaces": UNSERVED,
+    "document_marks.served_open_rows": NESTED,
+    "document_marks.served_open_term": NESTED,
+    "document_marks.stale_page": "shard_reads.list_stale_sql",
     "document_parses.cross_links": "shard_parses.cross_links",
     "document_parses.currency": PASS,
+    "document_parses.current_of_live": NESTED,
+    "document_parses.current_semi_join": "shard_parses.records_of",
     "document_parses.decisions_behind_page": PASS,
     "document_parses.identical_bodies": "shard_parses.identical_bodies",
     "document_parses.link_targets": "shard_parses.link_targets",
     "document_parses.over_budget": "shard_parses.over_budget",
     "document_parses.page_parses": "shard_parses.page_parses",
     "document_parses.parse_coverage": "shard_parses.parse_coverage",
-    "document_parses.records": WRITE,
+    "document_parses.records": "shard_parses.records",
     "document_parses.repos_of_namespaces": "shard_parses.repos_of_namespaces",
     "document_parses.scoped_page": PASS,
     "document_parses.section_index": "shard_parses.section_index",
@@ -219,6 +241,7 @@ LEDGER: Final = {
     "document_purge.revision_plan": WRITE,
     "document_purge.revision_residue": WRITE,
     "document_purge.unfinished_mutations": PASS,
+    "facet_query.compile_facet_plan": UNROUTED,
     "field_classes.item_values": "shard_facets.item_values",
     "held_items.carry_decisions": WRITE,
     "held_items.decisions_for": WRITE,
@@ -247,19 +270,23 @@ LEDGER: Final = {
     "lexical.keys_ranked": LEG,
     "lexical.keys_tie_group": LEG,
     "lexical.nearest": LEG,
+    "lexical.nearest_sql": LEG,
     "lexical.ranked": LEG,
+    "lexical.ranked_sql": LEG,
     "lexical.tie_group": LEG,
     "link_checks.owner_sources": UNROUTED,
     "near_duplicates.section_counts": UNROUTED,
     "retired_purge.holds_postings": PASS,
     "retired_purge.unfinished_mutations": PASS,
     "review_queue.queue_keys": UNROUTED,
+    "review_queue.queue_keys_sql": UNROUTED,
     "source_governance.turn_headers": PASS,
     "sources.summaries_unlinked": PASS,
     "speaker_matches.candidate_count": UNROUTED,
     "speaker_matches.candidate_uris": UNROUTED,
     "speaker_matches.deleted_candidate_uris": UNROUTED,
     "speaker_matches.discussion_namespaces": UNROUTED,
+    "speaker_matches.discussion_namespaces_sql": UNROUTED,
     "speaker_matches.identified_ids": UNROUTED,
     "speaker_matches.label_counts": UNROUTED,
     "speaker_matches.matching_by_hash": UNROUTED,
@@ -273,12 +300,16 @@ LEDGER: Final = {
     "speaker_matches.top_labels": UNROUTED,
     "speaker_matches.unchecked_counts": UNROUTED,
     "speaker_matches.versions_naming": UNROUTED,
+    "store_loom.facet_counts_sql": UNROUTED,
+    "store_loom.projections": UNROUTED,
+    "store_loom.rewrite": UNROUTED,
     "term_freq.rebuild": MODULE_REASONS["server/cli/"],
 }
-REASONS: Final = frozenset({WRITE, PASS, LEG, UNROUTED, *MODULE_REASONS.values()})
+REASONS: Final = frozenset({WRITE, PASS, LEG, UNROUTED, NESTED, UNSERVED, *MODULE_REASONS.values()})
 
 # The twin modules, each public read of which twins a covered read or one of `OTHER_TWINS`.
 TWIN_MODULES: Final = (
+    "shard_anchors",
     "shard_facets",
     "shard_items",
     "shard_links",
@@ -287,13 +318,11 @@ TWIN_MODULES: Final = (
     "shard_terms",
     "shard_turns",
 )
+# The modules a twin lives in: the twin modules, and `shard_reads`, whose statements a
+# content list sends.
+TWIN_HOMES: Final = (*TWIN_MODULES, "shard_reads")
 # Twins of reads outside the covered modules, each with the read it answers.
 OTHER_TWINS: Final = {
-    "shard_links.replaced": "`document_links.replaced_targets_sql`, nested in a list's statement",
-    "shard_parses.records_of": (
-        "knowledge.list's `property_equals` (`document_parses.current_semi_join` with"
-        " `property_terms`)"
-    ),
     "shard_reads.list_ordered_sql": "knowledge.list's `ingested` and `recent` orders",
 }
 
@@ -308,14 +337,37 @@ def _names(node: ast.AST) -> set[str]:
     return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
 
 
+def _module_path(dotted: str) -> str:
+    return dotted.replace(".", "/") + ".py"
+
+
+# A `from server... import ...` statement, at any indentation: its module and its names.
+_FROM_IMPORT: Final = re.compile(
+    r"^[ \t]*from[ \t]+(server(?:\.\w+)+)[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)", re.M
+)
+
+
+def _importers(texts: Mapping[str, str]) -> dict[tuple[str, str], set[str]]:
+    """(module path, name) -> the paths of `texts` that import `name` from that module, read
+    off their import statements' text, far faster than parsing every file with `ast`."""
+    out: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for path, text in texts.items():
+        for module, names in _FROM_IMPORT.findall(text):
+            for name in re.sub(r"#[^\n]*", "", names).strip("()").split(","):
+                name = name.split(" as ")[0].strip()
+                if name:
+                    out[_module_path(module), name].add(path)
+    return out
+
+
 @cache
 def _modules() -> dict[str, ast.Module]:
     """The modules of `server/` that name a table content shards hold, and those that
     import a constant of one of them that names one."""
     texts = {str(p.relative_to(ROOT)): p.read_text() for p in (ROOT / "server").rglob("*.py")}
     found = {path: ast.parse(text) for path, text in texts.items() if _TABLE.search(text)}
+    importers = _importers(texts)
     for path, tree in list(found.items()):
-        dotted = path.removesuffix(".py").replace("/", ".")
         for node in tree.body:
             if isinstance(node, ast.Assign):
                 targets = node.targets
@@ -324,14 +376,9 @@ def _modules() -> dict[str, ast.Module]:
             names = [t.id for t in targets if isinstance(t, ast.Name)]
             if not names or not _TABLE.search(" ".join(_strings(node))):
                 continue
-            for other, text in texts.items():
-                if other not in found and dotted in text and any(n in text for n in names):
-                    found[other] = ast.parse(text)
+            for other in sorted({o for n in names for o in importers.get((path, n), ())}):
+                found.setdefault(other, ast.parse(texts[other]))
     return found
-
-
-def _module_path(dotted: str) -> str:
-    return dotted.replace(".", "/") + ".py"
 
 
 @cache
@@ -402,7 +449,7 @@ def _covered() -> dict[str, str]:
     reach = _reach()
     out: dict[str, str] = {}
     for (path, name), node in _definitions().items():
-        if name.startswith("_") or not isinstance(node, ast.AsyncFunctionDef):
+        if name.startswith("_") or not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         tables, selects = reach[path, name]
         wanted = tables if path in NAMED else tables & _PER_DOCUMENT_OR_TERMS
@@ -422,8 +469,20 @@ def test_the_scan_finds_reads_through_helpers_and_imported_constants() -> None:
     assert covered["field_classes.item_values"] == "server/knowledge/store/field_classes.py"
     # A helper builds the statement (`_postings_sql`), over a table no other reason names.
     assert "chunk_terms.postings" in covered
+    # A statement another module nests in its own (knowledge.list's `rests_on`).
+    assert covered["document_links.resting_term"] == "server/knowledge/store/document_links.py"
     # A write with no SELECT is no read.
     assert "document_links.insert" not in covered
+
+
+def test_the_import_index_reads_every_form_of_a_from_import() -> None:
+    texts = {
+        "a.py": "from server.x.y import A, B as C  # why\n",
+        "b.py": "def f():\n    from server.x.y import (\n        D,  # why\n        E,\n    )\n",
+    }
+    found = _importers(texts)
+    assert {name for (module, name) in found if module == "server/x/y.py"} == {"A", "B", "D", "E"}
+    assert found["server/x/y.py", "E"] == {"b.py"}
 
 
 def test_every_covered_read_has_a_twin_or_a_reason() -> None:
@@ -437,9 +496,9 @@ def test_each_entry_names_a_twin_that_answers_for_its_read_or_a_known_reason() -
         if entry in REASONS:
             continue
         module, name = entry.split(".")
-        assert module in TWIN_MODULES, (read, entry)
+        assert module in TWIN_HOMES, (read, entry)
         twin = getattr(importlib.import_module(f"server.knowledge.store.{module}"), name)
-        assert inspect.iscoroutinefunction(twin), entry
+        assert callable(twin), entry
         doc = inspect.getdoc(twin) or ""
         assert doc.startswith(f"`{read}`"), f"{entry} does not name {read} first"
 

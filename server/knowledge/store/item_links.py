@@ -1662,10 +1662,20 @@ class CandidateFilter:
 # A document's creation time as its source recorded it, NULL when it records none: the
 # chunks carry the same metadata.
 _CREATED: Final = source_fields.created_sql("metadata")
+_SOURCE_KIND: Final = "JSONExtractString(metadata, 'source_kind')"
 
 
-def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
-    """The terms of `f` beside its namespaces, each value bound in `params`."""
+def candidate_terms(
+    f: CandidateFilter,
+    params: dict[str, Any],
+    *,
+    created: str = _CREATED,
+    source_kind: str = _SOURCE_KIND,
+    access_keys: bool = True,
+) -> list[str]:
+    """The terms of `f` beside its namespaces, each value bound in `params`, over rows that
+    hold a document's creation time and source kind as `created` and `source_kind` (main's
+    metadata by default); without `access_keys`, no term of the mirrors' access keys."""
     where: list[str] = []
     if homes := documents.source_homes_term(params, f.source_homes):
         where.append(homes)
@@ -1676,7 +1686,7 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
     if f.source_tags:
         where.append("hasAny(tags, {w_source_tags:Array(String)})")
         params["w_source_tags"] = list(f.source_tags)
-    if f.access_keys is not None:
+    if access_keys and f.access_keys is not None:
         where.append(coarse_filter(params, f.access_keys, f.observed_tags))
     for side, op in (("since", ">="), ("until", "<=")):
         if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
@@ -1686,14 +1696,14 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
             arms = [f"dated_at {op} {{w_dated_{side}:DateTime}}", "dated_at = ingested_at"]
             if f.created_kinds:
                 arms.append(
-                    "(JSONExtractString(metadata, 'source_kind') IN {w_kinds:Array(String)} "
-                    f"AND {_CREATED} {op} {{w_dated_{side}:DateTime}})"
+                    f"({source_kind} IN {{w_kinds:Array(String)}} "
+                    f"AND {created} {op} {{w_dated_{side}:DateTime}})"
                 )
                 params["w_kinds"] = list(f.created_kinds)
             where.append(f"({' OR '.join(arms)})")
             params[f"w_dated_{side}"] = bound
         if f.created is not None and (bound := getattr(f.created, side)) is not None:
-            where.append(f"({_CREATED} IS NULL OR {_CREATED} {op} {{w_created_{side}:DateTime}})")
+            where.append(f"({created} IS NULL OR {created} {op} {{w_created_{side}:DateTime}})")
             params[f"w_created_{side}"] = bound
     return where
 
@@ -1725,7 +1735,7 @@ async def witness_candidates(
         label_scope.namespaces_sql(label, params, prefix="wl"),
         "superseded_at IS NULL",
         after_named_sql(("namespace", "source_uri"), ("w_ns", "w_uri"), ("String", "String")),
-        *_candidate_terms(f, params),
+        *candidate_terms(f, params),
     ]
     if exclude is not None and (withheld := exclude(params)):
         where.append(withheld)

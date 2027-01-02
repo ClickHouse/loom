@@ -31,10 +31,12 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.store import vector_codes
 from server.knowledge.store.content_postings import DOC_KEY8
 from server.knowledge.store.content_search import HeadCheck, head_terms
+from server.knowledge.store.document_marks import cause_term, repo_term
 
 GET: Final = "/* content:get */"
 LIST: Final = "/* content:list */"
 LIST_ORDERED: Final = "/* content:list_ordered */"
+LIST_STALE: Final = "/* content:list_stale */"
 GREP_TERMS: Final = "/* content:grep_terms */"
 GREP_SIZES: Final = "/* content:grep_sizes */"
 GREP: Final = "/* content:grep */"
@@ -430,23 +432,45 @@ class ListFilter:
     protected: tuple[str, ...] | None = None
     deleted_since: datetime | None = None
 
+    @property
+    def narrows(self) -> bool:
+        """Whether it keeps documents by their own fields, as main's stale list keeps them
+        through its documents term (`list_living.Selection.documents_term`)."""
+        return (
+            self.tags is not None
+            or bool(self.tags_none)
+            or self.dated is not None
+            or self.protected is not None
+        )
+
+
+def _state_terms(params: dict[str, Any], keep: ListFilter) -> list[str]:
+    """The terms over the newest heads `h` that keep the states a list lists."""
+    if keep.deleted_since is None:
+        params["l_states"] = ["live", "deleted"] if keep.deleted else ["live"]
+        return ["toString(h.state) IN {l_states:Array(String)}"]
+    params["l_deleted_since"] = to_naive_utc(keep.deleted_since).replace(microsecond=0)
+    params["l_copy"] = _COPY_TAG
+    return [
+        "h.state = 'deleted'",
+        "h.deleted_at >= {l_deleted_since:DateTime}",
+        "NOT arrayExists(t -> startsWith(t, {l_copy:String}), h.tags)",
+    ]
+
 
 def _list_terms(
-    params: dict[str, Any], scope: AccessScope, check: HeadCheck, keep: ListFilter, org_id: int
+    params: dict[str, Any],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    org_id: int,
+    *,
+    states: bool = True,
 ) -> list[str]:
-    """The terms over the newest heads `h` a list passes, values bound in `params`."""
-    if keep.deleted_since is not None:
-        params["l_deleted_since"] = to_naive_utc(keep.deleted_since).replace(microsecond=0)
-        params["l_copy"] = _COPY_TAG
-        states = [
-            "h.state = 'deleted'",
-            "h.deleted_at >= {l_deleted_since:DateTime}",
-            "NOT arrayExists(t -> startsWith(t, {l_copy:String}), h.tags)",
-        ]
-    else:
-        params["l_states"] = ["live", "deleted"] if keep.deleted else ["live"]
-        states = ["toString(h.state) IN {l_states:Array(String)}"]
-    terms = [*states, *head_terms(params, scope, check, org_id=org_id)]
+    """The terms over the newest heads `h` a list passes (but their state's, without
+    `states`), values bound in `params`."""
+    terms = _state_terms(params, keep) if states else []
+    terms += head_terms(params, scope, check, org_id=org_id)
     prefixes = [p for p in keep.prefixes if p]
     if prefixes:
         params["l_prefixes"] = prefixes
@@ -625,6 +649,71 @@ def list_ordered_sql(
     return f"{LIST_ORDERED} {placed(data)}", params
 
 
+def list_stale_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    *,
+    after: tuple[bool, datetime, str, str] | None,
+    limit: int,
+    repo_id: str = "",
+    cause: str = "",
+    listed_only: bool = False,
+    owned: Mapping[int, tuple[int, int]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """`document_marks.stale_page` of `ns_ids` on one shard, as `knowledge.list` pages it in
+    the `stale_since` order: the documents with an open mark (in `repo_id` when set, of
+    `cause` when set) past the keyset `after` (sorts last, since, namespace, source_uri), in
+    that order, at most `limit`, of those the shard owns of a namespace of `owned`. Each
+    comes with its newest landed head, which takes a place when it is live or deleted and
+    passes the caller's head check and the list's prefixes (with `listed_only`, when the
+    list lists it), and `listed` when the list lists it, as main's list serves a row for an
+    address with a row: a place not listed keeps the page short."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "limit": limit}
+    reach = _list_terms(params, scope, check, keep, org_id, states=False)
+    listed = [*_state_terms(params, keep), *reach]
+    placed_terms = listed if listed_only else ["h.state IN ('live', 'deleted')", *reach]
+    listed_sql = " AND ".join(listed)
+    mine = vector_codes.owned_term(params, owned or {}, DOC_KEY8.format("doc_key"))
+    marks = (
+        "org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} AND tombstoned_at IS NULL"
+        f"{repo_term(params, repo_id)}{cause_term(params, cause)}{mine}"
+    )
+    past = ""
+    if after is not None:
+        params["c_last"], params["c_ns"], params["c_uri"] = int(after[0]), after[2], after[3]
+        params["c_since"] = to_naive_utc(after[1])
+        past = (
+            " HAVING (m_last, m_since, namespace, source_uri) > ({c_last:UInt8}, "
+            "{c_since:DateTime64(3)}, {c_ns:String}, {c_uri:String})"
+        )
+    marked = f"SELECT ns_id, doc_key FROM document_open_marks WHERE {marks}"
+    data = f"""
+WITH {newest_heads(f" AND (ns_id, doc_key) IN ({marked})" + mine)},
+m AS (
+    SELECT ns_id, doc_key, namespace, source_uri, min(sorts_last) AS m_last,
+        min(ifNull(oldest_alarm_at, opened_at)) AS m_since
+    FROM document_open_marks FINAL WHERE {marks}
+    GROUP BY ns_id, doc_key, namespace, source_uri{past}
+),
+w AS (
+    SELECT h.*, m.m_last AS sorts_last, m.m_since AS since, toUInt8({listed_sql}) AS listed
+    FROM h INNER JOIN m ON m.ns_id = h.ns_id AND m.doc_key = h.doc_key
+        AND m.source_uri = h.source_uri
+    WHERE {" AND ".join(placed_terms)}
+    ORDER BY sorts_last, since, h.namespace, h.source_uri LIMIT {{limit:UInt32}}
+)
+SELECT 1 AS found, w.ns_id AS ns_id, hex(w.doc_key) AS doc_key_hex,
+    w.content_version AS content_version, {_columns("w")}, w.sorts_last AS sorts_last,
+    w.since AS since, w.listed AS listed, {_CHUNK_COUNT}
+FROM w LEFT JOIN ({_chunk_counts("w")}) AS c ON c.ns_id = w.ns_id AND c.doc_key = w.doc_key
+    AND c.content_version = w.content_version
+"""
+    return f"{LIST_STALE} {placed(data)}", params
+
+
 # -- knowledge.grep -----------------------------------------------------------------------
 
 
@@ -767,6 +856,7 @@ __all__ = [
     "KEPT_STATES",
     "LIST",
     "LIST_ORDERED",
+    "LIST_STALE",
     "NEWEST",
     "ORDER_TIMES",
     "ListFilter",
@@ -780,6 +870,7 @@ __all__ = [
     "held_heads",
     "keyed",
     "list_ordered_sql",
+    "list_stale_sql",
     "list_sql",
     "newest_heads",
     "placed",

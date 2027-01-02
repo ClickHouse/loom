@@ -22,7 +22,7 @@ from server.knowledge.domain.check_rules import NOT_BROKEN_REASONS
 TABLE = "loom.document_anchors"
 _KEY = ", ".join(KEY)
 # not a setting: bounds one read; a document holds at most a few thousand rows
-_ROWS_PER_DOCUMENT = 4_096
+ROWS_PER_DOCUMENT = 4_096
 
 
 async def for_documents(
@@ -55,7 +55,7 @@ async def for_documents(
             "cns": sorted(set(code_namespaces)),
             "ns": namespace,
             "uris": wanted,
-            "limit": _ROWS_PER_DOCUMENT * len(wanted),
+            "limit": ROWS_PER_DOCUMENT * len(wanted),
         },
     )
     out: dict[str, list[AnchorRow]] = defaultdict(list)
@@ -328,7 +328,7 @@ async def for_documents_many(
             "org": org,
             "cns": sorted(set(code_namespaces)),
             "docs": wanted,
-            "limit": _ROWS_PER_DOCUMENT * len(wanted),
+            "limit": ROWS_PER_DOCUMENT * len(wanted),
         },
         "docs",
     )
@@ -339,7 +339,7 @@ async def for_documents_many(
 
 
 # not a setting: one row per tracking section of a page of hits (40 documents x 100 sections)
-_TRACKING_MAX = 5_000
+TRACKING_MAX = 5_000
 
 
 async def tracking_of(
@@ -379,7 +379,7 @@ async def tracking_of(
         GROUP BY namespace, source_uri, section_key
         LIMIT {{limit:UInt32}}
         """,
-        {"org": org, "cns": cns, "docs": wanted, "limit": _TRACKING_MAX},
+        {"org": org, "cns": cns, "docs": wanted, "limit": TRACKING_MAX},
         "docs",
     )
     out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
