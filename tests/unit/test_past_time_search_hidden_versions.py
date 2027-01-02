@@ -20,7 +20,8 @@ anonymized at or above the head, or one a consolidation wrote at or before the b
 leaves the key out. Under the Postgres authority, with its head reads played by the rows of
 `loom.memory`, a list names and lists a key whose version at the time asked is another
 person's kept version as without it, where that version is the shadow row key's authority
-head too.
+head too, and a search picks the version a read by key serves below such a head, as on
+ClickHouse.
 
 Each case runs the whole search on clickhouse-local over two namespaces and compares
 the answers and the statements the request counts, with their parameters. No case holds
@@ -2291,6 +2292,71 @@ async def test_under_postgres_a_key_whose_version_at_the_time_asked_is_another_p
     assert page == page_without
     assert [sql for sql, _ in sent] == [sql for sql, _ in sent_without]
     assert calls[:2] == calls[2:] and "heads_with_undelivered" in calls[0]
+
+
+# Another person's kept version of `m` in the shadow, its row key's head today, above the
+# reader's own version there half a day in; and a namespace version between the two.
+_KEPT_ABOVE_MINE = _Version(SHADOW, "m", THEIRS, _HIDDEN_TEXT, 0.05, at=_BETWEEN)
+_MINE_HALF_A_DAY_IN = replace(_MINE, at=_HALF_A_DAY_IN)
+_NAMESPACE_LATER = _readable(at=_HALF_A_DAY_IN + timedelta(hours=6))
+# The versions the reader reads below the kept head, with the one a read by key serves: a
+# namespace version below the reader's own (`shadow-newer`), none (`shadow-alone`), or a
+# namespace version above the reader's own (`namespace-newer`).
+_BELOW_A_KEPT_HEAD: dict[str, tuple[tuple[_Version, ...], _Version]] = {
+    "shadow-newer": ((_readable(), _MINE_HALF_A_DAY_IN), _MINE_HALF_A_DAY_IN),
+    "shadow-alone": ((_MINE_HALF_A_DAY_IN,), _MINE_HALF_A_DAY_IN),
+    "namespace-newer": ((_MINE_HALF_A_DAY_IN, _NAMESPACE_LATER), _NAMESPACE_LATER),
+}
+
+
+@pytest.mark.parametrize("world_time", [False, True])
+@pytest.mark.parametrize("shape", _BELOW_A_KEPT_HEAD)
+async def test_under_postgres_a_search_picks_the_version_a_read_by_key_serves_below_a_kept_head(
+    clickhouse: Any, monkeypatch: pytest.MonkeyPatch, shape: str, world_time: bool
+) -> None:
+    """Under the Postgres authority, a key whose shadow row key's head today is another
+    person's kept version, above the reader's own version there, beside a namespace
+    version below or above the reader's own or alone, is a hit for a reader of the shadow
+    with the version a read of it by key serves, about the record alone and about a world
+    time: the read takes the shadow's head from the history below the kept version, and
+    so does the search's set, as on ClickHouse. The answer is the one on ClickHouse, with
+    the delivery wait and the refusal probe played as finding nothing owed or refused.
+    Fails when the set gives such a row key no head today under the Postgres authority: the
+    pick then finds no version of the shadow and ranks the key by the namespace's text,
+    which the guards do not serve where the reader's own version is the newer, and the
+    key is no hit."""
+    held, served = _BELOW_A_KEPT_HEAD[shape]
+    history = (*held, _KEPT_ABOVE_MINE)
+    heads = (*(v for v in held if v.namespace == NS), _KEPT_ABOVE_MINE)
+    on_clickhouse, _ = await _search(
+        clickhouse, history, world_time=world_time, reader=_KEEPER, heads=heads
+    )
+    calls: list[list[str]] = []
+
+    def authority(setup: list[str], reader: LabelScope) -> Any:
+        ch = clickhouse(setup, reader)
+        calls.append(_authority(ch, monkeypatch))
+        return ch
+
+    async def delivered(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def refused(probes: list[Any]) -> list[bool]:
+        return [False] * len(probes)
+
+    # The whole request runs under the authority, its delivery wait and refusal probe
+    # played as finding nothing owed and nothing refused.
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(search.pg_validation, "admit", delivered)
+    monkeypatch.setattr(reads.refusal_store, "refused_values_many", refused)
+    key = await _read_by_key(authority, history, heads, _KEEPER, world_time=world_time)
+    assert key == ("value", [], served.text)
+    answer, _ = await _search(
+        authority, history, world_time=world_time, reader=_KEEPER, heads=heads
+    )
+    assert ("m", f"{served.text} (#m)") in _hits(answer)
+    assert answer == on_clickhouse
+    assert "heads_with_undelivered" in calls[1]
 
 
 async def test_a_key_another_person_keeps_a_high_version_of_is_listed_under_a_people_tag(

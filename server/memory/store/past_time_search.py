@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
@@ -436,19 +436,19 @@ def _heads_today(
     newest `newest_read`, or where `by_name` the newest under the namespace and under its
     shadow apart (`newest_ns`, `newest_shadow`), as the check judges each name's head
     against that name's history. The heads are ClickHouse's under either authority, as the
-    list's gap statement reads them (`past_time.heads_behind`): on ClickHouse, for a
-    request that reads a set of the shadow, a row key whose stored head is another person's
-    kept version takes its head from its history, as the head check and that statement take
-    it (`past_time._heads_taken`), which returns only heads the request may read; under the
-    Postgres authority such a row key gives no head here, though the head check and that
-    statement take it from the history there too. The label condition is in the aggregates
-    of the stored heads alone, so no filter of the statement tests a label column.
+    list's gap statement reads them (`past_time.heads_behind`): for a request that reads a
+    set of the shadow, a row key whose stored head is another person's kept version takes
+    its head from its history, as the head check and that statement take it
+    (`past_time._heads_taken`, and the head check `past_time._authority_heads_taken` under
+    the Postgres authority), which returns only heads the request may read. The label
+    condition is in the aggregates of the stored heads alone, so no filter of the statement
+    tests a label column.
 
     Where `by_name` the join is onto the rows of each name of a key, before they are
     grouped by key, so the test is in aggregates, and it also carries each name's readable
     head today, the one of the highest version, as (version, whether it is a delete,
     whether the window removes it): `head_ns` and `head_shadow`, which `_SERVES` judges."""
-    taken = bool(heads_of.unkept) and not pg.enabled()
+    taken = bool(heads_of.unkept)
     # A head taken from the history is one the request may read; a stored head is judged
     # under the whole condition.
     readable = "1" if taken else "/*label*/"
@@ -555,13 +555,8 @@ def _by_name(
     counts, and a key with no other name is left out. The test is of the newest version
     the statement reads: another person's kept version is none of them
     (`label_scope.unkept_and`), so where it is a name's newest, that name is judged by its
-    newest version below. On ClickHouse so is its head today, as the head check takes it:
-    the head its history holds below the kept version (`past_time._heads_taken`). Under the
-    Postgres authority `_heads_today` gives that name no head today, though the head check
-    takes one from the history there too (`past_time._authority_heads_taken`): the check
-    here serves the name nothing, so the pick puts first the other name's version where it
-    finds one, and the key is no hit where a read by key serves the first name's version
-    over it.
+    newest version below. So is its head today under either authority, as the head check
+    takes it: the head its history holds below the kept version (`_heads_today`).
 
     The key is left out where a delete above the bound ended it, which a read by key reads
     as `since: deleted` (`app.past_time._ended`): a delete under one name ended the key

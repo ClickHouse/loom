@@ -600,16 +600,15 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     newest readable delete, whose head at the bound is of a life the window has not
     passed where one may apply, and which states its start under stated dates alone, and
     the anonymizing expiry is tested against the highest head of the names that count.
-    On ClickHouse a row key whose stored head is another person's kept version takes its
-    head from its history (`past_time._heads_taken`), judged by label in a selected
-    column, and under the Postgres authority the stored heads are judged by label in
-    their aggregates; either way no filter tests a label column, and the window is
-    tested only where one may apply. Fails when that statement leaves such a key out
+    Under either authority a row key whose stored head is another person's kept version
+    takes its head from its history (`past_time._heads_taken`), judged by label in a
+    selected column, so no filter tests a label column, and the window is tested only
+    where one may apply. Fails when that statement leaves such a key out
     whatever its readable heads today are, compares one name's head with the other's
     versions, picks a name whatever the check answers for its head today, the window for
     the life of its head at the bound or its stated start under stated dates alone,
     tests the anonymizing expiry against the picked head alone, or reads only the stored
-    heads on ClickHouse, which gives a row key under a kept version no head."""
+    heads under either authority, which gives a row key under a kept version no head."""
     shadowed = _as_of(_SHADOWED, window_fallback=window_fallback)
     sql, params = shadowed.sql, shadowed.params
     heads = sql.split("LEFT ANY JOIN (", 1)[1]
@@ -647,11 +646,7 @@ def test_the_as_of_set_of_a_shadow_reader_reads_each_names_readable_heads_today(
     assert params.get("now_s") == (None if window_fallback is None else 0)
     assert shadowed.due_by_s == params.get("now_s")
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    stored = _as_of(_SHADOWED, window_fallback=window_fallback).sql.split("LEFT ANY JOIN (", 1)
-    assert "FROM loom.memory_versions FINAL" not in stored[1].split("USING", 1)[0]
-    assert "AS readable" not in stored[1]
-    for clause in _filters(stored[1]):
-        assert "reach_removed" not in clause, clause
+    assert _as_of(_SHADOWED, window_fallback=window_fallback).sql == sql
 
 
 @pytest.mark.parametrize("stated", [False, True], ids=["any-dates", "stated-dates-only"])

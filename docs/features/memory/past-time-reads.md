@@ -687,13 +687,10 @@ The search reads the version history of the addressed namespace and nothing else
    world time, or states no start under `stated_dates_only`, serves none, and of two names
    that serve one, a version of a served status (`active`, `conflicted`) is taken first,
    then the newer; the key is still searched by that name's newest version at the record
-   time. Under the Postgres memory authority, where the shadow's newest version of the key
-   today is another person's kept version, a read of the key judges the shadow by its
-   newest version below that one, as with ClickHouse as the authority, but the search
-   finds no version of the shadow: a key held in the shadow alone is searched by the
-   shadow's version at the record time, and a key the namespace serves a version of is
-   searched by the namespace's, so it is no hit where a read of it serves the shadow's.
-   The set judges the window at a horizon, the second it is built plus a margin,
+   time. Where the shadow's newest version of the key today is another person's kept
+   version, the search, as a read of the key, judges the shadow by its newest version
+   below that one, under either memory authority. The set judges the window at a horizon,
+   the second it is built plus a margin,
    the deadline of one leg but 30 s at least. For a caller whose labels can leave a
    version out, where a window is in force and the guards judge after that second, the
    search serves nothing and answers 503 `BACKEND_UNAVAILABLE` with

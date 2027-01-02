@@ -40601,8 +40601,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       differ between builds. A search has no cursor, so each request answers whole on the
       build that serves it. N's statement for a shadow reader about a world time also
       reads each version's `valid_to` where it reduces each name, at the cost measured in
-      the change; every other statement is N-1's. A rollback needs no step.
+      the change; no other statement changes for this rule. A rollback needs no step.
       `tests/unit/test_past_time_search_hidden_versions.py` and
+      `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1492. **Under the Postgres authority a search at a past time takes a shadow row key's head
+      today from its history below another person's kept version, as a read by key does**
+      (no migration, no setting, no stored form, no wire field). For a caller who reads a
+      set of the namespace's shadow, N's as-of set (`past_time_search._heads_today`) takes
+      the head today of a shadow row key whose stored head is another person's kept
+      version from its history below that version (`past_time._heads_taken`) under either
+      authority, as the guards and a list take it. N-1 does so on ClickHouse alone: under
+      the Postgres authority it gives such a row key no head today, so its pick finds no
+      version of that name there, ranks a key whose namespace version it finds by that
+      version's text, and answers no hit where a read by key serves the shadow's version
+      over the namespace's, about the record alone and about a world time. The hits, their
+      `rank_score`, `candidates_total` and the coverage's `cut` can then differ between
+      builds under the Postgres authority. A search has no cursor, so each request answers
+      whole on the build that serves it. N's statement for such a caller under the
+      Postgres authority reads the shadow's history of those row keys, as on ClickHouse,
+      at the cost measured in the change; no other statement changes for this rule. A
+      rollback needs no step. `tests/unit/test_past_time_search_hidden_versions.py` and
       `tests/unit/test_past_time_search.py` check N's side; the mixed-version gate does
       not check this rule.
 
