@@ -10,7 +10,8 @@ version. The records of a labelled document's derived shadow are in the shadow's
 namespace, read where the scope reads the shadow (`label_scope.read_names`), and each head
 is judged by the scope's condition as a search judges it. A record's sections, links and
 warnings are sealed on a shard, so the reads that look into them open each record they read
-and finish in the process, after every plain column's filter ran on the shard.
+and finish in the process, after every plain column's filter, currency included, ran on the
+shard. A read of one document reads it by key.
 """
 
 from __future__ import annotations
@@ -37,6 +38,11 @@ from server.knowledge.store.shard_tables import Joined, LiveHead
 
 _TABLE = "document_parses"
 _LIVE_RECORD = " AND tombstoned_at IS NULL"
+# A record current for its document's head `h` (`document_parses.CURRENT_SQL`).
+_CURRENT = (
+    " AND if(t.content_sha256 != '', t.content_sha256 = h.content_sha256, "
+    "t.doc_version = h.content_version)"
+)
 
 
 @dataclass(frozen=True)
@@ -59,20 +65,13 @@ async def _scope(org: str, namespaces: Sequence[str]) -> _Scope:
     return _Scope(label_scope.read_names(scope), admits, params)
 
 
-def _one(source_uri: str, params: dict[str, Any]) -> str:
-    """The head term that narrows a report to the document at `source_uri`; '' for all."""
+def _one(source_uri: str, params: dict[str, Any]) -> tuple[str, str]:
+    """The key term and the head term that narrow a report to the document at `source_uri`;
+    '' for all."""
     if not source_uri:
-        return ""
+        return "", ""
     params["uri"] = source_uri
-    return " AND h.source_uri = {uri:String}"
-
-
-def _current(record: Joined) -> bool:
-    """Whether the record is current for its document's live head."""
-    sha = str(record.row["content_sha256"])
-    if sha:
-        return sha == str(record.head["content_sha256"])
-    return int(record.row["doc_version"]) == int(record.head["content_version"])
+    return shard_tables.addressed(params, [source_uri]), " AND h.source_uri = {uri:String}"
 
 
 async def _records(
@@ -83,31 +82,35 @@ async def _records(
     where: str = "",
     source_uri: str = "",
     params: Mapping[str, Any] | None = None,
+    head_sealed: bool = False,
 ) -> list[Joined]:
     """The records current for the live documents the scope admits (or the one at
-    `source_uri`), that `where` keeps, with `columns` beside the columns currency reads."""
+    `source_uri`), that `where` keeps, with `columns` beside the address."""
     bound = {**scope.params, **(params or {})}
-    head_where = scope.admits + _one(source_uri, bound)
-    found = await shard_tables.joined(
+    keys, head = _one(source_uri, bound)
+    return await shard_tables.joined(
         org,
         scope.names,
         _TABLE,
-        ("source_uri", "doc_version", "content_sha256", *columns),
-        where=_LIVE_RECORD + where,
-        head_where=head_where,
+        ("source_uri", *columns),
+        where=_LIVE_RECORD + where + keys,
+        head_where=scope.admits + head,
+        matched=_CURRENT,
         params=bound,
+        head_sealed=head_sealed,
     )
-    return [r for r in found if _current(r)]
 
 
-async def _heads(
-    org: str, scope: _Scope, *, source_uri: str = "", sealed: bool = False
-) -> list[LiveHead]:
+async def _heads(org: str, scope: _Scope, *, source_uri: str = "") -> list[LiveHead]:
     """The live documents the scope admits (or the one at `source_uri`)."""
     params = dict(scope.params)
-    where = scope.admits + _one(source_uri, params)
+    _, head = _one(source_uri, params)
     return await shard_tables.live_heads(
-        org, scope.names, where=where, params=params, sealed=sealed
+        org,
+        scope.names,
+        where=scope.admits + head,
+        addresses=[source_uri] if source_uri else None,
+        params=params,
     )
 
 
@@ -117,9 +120,10 @@ def _named(value: Any, names: Sequence[str]) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else dict(zip(names, value, strict=True))
 
 
-def _checked(head: LiveHead) -> bool:
-    """Whether the content checks measure the document: `check_off` unset."""
-    return not int(head.sealed.get("check_off") or 0)
+def _checked(sealed: Mapping[str, Any]) -> bool:
+    """Whether the content checks measure the document whose head seals `sealed`:
+    `check_off` unset."""
+    return not int(sealed.get("check_off") or 0)
 
 
 async def repos_of_namespaces(
@@ -193,17 +197,17 @@ async def warned(
 
 
 async def _links(
-    org: str, scope: _Scope, *, links_since: int, source_uri: str
+    org: str, scope: _Scope, *, links_since: int, source_uri: str, after_uri: str = ""
 ) -> list[tuple[MdLinkRow, str]]:
-    """The links of the current records at `links_since` or later, each with its second
-    address, in (address, name, ordinal) order."""
+    """The links of the current records at `links_since` or later, from `after_uri` on by
+    address, each with its second address, in (address, name, ordinal) order."""
     records = await _records(
         org,
         scope,
         ("md_links_enc",),
-        where=" AND parse_version >= {since:UInt16}",
+        where=" AND parse_version >= {since:UInt16} AND source_uri >= {after:String}",
         source_uri=source_uri,
-        params={"since": int(links_since)},
+        params={"since": int(links_since), "after": after_uri},
     )
     out = []
     for r in records:
@@ -238,7 +242,13 @@ async def unresolved_links(
     document the scope admits, after `after` (source_uri, the name that stores the record,
     ordinal), at most `limit`."""
     scope = await _scope(org, [namespace])
-    links = await _links(org, scope, links_since=links_since, source_uri=source_uri)
+    links = await _links(
+        org,
+        scope,
+        links_since=links_since,
+        source_uri=source_uri,
+        after_uri=after[0] if after else "",
+    )
     live = {str(h.head["source_uri"]) for h in await _heads(org, scope)}
     out = []
     for link, alt in links:
@@ -295,17 +305,11 @@ async def over_budget(
         " AND source_uri >= {after:String}",
         source_uri=source_uri,
         params=params,
+        head_sealed=True,
     )
-    heads = {
-        (h.entry.namespace, str(h.head["source_uri"])): h
-        for h in await _heads(org, scope, source_uri=source_uri, sealed=True)
-    }
     out = []
     for r in records:
-        h = heads.get((r.entry.namespace, str(r.row["source_uri"])))
-        if h is None or not _checked(h):
-            continue
-        if h.sealed.get("ingestion_id") or h.sealed.get("format"):
+        if not _checked(r.sealed) or r.sealed.get("ingestion_id") or r.sealed.get("format"):
             continue
         sections = [_named(s, SectionCol._fields) for s in r.row["sections"]]
         sizes = [int(b) for b in r.row["section_bytes"]]
@@ -319,11 +323,11 @@ async def over_budget(
                 big_paths=[list(sections[i]["path"]) for i in big if i < len(sections)],
                 big_bytes=[sizes[i] for i in big],
                 big_index=big,
-                tags=list(h.head["tags"]),
-                metadata=str(h.sealed.get("metadata") or ""),
-                actor=str(h.head["actor"]),
-                format=str(h.sealed.get("format") or ""),
-                ingestion_id=str(h.sealed.get("ingestion_id") or ""),
+                tags=list(r.head["tags"]),
+                metadata=str(r.sealed.get("metadata") or ""),
+                actor=str(r.head["actor"]),
+                format=str(r.sealed.get("format") or ""),
+                ingestion_id=str(r.sealed.get("ingestion_id") or ""),
             )
         )
     out.sort(key=lambda row: (row["source_uri"], row["namespace"]))
@@ -341,17 +345,14 @@ async def identical_bodies(
     its own places first. True when texts past the first IDENTICAL_BODIES_MAX were
     left."""
     scope = await _scope(org, [namespace])
-    records = await _records(org, scope, ("sections_enc",), where=" AND fm_check != 0")
-    checked = {
-        (h.entry.namespace, str(h.head["source_uri"]))
-        for h in await _heads(org, scope, sealed=True)
-        if _checked(h)
-    }
+    records = await _records(
+        org, scope, ("sections_enc",), where=" AND fm_check != 0", head_sealed=True
+    )
     # (body, address, section key) -> the names whose records hold it
     held: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     for r in records:
         address = str(r.row["source_uri"])
-        if (r.entry.namespace, address) not in checked:
+        if not _checked(r.sealed):
             continue
         for value in r.row["sections"]:
             s = _named(value, SectionCol._fields)

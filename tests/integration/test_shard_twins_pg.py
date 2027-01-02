@@ -3,10 +3,13 @@ content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#the-twins-of-mains-other-reads): each test writes one
 fixture through main's Postgres-mode tables, copies it to its shard with `cutover_org`, and
 finds the twin's answer equal to main's for the same call. The maps of a source's
-transcripts, the parse records, the edges, the corpus statistics and the lexical ranking
-answer as main's, and a deleted document's rows are in none of the reads that serve live
-documents alone. A decided rule whose document has no head in Postgres is given one before
-the copy, so its shard check answers as main's headless fallback does."""
+transcripts, the parse records, the edges, the corpus statistics, the lexical ranking, the
+postings report and a worker copy's source state answer as main's, and a deleted
+document's rows are in none of the reads that serve live documents alone; a read by target
+answers while a namespace its caller does not read restores. A decided rule whose document
+has no head in Postgres is given one before the copy, so its shard check answers as main's
+headless fallback does, and step 0 leaves headless what Postgres cannot hold or an erasure
+names without stopping the copy."""
 
 from __future__ import annotations
 
@@ -14,26 +17,36 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
-from server.core import ch, pg, request_work
-from server.core.vectors.prefix import parse_prefix_label
-from server.knowledge.app import bm25, content_cutover
+from server.core import ch, content_directory, pg, request_work
+from server.core.errors import NamespaceRestoring
+from server.core.vectors.prefix import parse_prefix_label, project
+from server.embedding import content as content_embedding
+from server.knowledge.app import bm25, content_cutover, hit_documents
+from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain import document_links as link_rules
-from server.knowledge.domain.sources import source_tag
+from server.knowledge.domain.access_groups import principals
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
 from server.knowledge.store import (
     chunk_terms,
     discussion_turns,
     document_links,
     document_parses,
+    pg_documents,
     shard_links,
     shard_parses,
     shard_terms,
     shard_turns,
 )
-from server.memory.app import assistant_learnings
+from server.knowledge.store import content_cutover as cutover_store
+from server.memory.app import assistant_learnings, stack_knowledge
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.store import learnings
 from server.settings import settings
@@ -69,9 +82,11 @@ async def _doc(
     deleted: bool = False,
     ns: str = NS,
     text: str = "",
+    **columns: Any,
 ) -> int:
     """A document as main keeps it, its `loom.documents` row and its head holding the same
-    fields, deleted by a tombstone one version on when `deleted`: the version of its head."""
+    fields (`columns` too), deleted by a tombstone one version on when `deleted`: the
+    version of its head."""
     text = text or f"text of {uri}\n"
     row = {
         "tags": tags,
@@ -80,6 +95,7 @@ async def _doc(
         "agent": "importer",
         "user_id": "ana",
         "title": f"title of {uri}",
+        **columns,
     }
     await cut._document(org, ns, uri, version, text, revision=revision, **row)
     await cut._main_chunks(org, uri, version, text, revision=revision, ns=ns)
@@ -414,6 +430,21 @@ async def test_the_edges_answer_as_mains(shards: Shards) -> None:
     with cut._person(org):
         assert await answers(shard_links, scope) == main
         assert await shard_links.replaced(org, scope) == replaced
+    # A namespace the caller does not read restores: the reads by target pass over it.
+    await _set_state(org, f.mirror, "restoring")
+    with cut._person(org):
+        assert await shard_links.replaced(org, scope) == replaced
+        named = await shard_links.naming(org, target, kind="derived_from", limit=None)
+        assert sorted((r["source_uri"], r["edge_id"], r["state"]) for r in named) == main["named"]
+    await _set_state(org, NS, "restoring")
+    with cut._person(org), pytest.raises(NamespaceRestoring):
+        await shard_links.replaced(org, scope)
+
+
+async def _set_state(org: str, namespace: str, state: str) -> None:
+    async with content_directory.writing() as w:
+        await content_directory.set_state(w, org, namespace, state)
+    content_directory.clear()
 
 
 TERMS = "terms"
@@ -462,7 +493,17 @@ async def test_the_corpus_statistics_and_the_lexical_leg_answer_as_mains(
         for r in ranked
     )
     assert len(main) == 3
+    report = {m: await chunk_terms.postings(org, TERMS, model=m, ch=client) for m in (model, "x")}
+    whole = await chunk_terms.postings(org, None, model=model, ch=client)
     assert await content_cutover.cutover_org(org) == sorted([NS, TERMS, f.mirror])
+    for m, rows in report.items():
+        assert _counts(await shard_terms.postings(org, TERMS, model=m)) == _counts(rows)
+    assert _counts(report[model]) == [(TERMS, 4, 4)]
+    # Of the whole org, `TERMS` alone: main's report counts the chunks `_populate` never
+    # retired in `NS`, and none of an access list's namespace, whose postings a shard keeps.
+    found = _counts(await shard_terms.postings(org, None, model=model))
+    assert [c for c in found if c[0] == TERMS] == [c for c in _counts(whole) if c[0] == TERMS]
+    assert {c[0] for c in found} == {NS, TERMS, f.mirror}
     assert await shard_terms.corpus_stats(org, [TERMS]) == (n, pytest.approx(avgdl, rel=1e-6))
     assert await shard_terms.dfs(org, [TERMS], tokens) == dfs
     found_avgdl, idfs = await shard_terms.lexical_stats(org, [TERMS], tokens[:2])
@@ -474,3 +515,119 @@ async def test_the_corpus_statistics_and_the_lexical_leg_answer_as_mains(
     assert sorted((c.source_uri, c.chunk_idx, c.lexical) for c in found) == main
     # `doc://gone` of `_populate` is deleted: its words rank nothing.
     assert await shard_terms.ranked(org, [NS], ["removed"], idfs=[1.0], avgdl=3.0, window=10) == []
+
+
+def _counts(report: list[dict[str, Any]]) -> list[tuple[str, int, int]]:
+    """A postings report's counts, the largest first, as main and its twin order them."""
+    return [(r["namespace"], r["chunk_rows"], r["rankable_chunks"]) for r in report]
+
+
+async def test_a_worker_copys_source_state_is_read_off_its_head(shards: Shards) -> None:
+    """A search hit of a worker's copy: whether its source is syncing, read off its live
+    head on its shard, is what main reads off its document row."""
+    org = unique_org("twin-states")
+    f = await cut._populate(org)
+    uri = assigned_uri(str(cut.WIKI), "item-9")
+    meta = {DOCUMENT_ID_KEY: "item-9", "source_name": "wiki"}
+    tags = [source_tag("wiki")]
+    copy = {"actor": SYNC_WORKER_ACTOR, "source_class": "imported"}
+    await _doc(org, uri, f.v + 100, tags=tags, metadata=meta, **copy)
+    hit = SimpleNamespace(
+        namespace=NS, source_uri=uri, stored_at=None, tags=tags, source_class="imported"
+    )
+    with cut._person(org):
+        main = await hit_documents.source_states(org, [hit])
+    # The copy's writer and metadata were read: a copy with no row reads ''.
+    assert main[NS, uri] != ""
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    with cut._person(org):
+        assert await hit_documents.content_source_states(org, [hit]) == main
+
+
+async def test_step_0_leaves_what_postgres_cannot_hold_or_an_erasure_names(
+    shards: Shards,
+) -> None:
+    """Headless documents main keeps in ClickHouse: one is given a head; one whose address
+    or writer holds a NUL, one whose revision passes a Postgres integer and one whose
+    `doc_id` the erasure evidence names stay headless; a head a writer committed first is
+    kept; and the org's copy goes on."""
+    org = unique_org("twin-step0")
+    f = await cut._populate(org)
+    erased = uuid.uuid4()
+    await cut._main_version(org, "h://plain", f.v + 100, "plain\n", revision=1)
+    await cut._document(org, NS, "h://nul\x00", f.v + 101, "nul\n", revision=1)
+    await cut._document(org, NS, "h://big", f.v + 102, "big\n", revision=2**31)
+    await cut._document(org, NS, "h://who", f.v + 103, "who\n", revision=1, user_id="a\x00b")
+    await cut._document(org, NS, "h://gone", f.v + 104, "gone\n", revision=1, doc_id=erased)
+    await pg.execute(
+        "INSERT INTO loom.erased_documents (org, namespace, doc_id) VALUES ($1, $2, $3)",
+        org,
+        NS,
+        str(erased),
+    )
+    rows, after = await cutover_store.headless_page(org, NS, "h://")
+    assert after == ""
+    assert sorted(r["source_uri"] for r in rows) == [
+        "h://big",
+        "h://gone",
+        "h://nul\x00",
+        "h://plain",
+        "h://who",
+    ]
+    made = pg_documents.FirstHeads(frozenset({"h://plain"}), unstorable=3, erased=1)
+    assert await pg_documents.first_heads(org, NS, rows) == made
+    assert await pg_documents.first_heads(org, NS, rows) == pg_documents.FirstHeads(
+        unstorable=3, erased=1, headed=1
+    )
+    # A page shorter than asked for is the last; a full one names its last address.
+    assert (await cutover_store.headless_page(org, NS, "h://", 1))[1] == "h://big"
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    heads = await pg.fetch(
+        "SELECT source_uri FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
+        "AND source_uri LIKE 'h://%'",
+        org,
+        NS,
+    )
+    assert [r["source_uri"] for r in heads] == ["h://plain"]
+
+
+async def test_the_stacks_knowledge_read_of_a_content_namespace_is_mains(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stack's knowledge read of the copied namespace (`content_collect`) serves the
+    passages main's `collect` serves, in the same order, with the same text, revision and
+    class, and the same source states; the query's vector leans on three chunks by falling
+    weights, so the order does not rest on the copy's int8 rounding."""
+    org = unique_org("twin-stack")
+    f = await cut._populate(org)
+    leaning = [(f.v + 10, 0, 1.0), (f.v + 40, 0, 0.7), (f.v + 50, 0, 0.45)]
+    query = np.sum([w * np.array(cut._vector(v % 1000 + i)) for v, i, w in leaning], axis=0)
+    vector = [float(x) for x in query / np.linalg.norm(query)]
+
+    async def seed_vector(*_args: Any) -> list[float]:
+        return vector
+
+    async def documents_vector(text: str, model: str, *, reads: Any) -> list[float]:
+        parsed = parse_prefix_label(model)
+        assert parsed is not None
+        return project(vector, parsed[0])
+
+    monkeypatch.setattr(stack_knowledge, "_seed_vector", seed_vector)
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+    plan = ReadPlan(org)
+    with cut._person(org):
+        main = await stack_knowledge.collect(org, NS, "agent-1", "plan", 3, plan)
+    assert await content_cutover.cutover_org(org) == sorted([NS, f.mirror])
+    found, coverage = await stack_knowledge.content_collect(
+        org, NS, "agent-1", "plan", 3, plan, principals()
+    )
+
+    def served(read: stack_knowledge.StackKnowledge) -> list[tuple[Any, ...]]:
+        return [
+            (h.source_uri, h.chunk_idx, h.content, h.revision, h.source_class) for h in read.hits
+        ]
+
+    assert [uri for uri, *_ in served(main)] == ["doc://edited", "doc://renamed", "doc://crawled"]
+    assert coverage == [] and found.proofs is None
+    assert served(found) == served(main)
+    assert found.source_states == main.source_states

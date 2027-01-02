@@ -5,10 +5,13 @@ worker, boot step or CLI command calls them until the content tier's switch rout
 reads here.
 
 An edge and its reverse row sit on the shard of the document that declares it, so a read by
-target (`naming`, `replaced`) reads every content namespace of the org, as a whole-org
-search does, and a namespace it leaves out refuses it. Where main's statement nests the
-replaced documents in the statement that lists them (`document_links.replaced_targets_sql`),
-the shard twin answers their addresses, for a list to leave out.
+target (`naming`, `replaced`) reads every content namespace of the org by the reverse rows'
+target range, as a whole-org search does. A namespace it leaves out, restoring or being
+dropped, refuses it only when the caller reads it (a target's namespace, or one its scopes
+read); another's edges are passed over, as a whole-org search passes over its passages.
+Where main's statement nests the replaced documents in the statement that lists them
+(`document_links.replaced_targets_sql`), the shard twin answers their addresses, for a list
+to leave out.
 """
 
 from __future__ import annotations
@@ -56,18 +59,23 @@ async def derived_sources(
     request's store figures are held back by its scope as main's read holds them back
     (`request_work.decided_scope`)."""
     scope = await request_work.decided_scope(org, [namespace])
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = {"limit": int(limit)}
     head_where = " AND " + label_scope.namespaces_sql(scope, params, alias="h")
     if source_uri:
         head_where += " AND h.source_uri = {uri:String}"
         params["uri"] = source_uri
+    where = " AND kind = 'derived_from'" + _LIVE_EDGE
+    if after is not None:
+        where += " AND (source_uri, toString(edge_id)) > ({a_uri:String}, {a_edge:String})"
+        params["a_uri"], params["a_edge"] = after
     edges = await shard_tables.joined(
         org,
         label_scope.read_names(scope),
         _TABLE,
         ("source_uri", "edge_id", "target_namespace", "target_uri", "target_key"),
-        where=" AND kind = 'derived_from'" + _LIVE_EDGE,
+        where=where + (shard_tables.addressed(params, [source_uri]) if source_uri else ""),
         head_where=head_where,
+        tail="ORDER BY t.source_uri, toString(t.edge_id) LIMIT {limit:UInt32}",
         params=params,
     )
     found = sorted(
@@ -80,8 +88,6 @@ async def derived_sources(
         )
         for e in edges
     )
-    if after is not None:
-        found = [f for f in found if (f[0], f[1]) > after]
     return [
         DerivedSource(
             source_uri=uri, edge_id=edge, target_namespace=ns, target_uri=target, scrubbed=gone
@@ -90,6 +96,14 @@ async def derived_sources(
     ]
 
 
+# The live replaces edges naming a namespace of `rp_names`, read by the reverse rows' range.
+_REPLACING = (
+    " AND kind = 'replaces' AND target_namespace IN {rp_names:Array(String)}"
+    + _LIVE_EDGE
+    + " AND (ns_id, doc_key, kind, edge_id) IN (SELECT ns_id, doc_key, kind, edge_id "
+    "FROM document_link_targets WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
+    "AND target_namespace IN {rp_names:Array(String)} AND kind = 'replaces'" + _LIVE_EDGE + ")"
+)
 # The edges whose reverse row names one of the keys asked for, of the statement's kind.
 _NAMED = (
     " AND kind = {kind:String} AND (target_namespace, target_uri) IN "
@@ -114,7 +128,8 @@ async def naming(
     whose newest version names one of `targets`, the exact address matched, of documents
     whose newest landed head is live or deleted, at most `limit` (every one with None), in
     (namespace, address, edge id) order. With `declared_under`, only the edges whose
-    declaring document's newest head one of those scopes admits."""
+    declaring document's newest head one of those scopes admits. A namespace left out
+    refuses the read when it is a target's or one of those scopes reads it."""
     wanted = sorted(set(targets))
     if not wanted or limit == 0:
         return []
@@ -125,12 +140,14 @@ async def naming(
         "keys": [(ns, rules.target_key(org, ns, uri)) for ns, uri in wanted],
     }
     head_where = ""
+    needed = {ns for ns, _ in wanted}
     if declared_under is not None:
         admitted = " OR ".join(
             label_scope.namespaces_sql(scope, params, prefix=f"dc{i}", alias="h")
             for i, scope in enumerate(declared_under)
         )
         head_where = f" AND ({admitted or '0'})"
+        needed |= {n for scope in declared_under for n in label_scope.read_names(scope)}
     edges = await shard_tables.joined(
         org,
         await _org_namespaces(org),
@@ -140,6 +157,7 @@ async def naming(
         head_where=head_where,
         params=params,
         deleted=True,
+        needed=needed,
     )
     found = sorted(
         (_link(e) for e in edges), key=lambda r: (r["namespace"], r["source_uri"], r["edge_id"])
@@ -153,7 +171,8 @@ async def replaced(org: str, scope: label_scope.LabelScope) -> set[tuple[str, st
     edge names by the name it is stored under, counting only an edge whose declaring
     document's newest head `scope`'s condition admits, or one of another namespace that no
     label hides: not a target, not a shadow, with no removal entry. The replacer's liveness
-    is not read, as main's is not."""
+    is not read, as main's is not. A namespace left out refuses the read when `scope` reads
+    it."""
     names = label_scope.read_names(scope)
     if not names:
         return set()
@@ -168,11 +187,11 @@ async def replaced(org: str, scope: label_scope.LabelScope) -> set[tuple[str, st
         await _org_namespaces(org),
         _TABLE,
         ("target_namespace", "target_uri"),
-        where=" AND kind = 'replaces' AND target_namespace IN {rp_names:Array(String)}"
-        + _LIVE_EDGE,
+        where=_REPLACING,
         head_where=f" AND ({admitted} OR {plain})",
         params=params,
         deleted=True,
+        needed=names,
     )
     return {(str(e.row["target_namespace"]), str(e.row["target_uri"])) for e in edges}
 

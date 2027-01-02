@@ -5,14 +5,15 @@ beside its document's newest landed head (`shard_tables`). No op, worker, boot s
 command calls them until the content tier's switch routes those reads here.
 
 A map's recording link and a document's metadata are sealed on a shard, so a read that
-filters on them opens every map or head of the source's documents it reads and filters
-in the process; main filters in ClickHouse.
+filters on them opens every map or head of the source's documents it reads (past the page's
+address) and filters in the process; main filters in ClickHouse. Every filter on a plain
+column runs on the shard.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.core import request_work
@@ -25,12 +26,15 @@ _TABLE = "discussion_turns"
 # A document of the source: its head carries the source's tag.
 _TAGGED = " AND has(h.tags, {tag:String})"
 _PAST = " AND h.source_uri > {after:String}"
+# A map past the page's address, of its document's live revision.
+_PAST_MAP = " AND source_uri > {after:String}"
+_AT_REVISION = " AND t.revision = h.revision"
 
 
-def _metadata(head: LiveHead) -> dict[str, Any]:
-    """The head's metadata as main's row holds it, parsed; {} for none."""
+def _metadata(sealed: Mapping[str, Any]) -> dict[str, Any]:
+    """The metadata a head seals (`sealed`) as main's row holds it, parsed; {} for none."""
     try:
-        found = json.loads(str(head.sealed.get("metadata") or "{}"))
+        found = json.loads(str(sealed.get("metadata") or "{}"))
     except ValueError:
         return {}
     return found if isinstance(found, dict) else {}
@@ -43,18 +47,31 @@ def _text(metadata: Mapping[str, Any], key: str) -> str:
 
 
 async def _maps(
-    org: str, namespace: str, tag: str, columns: Sequence[str], *, deleted: bool = False
+    org: str,
+    namespace: str,
+    tag: str,
+    columns: Sequence[str],
+    *,
+    deleted: bool = False,
+    where: str = "",
+    matched: str = "",
+    params: Mapping[str, Any] | None = None,
+    head_sealed: bool = False,
 ) -> list[Joined]:
-    """The maps of the source's documents (`tag`) whose document is live (or deleted too),
-    each with `columns` beside its source_uri, revision and version."""
+    """The maps of the source's documents (`tag`) whose document is live (or deleted too)
+    that `where` and `matched` keep (`shard_tables.joined_sql`), each with `columns` beside
+    its source_uri, revision and version."""
     return await shard_tables.joined(
         org,
         [namespace],
         _TABLE,
         ("source_uri", "revision", "version", *columns),
+        where=where,
         head_where=_TAGGED,
-        params={"tag": tag},
+        matched=matched,
+        params={"tag": tag, **(params or {})},
         deleted=deleted,
+        head_sealed=head_sealed,
     )
 
 
@@ -70,7 +87,7 @@ async def _transcripts(
         params={"tag": tag, "after": after or ""},
         sealed=True,
     )
-    return [h for h in heads if _text(_metadata(h), "ingested_format") == "transcript"]
+    return [h for h in heads if _text(_metadata(h.sealed), "ingested_format") == "transcript"]
 
 
 async def linked_keys(
@@ -94,18 +111,25 @@ async def unlinked_keys(
     """`discussion_turns.unlinked_keys`: up to `limit` maps at the live revision of the
     source's documents (`tag`) past `after` by address, in address order, that hold no
     link and place their turns; each with the instance id its document was read from."""
-    maps = await _maps(org, namespace, tag, ("recording_link_enc", "time_precision"))
-    heads = await shard_tables.live_heads(
-        org, [namespace], where=_TAGGED + _PAST, params={"tag": tag, "after": after}, sealed=True
+    maps = await _maps(
+        org,
+        namespace,
+        tag,
+        ("recording_link_enc",),
+        where=_PAST_MAP + " AND time_precision != 'section'",
+        matched=_AT_REVISION,
+        params={"after": after},
+        head_sealed=True,
     )
-    item_ids = {str(h.head["source_uri"]): _text(_metadata(h), "ingested_from") for h in heads}
     found = [
-        UnlinkedKey(uri, int(m.row["revision"]), int(m.row["version"]), item_ids[uri])
+        UnlinkedKey(
+            str(m.row["source_uri"]),
+            int(m.row["revision"]),
+            int(m.row["version"]),
+            _text(_metadata(m.sealed), "ingested_from"),
+        )
         for m in maps
-        if (uri := str(m.row["source_uri"])) in item_ids
-        and int(m.row["revision"]) == int(m.head["revision"])
-        and not m.row["recording_link"]
-        and m.row["time_precision"] != "section"
+        if not m.row["recording_link"]
     ]
     found.sort(key=lambda k: (k.source_uri, k.revision))
     return found[:limit]
@@ -121,10 +145,10 @@ async def _pending(org: str, namespace: str, tag: str, after: str) -> list[Pendi
     """The source's live transcripts (`tag`) past `after` whose revision no map names, in
     address order."""
     heads = await _transcripts(org, namespace, tag, after=after)
-    mapped = {
-        (str(m.row["source_uri"]), int(m.row["revision"]))
-        for m in await _maps(org, namespace, tag, ())
-    }
+    maps = await _maps(
+        org, namespace, tag, (), where=_PAST_MAP, matched=_AT_REVISION, params={"after": after}
+    )
+    mapped = {str(m.row["source_uri"]) for m in maps}
     out = [
         PendingDoc(
             org,
@@ -139,7 +163,7 @@ async def _pending(org: str, namespace: str, tag: str, after: str) -> list[Pendi
             int(h.head["content_version"]),
         )
         for h in heads
-        if (str(h.head["source_uri"]), int(h.head["revision"])) not in mapped
+        if str(h.head["source_uri"]) not in mapped
     ]
     out.sort(key=lambda d: d.source_uri)
     return out
@@ -159,45 +183,59 @@ async def pending_count(org: str, namespace: str, tag: str) -> int:
     return len(await _pending(org, namespace, tag, ""))
 
 
-# When the newest head row of the source's documents landed, in nanoseconds: every write,
-# delete and restore lands a head row, and a merge keeps the newest of a version's rows.
-_LAST_LANDED = (
-    "SELECT 1 AS found, ns_id, toUnixTimestamp64Nano(max(ins_time)) AS v FROM heads "
+# The change mark of the source's documents: their head rows' hashes, summed, and the count
+# of those rows. A write, a delete and a restore each land a head row, and a merge drops a
+# version's older rows; any of them changes the mark, whatever the shard's clock.
+CHANGES_SQL = (
+    "SELECT 1 AS found, ns_id, count() AS n, "
+    "sum(cityHash64(doc_key, content_version, head_version)) AS hashes FROM heads "
     "WHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
     "AND has(tags, {tag:String}){owned} GROUP BY ns_id"
 )
+_MARK_BITS = 2**63  # a mark a signed 64-bit column holds
 
 
 async def source_max_version(org: str, namespace: str, tag: str) -> int:
-    """`discussion_turns.source_max_version`'s change mark: when the newest head row of the
-    source's documents (`tag`) landed, in nanoseconds, 0 for none. A write, a delete and a
-    restore each land a head row, so an unchanged answer says none of them happened. The
-    number is not main's, whose rows carry their version: a caller that kept main's mark
+    """`discussion_turns.source_max_version`'s change mark: a number that each head row
+    landing for the source's documents (`tag`) changes, 0 for none. A write, a delete and a
+    restore each land a head row, so an unchanged answer says none of them happened; a merge
+    changes it too, which costs a caller one more read. The number is not main's, whose rows
+    carry their version, and only equality compares two: a caller that kept main's mark
     reads the source once more after the switch."""
     found = await shard_tables.read(
-        org, [namespace], f"{shard_tables.HEADS} {_LAST_LANDED}", {"tag": tag}
+        org, [namespace], f"{shard_tables.HEADS} {CHANGES_SQL}", {"tag": tag}
     )
-    return max((int(r["v"]) for r in found.all_rows()), default=0)
+    mark = 0
+    for r in found.all_rows():
+        mark += int(r["hashes"]) + int(r["n"])
+    return mark % _MARK_BITS
 
 
 async def _precisions(
-    org: str, namespace: str, heads: Sequence[LiveHead], where: str, params: Mapping[str, Any]
+    org: str,
+    namespace: str,
+    heads: Sequence[LiveHead],
+    where: str,
+    params: Mapping[str, Any],
+    *,
+    addresses: Collection[str] = (),
 ) -> dict[str, str]:
     """source_uri -> the precision of the map at the live revision of each of `heads`, ''
-    for a revision with no map; the maps read are those of the documents `where` keeps."""
+    for a revision with no map; the maps read are those of the documents `where` keeps (at
+    `addresses` alone, when given)."""
+    bound = dict(params)
+    keys = shard_tables.addressed(bound, addresses) if addresses else ""
     maps = await shard_tables.joined(
         org,
         [namespace],
         _TABLE,
         ("source_uri", "revision", "time_precision"),
+        where=keys,
         head_where=where,
-        params=params,
+        matched=_AT_REVISION,
+        params=bound,
     )
-    at = {
-        str(m.row["source_uri"]): str(m.row["time_precision"])
-        for m in maps
-        if int(m.row["revision"]) == int(m.head["revision"])
-    }
+    at = {str(m.row["source_uri"]): str(m.row["time_precision"]) for m in maps}
     return {str(h.head["source_uri"]): at.get(str(h.head["source_uri"]), "") for h in heads}
 
 
@@ -210,7 +248,7 @@ async def precision_counts(org: str, namespace: str, tag: str) -> dict[str, int]
     heads = await shard_tables.live_heads(
         org, [namespace], where=_TAGGED, params={"tag": tag}, sealed=True
     )
-    discussions = [h for h in heads if discussion_kind(_metadata(h))]
+    discussions = [h for h in heads if discussion_kind(_metadata(h.sealed))]
     found = await _precisions(org, namespace, discussions, _TAGGED, {"tag": tag})
     counts = {"turn": 0, "marker": 0, "section": 0, "pending": 0}
     for precision in found.values():
@@ -223,15 +261,20 @@ async def precision_counts(org: str, namespace: str, tag: str) -> dict[str, int]
 
 async def precisions_of(org: str, namespace: str, uris: Sequence[str]) -> dict[str, str]:
     """`discussion_turns.precisions_of`: source_uri -> the precision of the map at its live
-    revision, '' for none, for each of `uris` with a live document. No uri, no read."""
+    revision, '' for none, for each of `uris` with a live document, read by key. No uri, no
+    read."""
     if not uris:
         return {}
-    where, params = " AND h.source_uri IN {uris:Array(String)}", {"uris": sorted(set(uris))}
-    heads = await shard_tables.live_heads(org, [namespace], where=where, params=params)
-    return await _precisions(org, namespace, heads, where, params)
+    wanted = sorted(set(uris))
+    where, params = " AND h.source_uri IN {uris:Array(String)}", {"uris": wanted}
+    heads = await shard_tables.live_heads(
+        org, [namespace], where=where, addresses=wanted, params=params
+    )
+    return await _precisions(org, namespace, heads, where, params, addresses=wanted)
 
 
 __all__ = [
+    "CHANGES_SQL",
     "linked_keys",
     "pending_count",
     "pending_documents",

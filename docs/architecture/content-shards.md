@@ -1762,43 +1762,61 @@ as its writer refuses it (`Read.refuse_left_out`).
 document's newest landed head, the newest head row that is not `withdrawn`, when that head
 is live, or deleted too for a read that serves deleted documents. A row opens under the
 document key of the version it was written or carried for, read off that version's newest
-landed head row: a version an erasure or a takeback ended holds no key, so none of its rows
-is returned, and neither is a row of a document with no live head. A row's text columns are
-sealed ([sealing](#sealing)), so each read runs its filters on plain columns on the shard
-and those on a sealed one, such as a map's recording link, a parse record's sections or a
-document's metadata, in the process, where main filters in ClickHouse. `shard_turns` holds
-the twins of `discussion_turns`' reads, `shard_parses` those of `document_parses` and
-`shard_links` those of `document_links`. Two answer in another form than main's:
+landed head row while that row serves the version (live, superseded or deleted): a version
+an erasure or a takeback ended is not read, though a takeback's head row keeps its key, so
+none of its rows is returned, and neither is a row of a document with no live head. The
+heads read are those of the documents the table's rows name, after the rows' filters on
+their plain columns, and a read of some addresses reads their rows and heads by key
+(`content_seal.doc_address`). A row's text columns are sealed ([sealing](#sealing)), so each
+read runs its filters on plain columns on the shard, a row's match with its head (a map at
+the head's revision, a parse record current for its text) and a page's address included, and
+those on a sealed one, such as a map's recording link, a parse record's sections or a
+document's metadata, in the process, where main filters in ClickHouse: such a read opens
+every row past its page's address. `shard_turns` holds the twins of `discussion_turns`'
+reads, `shard_parses` those of `document_parses` and `shard_links` those of
+`document_links`. Three answer in another form than main's:
 
-- A source's change mark (`shard_turns.source_max_version`) is when the newest head row of
-  its documents landed, in nanoseconds, not their highest version: copied heads keep no
-  writer clock of main's, while a write, a delete and a restore each land a head row, so an
-  unchanged mark still says none of them happened. A caller that kept main's mark reads the
-  source once more.
+- A source's change mark (`shard_turns.source_max_version`) is a number of its documents'
+  head rows, their count and their hashes summed, not their highest version: copied heads
+  keep no writer clock of main's, while a write, a delete and a restore each land a head
+  row, so an unchanged mark still says none of them happened, whatever the shards' clocks. A
+  merge changes it too, which costs its caller one more read, and only equality compares two
+  marks. A caller that kept main's mark reads the source once more.
 - Main nests the documents another replaces in the statement that lists documents
   (`document_links.replaced_targets_sql`); `shard_links.replaced` answers their addresses,
   for the list to leave out. An edge sits on the shard of the document that declares it, so
-  a read by target reads every content namespace of the org, as a whole-org search does.
+  a read by target reads every content namespace of the org through the reverse rows' target
+  range, as a whole-org search does. A namespace such a read leaves out refuses it only when
+  the caller reads it (a target's namespace, or one the caller's scopes read); another's
+  edges are passed over, as a whole-org search passes over its passages.
+- The term statistics count the chunks `term_df` counts (below), not every live chunk with
+  text as main's do, and the postings report counts an access list's namespace, whose
+  postings a shard keeps, where main's counts none of its chunks.
 
 `server/knowledge/store/shard_terms.py` answers `knowledge.app.bm25`'s corpus size, average
 length and document frequencies, `chunk_terms.ranked` with its keys, and
 `chunk_terms.postings`' report from the shards' `term_df`, postings and heads, not the
 rollup a content search reads ([term statistics](#term-statistics)), which trails them by a
-refresh. `term_df` counts a chunk while its version is live, namespace-wide and visible
-([postings and term counts](#postings-and-term-counts)), so a version an erasure, a delete
-or a later version ended is not counted. Postings stay until the daily step deletes them, so
-the ranking keeps a posting only where its version is its document's newest landed head and
-that head is live: a masked or erased version is never returned. Its scores are main's BM25
-for the same postings and statistics (`bm25.term`); ties go in key order, not main's
-version-id order.
+refresh. `term_df` counts a chunk while its version is live, namespace-wide and visible and
+its document carries no label ([postings and term counts](#postings-and-term-counts)), so a
+version an erasure, a delete or a later version ended is not counted, and a namespace that
+holds hidden chunks, documents of a group that is not namespace-wide or labelled documents
+answers another corpus size, average length and document frequencies than main's, as a
+content search's statistics do. Postings stay until the daily step deletes them, so the
+ranking keeps a posting only where its version is its document's newest landed head and that
+head is live: a masked or erased version is never returned. Its scores are main's BM25 for
+the same postings and statistics (`bm25.term`); ties go in key order, not main's version-id
+order. The report counts each namespace's chunk rows and its chunks with a vector under the
+served model, which a shard holds cut to the content width under the namespace's serving
+model (`prefix:<dims>:<model>`).
 
 `stack_knowledge.content_collect` is the stack's knowledge read of a content namespace, as
 `collect` is of the cell's: under a marked plan it searches the namespace and the mirrors
-its sources' copies are in (`ReadPlan.sources`) by the vector leg alone, as
-`content_ranked` reads the namespace, and the search judges each mirrored copy by the plan
-as it reads it (`access_scope.shown_sources`), so no proof is kept to check again. It
-chooses passages as `collect` does, and reads each copy's source state off its live head
-(`hit_documents.content_source_states`) in place of main's document row.
+its sources' copies are in (`ReadPlan.sources`) by the vector leg alone, as `content_ranked`
+reads the namespace, and the search judges each mirrored copy by the plan as it reads it
+(`access_scope.shown_sources`), so no proof is kept to check again. It chooses passages as
+`collect` does, and reads each copy's source state off its live head
+(`hit_documents.content_source_states`, one read by key) in place of main's document row.
 
 A decided assistant rule whose document has no head in Postgres, which main's served check
 finds in `loom.documents` (`pg_learnings.rule_promoted`), gets a head before its namespace
@@ -1814,13 +1832,15 @@ that holds the copies and drops what the cell kept of them ([the run](#the-cutov
 path calls either yet. For a namespace it:
 
 0. gives each live document main keeps in ClickHouse with no head in Postgres a head at its
-   newest row (`pg_documents.adopt_headless`), a page of `content_cutover_page_documents`
-   addresses at a time, before the placement. Main's reads serve such a document from
+   newest row (`pg_documents.first_heads`, one statement a page), reading the namespace's
+   live addresses `content_cutover.HEADLESS_PAGE` (10^4) at a time, before the placement, so
+   a 10^8-document namespace takes about 10^4 reads. Main's reads serve such a document from
    ClickHouse, as the served check of a decided assistant rule whose document has none does
    (`pg_learnings.rule_promoted`); step 2 copies only documents with a head and the run
-   drops main's rows, so without one it would be served nowhere. A document whose keys or
-   revision Postgres cannot store stays headless and is not copied, and one whose `doc_id`
-   the erasure evidence names is left;
+   drops main's rows, so without one it would be served nowhere. A document whose address,
+   keys or revision Postgres cannot store stays headless and is not copied, one whose
+   `doc_id` the erasure evidence names is left, and a head a writer committed first is kept.
+   It waits for the namespace's lock within `pg.bound_lock_waits` and stops the run past it;
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names, or
    sets a row a stopped copy made to that model alone when it names anything else (another

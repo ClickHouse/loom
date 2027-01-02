@@ -3,19 +3,23 @@ read from their shards under the Postgres authority
 (docs/architecture/content-shards.md#the-twins-of-mains-other-reads): the twins of what
 `knowledge.app.bm25` (corpus size, average length, document frequencies),
 `chunk_terms.ranked` with `chunk_terms.keys` (the postings ranking) and
-`chunk_terms.postings` (a namespace's postings report) read of the cell's chunks, for the
-content tier's switch to point their readers at. No op, worker, boot step or CLI command
-calls it yet; ClickHouse-only and Loom Lite never do.
+`chunk_terms.postings` (the postings report) read of the cell's chunks, for the content
+tier's switch to point their readers at. No op, worker, boot step or CLI command calls it
+yet; ClickHouse-only and Loom Lite never do.
 
 `term_df` holds the signed deltas each version's postings write, a chunk counted while its
-version is live, namespace-wide and visible, so a version an erasure, a delete or a later
-version ended is not counted. Its postings and pairs stay until the daily step deletes them,
-so the ranking keeps a posting only where its version is its document's newest landed head
-and that head is live: a masked or erased version is never counted and never returned.
-Each statement goes to every shard holding a namespace read, beside its `placement` rows,
-over the key range each owns of a spread namespace (`shard_tables.read`); a restoring
-namespace refuses with 503, one an erasure is dropping with ERASURE_RUNNING (409), as its
-writer refuses it.
+version is live, namespace-wide and visible and its document carries no label, so a version
+an erasure, a delete or a later version ended is not counted. The statistics are of those
+chunks alone, where main's count every live chunk with text: a namespace that holds hidden
+chunks, documents of a group that is not namespace-wide or labelled documents answers
+another corpus size, average length and document frequencies than main's, as a content
+search's statistics do. Postings and pairs stay until the daily step deletes them, so the
+ranking keeps a posting only where its version is its document's newest landed head and
+that head is live: a masked or erased version is never counted and never returned. Each
+statement goes to every shard holding a namespace read, beside its `placement` rows, over
+the key range each owns of a spread namespace (`shard_tables.read`); a restoring namespace
+refuses with 503, one an erasure is dropping with ERASURE_RUNNING (409), as its writer
+refuses it.
 """
 
 from __future__ import annotations
@@ -24,7 +28,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core import bm25
+from server.core import bm25, content_directory
+from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.domain.chunk_terms import COMPLETE
 from server.knowledge.domain.content_postings import CORPUS_TERM, term_id
 from server.knowledge.store import shard_reads
@@ -61,7 +66,8 @@ async def _counts(
 
 async def corpus_stats(org: str, namespaces: Sequence[str]) -> tuple[int, float]:
     """`bm25.corpus_stats` over the content namespaces `namespaces`: (N, avgdl), N the
-    chunks `term_df` counts and avgdl their summed length over N, in the words a posting
+    chunks `term_df` counts (those a namespace-wide, unlabelled search reads, not every
+    live chunk main counts) and avgdl their summed length over N, in the words a posting
     counts its chunk's length in."""
     found = await _counts(org, namespaces, [CORPUS_TERM])
     n = sum(chunks for chunks, _ in found.values())
@@ -74,7 +80,7 @@ async def dfs(
 ) -> dict[tuple[str, str], int]:
     """`bm25.dfs` over the content namespaces `namespaces`: each token's document
     frequency in each namespace, by (namespace, token), the chunks `term_df` counts that
-    hold it; 0 for a token a namespace holds none of."""
+    hold it (as `corpus_stats` counts them); 0 for a token a namespace holds none of."""
     terms = {t: term_id(t) for t in dict.fromkeys(tokens)}
     found = await _counts(org, namespaces, list(terms.values()))
     return {
@@ -140,20 +146,17 @@ def ranked_sql(tokens: int, *, shared_only: bool, include_hidden: bool) -> str:
     """The first `window` chunks of a shard's namespaces by score, then by key: the
     postings of the query's terms, the hidden ones only with `include_hidden`, grouped by
     chunk; each kept where its version is its document's newest landed head and that head
-    is live (and shared, for `shared_only`), read by the candidates' document keys."""
+    is live (and shared, for `shared_only`), the heads read by the candidates' document
+    keys."""
     hidden = "" if include_hidden else " AND hidden = 0"
     shared = " AND h.user_id = '-'" if shared_only else ""
     key8 = DOC_KEY8.format("doc_key")
+    candidates = (
+        "FROM postings PREWHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
+        f"AND term IN {{terms:Array(UInt64)}} WHERE 1{hidden}{{owned8}}"
+    )
     return f"""
-WITH c AS (
-    SELECT ns_id, doc_key8, content_version, chunk, {_score(tokens)} AS lexical
-    FROM postings
-    PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
-        AND term IN {{terms:Array(UInt64)}}
-    WHERE 1{hidden}{{owned}}
-    GROUP BY ns_id, doc_key8, content_version, chunk
-),
-h AS (
+WITH h AS (
     SELECT ns_id, {key8} AS doc_key8,
         argMax(content_version, {shard_reads.NEWEST}) AS version,
         toString(argMax(state, {shard_reads.NEWEST})) AS state,
@@ -161,15 +164,19 @@ h AS (
         argMax(user_id, {shard_reads.NEWEST}) AS user_id
     FROM heads
     PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
-        AND (ns_id, {key8}) IN (SELECT ns_id, doc_key8 FROM c)
+        AND (ns_id, {key8}) IN (SELECT DISTINCT ns_id, doc_key8 {candidates})
     WHERE heads.state != 'withdrawn'
     GROUP BY ns_id, doc_key
 )
 SELECT 1 AS found, c.ns_id AS ns_id, h.source_uri AS source_uri, c.chunk AS chunk,
     c.content_version AS content_version, c.lexical AS lexical,
     reinterpretAsUInt64(c.lexical) AS lexical_bits
-FROM c INNER JOIN h ON h.ns_id = c.ns_id AND h.doc_key8 = c.doc_key8
-    AND h.version = c.content_version
+FROM (
+    SELECT ns_id, doc_key8, content_version, chunk, {_score(tokens)} AS lexical
+    {candidates}
+    GROUP BY ns_id, doc_key8, content_version, chunk
+) AS c
+INNER JOIN h ON h.ns_id = c.ns_id AND h.doc_key8 = c.doc_key8 AND h.version = c.content_version
 WHERE h.state = 'live'{shared}
 ORDER BY lexical DESC, ns_id, c.doc_key8, chunk
 LIMIT {{window:UInt32}}
@@ -225,46 +232,64 @@ async def ranked(
 # -- the postings report ------------------------------------------------------------------
 
 # Each namespace's chunk rows of live versions in `chunk_terms` and the live chunks of its
-# heads that hold text and a vector of record under the served model, as `chunk_terms`'
-# report counts them on the cell.
-_REPORT = f"""
+# heads that hold text and a vector of record under the served model (`served`, each
+# namespace's serving model when it is that model cut to the content width), as
+# `chunk_terms`' report counts them on the cell; 0 for none (`placed`'s join_use_nulls 0).
+REPORT_SQL = f"""
 WITH h AS (
     SELECT ns_id, doc_key, argMax(content_version, {shard_reads.NEWEST}) AS content_version,
         toString(argMax(state, {shard_reads.NEWEST})) AS state
-    FROM heads PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}
+    FROM heads PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{{owned}}
     WHERE heads.state != 'withdrawn'
     GROUP BY ns_id, doc_key
     HAVING state = 'live'
 )
-SELECT 1 AS found, ns_id,
-    (SELECT count() FROM chunk_terms WHERE org_id = {{org_id:UInt64}}
-        AND (content_version, ns_id, doc_key) IN (SELECT content_version, ns_id, doc_key FROM h)
-        AND ns_id = n.ns_id) AS chunk_rows,
-    (SELECT uniqExact(doc_key, content_version, chunk) FROM vectors
-        WHERE org_id = {{org_id:UInt64}} AND model = {{model:String}}
-        AND (content_version, ns_id, doc_key) IN (SELECT content_version, ns_id, doc_key FROM h)
-        AND ns_id = n.ns_id) AS rankable_chunks
+SELECT 1 AS found, n.ns_id AS ns_id, t.chunk_rows AS chunk_rows,
+    v.rankable_chunks AS rankable_chunks
 FROM (SELECT arrayJoin({{ns:Array(UInt64)}}) AS ns_id) AS n
+LEFT JOIN (
+    SELECT ns_id, count() AS chunk_rows FROM chunk_terms
+    WHERE org_id = {{org_id:UInt64}}
+        AND (content_version, ns_id, doc_key) IN (SELECT content_version, ns_id, doc_key FROM h)
+    GROUP BY ns_id
+) AS t ON t.ns_id = n.ns_id
+LEFT JOIN (
+    SELECT ns_id, uniqExact(doc_key, content_version, chunk) AS rankable_chunks FROM vectors
+    WHERE org_id = {{org_id:UInt64}} AND (ns_id, model) IN {{served:Array(Tuple(UInt64, String))}}
+        AND (content_version, ns_id, doc_key) IN (SELECT content_version, ns_id, doc_key FROM h)
+    GROUP BY ns_id
+) AS v ON v.ns_id = n.ns_id
 """
 
 
-async def postings(org: str, namespace: str, *, model: str) -> list[dict[str, Any]]:
-    """`chunk_terms.postings` of one content namespace, in the row main's Postgres-mode
-    report answers: its live versions' chunk rows and its rankable chunks, those with a
-    vector of record under `model` (a chunk with no text has no segment with postings, and
-    none is written a vector), state `complete`, since a batch writes a version's postings
-    with its chunks, and no check or reset, which a shard never runs. No row for a
-    namespace that holds neither."""
-    answer = await read(org, [namespace], f"{REPORT} {_REPORT}", {"model": model})
-    chunk_rows = rankable = 0
+async def postings(org: str, namespace: str | None, *, model: str) -> list[dict[str, Any]]:
+    """`chunk_terms.postings` of one content namespace, or of every one of the org for None,
+    the largest first, in the row main's Postgres-mode report answers: its live versions'
+    chunk rows and its rankable chunks, those with a vector of record under `model`, the
+    served model's label, which a shard holds cut to the content width under the
+    namespace's serving model (`Entry.models[0]`, `prefix:<dims>:<model>`), so a namespace
+    serving another model has none (a chunk with no text has no segment with postings, and
+    none is written a vector); state `complete`, since a batch writes a version's postings
+    with its chunks, and no check or reset, which a shard never runs. An access list's
+    namespace is counted as any other, since a shard keeps its postings, where main's
+    report counts none of its chunks. No row for a namespace that holds neither."""
+    entries = await content_directory.org_entries(org, None if namespace is None else [namespace])
+    served = [
+        (e.ns_id, e.models[0])
+        for e in entries
+        if e.models and (parse_prefix_label(e.models[0]) or (0, ""))[1] == model
+    ]
+    names = [e.namespace for e in entries]
+    answer = await read(org, names, f"{REPORT} {REPORT_SQL}", {"served": served})
+    found = {n: [0, 0] for n in answer.entries}
+    by_id = {e.ns_id: n for n, e in answer.entries.items()}
     for r in answer.all_rows():
-        chunk_rows += int(r["chunk_rows"])
-        rankable += int(r["rankable_chunks"])
-    if not (chunk_rows or rankable):
-        return []
-    return [
+        counts = found[by_id[int(r["ns_id"])]]
+        counts[0] += int(r["chunk_rows"])
+        counts[1] += int(r["rankable_chunks"])
+    rows = [
         {
-            "namespace": namespace,
+            "namespace": name,
             "state": COMPLETE,
             "chunk_rows": chunk_rows,
             "rankable_chunks": rankable,
@@ -273,12 +298,16 @@ async def postings(org: str, namespace: str, *, model: str) -> list[dict[str, An
             "orphans_found_by_last_check": 0,
             "reset_requested_at": None,
         }
+        for name, (chunk_rows, rankable) in found.items()
+        if chunk_rows or rankable
     ]
+    return sorted(rows, key=lambda r: (-r["rankable_chunks"], r["namespace"]))
 
 
 __all__ = [
     "RANKED",
     "REPORT",
+    "REPORT_SQL",
     "STATS",
     "RankedChunk",
     "corpus_stats",

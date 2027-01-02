@@ -6,11 +6,12 @@ of a shard lost before its backup are `content_cutover_run`'s. No path calls it 
 For a namespace it:
 
 0. gives each live document main keeps in ClickHouse with no head in Postgres a head at its
-   newest row (`pg_documents.adopt_headless`): a document written before its namespace had
-   heads, which main's reads serve from ClickHouse, such as a decided assistant rule's
-   (`pg_learnings.rule_promoted`), is copied as every other is, since step 9 drops main's
-   rows. One whose keys or revision Postgres cannot store stays headless and is not copied,
-   and one whose `doc_id` the erasure evidence names is left;
+   newest row (`pg_documents.first_heads`), its live addresses read `HEADLESS_PAGE` at a
+   time: a document written before its namespace had heads, which main's reads serve from
+   ClickHouse, such as a decided assistant rule's (`pg_learnings.rule_promoted`), is copied
+   as every other is, since step 9 drops main's rows. One whose address, keys or revision
+   Postgres cannot store stays headless and is not copied, and one whose `doc_id` the
+   erasure evidence names is left;
 1. makes its directory row, naming the served embedder's vectors cut to the content width
    (`settings.content_provider_model()`), or sets a row a stopped copy made to that model
    alone when it names anything else (another model, a switch, or a retired model), and
@@ -262,27 +263,30 @@ async def copy_namespace(
 
 async def adopt_headless(org: str, namespace: str) -> int:
     """Step 0: a head for each live document main keeps of the namespace in ClickHouse with
-    none in Postgres, a page of `content_cutover_page_documents` addresses at a time. How
-    many it gave one."""
-    adopted = left = 0
+    none in Postgres (`pg_documents.first_heads`), a page of `store.HEADLESS_PAGE`
+    addresses at a time. How many it gave one."""
+    made = unstorable = erased = headed = 0
     after = ""
     while True:
-        rows, after = await store.headless_page(
-            org, namespace, after, settings.content_cutover_page_documents
-        )
-        made = await pg_documents.adopt_headless(org, namespace, rows)
-        adopted += len(made)
-        left += len(rows) - len(made)
+        rows, after = await store.headless_page(org, namespace, after)
+        found = await pg_documents.first_heads(org, namespace, rows)
+        made += len(found.made)
+        unstorable += found.unstorable
+        erased += found.erased
+        headed += found.headed
         if not after:
             break
-    if adopted or left:
+    if made or unstorable or erased or headed:
         log.info(
-            "content cutover: %s: %d headless documents given a head, %d left headless",
+            "content cutover: %s: %d headless documents given a head; left headless: %d "
+            "Postgres cannot store, %d erased, %d a writer gave a head first",
             quoted_scope(org, namespace),
-            adopted,
-            left,
+            made,
+            unstorable,
+            erased,
+            headed,
         )
-    return adopted
+    return made
 
 
 async def _place(org: str, namespace: str) -> tuple[Entry, bool]:

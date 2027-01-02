@@ -60,7 +60,7 @@ HEAD_COLUMNS: Final = (
     "ins_time",
 )
 # The states a history read serves a version in: never an erased or withdrawn one.
-_KEPT_STATES: Final = ("live", "superseded", "deleted")
+KEPT_STATES: Final = ("live", "superseded", "deleted")
 # A head row of a batch that landed: a `withdrawn` one names no state.
 _LANDED: Final = "heads.state != 'withdrawn'"
 # A segment's columns as a read returns them, beside its document's head columns.
@@ -288,7 +288,7 @@ class Pick:
 def _picked(params: dict[str, Any], pick: Pick) -> list[str]:
     """The `WITH` items that end in `pick`, the served version's newest head row of the
     versions `v`."""
-    params["g_kept"] = list(_KEPT_STATES)
+    params["g_kept"] = list(KEPT_STATES)
     kept = "toString(state) IN {g_kept:Array(String)}"
     if pick.revision is not None:
         params["g_revision"] = pick.revision
@@ -577,6 +577,7 @@ __all__ = [
     "GREP_SIZES",
     "GREP_TERMS",
     "HEAD_COLUMNS",
+    "KEPT_STATES",
     "LIST",
     "NEWEST",
     "ListFilter",
@@ -589,6 +590,7 @@ __all__ = [
     "grep_terms_sql",
     "keyed",
     "list_sql",
+    "newest_heads",
     "placed",
     "read_shards",
     "run",
