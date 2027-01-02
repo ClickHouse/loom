@@ -34,7 +34,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
 
-from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable, OrderUnread
+from server.code.app.index.entry_lock import (
+    EntryLockLost,
+    EntryLockUnavailable,
+    OrderUnread,
+    stored_digest,
+)
 from server.code.domain.index.blame_range import git_sha, sha_text
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
@@ -42,12 +47,13 @@ from server.code.domain.index.compiler_tiers import (
     applying_key,
     moved_by,
     moved_detail,
+    moved_detail_of,
+    moved_since_of,
     named_detail,
-    named_detail_of,
     named_since,
     watermark_key_for,
 )
-from server.code.domain.index.scip_jobs import KIND, upload_of
+from server.code.domain.index.scip_jobs import KIND, parts_digest, upload_of
 from server.code.domain.index.state import MARKS_PAGE
 from server.core import jobs, org_registry, pg, rmt_carry
 from server.core.ch import LateSendError, own_write_reads
@@ -255,23 +261,6 @@ async def _read_batch(
         return None
 
 
-def parts_digest(hashes: Iterable[str]) -> str:
-    """The digest of a batch's parts from the hash of each, in seq order: the parts an
-    attempt of the batch read, which an upload may replace under the same ID while the
-    batch is pending (`named_detail`)."""
-    return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
-
-
-async def _stored_digest(repo: CodeRepo, batch: PendingScipBatch) -> str:
-    """The `parts_digest` of the parts the batch's record declares as they are stored now;
-    no payload is read."""
-    key = (str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"]))
-    with own_write_reads():
-        rows = await repo.scip_part_hashes([key])
-    hashes = {int(r["seq"]): sha_text(r["payload_hash"]) for r in rows}
-    return parts_digest(hashes[seq] for seq in sorted(hashes) if seq < int(batch["total_parts"]))
-
-
 class PartsAtOdds(ValidationError):
     """A batch whose parts are no delta of the commit its record names (`_decode`): broken,
     or those of two uploads under its ID, one of them still landing (`_landing`)."""
@@ -286,6 +275,13 @@ class PartsGone(ValidationError):
             "upload the batch again"
         )
         self.seqs = seqs
+
+
+async def _stored_digest(repo: CodeRepo, batch: PendingScipBatch) -> str:
+    """The `parts_digest` of the parts the batch's record declares as they are stored now
+    (`stored_digest`)."""
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    return await stored_digest(repo, org, ns, batch_id, int(batch["total_parts"]))
 
 
 async def _digest_now(repo: CodeRepo, batch: PendingScipBatch) -> str | None:
@@ -782,7 +778,9 @@ async def _apply_held(
                         later,
                         base=_listed_base(delta, tier),
                         past_base=later_base,
-                        since=await _named_since(repo, org, ns, tier),
+                        since=await _rows_since(
+                            repo, org, ns, tier, str(batch["batch_id"]), digest
+                        ),
                     )
                     published = await _publish(
                         repo,
@@ -817,16 +815,24 @@ async def _apply_held(
     return None
 
 
-async def _named_since(repo: CodeRepo, org: str, ns: str, tier: str) -> int:
-    """The version the rows of every attempt of the batch the tier's `applying_key` names
-    are read from, as `named_batch` reads it (`NamedBatch.since`), which its move keeps once
-    the key is given up (`moved_detail`): the upload's, where it is earlier than the key
-    row's, as an attempt that applies the same parts again writes no row of a file that
-    holds its commit's already. 0 with no key."""
+async def _rows_since(
+    repo: CodeRepo, org: str, ns: str, tier: str, batch_id: str, digest: str
+) -> int:
+    """The version the rows of the attempt that names itself under the tier's
+    `applying_key` are read from, which its move keeps once the key is given up
+    (`moved_detail`): the key row's (`named_since`), which an attempt that runs again with
+    the same parts keeps, or, where the watermark records the move of those parts already,
+    the one it holds, as an apply of them again writes no row of a file that holds its
+    commit's. An apply of them again once another batch moved the watermark finds no record
+    of the first. 0 with no key."""
+    watermark = watermark_key_for(tier)
     with own_write_reads():
-        named = await repo.get_state_entry(org, ns, applying_key(watermark_key_for(tier))) or {}
-    version, uploaded = int(named.get("version") or 0), named_detail_of(named.get("detail"))[1]
-    return named_since(min(version, uploaded) if uploaded else version) if version else 0
+        moved = (await repo.get_state_entry(org, ns, watermark) or {}).get("detail")
+        if moved_detail_of(moved)[:2] == (batch_id, digest) and (since := moved_since_of(moved)):
+            return since
+        named = await repo.get_state_entry(org, ns, applying_key(watermark))
+    version = int((named or {}).get("version") or 0)
+    return named_since(version) if version else 0
 
 
 async def _stored_as_read(

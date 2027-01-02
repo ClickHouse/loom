@@ -3673,38 +3673,52 @@ async def test_a_replacement_of_another_file_as_the_move_lands_leaves_both_files
     assert await repo.scip_stale_paths(org, ns, [TS, other]) == {TS}
 
 
+def _no_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read an attempt's rows from its key's own version: the store and the worker run on one
+    clock here, and the test's builds are less than the clock margin apart."""
+    monkeypatch.setattr(scip_apply, "named_since", lambda version: version)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("next_", ["itself", "a-later-batch", "a-native-pass"])
+@pytest.mark.parametrize("next_", ["itself", "a-later-batch", "a-native-pass", "a-native-clear"])
 async def test_a_file_a_replacement_leaves_out_once_its_batch_moved_reads_stale(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, next_: str
 ) -> None:
     """A batch of `C2` lists `web/app.ts` alone, and an upload replaces its parts with a
     delta that lists only `web/b.ts` once the move is checked, as the batch is recorded
-    applied. The watermark stands, and the batch is pending again. The next to move it, be it
-    the batch itself, a later batch of the same pass or a native pass's claim, marks
-    `web/app.ts`, whose rows no stored part holds, before its move takes the record of the
-    attempt that wrote them. A file another build wrote before that attempt is not marked."""
-    from server.code.app.index.entry_lock import claim_tier_rows, tier_rows
+    applied. The watermark stands, and the batch is pending again. The next to write it, be
+    it the batch itself, a later batch of the same pass, a native pass's claim or one that
+    clears it before it builds, marks `web/app.ts`, whose rows no stored part holds, before it
+    takes the record of the attempt that wrote them. The files of the batch before, which
+    was uploaded with this one and applied in the same pass, are not marked."""
+    from server.code.app.index.entry_lock import (
+        built_from,
+        built_version,
+        check_unmoved,
+        claim_tier_rows,
+        tier_rows,
+    )
 
-    org, ns, other, old = unique_org("scip-ts-reopened"), "code-ts-reopened", "web/b.ts", "web/o.ts"
-    repo, files = await _repo(), [TS, other, old, "web/c.ts"]
+    _no_margin(monkeypatch)
+    key, other, files = "scip_commit_ts", "web/b.ts", [TS, "web/b.ts", "web/o.ts", "web/c.ts"]
+    org, ns = unique_org("scip-ts-reopened"), "code-ts-reopened"
+    repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, files, _ago(300))
-    built = ScipDelta(commit=C1, files=[_symbol_file(f, f"{f}.c1") for f in files])
-    await _stage(repo, org, ns, built, producer="scip-typescript")
-    at = int(_ago(240).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
-    with monkeypatch.context() as clock:  # its rows were written well before the batch
-        clock.setattr(rows_module, "version_now", lambda: at)
-        await _apply_uploads(org, monkeypatch, _ago(240))
-    _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(180))
-    first = ScipDelta(commit=C2, base=C1, files=[_symbol_file(TS, "app.c2")])
-    with monkeypatch.context() as clock:  # before the later batch, in the poll's order
-        clock.setattr(scip_staging, "_now", lambda: _ago(150))
-        batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    deltas = [
+        ScipDelta(commit=C1, files=[_symbol_file(f, f"{f}.c1") for f in files]),
+        ScipDelta(commit=C2, base=C1, files=[_symbol_file(TS, "app.c2")]),
+    ]
     if next_ == "a-later-batch":
         later = ScipDelta(commit="e" * 40, base=C2, files=[_symbol_file("web/c.ts", "c.c3")])
-        await _stage(repo, org, ns, later, producer="scip-typescript")
+        deltas.append(later)
+    batches = []
+    for n, delta in enumerate(deltas):  # in the poll's order
+        with monkeypatch.context() as clock:
+            clock.setattr(scip_staging, "_now", lambda n=n: _ago(250 - n))
+            batches.append(await _stage(repo, org, ns, delta, producer="scip-typescript"))
+    batch, replaced = batches[1], [False]
     second = ScipDelta(commit=C2, base=C1, files=[_symbol_file(other, "b.c2")])
-    upsert, replaced = CodeRepo.upsert_scip_batch, [False]
+    upsert = CodeRepo.upsert_scip_batch
 
     async def records(self: CodeRepo, *args: Any, **kw: Any) -> None:
         if (kw.get("status"), kw["commit_sha"], replaced[0]) == ("applied", C2, False):
@@ -3717,16 +3731,46 @@ async def test_a_file_a_replacement_leaves_out_once_its_batch_moved_reads_stale(
         await _apply_uploads(org, monkeypatch, _ago(120))
     assert replaced == [True]
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
-    if next_ == "a-native-pass":
+    if next_.startswith("a-native"):
         assert await repo.scip_stale_marks(org, ns, "typescript") == set()
-        async with tier_rows("scip_commit_ts", org, ns):  # as `run_tier` runs each entry
-            await claim_tier_rows(repo, org, ns)
+        async with tier_rows(key, org, ns):  # as `run_tier` runs each entry
+            if next_ == "a-native-pass":
+                await claim_tier_rows(repo, org, ns)
+            else:
+                moved = await repo.get_state_entry(org, ns, key) or {}
+                built_from(key, org, ns, int(moved["version"]))
+                await check_unmoved(repo, org, ns)
+                await repo.set_state(org, ns, key, "", past=built_version(org, ns))
     if next_ != "itself":
         assert await repo.scip_stale_marks(org, ns, "typescript") == {TS}
     await _apply_uploads(org, monkeypatch, _ago(60))
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
     assert await _names(repo, org, ns, other) == {"b.c2"}
     assert await repo.scip_stale_paths(org, ns, files) == {TS}
+
+
+@pytest.mark.asyncio
+async def test_a_moved_batch_left_to_apply_the_same_parts_again_marks_nothing(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch moved the watermark and is pending with the parts it moved for, as an
+    operator's `loom code scip-retry` leaves it, or a run that stopped before the batch was
+    recorded applied. A native pass that claims the tier marks none of its files: the stored
+    parts still hold their rows."""
+    from server.code.app.index.entry_lock import claim_tier_rows, tier_rows
+
+    org, ns = unique_org("scip-ts-retried"), "code-ts-retried"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180))
+    delta = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
+    batch = await _stage(repo, org, ns, delta, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    await _stage(repo, org, ns, delta, producer="scip-typescript", batch=batch)
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+    async with tier_rows("scip_commit_ts", org, ns):  # as `run_tier` runs each entry
+        await claim_tier_rows(repo, org, ns)
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, [TS]) == set()
 
 
 @pytest.mark.asyncio
@@ -6367,17 +6411,13 @@ async def test_a_file_dropped_from_a_batch_applied_twice_reads_stale(
     writes none of them, and moves the watermark for the same parts. An upload then replaces
     the part with a delta of `web/b.ts` alone. The file the first apply wrote is marked, though
     its rows are older than the second's name for itself."""
+    _no_margin(monkeypatch)
     org, ns, other = unique_org("scip-ts-twice"), "code-ts-twice", "web/b.ts"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [TS, other], _ago(300))
     first = ScipDelta(commit=C1, files=[_symbol_file(TS, "app")])
-    with monkeypatch.context() as clock:
-        clock.setattr(scip_staging, "_now", lambda: _ago(240))
-        batch = await _stage(repo, org, ns, first, producer="scip-typescript")
-    at = int(_ago(200).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
-    with monkeypatch.context() as clock:  # its rows are older than the key's clock margin
-        clock.setattr(rows_module, "version_now", lambda: at)
-        await _apply_uploads(org, monkeypatch, _ago(200))
+    batch = await _stage(repo, org, ns, first, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(200))
     await _stage(repo, org, ns, first, producer="scip-typescript", batch=batch)
     await _apply_uploads(org, monkeypatch, _ago(120))
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"

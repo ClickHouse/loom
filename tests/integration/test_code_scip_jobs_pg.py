@@ -81,6 +81,7 @@ class _ClickHouse:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}  # the state rows by key
         self.applying: list[tuple[str, str, str]] = []  # the `_applying` key's writes
         self.marks: dict[str, str] = {}
+        self.written: list[str] = []  # the files with a compiler row since an attempt began
         self.sized: list[dict[int, str]] = []  # the parts each size read named
 
     async def insert_scip_part(
@@ -148,7 +149,7 @@ class _ClickHouse:
         return len({p["seq"] for p in self.parts if (p["ns"], p["batch_id"]) == (ns, batch_id)})
 
     async def scip_paths_written_since(self, *a: Any, **kw: Any) -> list[str]:
-        return []
+        return list(self.written)
 
     async def scip_marks_written_since(self, *a: Any, **kw: Any) -> list[str]:
         return []
@@ -900,7 +901,8 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     """An upload replaces the batch's part once its run applied the delta, before the move,
     between the run's last read of the parts and the move, or once the move landed, before
     the job ends: the job is not done for the part the upload replaced, and its next run
-    reads the new one. A move that landed after the replacement is taken back."""
+    reads the new one, and marks the file the run of the old one wrote. A move that landed
+    after the replacement is taken back."""
     batch, sent = _batch(), DELTA[:-1] + " }"
     await _upload(batch, 0, total=1, payload=DELTA)
     complete, publish = pg_scip_jobs.complete, scip_apply._publish
@@ -931,7 +933,9 @@ async def test_a_part_replaced_while_its_batch_applies_is_applied_by_the_next_ru
     assert named == ("" if when == "moved" else batch)
     assert (await _hashes(batch))[0][0] == _sha(sent)
     await _lease_passed(batch)
+    ch.written, before = ["a.cpp"], dict(ch.marks)
     assert (await _apply_pass()).batches_applied == 1
+    assert (before, ch.marks) == ({}, {"scip_stale:clang:a.cpp": SHA})
     assert (await _status(batch)).status == "applied"
 
 

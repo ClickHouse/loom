@@ -5,7 +5,8 @@ Pure."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 from uuid import UUID, uuid5
 
@@ -39,6 +40,13 @@ def upload_of(batch: Mapping[str, Any]) -> Upload:
         total_parts=int(batch.get("total_parts") or 0),
         watermark=watermark_key_for(str(batch.get("producer") or "")),
     )
+
+
+def parts_digest(hashes: Iterable[str]) -> str:
+    """The digest of a batch's parts from the hash of each, in seq order: the parts an
+    attempt of the batch read, which an upload may replace under the same ID while the
+    batch is pending (`compiler_tiers.named_detail`)."""
+    return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
 
 
 def job_id(kind: str, batch_id: str, namespace: str) -> UUID:

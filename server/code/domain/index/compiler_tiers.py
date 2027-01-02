@@ -65,7 +65,7 @@ def named_detail(commit: str, uploaded: datetime | None, digest: str = "") -> st
     it applies, when its first part arrived (`created_at`, naive UTC), in nanoseconds,
     which every row of every attempt of it follows, one that named itself again after a
     later batch replaced the key included (`entry_lock.named_batch`), and the digest of
-    its parts (`scip_apply.parts_digest`), which an upload may replace while the batch is
+    its parts (`scip_jobs.parts_digest`), which an upload may replace while the batch is
     pending: an attempt of other parts under the same ID is another batch's. A native
     pass names no parts."""
     at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
@@ -108,7 +108,7 @@ def moved_detail(
     names the apply its claim named (`PASS_APPLY` and the commit) as `batch_id`, with no
     digest and no other field (`entry_lock.pass_move_detail`, `pass_moved`). A batch's
     (`scip_apply._publish`) names its ID and the digest of the parts its apply read
-    (`scip_apply.parts_digest`), so the row names the attempt that moved, which other parts
+    (`scip_jobs.parts_digest`), so the row names the attempt that moved, which other parts
     sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
     for a late batch `past`, the later commit whose build it moved the watermark back from:
     a later batch of a commit that one follows is late too (`scip_delta.watermark_past`).

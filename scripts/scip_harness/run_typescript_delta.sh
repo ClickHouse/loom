@@ -162,7 +162,7 @@ config_not_loaded() {
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit, a rewrite that stops partway included, but for one
-# edited meanwhile, which the log names.
+# edited meanwhile, which the log names where it still holds the run's record.
 paths_rewrite() {
   local args=("$CHECKOUT") cfg
   for cfg in "$@"; do args+=(--config "$cfg"); done

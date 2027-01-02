@@ -401,11 +401,11 @@ the workspace packages' `exports` (dist → src) into each consumer's
 too, and replaces no config a run did not write; it leaves one a run of an earlier release
 patched, which records no backup: check that one out again; a config edited since a run
 patched it is the project's own again, which neither a restore nor a later run replaces
-without a backup: the restore leaves both files, and names the config where it still
-parses; a config that is a link is replaced for the run, and the file it leads to is not
-written; a file of the project's own named `<config>.scip-bak` is kept, and so is a backup
-no patched config records, as a run killed before it rewrote the config leaves one) — or
-build the packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
+without a backup: the restore leaves both files, and names the config where it still holds
+the run's record; a config that is a link is replaced for the run, and the file it leads
+to is not written; a file of the project's own named `<config>.scip-bak` is kept, and so
+is a backup no patched config records, as a run killed before it rewrote the config leaves
+one) — or build the packages. Measured on langfuse: 4,603 files, ~4 min, a 384 MB index.
 
 ## JVM (Java, Kotlin and Scala)
 

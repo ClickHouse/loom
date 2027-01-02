@@ -318,6 +318,12 @@ async def recorded_parts(job: jobs.Job) -> dict[int, Recorded]:
     return {int(r["seq"]): Recorded(str(r["payload_hash"]), r["bytes"], r["put_id"]) for r in rows}
 
 
+async def recorded_hashes(org: str, namespace: str, batch_id: str, total: int) -> dict[int, str]:
+    """The hash of each of the batch's `total` parts its job has recorded, by seq."""
+    rows = await pg.fetch(_PARTS, org, _id(batch_id, namespace), total)
+    return {int(r["seq"]): str(r["payload_hash"]) for r in rows}
+
+
 async def complete(job: jobs.Job, digests: dict[int, str]) -> bool:
     """End the job done where its batch still holds the parts its run applied, whose hashes
     `digests` gives by seq; False, the job left running, where an upload has replaced one
