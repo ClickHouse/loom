@@ -37127,6 +37127,7 @@ class MemoryAskInput(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37205,6 +37206,7 @@ class MemoryAskBody(TypedDict, total=False):
     recent_messages: NotRequired[list["RecentMessage"]]
     observation_date: NotRequired[str]
     gh_items_fallback: NotRequired[Optional[bool]]
+    citations: NotRequired[Literal["inline", "none"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

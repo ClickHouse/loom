@@ -291,6 +291,10 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # question naming a PR/issue number. None/True = on; False turns it off
     # for this call.
     gh_items_fallback: bool | None = None
+    # Where the answer writes citation markers. "inline" (the default) rewrites
+    # each marker to [key]. "none" removes markers from the answer; the keys
+    # stay in memory_keys.
+    citations: Literal["inline", "none"] = "inline"
 
 
 class MemoryAskOutput(AudienceEcho):

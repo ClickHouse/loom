@@ -107,10 +107,11 @@ class MatchKeySpec(ClosedModel):
 
 class TieRule(ClosedModel):
     # A context attribute: among tied records, the one whose value equals the mentioning
-    # item's field of that name wins.
+    # item's field of that name wins; with no pick, the leads are kept among the records
+    # whose value equals it, when any does.
     context: str | None = Field(default=None, pattern=_FIELD)
-    # Seconds by which the newest tied record must be newer than every other to win; 0
-    # breaks no tie by recency.
+    # Seconds by which the newest tied record must be newer than every other to win, and
+    # the most a lead may be older than the newest; 0 does neither.
     window_s: int = Field(default=0, ge=0, le=86_400)
 
 
@@ -639,7 +640,11 @@ def verified_join(
 @dataclass(frozen=True, slots=True)
 class TieOutcome:
     chosen: EntityRecord | None
-    rule: str | None  # "context:<attribute>" or "recency:<window_s>"
+    # What picked `chosen`: "context:<attribute>" or "recency:<window_s>". With no pick,
+    # the rules that removed a candidate from `leads`, comma-separated; None when none did.
+    rule: str | None
+    # With no pick, the candidates the rule keeps as leads, in candidate order.
+    leads: tuple[EntityRecord, ...] = ()
 
 
 def tie_break(
@@ -648,18 +653,28 @@ def tie_break(
     """The one record a tie rule picks among `candidates`: the only one whose tie
     context attribute equals the mentioning item's, else, among those that equal it (all
     when none does), the newest when it is newer than every other by more than the
-    rule's window; no pick otherwise."""
+    rule's window. With no pick, the leads are those same records less the ones older
+    than the newest of them by more than the window: of two or more candidates never
+    fewer than two, since one left would be the pick. A window of 0 picks and drops none
+    by recency."""
     pool: Sequence[EntityRecord] = candidates
+    narrowed: list[str] = []
     attr = spec.tie_rule.context
     if attr is not None and (want := context.get(attr)):
         hits = [c for c in candidates if c.attributes.get(attr) == want]
         if len(hits) == 1:
             return TieOutcome(hits[0], f"context:{attr}")
         if hits:
+            if len(hits) < len(candidates):
+                narrowed.append(f"context:{attr}")
             pool = hits
     window = spec.tie_rule.window_s
     if window > 0 and len(pool) > 1:
-        newest, *rest = sorted(pool, key=lambda c: c.last_seen, reverse=True)
-        if all((newest.last_seen - c.last_seen).total_seconds() > window for c in rest):
-            return TieOutcome(newest, f"recency:{window}")
-    return TieOutcome(None, None)
+        top = max(c.last_seen for c in pool)
+        near = [c for c in pool if (top - c.last_seen).total_seconds() <= window]
+        if len(near) == 1:
+            return TieOutcome(near[0], f"recency:{window}")
+        if len(near) < len(pool):
+            narrowed.append(f"recency:{window}")
+        pool = near
+    return TieOutcome(None, ",".join(narrowed) or None, tuple(pool))
