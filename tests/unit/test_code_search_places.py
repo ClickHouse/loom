@@ -544,6 +544,11 @@ def test_coding_behavior_questions_use_the_same_page_as_explicit_source(query: s
         "In Rust, with the source file and line numbers, "
         'what paths does `read("sample").unwrap()` yield?',
         'In Rust, with source links, what paths does `read("sample").unwrap()` yield?',
+        "In your answer, only paths and line numbers. "
+        'What paths does `read("sample").unwrap()` yield?',
+        'In your answer, no code blocks. What paths does `read("sample").unwrap()` yield?',
+        'In your answer, just the file paths. What paths does `read("sample").unwrap()` yield?',
+        'In Rust, just the file paths. What paths does `read("sample").unwrap()` yield?',
         'In Rust return the source file. What paths does `read("sample").unwrap()` yield?',
         "In your answer please include file paths and line numbers. "
         'What paths does `read("sample").unwrap()` yield?',

@@ -55,8 +55,9 @@ _OUTPUT = (
 _OUTPUT_ONLY = re.compile(rf"{_OUTPUT}(?:,? and {_OUTPUT})?\?", re.I)
 _CONTEXT = re.compile(
     r"(?:(?:I|we) (?:am|are|call|have|use|run|pass|set|create|build)|"
-    r"(?:when|if) (?:I|we|a|the|it)|my|our|it|the|this|there|in|on|inside|after|before|"
-    r"assuming|given|using|for|with (?:\w+ )?(?:containing|matching|named))\b",
+    r"(?:when|if) (?:I|we|a|the|it)|my|our|it|the|this|there|after|before|"
+    r"assuming|given|using|for (?:a|the|my|our|input)|"
+    r"with (?:\w+ )?(?:containing|matching|named))\b",
     re.I,
 )
 _RESULTS_ONLY = re.compile(
@@ -67,6 +68,18 @@ _RESULTS_ONLY = re.compile(
 
 
 def _input_context(text: str) -> bool:
+    # A language, platform or directory can introduce a setup clause.
+    # It cannot turn a request about the answer into a description of input.
+    if re.search(
+        r"\b(?:your|you|please|answers?|responses?|reply|respond|citations?|"
+        r"line numbers?|code blocks?|snippets?|file *: *line)\b",
+        text,
+        re.I,
+    ):
+        return False
+    text = re.sub(r"^(?:in|on|inside) [\w+-]+(?:[.,:] *| +|$)", "", text, count=1, flags=re.I)
+    if not text:
+        return True
     if not _CONTEXT.match(text):
         return False
     # A leading language or environment can precede a separate request
@@ -82,8 +95,8 @@ def _input_context(text: str) -> bool:
     # Leave those sentences to the ordinary classifier.
     return not re.search(
         r"\b(?:cite|show|give|locate|provide|include|(?<!to )list|return|name|explain|write|"
-        r"omit|skip|find|link|identify|tell|point|report|do not|don['’]t|can you|could you)\b|"
-        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b|\byou to\b",
+        r"omit|skip|find|link|identify|tell|point|report|do not|don['’]t)\b|"
+        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b",
         text,
         re.I,
     )
