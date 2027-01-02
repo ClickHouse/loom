@@ -71,7 +71,9 @@ class ValidationError(LoomServerError):
     `insights.query` answers it with `reason` `labels_leave_rows_out` and the `table` for a
     report over `memory_usage_totals` or `memory_record_conflicts` by a caller whose labels
     leave out rows of the namespace, and `knowledge.source.consolidate` with that reason
-    for a confirm by a caller whose labels may hide a copy in a namespace it counts.
+    for a confirm by a caller whose labels may hide a copy in a namespace it counts, and
+    with `read_per_item` for a confirm by a request with a principal, or narrowed to an
+    audience, while a registration it counts is read per item.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -813,24 +815,28 @@ class KeyTakenError(LoomServerError):
 
 class ScopeTooLargeError(ValidationError):
     """422 — the scope is too large: a search, a coding-agent report, a source's retention
-    preview or a cost summary by group would read past its bound. A memory.search or
-    memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows (`field`
-    `read_scope`, with `ceiling`, and with `vector_rows` only for a caller whose labels were
-    read and hide no row of the namespace): narrow it with read_scope (own_user with
-    user_id, own_session with session_id), user_id, session_id or session_ids, or an agent
-    under scope private. A `code.agent_use` or `code.agent_sessions` read past its budget:
-    fewer days (since_days), one branch or one client. A `knowledge.source.set_retention`
-    whose preview would read more than 200,000 of the source's documents or chat threads in
-    scope past the cut-off: set a longer retention first and shorten it in steps. A
-    `cost.summary` grouped by `idp_group` under the Postgres authority, for an org whose
-    groups hold more than `cost_group_members_ceiling_rows` member rows (`field` `group_by`,
-    with `ceiling`): group by other dimensions. A content read by a bot that can write whose
-    answer holds more items than Loom reads to record which namespaces its run read
-    (`reason` `answer_too_large`), which was not sent: ask for fewer items. A search's
-    `facets` or `facet_counts` (`field` `facets`) over namespaces whose live sources are
-    more than one read takes: narrow the namespaces. A `knowledge.query` facets dataset
-    (`field` `datasets`) over a namespace whose live sources are more than one read takes,
-    which its `sources` and `kinds` do not narrow."""
+    preview, a cost summary by group or an admin audit summary would read past its bound. A
+    memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows`
+    vector rows (`field` `read_scope`, with `ceiling`, and with `vector_rows` only for a
+    caller whose labels were read and hide no row of the namespace): narrow it with
+    read_scope (own_user with user_id, own_session with session_id), user_id, session_id or
+    session_ids, or an agent under scope private. A `code.agent_use` or
+    `code.agent_sessions` read past its budget: fewer days (since_days), one branch or one
+    client. A `knowledge.source.set_retention` whose preview would read more than 200,000 of
+    the source's documents or chat threads in scope past the cut-off: set a longer retention
+    first and shorten it in steps. A `cost.summary` grouped by `idp_group` under the
+    Postgres authority, for an org whose groups hold more than
+    `cost_group_members_ceiling_rows` member rows (`field` `group_by`, with `ceiling`):
+    group by other dimensions. A content read by a bot that can write whose answer holds
+    more items than Loom reads to record which namespaces its run read (`reason`
+    `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
+    `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
+    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
+    `datasets`) over a namespace whose live sources are more than one read takes, which its
+    `sources` and `kinds` do not narrow. A `/v1/admin/audit.summary` whose window's audit
+    rows carry more than 50,000 pairs of an org and a label list (`field` `since_seconds`,
+    with `ceiling`): a shorter window, or name an org or a namespace where the call named
+    none."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

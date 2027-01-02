@@ -4,10 +4,10 @@ the subject, so the column filter every reader applies never reaches them."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from server.core.ch_params import has_one_of
+from server.core.ch_params import array_unfolded, has_one_of, none_of, one_of
 from server.core.principals import COLLECTION_PREFIX
 
 # The rows a saga writes, each under its erasure id as `request_id`. `erasure.started`
@@ -19,6 +19,8 @@ SAGA_EVENTS = (
     "erasure.recovered",
     "erasure.abandoned",
 )
+# The erasure rows filed under `-`, which the terms here decide.
+_UNDER_DASH = "namespace = '-' AND startsWith(event_type, 'erasure.')"
 _SCOPE_TYPE = "JSONExtractString(subject, 'scope_type')"
 _SCOPE_VALUE = "JSONExtractString(subject, 'scope_value')"
 # The namespaces in `scope_value`: a saga's on `erasure.started`, a person export's on its record.
@@ -60,9 +62,8 @@ def erasure_rows_shown(
     erasure row under `-`."""
     if not hidden and collections is None:
         return "", {}
-    under_dash = "namespace = '-' AND startsWith(event_type, 'erasure.')"
     if "*" in hidden:
-        return f" AND NOT ({under_dash})", {}
+        return f" AND NOT ({_UNDER_DASH})", {}
     params: dict[str, Any] = {"erasure_org": org, "erasure_saga_events": list(SAGA_EVENTS)}
 
     def unreadable(names: str) -> str:
@@ -84,19 +85,109 @@ def erasure_rows_shown(
             terms.append(unreadable(names))
         return f"({' OR '.join(terms)})" if terms else "0"
 
-    started = f"NOT {unshown(_SCOPE_VALUE_NAMES, speaker=False)}"
     if collections is not None:
         params["erasure_col_prefix"] = COLLECTION_PREFIX
         params["erasure_col_readable"] = list(collections)
+
+    def sagas(started: str) -> str:
+        return (
+            "request_id IN (SELECT request_id FROM loom.audit_log"
+            " WHERE org = {erasure_org:String} AND namespace = '-'"
+            f" AND event_type = 'erasure.started' AND {started})"
+        )
+
+    term = _shown(
+        unshown,
+        unreadable if collections is not None else None,
+        sagas,
+        None if hidden else (lambda others: f" OR {others}"),
+    )
+    return term, params
+
+
+def erasure_rows_shown_by_org(
+    orgs: Sequence[str],
+    hidden: Sequence[tuple[str, str]],
+    collections: Sequence[tuple[str, str]] | None,
+) -> tuple[str, dict[str, Any]]:
+    """`erasure_rows_shown` for a read of the rows of several `orgs` in one statement: the
+    reader is hidden the `(org, namespace)` pairs `hidden` and reads of each org's
+    collections only the pairs `collections` names (None: every one). An erasure row under
+    `-` shows as `erasure_rows_shown` decides it for its own org's hidden names and
+    collections, and a row of no kind it lists shows only in an org where the reader is
+    hidden no name. No pair in `hidden` stands for every name, as `"*"` does for
+    `erasure_rows_shown`: a hidden set that could not be read answers 503 before this term
+    is built (`admin_routes._summary_hidden`)."""
+    if not hidden and collections is None:
+        return "", {}
+    in_orgs, bound = one_of("org", list(orgs), "erasure_orgs")
+    params: dict[str, Any] = {**bound, "erasure_saga_events": list(SAGA_EVENTS)}
+    hiding, bound = none_of("org", sorted({org for org, _ in hidden}), "erasure_hiding")
+    params.update(bound)
+    readable = ""
+    if collections is not None:
+        params["erasure_col_prefix"] = COLLECTION_PREFIX
+        readable, pairs = array_unfolded(
+            list(collections), "erasure_col_readable", of="Tuple(String, String)"
+        )
+        params.update(pairs)
+
+    def unreadable(names: str) -> str:
+        """Where `names` holds a collection the reader cannot read in the row's org."""
+        return (
+            f"arrayExists(n -> startsWith(n, {{erasure_col_prefix:String}})"
+            f" AND NOT has({readable}, (org, n)), {names})"
+        )
+
+    def unshown(names: str, *, speaker: bool) -> str:
+        """Where `names` holds a namespace hidden in the row's org, or for a speaker scope
+        a collection the reader cannot read there."""
+        named, bound = has_one_of(
+            f"arrayMap(n -> (org, n), {names})",
+            list(hidden),
+            "erasure_hidden",
+            of="Tuple(String, String)",
+        )
+        params.update(bound)  # every term binds the one set
+        terms = [named]
+        if speaker and collections is not None:
+            terms.append(unreadable(names))
+        return f"({' OR '.join(terms)})"
+
+    def sagas(started: str) -> str:
+        return (
+            "(org, request_id) IN (SELECT org, request_id FROM loom.audit_log"
+            f" WHERE {in_orgs} AND namespace = '-'"
+            f" AND event_type = 'erasure.started' AND {started})"
+        )
+
+    term = _shown(
+        unshown,
+        unreadable if collections is not None else None,
+        sagas,
+        lambda others: f" OR ({hiding} AND {others})",
+    )
+    return term, params
+
+
+def _shown(
+    unshown: Callable[..., str],
+    unreadable: Callable[[str], str] | None,
+    sagas: Callable[[str], str],
+    others: Callable[[str], str] | None,
+) -> str:
+    """The AND term that leaves out each erasure row under `-` a reader is not shown:
+    `unshown(names, speaker=...)` holds where a list of names holds one hidden from it,
+    `unreadable(names)` where one is a collection it cannot read (None: it reads every
+    one), `sagas(started)` holds for a saga's row whose `erasure.started` row meets
+    `started`, and `others(rows)`, given the condition that holds for a row of no kind
+    listed here, is the clause under which such a row shows (None: never)."""
+    started = f"NOT {unshown(_SCOPE_VALUE_NAMES, speaker=False)}"
+    if unreadable is not None:
         started += f" AND NOT ({_SCOPE_TYPE} = 'speaker' AND {unreadable(_SCOPE_VALUE_NAMES)})"
     # Each kind: (the condition that selects its rows, the condition under which one shows).
     kinds = [
-        (
-            "event_type IN {erasure_saga_events:Array(String)}",
-            "request_id IN (SELECT request_id FROM loom.audit_log"
-            " WHERE org = {erasure_org:String} AND namespace = '-'"
-            f" AND event_type = 'erasure.started' AND {started})",
-        ),
+        ("event_type IN {erasure_saga_events:Array(String)}", sagas(started)),
         (
             f"event_type = 'erasure.request' AND {_SCOPE_TYPE} = 'speaker'",
             f"NOT {unshown(_REQUEST_NAMES, speaker=True)}",
@@ -122,9 +213,9 @@ def erasure_rows_shown(
         ),
     ]
     shown = " OR ".join(f"(({rows}) AND {when})" for rows, when in kinds)
-    if not hidden:
-        shown += " OR NOT (" + " OR ".join(f"({rows})" for rows, _ in kinds) + ")"
-    return f" AND NOT ({under_dash} AND NOT ({shown}))", params
+    if others is not None:
+        shown += others("NOT (" + " OR ".join(f"({rows})" for rows, _ in kinds) + ")")
+    return f" AND NOT ({_UNDER_DASH} AND NOT ({shown}))"
 
 
-__all__ = ["SAGA_EVENTS", "erasure_rows_shown"]
+__all__ = ["SAGA_EVENTS", "erasure_rows_shown", "erasure_rows_shown_by_org"]

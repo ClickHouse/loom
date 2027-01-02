@@ -7284,20 +7284,42 @@ uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): th
 fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 A count of audit rows counts only those its caller would be served: the proposal
-decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
-records the `below_precision` gap of a document read or search at a past time counts. The
-statement reads each row's labels as the server judges them (`audit_label.LABELS_SQL`),
-none for a subject without `row_labels`, and the server judges each distinct label once,
-as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
-that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
-read is counted for no caller, and so is one that holds a per-item item entry, which
-`audit.list` judges by the decision the row's own key names. The retirements that gap
-counts beside the restore records (`loom.chunk_supersessions`, which holds no label
-column) are read under the names the request reads, its target and the shadows it may
-read, and count the same way: one counts only when the first chunk of the ingestion it
-retired passes the request's label condition, in the statement, as the document reads
-judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
-caller.
+decisions of `curator.status` (its `proposals` counts and `overridden_30d`), the restore
+records the `below_precision` gap of a document read or search at a past time counts, the
+rows `/v1/admin/audit.summary` counts for each event type with their first and last
+times, and the last activity `admin.users` and an evidence pack's `grants` file answer
+for each account, with the evidence of a person that a `human:` row gives
+(`admin_users._activity`). The statement reads each row's labels as the server judges them
+(`audit_label.LABELS_SQL`), none for a subject without `row_labels`, and the server judges
+each distinct label once, as it judges a row that carries it for `audit.list`
+(`audit_label.served`), as private work that adds nothing to `Server-Timing`
+(`audit_label.served_labels`). A label that cannot be read is counted for no caller, and
+so is one that holds a per-item item entry, which `audit.list` judges by the decision the
+row's own key names. A statement that reads the distinct labels of its rows reads every
+label that holds such an entry as `null` (`audit_label.COUNTED_LABELS_SQL`), so the reads
+of per-item decisions, whose labels each name their own item, make one label list and not
+one each. The admin summary and the last activity leave out, as an org-wide `audit.list`
+does, the rows of a restricted namespace the gate refuses the caller, of a namespace whose
+default label the request does not hold and of a collection it cannot read, and an erasure
+row under `-` that names one (`erasure_audit.erasure_rows_shown`, and
+`erasure_rows_shown_by_org` for the summary's orgs at once). Of the rows left each reads
+the label lists first, then counts or dates, in a second statement, only the rows whose
+list is served. Both bound the same unit, the label lists of that first read, at 50,000:
+the summary's pairs of an org and a label list in its window, and the last activity's
+lists of the actors it answers for, a page's in `admin.users` and the org's in the
+evidence pack. Each bound counts every list of the rows read, served or not, so a read
+passes it or not whatever labels the caller is served, and a row of a namespace the caller
+does not read counts toward no bound. Past it the summary answers 422 `SCOPE_TOO_LARGE`,
+`admin.users` answers no last activity and no count of active users and names
+`identity: last_active_unread` in `degraded`, and the evidence pack writes each grant's
+`last_active` null with `last_active_withheld` true. A label state that cannot be read
+answers the summary's 503, and withholds the listing's and the pack's last activity the
+same way. The retirements that gap counts beside the restore records
+(`loom.chunk_supersessions`, which holds no label column) are read under the names the
+request reads, its target and the shadows it may read, and count the same way: one counts
+only when the first chunk of the ingestion it retired passes the request's label
+condition, in the statement, as the document reads judge that ingestion, and one whose
+chunks are gone or stamped by an erasure counts for no caller.
 
 ### Legal hold counts
 
@@ -7547,24 +7569,28 @@ caller counts every row. Where the caller's label scope cannot be read,
   check answers as if the row were not stored. Each `knowledge.document.removed`,
   `.deferred` and `.purged` row a removal for good writes for a copy, one a copy, and each
   `erasure.hold_wait.finished` row, is read by every reader of the namespace too.
-- `knowledge.source.consolidate` counts the copies of several namespaces: the survivor's,
-  each retiring registration's, and those of the tenant's other registrations kept without
-  a reason, which the survivor's readiness counts. It answers the counts, and the outcome
-  and refusals they decide, only to a caller whose label scope read the removals and holds
-  every lapsed entry of each of them (`served_counts.copies_served`,
-  `LabelScope.leaves_out`), decided before any count is read; the shadows' label sets
-  decide nothing, since no copy is stored there. Any other caller's dry run reads no copy
-  and answers each count null with `counts_withheld: true`, and its confirm answers
-  `VALIDATION_FAILED` with `reason` `labels_leave_rows_out`. Removals it cannot judge serve
-  no caller, as `namespace_labels.short_scope` refuses: unread (`removals_unverified`)
-  noted `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
+- `knowledge.source.consolidate` counts the copies of several registrations: the
+  survivor's, each retiring registration's, and those of the tenant's other registrations
+  kept without a reason, which the survivor's readiness counts. A copy read per item lives
+  in a mirror under each item's list, which no label state vouches a caller reads, so while
+  one of them is read per item the counts go, as every count of a mirror's copies does,
+  only to a request that reads every copy (`context.reads_every_copy`: no principal, not
+  narrowed to an audience); any other is answered `read_per_item: true`, and its confirm
+  answers `VALIDATION_FAILED` with `reason` `read_per_item`. Otherwise it answers the
+  counts, and the outcome and refusals they decide, only to a caller whose label scope
+  read the removals and holds every lapsed entry of each of their namespaces
+  (`served_counts.copies_served`, `LabelScope.leaves_out`); the shadows' label sets decide
+  nothing, since no copy is stored there. Both are decided before any count is read. Any
+  other caller's dry run reads no copy and answers each count null with
+  `counts_withheld: true`, and its confirm answers `VALIDATION_FAILED` with `reason`
+  `labels_leave_rows_out`. Removals it cannot judge serve no caller, as
+  `namespace_labels.short_scope` refuses: unread (`removals_unverified`) noted
+  `label_scope_unread`, or past `label_removals_max` (`summary_unread`) noted
   `label_removals_past_bound`; the confirm answers 503 `label_state_unavailable`,
-  retryable. The labelled rows a per-item retirement leaves served to nobody sit in any namespace's shadow under
-  labels each item's list decides, so `labelled_rows` is counted only for a request with
-  no caller and in an org that may hold no labelled row. One refusal still reads rows the
-  caller may not read: `labels_not_repointable` refuses a caller answered the counts while
-  any labelled row of the org carries a per-item copy a collection-wide survivor holds,
-  since the retirement would serve that row to nobody
+  retryable. So the labelled rows a per-item retirement leaves served to nobody, which sit
+  in any namespace's shadow under labels each item's list decides, are counted, and
+  `labels_not_repointable` reads whether any labelled row of the org carries a per-item
+  copy a collection-wide survivor holds, only for a request that reads every copy
   ([consolidating duplicate registrations](document-sources.md#consolidating-duplicate-registrations)).
 
 ### Health counts
