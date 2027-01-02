@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator, Mapping
@@ -33,6 +34,7 @@ from bench.agent_command import (
     read_usage,
     run_command,
 )
+from bench.agent_watch import gone
 from bench.knowledge_outcomes_agent import run_agent
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +66,17 @@ PRINT_ENVIRONMENT = (
     "json.dump(reply, sys.stdout)\n"
 )
 PRINT_ARGUMENT = "import sys; sys.stdout.write(sys.argv[1])"
+# Starts a child that sleeps, names both processes in the file `argv[1]`, whole, then sleeps
+# too (`argv[2]` is `sleeps`) or exits with the child holding its standard output.
+STARTS_A_CHILD = (
+    "import os, subprocess, sys, time\n"
+    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+    "with open(sys.argv[1] + '.part', 'w') as f:\n"
+    "    f.write(f'{os.getpid()} {child.pid}')\n"
+    "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
+    "if sys.argv[2] == 'sleeps':\n"
+    "    time.sleep(600)\n"
+)
 
 
 def _ended(pid: int) -> bool:
@@ -94,6 +107,45 @@ def _kill(pids: list[int]) -> None:
         if not _ended(pid):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
+
+
+def _group(pgid: int) -> list[int]:
+    """The processes of group `pgid` that have not exited (Linux: reads /proc)."""
+    members = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            # After the name: the state, the parent's pid and the process group.
+            state, _, group = stat.read_text().rpartition(")")[2].split()[:3]
+        except (OSError, ValueError):
+            continue  # the process ended while the directory was read
+        if int(group) == pgid and state != "Z":
+            members.append(int(stat.parent.name))
+    return members
+
+
+async def _group_ended(pgid: int, within_s: float = 10.0) -> bool:
+    """On Linux, whether no process of group `pgid` is left within `within_s`; True elsewhere."""
+    if sys.platform != "linux":
+        return True
+    deadline = asyncio.get_running_loop().time() + within_s
+    while _group(pgid):
+        if asyncio.get_running_loop().time() > deadline:
+            return False
+        await asyncio.sleep(0.02)
+    return True
+
+
+def _named(path: Path) -> list[int]:
+    """The pids a process names in the file `path`, written whole; none before it is."""
+    return [int(pid) for pid in path.read_text().split()] if path.exists() else []
+
+
+async def _read_pids(path: Path, within_s: float = 30.0) -> list[int]:
+    deadline = asyncio.get_running_loop().time() + within_s
+    while not (pids := _named(path)):
+        assert asyncio.get_running_loop().time() < deadline, f"{path} was not written"
+        await asyncio.sleep(0.02)
+    return pids
 
 
 # ---- the two documents ----
@@ -322,6 +374,11 @@ async def test_the_token_is_nowhere_in_the_request_or_the_arguments(tmp_path: Pa
     holding = build_request({"case_id": "c1", "request": f"sign in with {AGENT}"}, None, BUDGET)
     with pytest.raises(ValueError, match="request"):
         await run_command(_py(touch, str(marker)), holding, env, 30, secrets=[ADMIN, AGENT])
+    # The guard's start passes LC_CTYPE as an argument (bench/agent_watch.py).
+    with pytest.raises(ValueError, match="LC_CTYPE"):
+        await run_command(
+            _py(touch, str(marker)), REQUEST, {**env, "LC_CTYPE": ADMIN}, 30, secrets=[ADMIN]
+        )
     assert not marker.exists()
 
     # The same command without a token does start: the marker is how a start shows.
@@ -351,6 +408,7 @@ async def test_an_empty_command_is_refused_and_a_missing_program_is_an_agent_err
     result = await run_command(f"{tmp_path}/no-such-agent --flag value", REQUEST, {}, 30)
     assert result.outcome == "agent_error" and result.reply is None
     assert result.program == "no-such-agent" and "--flag" not in result.detail
+    assert result.detail == "exit status 127: the command did not start: FileNotFoundError"
 
 
 async def test_a_command_that_exits_non_zero_is_an_agent_error() -> None:
@@ -419,18 +477,9 @@ async def test_a_reply_that_is_not_the_contract_is_an_agent_error(output: str) -
 async def test_a_command_past_its_time_budget_is_a_failed_task_and_its_processes_are_ended(
     tmp_path: Path,
 ) -> None:
-    # The command starts a child of its own and names both processes in a file.
-    script = (
-        "import os, subprocess, sys, time\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
-        "with open(sys.argv[1] + '.part', 'w') as f:\n"
-        "    f.write(f'{os.getpid()} {child.pid}')\n"
-        "os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
-        "time.sleep(600)\n"
-    )
     named = tmp_path / "pids"
     result = await run_command(
-        _py(script, str(named)), REQUEST, dict(os.environ), 1.0, grace_seconds=0.5
+        _py(STARTS_A_CHILD, str(named), "sleeps"), REQUEST, dict(os.environ), 1.0, grace_seconds=0.5
     )
     pids = [int(pid) for pid in named.read_text().split()]
     try:
@@ -484,8 +533,188 @@ async def test_eight_hanging_commands_are_all_ended_at_their_budget(
         results = await asyncio.wait_for(asyncio.gather(*runs), 120)
         assert [result.outcome for result in results] == ["over_budget"] * 8
         assert len(started) == 8 and await _all_ended(started)
+        # The started processes are the commands, each the leader of its group.
+        for pid in started:
+            assert await _group_ended(pid)
     finally:
         _kill(started)
+
+
+async def test_a_command_that_exits_leaving_a_child_on_its_output_is_over_budget(
+    tmp_path: Path,
+) -> None:
+    named = tmp_path / "pids"
+    result = await run_command(
+        _py(STARTS_A_CHILD, str(named), "exits"), REQUEST, dict(os.environ), 1.0, grace_seconds=0.5
+    )
+    pids = [int(pid) for pid in named.read_text().split()]
+    try:
+        assert result.outcome == "over_budget" and result.reply is None
+        assert len(pids) == 2 and await _all_ended(pids)
+        assert await _group_ended(pids[0])
+    finally:
+        _kill(pids)
+
+
+# ---- the caller's death ----
+
+# A stand-in for the process that runs the agents: it runs one command through run_command
+# and, given a file name, forks a child with no exec once the command has named its
+# processes, which holds every descriptor the caller held, and names it there.
+CALLER = """\
+import asyncio, os, sys, time
+from bench.agent_command import build_request, run_command
+
+cmd, named, forked = sys.argv[1:]
+request = build_request({"case_id": "c1"}, None, {"max_seconds": 600, "max_calls": 0})
+
+
+async def main():
+    run = asyncio.ensure_future(run_command(cmd, request, dict(os.environ), 600))
+    if forked:
+        while not os.path.exists(named):
+            await asyncio.sleep(0.02)
+        child = os.fork()
+        if child == 0:
+            time.sleep(30)
+            os._exit(0)
+        with open(forked + ".part", "w") as f:
+            f.write(str(child))
+        os.replace(forked + ".part", forked)
+    await run
+
+
+asyncio.run(main())
+"""
+
+
+async def _kill_the_caller(tmp_path: Path, agent: str, fork: bool) -> tuple[list[int], list[int]]:
+    """Start the stand-in caller on STARTS_A_CHILD, SIGKILL it once the command has named
+    its processes and answer them, with the forked child when `fork`."""
+    named, forked = tmp_path / "pids", tmp_path / "forked"
+    cmd = _py(STARTS_A_CHILD, str(named), agent)
+    caller = await asyncio.create_subprocess_exec(
+        *[sys.executable, "-c", CALLER, cmd, str(named), str(forked) if fork else ""],
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdin=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        pids = await _read_pids(named)
+        holders = await _read_pids(forked) if fork else []
+    finally:
+        caller.kill()
+        await caller.wait()
+    return pids, holders
+
+
+@pytest.mark.parametrize("agent", ["sleeps", "exits"], ids=["agent-running", "agent-exited"])
+async def test_the_command_s_group_ends_when_the_process_that_ran_it_is_killed(
+    tmp_path: Path, agent: str
+) -> None:
+    pids: list[int] = []
+    try:
+        pids, _ = await _kill_the_caller(tmp_path, agent, fork=False)
+        # The command and its child; the guard beside them is in the same group.
+        assert await _all_ended(pids, within_s=5.0)
+        assert await _group_ended(pids[0], within_s=5.0)
+    finally:
+        _kill(pids)
+        if pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pids[0], signal.SIGKILL)
+
+
+async def test_the_command_s_group_ends_when_a_forked_child_of_the_caller_outlives_it(
+    tmp_path: Path,
+) -> None:
+    # The child holds the write end of the pipe whose end the guard waits for: the guard
+    # sees the caller's pid go instead.
+    pids: list[int] = []
+    holders: list[int] = []
+    try:
+        pids, holders = await _kill_the_caller(tmp_path, "sleeps", fork=True)
+        assert holders and not _ended(holders[0])
+        assert await _all_ended(pids, within_s=5.0)
+        assert await _group_ended(pids[0], within_s=5.0)
+    finally:
+        _kill(pids + holders)
+        if pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pids[0], signal.SIGKILL)
+
+
+def test_the_guard_reads_the_pipe_s_end_or_a_free_pid_as_the_caller_gone() -> None:
+    life, alive = os.pipe()
+    try:
+        assert not gone(life, os.getpid(), 0.05)
+        # A child already collected: its pid names no process.
+        child = subprocess.Popen(["true"])
+        child.wait()
+        assert gone(life, child.pid, 0.05)
+        os.close(alive)
+        alive = -1
+        assert gone(life, os.getpid(), 0.05)
+    finally:
+        os.close(life)
+        if alive != -1:
+            os.close(alive)
+
+
+LINUX_ONLY = pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+# The command's pid, process group and session, and its environment as it was started.
+PRINT_IDS_AND_ENVIRON = (
+    "import json, os, sys\n"
+    f"reply = {_reply()!r}\n"
+    "with open('/proc/self/environ', 'rb') as f:\n"
+    "    entries = f.read().split(b'\\0')[:-1]\n"
+    "reply['answer'] = {\n"
+    "    'ids': [os.getpid(), os.getpgrp(), os.getsid(0)],\n"
+    "    'environment': dict(entry.decode().split('=', 1) for entry in entries),\n"
+    "}\n"
+    "json.dump(reply, sys.stdout)\n"
+)
+# Python sets LC_CTYPE when the locale is C or POSIX, adding it or overwriting it.
+LOCALES = {
+    "no locale": {},
+    "LANG=C": {"LANG": "C"},
+    "LC_CTYPE=C": {"LC_CTYPE": "C"},
+    "LC_CTYPE=C.UTF-8": {"LC_CTYPE": "C.UTF-8"},
+}
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize("locale", LOCALES.values(), ids=LOCALES.keys())
+async def test_the_command_leads_its_group_with_exactly_the_environment_it_was_given(
+    monkeypatch: pytest.MonkeyPatch, locale: dict[str, str]
+) -> None:
+    started: list[int] = []
+    real_exec = asyncio.create_subprocess_exec
+
+    async def recording_exec(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        process = await real_exec(*args, **kwargs)
+        started.append(process.pid)
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", recording_exec)
+    env = {"PATH": os.environ["PATH"], "EXAMPLE_SETTING": "example value", **locale}
+    result = await run_command(_py(PRINT_IDS_AND_ENVIRON), REQUEST, env, 30)
+
+    assert result.reply is not None, result.detail
+    assert result.reply["answer"]["ids"] == started * 3
+    assert result.reply["answer"]["environment"] == env
+
+
+@LINUX_ONLY
+async def test_the_command_ignores_and_blocks_the_signals_a_direct_start_leaves_it() -> None:
+    show = shlex.join(["sh", "-c", "grep -E '^Sig(Blk|Ign)' /proc/self/status >&2; exit 3"])
+    direct = await asyncio.create_subprocess_exec(
+        *shlex.split(show), stderr=asyncio.subprocess.PIPE, start_new_session=True
+    )
+    _, errors = await direct.communicate()
+    assert direct.returncode == 3 and b"SigIgn" in errors
+
+    result = await run_command(show, REQUEST, dict(os.environ), 30)
+    assert result.detail == f"exit status 3: {errors.decode()}"
 
 
 # ---- the shipped agent ----

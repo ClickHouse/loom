@@ -3147,6 +3147,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   killed in flight, at the stop or at `--agent-seconds`, is priced from its usage file,
   which misses the model call it was in: the results' spend misses one call for each such
   run, and those killed at `--agent-seconds` before the stop widen the margin by that call.
+  The agents end with the answers' process, so answers killed or out of memory leave no
+  agent spending where no meter reads it; the runs in flight when they died are missing
+  from the spend and widen the margin by at most `--agent-concurrency` runs at
+  `--agent-run-usd` each.
 
 #### Rung H2
 
@@ -5330,9 +5334,9 @@ request that holds one before the command starts.
 
 ### Outcomes
 
-`run_command(cmd, request, env, max_seconds, secrets=...)` splits the command line without
-a shell, runs it in a process group of its own, writes the request to its standard input
-and answers one of three outcomes:
+`run_command(cmd, request, env, max_seconds, secrets=...)` splits the command line without a
+shell, runs it as the leader of a session and process group of its own, writes the request
+to its standard input and answers one of three outcomes:
 
 | Outcome       | When                                                                                                                      | Reads as                         |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
@@ -5345,13 +5349,16 @@ and standard error have ended. A command whose first process exits while a proce
 started still holds either open is not complete: the task runs until `max_seconds` and is
 `over_budget`, so a command ends what it started before it exits. Whatever the outcome,
 the process group is killed before the call returns, so no process of the group outlives
-it; a process that left the group is not ended. The result names the program (the base
-name of the first argument, never the arguments), the seconds the run took and, for the
-two failures, why: the detail ends with the last 2,000 characters of standard error, with
-every token replaced by `***`. A harness prices a run that ends with no reply, a failure or
-a run it cancelled, from its usage file (`usage_file`), which holds the model calls that
-completed: a call the command was in when it was killed is not counted. Process groups and
-signals are POSIX: the module runs on Linux and macOS.
+it; a process that left the group is not ended. A guard process in the group
+(`bench/agent_watch.py`) kills the group once the calling process is gone, killed or out of
+memory included, within a second, so no command runs on after its caller. A command that
+does not start exits with status 127, naming the error on standard error. The result names
+the program (the base name of the first argument, never the arguments), the seconds the run
+took and, for the two failures, why: the detail ends with the last 2,000 characters of
+standard error, with every token replaced by `***`. A harness prices a run that ends with no
+reply, a failure or a run it cancelled, from its usage file (`usage_file`), which holds the
+model calls that completed: a call the command was in when it was killed is not counted.
+Process groups and signals are POSIX: the module runs on Linux and macOS.
 
 ### The run label
 
