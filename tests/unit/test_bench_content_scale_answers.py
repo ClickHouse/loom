@@ -3,6 +3,7 @@ directory and the embedder are fakes, and the windows' read runs on clickhouse-l
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
 import json
@@ -19,6 +20,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from bench import agent_command
 from bench import beir_knowledge as beir
 from bench import content_scale_agents as agents
 from bench import content_scale_answers as answers
@@ -929,12 +931,20 @@ def test_the_tasks_take_every_test_query_of_the_sets_in_turn_the_same_for_a_seed
 
 
 MODEL = next(iter(cost_accumulator.PRICE_PER_1K_TOKENS))
-# A scripted agent of the contract: it searches once through its endpoint's tool and relies
-# on the first passage served, or on none when its search fails, or exits 1 for a request
-# whose text asks it to.
+# A scripted agent of the contract: it keeps its usage file around one model call, then
+# searches once through its endpoint's tool and relies on the first passage served, or on
+# none when its search fails, or exits 1 after its model call for a request whose text
+# asks it to.
 AGENT = """
 import json, os, sys, urllib.request
 request = json.load(sys.stdin)
+def used(calls):
+    usage = {"calls": calls, "input_tokens": 1000 * calls, "output_tokens": 100 * calls}
+    with open(request["usage_file"] + ".part", "w") as f:
+        json.dump({"models": [MODEL], "usage": usage}, f)
+    os.replace(request["usage_file"] + ".part", request["usage_file"])
+used(0)
+used(1)
 if "crash" in request["task"]["request"]:
     sys.exit(1)
 endpoint = request["endpoint"]
@@ -1044,7 +1054,7 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
     assert by_query["q1"] == {"set": "arguana", "query": "q1", "shard": True, "today": True}
     assert by_query["q2"] == {"set": "arguana", "query": "q2", "shard": False, "today": True}
     assert by_query["q3"] == {"set": "arguana", "query": "q3", "shard": None, "today": None}
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [2, 1, 2, 0]
     assert row["verdict"] == "unresolved"
     # Each search at the page the agent sent, fusing what knowledge.search fuses for it.
@@ -1052,27 +1062,28 @@ async def test_the_agents_run_on_both_paths_and_their_dollars_join_the_spend(
         (load.ORG, "ns6", agents.PAGE, fused_rows(agents.PAGE))
     }
     assert {p for _, _, p, _, _ in searched} == {reader.principals}
-    # Four replies, each 1,000 tokens in and 100 out, priced at the table's rates, beside the
+    # Four replies and two crashed runs, each one model call of 1,000 tokens in and 100 out,
+    # the crashed ones read from their usage files, priced at the table's rates, beside the
     # spend an earlier run saved.
     one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
     earlier_entry, spend = results["spend"]
     assert earlier_entry == earlier
     assert spend["what"] == "rung H1's answers, run r1: the agents' model calls"
-    assert spend["dollars"] == pytest.approx(4 * one) and spend["hours"] == 0.0
-    # Saved as each reply arrives, before the row is written.
-    arrived = [r["spend"][1]["dollars"] for r in saved[:4]]
-    assert arrived == pytest.approx([one, 2 * one, 3 * one, 4 * one])
-    assert all(gates.ANSWER_AGENTS not in r["answers"] for r in saved[:4])
+    assert spend["dollars"] == pytest.approx(6 * one) and spend["hours"] == 0.0
+    # Saved as each run ends, before the row is written.
+    arrived = [r["spend"][1]["dollars"] for r in saved[:6]]
+    assert arrived == pytest.approx([n * one for n in range(1, 7)])
+    assert all(gates.ANSWER_AGENTS not in r["answers"] for r in saved[:6])
     assert saved[-1] == results
     found = gates.spend("H1", {"spend": saved[-1]["spend"]}, gates.Model())
-    assert f"run r1: the agents' model calls: ${4 * one:,.0f}" in found.checks[0].detail
+    assert f"run r1: the agents' model calls: ${6 * one:,.0f}" in found.checks[0].detail
     assert "run r0: the agents' model calls: $2" in found.checks[0].detail
 
 
 async def test_no_agents_row_is_written_when_no_agent_searched_the_shard_paths_tool(
     monkeypatch, tmp_path
 ) -> None:
-    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
         spent(0.25)
         return {"verdict": "pass", "detail": "no task searched"}
 
@@ -1107,7 +1118,7 @@ async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reach
 ) -> None:
     replies: list[float] = []
 
-    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
         for _ in range(10):
             replies.append(0.25)
             spent(0.25)
@@ -1133,6 +1144,60 @@ async def test_the_agents_stop_with_no_row_once_the_runs_spend_with_theirs_reach
     assert len(replies) == 4
     assert gates.ANSWER_AGENTS not in results["answers"]
     assert [e["dollars"] for e in saved[-1]["spend"]] == [1.0, 1.0]
+
+
+def test_the_agents_stop_at_the_cap_the_guard_recorded_whatever_their_own_meter_reads(
+    tmp_path,
+) -> None:
+    run = _kept_run(tmp_path, spent=80.0, cap=100.0, at=time.time())
+    answers.held(str(run), KEPT_PRICES, {"spend": []})  # $80 of the $100 on their meter
+    # The guard reached the cap with a spend file the answers do not read, and saved it
+    # before its drop, whose waits leave the services kept meanwhile.
+    found = json.loads(run.read_text())
+    found["spend_cap"]["reached"] = 104.0
+    run.write_text(json.dumps(found))
+
+    reached = r"its spend, \$104\.00, reached --spend-cap-usd 100\.00"
+    with pytest.raises(answers.Stopped, match=f"^stopped at the spend cap: {reached}$"):
+        answers.held(str(run), KEPT_PRICES, {"spend": []})
+
+
+async def test_the_runs_a_stop_at_the_cap_cancels_leave_their_dollars_in_the_saved_spend(
+    monkeypatch, tmp_path
+) -> None:
+    one = cost_accumulator.turn_cost_usd(MODEL, input_tokens=1000, output_tokens=100)
+    usage = {"calls": 1, "input_tokens": 1000, "output_tokens": 100}
+    second_in_flight = asyncio.Event()
+
+    def keep(usage_file: str) -> None:
+        Path(usage_file).write_text(json.dumps({"models": [MODEL], "usage": usage}))
+
+    async def agent_run(task, served, held, args, usage_file) -> agent_command.CommandResult:
+        keep(usage_file)
+        if served.base_url.endswith("/1"):
+            # The second task's shard run is in its second model call when it is cancelled.
+            second_in_flight.set()
+            await asyncio.sleep(600)
+        await second_in_flight.wait()
+        reply = {"relied_on": [], "models": [MODEL], "usage": usage}
+        return agent_command.CommandResult("reply", "agent", 0.1, reply=reply)
+
+    monkeypatch.setattr(agents, "agent_run", agent_run)
+    monkeypatch.setattr(answers, "time", SimpleNamespace(time=lambda: 0.0))
+    # The run's $80 and no hour kept: the first reply's dollars reach the cap.
+    args = _agent_args(_kept_run(tmp_path, spent=80.0, cap=80.0 + one / 2))
+    results: dict[str, Any] = {"answers": {}, "spend": []}
+    saved: list[dict[str, Any]] = []
+    today = agents.Served("http://answers.invalid", "today-token")
+
+    stopped = "^the agents' tasks wrote no row: stopped at the spend cap: "
+    with pytest.raises(SystemExit, match=stopped):
+        await answers.h1_agents(
+            args, _placed_entry(3, "ns6", 60), _one_reader_set(), today, results, saved.append
+        )
+
+    # The reply that reached the cap, and the call the cancelled run's usage file holds.
+    assert [e["dollars"] for e in saved[-1]["spend"]] == pytest.approx([2 * one])
 
 
 async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_on(
@@ -1181,7 +1246,7 @@ async def test_the_agents_stop_with_no_row_once_a_drop_took_a_service_they_run_o
     assert saved[-1]["spend"][0]["dollars"] == pytest.approx(one)
 
 
-@pytest.mark.parametrize("when", ["before", "no-reply"])
+@pytest.mark.parametrize("when", ["before", "after-the-last-run"])
 async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
     when, monkeypatch, tmp_path
 ) -> None:
@@ -1193,8 +1258,8 @@ async def test_the_agents_read_a_drop_before_they_start_and_once_they_end(
         del found["kept"]
         run.write_text(json.dumps(found))
 
-    async def ran(tasks, want, served, args, spent) -> dict[str, Any]:
-        # Its runs ended with no reply, so `spent` read no meter.
+    async def ran(tasks, want, served, args, spent, record) -> dict[str, Any]:
+        # A drop after its last run's `spent` read the meter.
         started.append("tasks")
         drop_all()
         return {"verdict": "fail", "detail": "every shard run failed"}
@@ -1252,7 +1317,7 @@ async def test_a_run_todays_server_left_unanswered_is_broken_and_stops_the_tasks
     # replied, and once the broken tasks pass a tenth of the three asked no other starts.
     row = results["answers"][gates.ANSWER_AGENTS]
     assert [t["today"] for t in row["per_task"]] == [None, None]
-    counts = [row[k] for k in ("tasks", "broken", "unread_runs", "unanswered_runs")]
+    counts = [row[k] for k in ("tasks", "broken", "unreplied_runs", "unanswered_runs")]
     assert counts == [0, 2, 0, 2]
     assert row["verdict"] == "unresolved"
 

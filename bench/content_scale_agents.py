@@ -4,8 +4,8 @@ once with its one search tool on each path, and the verdict of the pairs (`paire
 The shard path's tool is served by this process (`tool_app`, `serving`). Today's
 `knowledge.search` is asked once before anything is written (`today_probe`), and this
 process relays the agents' calls to it, noting the runs in which it left a call unanswered
-(`relay_app`, `Unanswered`). Each reply's model dollars are priced from its usage
-(`reply_usd`).
+(`relay_app`, `Unanswered`). Each run's model dollars are priced from its reply's usage, or
+from the usage file a run that ended with no reply kept (`reply_usd`, `unreplied_usd`).
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import asyncio
 import contextlib
 import os
 import socket
+import sys
+import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -158,6 +160,39 @@ def reply_usd(reply: Mapping[str, Any]) -> float:
     )
 
 
+class Unread(ValueError):
+    """An agent's run that ended with no reply and no usage file to price it from: its
+    spend could not be counted."""
+
+
+def unreplied_usd(task: Task, path: str, usage_file: str, held: Sequence[str]) -> float:
+    """The model dollars of `task`'s run on `path` that ended with no reply, priced from
+    the usage file it kept (`agent_command.read_usage`, which quotes a file it refuses with
+    the tokens `held` replaced): Unread when it kept none, or one outside the contract,
+    since under the contract every command writes it first, before anything else."""
+    run = f"task {task.set}/{task.query_id}'s run on the {path} path ended with no reply"
+    try:
+        usage = agent_command.read_usage(usage_file, held)
+    except agent_command.ReplyError as e:
+        raise Unread(f"{run}: {e}: its spend cannot be counted") from e
+    if usage is None:
+        raise Unread(f"{run} and no usage file: its spend cannot be counted")
+    return reply_usd(usage)
+
+
+def _cancelled(
+    task: Task, path: str, usage_file: str, held: Sequence[str], record: Callable[[float], None]
+) -> None:
+    """The dollars of `task`'s run on `path`, cancelled in flight, handed to `record`; a run
+    whose usage file prices nothing is named on stderr, as the tasks are stopping anyway."""
+    try:
+        usd = unreplied_usd(task, path, usage_file, held)
+    except ValueError as e:  # Unread or Unpriced
+        print(f"model dollars not counted: {e}", file=sys.stderr)
+        return
+    record(usd)
+
+
 def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> dict[str, Any]:
     """The agents' verdict from each task's success on the shard path and on today's:
     `pass` when the paired bootstrap's lower bound of the shard path minus today's, in
@@ -196,11 +231,12 @@ def agents_row(pairs: Sequence[tuple[bool, bool]], broken: int, asked: int) -> d
 
 
 async def agent_run(
-    task: Task, served: Served, held: Sequence[str], args: argparse.Namespace
+    task: Task, served: Served, held: Sequence[str], args: argparse.Namespace, usage_file: str
 ) -> agent_command.CommandResult:
-    """`task` run once by the agent command with the search tool `served`. Both paths send
-    the same request but for its endpoint's address: today's org and the set's namespace
-    there, whose name the shard path's tool reads as the set."""
+    """`task` run once by the agent command with the search tool `served`, keeping its
+    usage in `usage_file`. Both paths send the same request but for its endpoint's address
+    and usage file: today's org and the set's namespace there, whose name the shard path's
+    tool reads as the set."""
     endpoint = {
         "base_url": served.base_url,
         "org": args.org,
@@ -213,6 +249,7 @@ async def agent_run(
         {"request": task.text, "instruction": INSTRUCTION},
         endpoint,
         {"max_seconds": args.agent_seconds, "max_calls": args.agent_calls},
+        usage_file,
     )
     env = agent_command.child_environment(os.environ, held, served.token, served.base_url, args.org)
     return await agent_command.run_command(
@@ -226,28 +263,38 @@ async def paired_runs(
     served: Mapping[str, Served],
     args: argparse.Namespace,
     spent: Callable[[float], None],
+    record: Callable[[float], None],
 ) -> dict[str, Any]:
     """The first `want` of `tasks` run by the agent command once on each path `served`,
     `--agent-concurrency` tasks at once, and the verdict of each task's pair
     (`agents_row`). Task `i`'s run reaches a path's tool under `/{i}` (`ROUTE`), and a run
     whose path left a call unanswered is broken. A task broken on either path is left out
     and replaced by the next of `tasks`, while the broken ones stay within `BROKEN_MAX` of
-    `want`; past it no task starts and the verdict is unresolved. Each reply's model
-    dollars go to `spent` as it arrives; a run that ended with no reply leaves its dollars
-    unread, and is counted."""
+    `want`; past it no task starts and the verdict is unresolved. Each run's model dollars
+    go to `spent` as it ends: its reply's, else its usage file's (`unreplied_usd`, Unread
+    for a run with neither). A run cancelled in flight, as the others are once one raises,
+    hands its usage file's dollars to `record`, which must not raise. The usage files are in
+    a temporary directory, removed once the tasks end or stop."""
     held = [s.token for s in served.values()]
     outcomes: dict[int, dict[str, bool | None]] = {}
-    unread = unanswered = 0
+    unreplied = unanswered = 0
 
     async def one(i: int) -> None:
-        nonlocal unread, unanswered
+        nonlocal unreplied, unanswered
         found: dict[str, bool | None] = {}
         for path in PATHS:
             tool = served[path]
             reached = replace(tool, base_url=f"{tool.base_url}/{i}")
-            result = await agent_run(tasks[i], reached, held, args)
+            usage_file = os.path.join(usage_dir, f"{i}-{path}.json")
+            try:
+                result = await agent_run(tasks[i], reached, held, args, usage_file)
+            except asyncio.CancelledError:
+                # The command's process group is killed by now, so its file is final.
+                _cancelled(tasks[i], path, usage_file, held, record)
+                raise
             if result.reply is None:
-                unread += 1
+                unreplied += 1
+                spent(unreplied_usd(tasks[i], path, usage_file, held))
             else:
                 spent(reply_usd(result.reply))
             found[path] = cited(result, tasks[i].relevant)
@@ -263,16 +310,17 @@ async def paired_runs(
         return broken() <= BROKEN_MAX * want
 
     paired = 0
-    while paired < want and len(outcomes) < len(tasks) and within():
-        start = len(outcomes)
-        more = range(start, min(start + want - paired, len(tasks)))
-        # A task is taken as a slot frees (`load.bounded`): none starts past the share.
-        await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
-        paired = len(outcomes) - broken()
+    with tempfile.TemporaryDirectory(prefix="agents-usage-") as usage_dir:
+        while paired < want and len(outcomes) < len(tasks) and within():
+            start = len(outcomes)
+            more = range(start, min(start + want - paired, len(tasks)))
+            # A task is taken as a slot frees (`load.bounded`): none starts past the share.
+            await load.bounded((one(i) for i in more if within()), args.agent_concurrency)
+            paired = len(outcomes) - broken()
     ran = [outcomes[i] for i in range(len(outcomes))]
     pairs = [(bool(o["shard"]), bool(o["today"])) for o in ran if None not in o.values()]
     row = agents_row(pairs, broken(), want)
-    row["unread_runs"] = unread
+    row["unreplied_runs"] = unreplied
     row["unanswered_runs"] = unanswered
     row["per_task"] = [
         {"set": t.set, "query": t.query_id, **o}
