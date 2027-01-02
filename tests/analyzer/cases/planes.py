@@ -2251,6 +2251,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import embeddings as E
 
     await E.live_vectors(ORG, NS, [(AGENT, "u1", "s1", "k1")], model="m", ch=ch)
+    await E.vector_models(
+        ORG, NS, (AGENT, "u1", "s1", "k1"), "a" * 64, ["billing", "refund"], ch=ch
+    )
 
 
 _FAILED_BATCH = {
