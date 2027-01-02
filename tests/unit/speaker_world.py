@@ -14,7 +14,7 @@ import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -460,6 +460,13 @@ class World:
     holding: dict[str, list[MemoryKey]] = field(default_factory=dict)
     # the decision keys whose row no read serves (deleted, or in a status none serves)
     unserved: set[MemoryKey] = field(default_factory=set)
+    # key -> whether its head under the namespace's name, and under its other name, is a
+    # tombstone (a delete's or a move's); otherwise the head under the name it is not
+    # stored under is the move's tombstone and the other lives
+    tombstones: dict[MemoryKey, tuple[bool, bool]] = field(default_factory=dict)
+    # the decision keys whose edges no longer serve: the walk does not find them, and a
+    # read of every edge of a key, any state, still does
+    edges_off: set[MemoryKey] = field(default_factory=set)
     # each change to a kept decision: (what, key, its argument); the records a rewrite
     # leaves and the edges a version stamp leaves; key -> what a kept decision still holds
     # by census key, and each page of kept decisions the census read
@@ -1108,10 +1115,25 @@ class World:
         ) -> list[LineageEdge]:
             w.calls.append(f"edges:{doc_namespace}:{','.join(sorted(set(uris)))}")
             return [
-                mined_edge(f, doc_namespace, u, rev, turn, said(doc_namespace, u, rev, turn))
+                edge(f, doc_namespace, u, rev, turn)
                 for u in sorted(set(uris))
                 for f, rev, turn in w.mined.get((doc_namespace, u), [])
             ]
+
+        def edge(f: FoundDecision, doc_ns: str, uri: str, rev: int, turn: int) -> LineageEdge:
+            e = mined_edge(f, doc_ns, uri, rev, turn, said(doc_ns, uri, rev, turn))
+            return replace(e, state="deleted") if f.key in w.edges_off else e
+
+        async def edges_of_decisions(
+            org: str, keys: Sequence[MemoryKey], **kw: Any
+        ) -> dict[MemoryKey, list[LineageEdge]]:
+            w.calls.append("edges_of_decisions")
+            out: dict[MemoryKey, list[LineageEdge]] = {}
+            for (doc_ns, uri), mined in sorted(w.mined.items()):
+                for f, rev, turn in mined:
+                    if f.key in keys:
+                        out.setdefault(f.key, []).append(edge(f, doc_ns, uri, rev, turn))
+            return out
 
         async def turn_maps(
             org: str, ns: str, pairs: Sequence[tuple[str, int]]
@@ -1224,24 +1246,37 @@ class World:
         async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Any]:
             w.calls.append("head_rows")
 
-            def head(version: int | None, actor: str, served: bool) -> Any:
-                return None if version is None else speaker_decisions.Head(version, actor, served)
+            def head(version: int | None, actor: str, tombstone: bool) -> Any:
+                if version is None:
+                    return None
+                return speaker_decisions.Head(version, actor, tombstone)
 
             out = {}
             for k in keys:
-                # A head a read serves, unless no row of the key is one (`unserved`).
                 at, there = w.decision_heads.get(k, (None, None))
+                apart = w.decision_stored.get(k, (k[0], 0))[0] != k[0]
+                here_gone, there_gone = w.tombstones.get(k, (apart, not apart))
                 out[k] = (
-                    head(at, w.head_actors_here.get(k, ""), k not in w.unserved),
-                    head(there, w.head_actors.get(k, ""), k not in w.unserved),
+                    head(at, w.head_actors_here.get(k, ""), here_gone),
+                    head(there, w.head_actors.get(k, ""), there_gone),
                 )
             return out
 
         async def written_since(
-            org: str, keys: Collection[MemoryKey], since: int, *, here: bool = False
+            org: str, keys: Collection[MemoryKey], since: int, *, here: bool = False, **kw: Any
         ) -> set[MemoryKey]:
             written = w.people_written_here if here else w.people_written
             return {k for k in keys if written.get(k, 0) > since}
+
+        async def content_written_since(
+            org: str, keys: Collection[MemoryKey], since: int
+        ) -> set[MemoryKey]:
+            # A person's versions in either history are content: a tombstone is none.
+            w.calls.append("content_written_since")
+            newest = {
+                k: max(w.people_written.get(k, 0), w.people_written_here.get(k, 0)) for k in keys
+            }
+            return {k for k in keys if newest[k] > since}
 
         async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:
             w.calls.append("moved_back")
@@ -1508,6 +1543,8 @@ class World:
         monkeypatch.setattr(speaker_decisions, "stored_rows", decision_rows)
         monkeypatch.setattr(speaker_decisions, "head_rows", head_rows)
         monkeypatch.setattr(speaker_decisions, "written_since", written_since)
+        monkeypatch.setattr(speaker_decisions, "content_written_since", content_written_since)
+        monkeypatch.setattr(decision_sources, "edges_of_decisions", edges_of_decisions)
         monkeypatch.setattr(speaker_decisions, "moved_back", moved_back)
         monkeypatch.setattr(outside_rows, "record", record_outside)
         monkeypatch.setattr(outside_rows, "for_person", for_person)

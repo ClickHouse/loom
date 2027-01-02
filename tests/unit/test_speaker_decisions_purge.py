@@ -6,7 +6,10 @@ answers the keys still unconfirmed for the caller to keep.
 A defect these fail on: a first call that leaves a key answered as done, a confirmed key
 purged again, a wait past the bound, a busy mutation table spun on without a pause, a key
 written since its judgement purged, or taken for one whose purge waits, or a purge begun
-stopped by a record written at the key with no row."""
+stopped by a record written at the key with no row; a key taken for one with no row left
+while a head of it lives, or for one no person wrote in since a bound while their version
+with content stands in either history, or read so under Postgres before ClickHouse holds
+what the authority committed."""
 
 from __future__ import annotations
 
@@ -324,6 +327,105 @@ async def test_a_decision_moved_back_is_one_whose_row_there_is_a_moves_tombstone
 
     monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
     assert await speaker_decisions.moved_back("o", [_A, _B, _c, _d, _e], 10) == {_A}
+
+
+async def test_a_head_is_read_with_whether_it_is_a_tombstone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`head_rows` answers each head under both names with whether it is a tombstone, a
+    delete's or a move's, whatever its status; `tombstoned` holds when each head is one or
+    gone, and fails for a key with a head that lives under either name, a row no read
+    serves (rejected) included."""
+    _c, _d = (replace_key(_A, k) for k in ("decision:c", "decision:d"))
+
+    def row(version: int, *, gone: bool, status: str = "active") -> Any:
+        at = "2026-10-03 09:00:00" if gone else None
+        return SimpleNamespace(version=version, actor="human:ben", tombstoned_at=at, status=status)
+
+    here = {
+        ("o", *_A): row(5, gone=True),
+        ("o", *_B): row(6, gone=False),
+        ("o", *_c): row(7, gone=True),
+    }
+    there = {
+        ("o", *_A): row(8, gone=True),
+        ("o", *_B): row(9, gone=True),
+        ("o", *_c): row(9, gone=False, status="rejected"),
+    }
+
+    async def heads(idents: Any, **kw: Any) -> Any:
+        assert kw == {"sequential": True, "include_tombstoned": True}
+        return {i: here[i] for i in idents if i in here}
+
+    async def rows_under_other_name(idents: Any) -> Any:
+        return {i: there[i] for i in idents if i in there}
+
+    monkeypatch.setattr(speaker_decisions, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(decision_purge, "rows_under_other_name", rows_under_other_name)
+    read = await speaker_decisions.head_rows("o", [_A, _B, _c, _d])
+    Head = speaker_decisions.Head
+    assert read == {
+        _A: (Head(5, "human:ben", True), Head(8, "human:ben", True)),
+        _B: (Head(6, "human:ben", False), Head(9, "human:ben", True)),
+        _c: (Head(7, "human:ben", True), Head(9, "human:ben", False)),
+        _d: (None, None),
+    }
+    assert [speaker_decisions.tombstoned(read[k]) for k in (_A, _B, _c, _d)] == [
+        True,
+        False,
+        False,
+        True,
+    ]
+    assert speaker_decisions.tombstoned((None, Head(9, "human:ben", True)))
+    assert not speaker_decisions.tombstoned((Head(5, "worker:x", False), None))
+
+
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+async def test_content_a_person_wrote_since_is_read_under_both_names(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """`content_written_since` reads the history under the shadow's name and under the
+    namespace's name for a version a person wrote above the bound that is no tombstone
+    (`written_by_people` with `content`), of the extractor's keys alone; under the
+    Postgres authority after the wait at both names' delivery barrier, answering None
+    when a delivery is owed past it."""
+    from server.memory.app.search import pg_validation
+
+    a, b, c = (("eng", EXTRACTOR_AGENT, "-", "-", f"decision:{k}") for k in "abc")
+    person = ("eng", "bot", "u1", "-", "decision:d")
+    reads: list[tuple[str, list[str], dict[str, Any]]] = []
+    waits: list[list[str]] = []
+
+    async def written_by_people(org: str, ns: str, keys: list[str], **kw: Any) -> set[str]:
+        reads.append((ns, list(keys), kw))
+        return {"decision:a"} if kw["own_name"] else {"decision:c"}
+
+    owed = [False]
+
+    async def admit_review_rows(org: str, names: list[str], **kw: Any) -> bool:
+        waits.append(list(names))
+        if owed[0]:
+            raise pg_validation.ProjectionBehindError("a delivery is owed")
+        return False
+
+    monkeypatch.setattr(decision_sources, "written_by_people", written_by_people)
+    monkeypatch.setattr(speaker_decisions.pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit_review_rows)
+    found = await speaker_decisions.content_written_since("o", [a, b, c, person], 10)
+    assert found == {a, c}
+    assert [(ns, kw["own_name"], kw["content"], kw["since"]) for ns, _k, kw in reads] == [
+        ("eng", False, True, 10),
+        ("eng", True, True, 10),
+    ]
+    assert all(
+        sorted(keys) == ["decision:a", "decision:b", "decision:c"] for _n, keys, _kw in reads
+    )
+    assert waits == ([["eng", "eng~derived"]] if postgres else [])
+    if postgres:
+        owed[0] = True
+        assert await speaker_decisions.content_written_since("o", [a], 10) is None
+        assert len(reads) == 2
+    assert await speaker_decisions.content_written_since("o", [], 10) == set()
 
 
 async def test_a_decision_kept_whole_loses_her_quotes_and_its_versions_up_to_the_bound(

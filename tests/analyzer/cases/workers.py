@@ -894,7 +894,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The decision purge's statements: the ids, records and shared keys read first, every
-    delete, the graph rows only the purged keys link, the reads of unfinished mutations
+    delete (the records' also of the ids read alone), the graph rows only the purged keys link, the reads of unfinished mutations
     and of what each mutation table still holds, each mutation, and the residue; the
     versions under a key's other name that state a text a version plan purges or that of
     a memory version it scrubs under the namespace's name; and the derived purge's: the
@@ -910,6 +910,8 @@ async def _decision_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.record_ids(ORG, NS, keys, ch=ch)
     await D.shared_keys(ORG, NS, keys, ch=ch)
     await D.delete_rows(ORG, NS, keys, ids, ["rec-1"], ch=ch)
+    # An erasure's purge over the heads it judged takes only the records it read.
+    await D.delete_rows(ORG, NS, keys, ids, ["rec-1"], only_read=True, ch=ch)
     for pair in D.GRAPH_PAIRS:
         await D.graph_owned_only(pair, ORG, NS, keys, ch=ch)
         await D.delete_graph(pair, ORG, NS, [11], ch=ch)

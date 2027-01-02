@@ -1302,6 +1302,7 @@ async def _purge_group(
             derived=derived,
             kept=kept,
             side_kept=kept if side_kept is None else side_kept,
+            only_read=held_at is not None,
         )
         taken = True
         await _group_mutations(org, namespace, identity, group, ids, mutations=mutations, tag=tag)
@@ -1825,11 +1826,13 @@ async def _delete(
     derived: bool,
     kept: Collection[KeyInNamespace],
     side_kept: Collection[KeyInNamespace],
+    only_read: bool = False,
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every copy a lightweight
     delete takes, the heads last, with `derived` the tables only a derived row fills
     (`store.delete_derived`: the procedure runs and corrections leave a key a row of
-    `side_kept` shares). The mutations follow (`store.send_mutations`)."""
+    `side_kept` shares), with `only_read` of the records only those `records` holds. The
+    mutations follow (`store.send_mutations`)."""
     for part in parts:
         part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
@@ -1845,6 +1848,7 @@ async def _delete(
             identity=identity,
             derived=derived,
             kept=kept,
+            only_read=only_read,
         )
         # After the chunks' delete: a purge rebuild that began before it would copy them.
         await store.request_index_purge(

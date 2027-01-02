@@ -2924,9 +2924,15 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     )
     # The completed speaker erasures whose decisions in the derived shadow the recovery
     # worker judges again, and purges what that judgement finds.
-    await ledger.unjudged_speaker_erasures("shadow_judged", "attempt", 89, 20, ch=c)
+    await ledger.unjudged_speaker_erasures("shadow_judged", "attempt", 89, 20, tried_before=7, ch=c)
     await ledger.unjudged_speaker_erasures(
-        "shadow_judged", "attempt", 89, 20, held=["00000000-0000-0000-0000-0000000000e1"], ch=c
+        "shadow_judged",
+        "attempt",
+        89,
+        20,
+        tried_before=7,
+        held=["00000000-0000-0000-0000-0000000000e1"],
+        ch=c,
     )
 
 

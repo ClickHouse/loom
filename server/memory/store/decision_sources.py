@@ -2009,17 +2009,18 @@ async def written_by_people(
     *,
     since: int = 0,
     own_name: bool = False,
+    content: bool = False,
     ch: _CHClient | None = None,
 ) -> set[str]:
     """The keys of `keys` whose history under `namespace`'s derived shadow (with `own_name`,
     under the namespace's name) holds a version of the extractor's row, numbered above
-    `since`, a person wrote (`by_a_person`), whose record on the key's edges an erasure's
-    purge deleted. What it answers decides what the lineage worker and a person erasure's
-    judgement purge, so it is a decision read. With `own_name` or `since` (a person
-    erasure's judgement) it reads at sequential consistency, as the row it judges is read:
-    a version there can be seconds old, which a replica that trails would leave out, and
-    the row would read as no person's. The shadow's versions it reads otherwise are of keys
-    whose newest version there is over an hour old."""
+    `since`, a person wrote (`by_a_person`); with `content`, one that is no tombstone, a
+    delete's or a move's. What it answers decides what the lineage worker and a person
+    erasure's judgement purge, so it is a decision read. With `own_name` or `since` (a
+    person erasure's judgement) it reads at sequential consistency, as the row it judges
+    is read: a version there can be seconds old, which a replica that trails would leave
+    out, and the row would read as no person's. The shadow's versions it reads otherwise
+    are of keys whose newest version there is over an hour old."""
     if not keys:
         return set()
     sequential = sequential_reads() if own_name or since else contextlib.nullcontext()
@@ -2029,13 +2030,14 @@ async def written_by_people(
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
             WHERE org = {{org:String}} AND namespace = {{name:String}} AND {EXTRACTOR_ROWS_SQL}
               AND memory_key IN {{keys:Array(String)}} AND version > {{since:UInt64}}
-              AND {_BY_PEOPLE}""",
+              AND (tombstoned_at IS NULL OR NOT {{content:Bool}}) AND {_BY_PEOPLE}""",
             {
                 "org": org,
                 "name": namespace if own_name else shadow_of(namespace),
                 "extractor": sorted(EXTRACTOR_ACTORS),
                 "keys": sorted(set(keys)),
                 "since": since,
+                "content": content,
             },
             "keys",
         )

@@ -554,24 +554,26 @@ async def unjudged_speaker_erasures(
     days: int,
     limit: int,
     *,
+    tried_before: int,
     held: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live ledger's completed speaker erasures of every org, requested within the
     last `days` (with `held`, only those of its ids), whose write-ahead items hold no
-    `mark_kind` item with namespace and key '', at most `limit`: those no judgement began
-    first, then by the last one begun (the version of the `mark_kind` item with namespace
-    '' and key `attempt_key`), then oldest request first. Each with its org, id (`eid`),
-    stored scope, request time, actor, reference and detail, and when it completed
-    (`completed_s`, Unix seconds), what the recovery worker judges their decisions in the
-    derived shadow again by (`speaker_saga.judge_shadow`). One scan of the items' control
-    rows, whose `kind` the sort key skips to within each erasure. What it answers decides
-    what that judgement purges, so it is a decision read."""
+    `mark_kind` item with namespace and key '' and whose last judgement began before
+    `tried_before` (the version of the `mark_kind` item with namespace '' and key
+    `attempt_key`, the writer's clock in nanoseconds), at most `limit`: those no judgement
+    began first, then by the last one begun, then oldest request first. Each with its org,
+    id (`eid`), stored scope, request time, actor, reference and detail, and when it
+    completed (`completed_s`, Unix seconds), what the recovery worker judges their
+    decisions in the derived shadow again by (`speaker_saga.judge_shadow`). One scan of the
+    items' control rows, whose `kind` the sort key skips to within each erasure. What it
+    answers decides what that judgement purges, so it is a decision read."""
     if held is not None and not held:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"days": days, "kind": mark_kind, "attempt": attempt_key}
-    params["limit"] = limit
+    params |= {"limit": limit, "tried_before": tried_before}
     only = ""
     if held is not None:
         # Bound in as many parameters as the ids need, each within one form field.
@@ -594,7 +596,7 @@ async def unjudged_speaker_erasures(
             "maxIf(version, key = {attempt:String}) AS tried "
             "FROM loom.speaker_erasure_items WHERE kind = {kind:String} AND namespace = '' "
             "GROUP BY erasure_id) AS s ON s.erasure_id = r.id "
-            "WHERE ifNull(s.marked, 0) = 0 "
+            "WHERE ifNull(s.marked, 0) = 0 AND ifNull(s.tried, 0) < {tried_before:UInt64} "
             "ORDER BY ifNull(s.tried, 0), r.requested_at, r.id LIMIT {limit:UInt32}",
             params=params,
         )

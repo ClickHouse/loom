@@ -4101,8 +4101,9 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
     nothing is left, the `erasure.shadow_judged` audit row with its counts and the mark
     (`SHADOW_JUDGED`, namespace and key ''). `row`: its ledger row, with when it was
     requested and when it completed (`completed_s`). Answers whether it is marked; False
-    while a purge waits, a key was written since its judgement, or storage refuses a keep.
-    The receipt stays as the saga wrote it."""
+    while a purge waits, a key was written since its judgement, storage refuses a keep,
+    or, under the Postgres authority, a delivery the settlement waits for is owed. The
+    receipt stays as the saga wrote it."""
     from server.erasure.app.saga import RECOVERY_WORKER_ACTOR  # it imports this module
 
     completed_ns = int(row["completed_s"]) * 10**9
@@ -4130,7 +4131,7 @@ async def judge_shadow(org: str, erasure_id: str, row: Mapping[str, Any]) -> boo
                 pass_context.check_stop()
                 uris = [uri for _kind, _ns, uri, _value in items]
                 await _shadow_page(run, ns, uris, completed_ns)
-        counts = await _settle_shadow(run)
+        counts = await _settle_shadow(run, completed_ns)
         if counts is None:
             return False
         await audit.emit_strict(
@@ -4162,7 +4163,8 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     as the extractor's version, as the saga's decisions step judges it. Such a one none of
     whose record versions stood by the completion (no record version at all, or only ones
     written since) is judged whole over its texts and, when they quote the person, kept
-    whole (`_keep_whole`). One with no head under the namespace's name (a purge begun took
+    whole (`_keep_whole`); one storage refuses that keep is recorded `whole`, which the
+    settlement keeps whole again. One with no head under the namespace's name (a purge begun took
     it with the records there, or the retention window took the move's tombstone) is
     judged by the record versions that stood by the completion too: with none left, whole
     over its texts, and purged when they quote the person, whatever was recorded at it
@@ -4219,7 +4221,7 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
     # one judged whole scrubbed up to the completion here.
     whole = sorted(key_of(i[2]) for i in items if i[0] == "decision" and key_of(i[2]) in written)
     purge = {key_of(i[2]) for i in items if i[0] == "decision" and key_of(i[2]) not in written}
-    await _keep_whole(run, whole, {k: cited[k][1] for k in whole}, completed_ns)
+    refused = await _keep_whole(run, whole, {k: cited[k][1] for k in whole}, completed_ns)
     # The verdict alone holds a purge: a `decision` item is what the step purges by key.
     await run.record([i for i in items if i[0] != "decision"])
     found = [key_of(key) for kind, _n, key, _v in items if kind == DECISION_FOUND]
@@ -4240,6 +4242,7 @@ async def _shadow_page(run: SpeakerRun, ns: str, uris: Sequence[str], completed_
         k: {"purge": k in purge, "at": held[k][0], "there": held[k][1]} for k in (*found, *whole)
     }
     verdicts |= {k: {"purge": True, "at": held[k][0], "there": held[k][1]} for k in purge}
+    verdicts |= {k: {"whole": True} for k in refused}
     verdicts |= {k: {"outside": True} for k in outside}
     await _record_verdicts(run, verdicts)
 
@@ -4249,36 +4252,66 @@ async def _keep_whole(
     keys: Sequence[MemoryKey],
     hashes: Mapping[MemoryKey, Collection[str]],
     completed_ns: int,
-) -> None:
+) -> list[MemoryKey]:
     """Each decision of `keys` (a person wrote it since the erasure completed, at
-    `completed_ns`, and no record version of it stood by the completion) kept with what
-    the erasure would have taken of it by then: the quotes of its edges holding the
-    person's words (`hashes`: the keyed hashes of those words in its erased sources)
-    emptied, the person's keys out of its records and rows, and its memory versions at
-    or below the completion redacted (`speaker_decisions.keep_whole`); then, whatever a
-    key raised, the cached answers of their namespaces dropped. A key with a stamp, a
-    record rewrite or a redaction left raises, and the next judgement keeps it again."""
+    `completed_ns`) kept with what the erasure would have taken of it by then: the quotes
+    of its edges holding the person's words (`hashes`: the keyed hashes of those words in
+    its erased sources) emptied, the person's keys out of its records and rows, and its
+    memory versions at or below the completion redacted (`speaker_decisions.keep_whole`);
+    then, whatever a key raised, the cached answers of their namespaces dropped. Answers
+    the keys storage left something of (a stamp, a record rewrite or a redaction), each
+    logged: the erasure stays unmarked, and a later judgement keeps them again."""
     if not keys:
-        return
+        return []
     pkeys = await run.person_keys()
+    refused: list[MemoryKey] = []
     try:
         for k in keys:
             left = await speaker_decisions.keep_whole(
                 run.org,
                 k,
-                functools.partial(_holds_words, run.org, frozenset(hashes[k])),
+                functools.partial(_holds_words, run.org, frozenset(hashes.get(k, ()))),
                 completed_ns,
                 person_keys=pkeys,
                 redacted_by=run.actor,
             )
             if left:
-                raise SpeakerPurgeIncomplete(
-                    f"a quote, record or memory version of decision {k[4]} in {k[0]} is"
-                    " left; the erasure retries"
+                log.info(
+                    "erasure %s waits: a quote, record or memory version of decision %s in"
+                    " %s is left; the erasure retries",
+                    run.erasure_id,
+                    k[4],
+                    k[0],
                 )
+                refused.append(k)
     finally:
         # An earlier key's quotes are emptied already: no answer may serve them.
         await drop_answer_caches(run.org, {k[0] for k in keys})
+    return refused
+
+
+async def _cited_hashes(
+    run: SpeakerRun, keys: Sequence[MemoryKey]
+) -> dict[MemoryKey, frozenset[str]]:
+    """The keyed hashes of the person's recorded words each decision of `keys` may quote,
+    over every edge of it in any state (`speaker_decisions.edges_of`): the runs of its
+    erased sources, and the whole quotes said there under a label the request removes, as
+    the walk reads them over its served edges. One edge read, then the sources' runs."""
+    if not keys:
+        return {}
+    runs = Runs(run)
+    with decision_reads():
+        edges = await speaker_decisions.edges_of(run.org, keys)
+        await runs.load((e.doc_namespace, e.source_uri) for es in edges.values() for e in es)
+    out: dict[MemoryKey, frozenset[str]] = {}
+    for k in keys:
+        by_doc: dict[str, list[LineageEdge]] = defaultdict(list)
+        for e in edges.get(k, ()):
+            by_doc[e.doc_namespace].append(e)
+        erased = runs.erased({(e.doc_namespace, e.source_uri) for e in edges.get(k, ())})
+        said = [_said_quotes(run, runs, ns, es) for ns, es in sorted(by_doc.items())]
+        out[k] = runs.of(erased).union(*said)
+    return out
 
 
 def _holds_words(org: str, hashes: frozenset[str], text: str) -> bool:
@@ -4326,7 +4359,7 @@ def _said_quotes(
     return sm.quote_hashes(run.org, said)
 
 
-async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
+async def _settle_shadow(run: SpeakerRun, completed_ns: int) -> dict[str, int] | None:
     """The keys judged as `SHADOW_JUDGED` settled as `speaker.decisions` settles its own,
     SHADOW_BATCH at a time, by each key's latest verdict: one to purge purged with every
     version and copy under both names over the head versions its judgement read
@@ -4337,10 +4370,10 @@ async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
     each confirmed purge recorded so that no later judgement purges the key again; then
     the cached answers of their namespaces dropped. Answers the counts of the keys purged,
     kept and recorded outside the reach, or None while a purge waits (its heads are gone,
-    so only the record finds the key again), a key was written since its judgement, or a
-    keep is refused (`_settle_page`): the next walk judges a written key again from its
-    current row, and its `moved` stands, counted kept, only for a key that walk no longer
-    finds and a read still serves."""
+    so only the record finds the key again), a key was written since its judgement, a
+    keep is refused, or a delivery is owed (`_settle_page`): the next walk judges a
+    written key again from its current row, and the settlement settles one that walk no
+    longer finds by its heads then (`completed_ns`: when the erasure completed)."""
     pkeys = await run.person_keys()
     counts = Counter({"decisions_purged": 0, "decisions_kept": 0, "decisions_outside": 0})
     left = False
@@ -4355,7 +4388,7 @@ async def _settle_shadow(run: SpeakerRun) -> dict[str, int] | None:
             judged = {key_of(key): loads(value) for _k, of, key, value in rows if of}
             for of, page in sorted(speaker_decisions.by_namespace(judged).items()):
                 verdicts = {k: judged[k] for k in page}
-                settled = await _settle_page(run, of, verdicts, pkeys, changed)
+                settled = await _settle_page(run, of, verdicts, pkeys, changed, completed_ns)
                 left |= settled is None
                 counts.update(settled or {})
     finally:
@@ -4372,39 +4405,42 @@ async def _settle_page(
     verdicts: Mapping[MemoryKey, dict[str, Any]],
     pkeys: frozenset[str],
     changed: set[str],
+    completed_ns: int,
 ) -> Counter[str] | None:
     """One namespace's page of `_settle_shadow`: its counts, or None while a key of it
     waits. A key an earlier judgement's purge confirmed (`purged`) is counted purged and
     not purged again. One written since its judgement that the walk did not find again
-    (`moved`) is counted kept while a read serves a row of it under either name; one no
-    read serves any more (`served_nowhere`: a delete tombstoned it, as after a purge began)
-    is purged over the heads read now, as the writer of that tombstone asked for the row
-    to be gone. A keep storage refuses (`SpeakerPurgeIncomplete`: a record or an edge
-    rewritten since its read, or the scrub of a version the row states as its live head)
-    leaves its key recorded as `pending` and the page waiting, which is no failure: a later
-    judgement tries it again. Each key whose purge is confirmed here is recorded as
-    `purged` once its keep is written, so a refused one leaves the purge and the keep to
-    the next judgement. `changed` gains `ns` once a purge or a keep may have changed its
-    rows. One head read of the keys moved."""
+    (`moved`) is settled by its heads read now (`_moved_now`): purged over them when no
+    row of it lives under either name and no person wrote content at it since the
+    completion, else kept whole, as the walk keeps a person's decision none of whose
+    records stood by the completion. One whose whole keep storage refused (`whole`) is
+    kept whole again (`_keep_whole`), which changes nothing once done. A keep storage
+    refuses (`SpeakerPurgeIncomplete`: a record or an edge rewritten since its read, or
+    the scrub of a version the row states as its live head) leaves its verdict as it was
+    and the page waiting, logged, which is no failure: a later judgement tries it again.
+    Each key whose purge is confirmed here is recorded as `purged` once its keep is
+    written, so a refused one leaves the purge and the keep to the next judgement.
+    `changed` gains `ns` once a purge or a keep may have changed its rows. One head read
+    of the keys moved, and two history reads of those with no row left."""
     counts: Counter[str] = Counter()
     reached = {k: v for k, v in verdicts.items() if not v.get("outside")}
     done = [k for k, v in reached.items() if v.get("purged")]
     mine = {
-        k: {f: x for f, x in v.items() if f != "pending"}
+        k: v
         for k, v in reached.items()
-        if not v.get("moved") and not v.get("purged")
+        if not (v.get("moved") or v.get("purged") or v.get("whole"))
     }
+    whole = [k for k, v in reached.items() if v.get("whole")]
+    owed: list[MemoryKey] = []
     if stale := [k for k, v in reached.items() if v.get("moved")]:
-        heads = await speaker_decisions.head_rows(run.org, stale)
-        for k in stale:
-            if speaker_decisions.served_nowhere(heads[k]):
-                at, there = speaker_decisions.held_at(heads[k])
-                mine[k] = {"purge": True, "at": at, "there": there}
+        purge, kept_whole, owed = await _moved_now(run, stale, completed_ns)
+        mine |= purge
+        whole += kept_whole
     counts["decisions_outside"] = len(verdicts) - len(reached)
     gone = [k for k, v in mine.items() if v.get("purge")]
     with decision_reads():
         kept = await run.values(DECISION_KEPT, ns, [key_text(k) for k in mine])
-    if gone or kept:
+    if gone or kept or whole:
         changed.add(ns)
     waiting: list[MemoryKey] = []
     moved: list[MemoryKey] = []
@@ -4413,7 +4449,7 @@ async def _settle_page(
         waiting, moved = await speaker_decisions.purge_held(
             run.org, gone, held, erasure_id=run.erasure_id
         )
-    pending: list[MemoryKey] = []
+    refused: list[MemoryKey] = []
     for k in mine:
         if k in waiting or k in moved or (value := kept.get(key_text(k))) is None:
             continue
@@ -4423,18 +4459,44 @@ async def _settle_page(
         try:
             await _keep(run.org, run.actor, item, pkeys)
         except SpeakerPurgeIncomplete as e:
-            log.info("erasure %s: decision %s in %s waits: %s", run.erasure_id, k[4], k[0], e)
-            pending.append(k)
-    confirmed = [k for k in gone if k not in waiting and k not in moved and k not in pending]
+            log.info("erasure %s waits: %s", run.erasure_id, e)
+            refused.append(k)
+    whole.sort()
+    refused += await _keep_whole(run, whole, await _cited_hashes(run, whole), completed_ns)
+    confirmed = [k for k in gone if k not in waiting and k not in moved and k not in refused]
     recorded = {k: {"moved": True} for k in moved}
     recorded |= {k: {**mine[k], "purged": True} for k in confirmed}
-    recorded |= {k: {**mine[k], "pending": True} for k in pending}
     await _record_verdicts(run, recorded)
-    if waiting or moved or pending:
+    if waiting or moved or refused or owed:
         return None
     counts["decisions_purged"] = len(done) + len(confirmed)
     counts["decisions_kept"] = len(reached) - counts["decisions_purged"]
     return counts
+
+
+async def _moved_now(
+    run: SpeakerRun, keys: Sequence[MemoryKey], completed_ns: int
+) -> tuple[dict[MemoryKey, dict[str, Any]], list[MemoryKey], list[MemoryKey]]:
+    """The keys of `keys`, each written since its judgement and not found again by the
+    walk, settled by their heads read now (`speaker_decisions.head_rows`): the verdict to
+    purge each over those heads whose heads are all tombstones, a delete's or a move's,
+    or gone (`tombstoned`) and at which no person wrote a version with content since the
+    completion (`content_written_since`: a tombstone is no such version), as after the
+    extractor's row in the shadow was deleted; those to keep whole, whose row lives under
+    either name (a row in a status no read serves too) or that a person wrote since the
+    completion; and, under the Postgres authority, those whose history waits for a
+    delivery owed, left as they are."""
+    heads = await speaker_decisions.head_rows(run.org, keys)
+    empty = [k for k in keys if speaker_decisions.tombstoned(heads[k])]
+    written = await speaker_decisions.content_written_since(run.org, empty, completed_ns)
+    if written is None:
+        return {}, [k for k in keys if k not in empty], empty
+    purge: dict[MemoryKey, dict[str, Any]] = {}
+    for k in empty:
+        if k not in written:
+            at, there = speaker_decisions.held_at(heads[k])
+            purge[k] = {"purge": True, "at": at, "there": there}
+    return purge, [k for k in keys if k not in purge], []
 
 
 # ============================================================

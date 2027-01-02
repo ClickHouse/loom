@@ -39,9 +39,11 @@ MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S
 # not a setting: how many completed speaker erasures whose decisions in the derived shadow
 # a pass judges again (`_judge_shadows`)
 SHADOW_ERASURES = 20
-# not a setting: how long a process lists no such erasure again once a listing found none.
-# Cost only: this build marks the erasures it completes, so only an earlier build's are
-# listed, and a restart lists at its first pass.
+# not a setting: how long a process lists no such erasure again once a listing found none,
+# and how long the listing leaves one whose last judgement began since. Cost only: this
+# build marks the erasures it completes, so only an earlier build's are listed, a restart
+# lists at its first pass, and a judgement that leaves its erasure unmarked (a purge that
+# waits, a keep storage refuses) walks its whole preview record again.
 SHADOW_IDLE_S = 3600.0
 # When this process next lists them (`time.monotonic()`).
 _shadow_listing_at = 0.0
@@ -79,8 +81,10 @@ class RecoveryResult:
     # deliveries' ends, or sent.
     notices_settled: int = 0
     # Completed speaker erasures whose decisions stored in a derived shadow the pass judged
-    # again and marked (`_judge_shadows`).
+    # again and marked (`_judge_shadows`), and those it judged and left unmarked, a key of
+    # them waiting.
     shadow_judged: int = 0
+    shadow_waiting: int = 0
 
 
 async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
@@ -146,6 +150,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             "ledger_swept": result.ledger_swept,
             "notices_settled": result.notices_settled,
             "shadow_judged": result.shadow_judged,
+            "shadow_waiting": result.shadow_waiting,
         }
 
     if result.scanned:
@@ -216,10 +221,12 @@ async def _judge_shadows(result: RecoveryResult) -> None:
     them. Those no judgement began come first, then by the last one begun, so one that
     keeps failing never holds back the rest. Under the Postgres authority only those its
     ledger holds completed within its days, and its items hold unmarked, are listed, since
-    a judgement writes items that go with its row there. One erasure's failure leaves it
-    to the next pass; a claim another run of its saga holds, as when two copies of the
-    pass overlap during a lease handover, counts as none. A listing that finds none stops
-    this process listing for SHADOW_IDLE_S."""
+    a judgement writes items that go with its row there. One whose last judgement began
+    within SHADOW_IDLE_S is not listed: one left unmarked, a key of it waiting, is counted
+    in `shadow_waiting` and judged again once that time has passed. One erasure's failure
+    leaves it to a later pass; a claim another run of its saga holds, as when two copies of
+    the pass overlap during a lease handover, counts as none. A listing that finds none
+    stops this process listing for SHADOW_IDLE_S."""
     global _shadow_listing_at
     from server.core import pg
     from server.erasure.app import speaker_saga
@@ -242,6 +249,7 @@ async def _judge_shadows(result: RecoveryResult) -> None:
             days,
             SHADOW_ERASURES,
             held=held,
+            tried_before=time.time_ns() - int(SHADOW_IDLE_S * 10**9),
         )
     except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
         log.warning("erasure_recovery: completed speaker erasures unread: %s", error_summary(e))
@@ -256,6 +264,8 @@ async def _judge_shadows(result: RecoveryResult) -> None:
         try:
             if await speaker_saga.judge_shadow(str(row["org"]), erasure_id, row):
                 result.shadow_judged += 1
+            else:
+                result.shadow_waiting += 1
         except Exception as e:  # noqa: BLE001 — one erasure's judgement never stops the rest
             if _claim_held(e):
                 # Another run of the saga holds its claim: a copy of this pass while two

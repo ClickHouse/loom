@@ -339,6 +339,7 @@ _WRITER: Final = (
 )
 _RECORDS: Final = _NS + _WRITER
 _DECISION_RECORDS: Final = _NS + " AND schema_name = 'decision'" + _WRITER
+_READ_RECORDS: Final = " AND record_id IN {record_ids:Array(UUID)}"
 # The record fields go first: the record ids read before any delete find them.
 _RECORD_FIELDS: Final = (
     "loom.memory_record_fields",
@@ -860,11 +861,12 @@ async def delete_rows(
     identity: Identity = EXTRACTOR,
     derived: bool = False,
     kept: Collection[KeyInNamespace] = (),
+    only_read: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """The lightweight deletes before the entity mutations: records (with `derived`, of
-    any schema), conflicts, a long value's chunks, statistics, reinforcement and entity
-    type rows. Answers the statements sent."""
+    any schema; with `only_read`, only those of `records`), conflicts, a long value's
+    chunks, statistics, reinforcement and entity type rows. Answers the statements sent."""
     client = ch or _default_client()
     partial = _partial_keys(keys, identity, kept)
     params = {
@@ -875,6 +877,10 @@ async def delete_rows(
         "record_ids": sorted(records),
     }
     of_records = _RECORDS if derived else _DECISION_RECORDS
+    if only_read:
+        # A purge over the heads its caller judged: a record published since its reads, a
+        # Postgres record whose head that purge keeps, stays with its key.
+        of_records += _READ_RECORDS
     sent = 0
     # The records go before their conflict rows: once `loom.memory_records` holds no row
     # of a purged record, a later record write at the key finds no prior of it to pair

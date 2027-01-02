@@ -20,18 +20,20 @@ from before the completion that no memory version states for one written since; 
 leaves one only a tag, a label or the extractor wrote since, a version mining placed since
 or a record written with no row included, or keeps its earlier quoting versions
 unscrubbed; one that purges a key written again between two judgements, or stops a purge
-begun for a record written at the key since or for a delete that leaves no row a read
-serves, or judges a key found again after its purge began by such a record, or records a
-purge a replay of the step would run after a keep;
-one that purges one that quotes another person, another writer's, or one the erasure
-judged under the namespace's name; one that marks the erasure while a purge waits, or
-loses the key whose purge a run left unconfirmed; one that purges a decision outside the
-erasure's reach rather than record it; one that judges an erasure again once it is marked;
-a walk that misses a mirror's pages or a quote shorter than a run; a pass that one
-erasure's failure stops, that a keep storage refuses fails, or that judges under Postgres
-an erasure its ledger does not hold completed; a listing that answers an erasure marked, unfinished, superseded, of another
-scope, past its days or outside the ids it is handed, or that puts one whose judgement
-began before one no judgement began.
+begun for a record written at the key since or for a delete that leaves no row of it, or
+judges a key found again after its purge began by such a record, or records a purge a
+replay of the step would run after a keep; one that purges, once the walk no longer finds
+it, a key whose row lives in a status no read serves or that a person wrote since the
+completion and then deleted, or counts one kept with its quotes of the person left; one
+that purges one that quotes another person, another writer's, or one the erasure judged
+under the namespace's name; one that marks the erasure while a purge waits, or loses the
+key whose purge a run left unconfirmed; one that purges a decision outside the erasure's
+reach rather than record it; one that judges an erasure again once it is marked; a walk
+that misses a mirror's pages or a quote shorter than a run; a pass that one erasure's
+failure stops, that a keep storage refuses fails, or that judges under Postgres an erasure
+its ledger does not hold completed; a listing that answers an erasure marked, unfinished,
+superseded, of another scope, past its days, outside the ids it is handed or judged within
+the back-off, or that puts one whose judgement began before one no judgement began.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ import contextlib
 import dataclasses
 import json
 import math
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -216,14 +219,18 @@ async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the
     f = _mined(w, "d1", 1, sw.SHIP)
     listed: list[tuple[str, str, int, Any]] = []
 
+    bounds: list[int] = []
+
     async def unjudged(
-        kind: str, attempt: str, days: int, limit: int, *, held: Any = None
+        kind: str, attempt: str, days: int, limit: int, *, tried_before: int, held: Any = None
     ) -> list[dict[str, Any]]:
         listed.append((kind, attempt, limit, held))
+        bounds.append(tried_before)
         return [] if _marked(w) else [_row()]
 
     monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
     _quiet_pass(monkeypatch)
+    before = time.time_ns()
     first = await recovery.run_pass()
     assert _purged(w) == [f.key]
     # The verdict alone holds the purge: no `decision` item a later step purges by key.
@@ -250,6 +257,9 @@ async def test_a_recovery_pass_purges_a_quoting_decision_the_erasure_left_in_the
     kind, attempt = speaker_items.SHADOW_JUDGED, speaker_items.SHADOW_ATTEMPT
     assert listed == [(kind, attempt, recovery.SHADOW_ERASURES, None)] * 2
     assert len(w.audits) == 1
+    # The listing leaves an erasure whose last judgement began within SHADOW_IDLE_S.
+    idle = int(recovery.SHADOW_IDLE_S * 10**9)
+    assert before - idle <= bounds[0] <= time.time_ns() - idle
 
 
 async def test_a_decision_only_a_tag_or_the_extractor_wrote_since_the_completion_is_judged(
@@ -738,16 +748,18 @@ async def test_a_delete_in_the_shadow_after_the_purge_began_does_not_stop_it(
     monkeypatch: pytest.MonkeyPatch, write: str
 ) -> None:
     """d1's purge took its head and records under the namespace's name and left its row
-    in the shadow, the key unconfirmed; Ben then deleted d1 there, or edited it. His
-    tombstone moves the head there, so the next purge call leaves d1 as written since and
-    records it as moved, and no walk finds it again: no read serves a tombstone. Fails
-    when `moved` then stands for the delete: d1 would be counted kept, its edges live and
-    its versions and tombstone under the shadow's name holding Ana's words. No read serves
-    a row of d1 under either name, so the judgement after it purges d1 over the heads it
-    reads then, as Ben asked for the row to be gone. An edit leaves a row a read serves,
-    which the walk would judge again: one it no longer finds is counted kept."""
+    in the shadow, the key unconfirmed; Ben then deleted d1 there, or edited it. Either
+    write moves the head there, so the next purge call leaves d1 as written since and
+    records it as moved, and no walk finds it again: no read serves a tombstone, and the
+    edited row's edges no longer serve the meeting. Fails when `moved` then stands for
+    the delete: d1 would be counted kept, its edges live and its versions and tombstone
+    under the shadow's name holding Ana's words. With no row of d1 left under either name
+    and nothing Ben wrote in it, the judgement after it purges d1 over the heads it reads
+    then. The edited row lives, so d1 is kept whole: its quotes of Ana's words emptied and
+    its versions up to the completion redacted."""
     w = _world(monkeypatch)
     f = _mined(w, "d1", 1, sw.SHIP)
+    w.decision_texts[f.key] = [sw.SHIP]
     w.there_left = {f.key}
     assert not await _judge(w)
     assert _purged(w) == [f.key] and not _marked(w)
@@ -755,15 +767,16 @@ async def test_a_delete_in_the_shadow_after_the_purge_began_does_not_stop_it(
     w.head_actors[f.key] = "human:ben"
     if write == "delete":
         w.unserved.add(f.key)
+        w.tombstones[f.key] = (True, True)
     else:
-        # Its edges no longer serve the meeting, so the walk does not find it.
-        w.mined[(sw.NS, URI)] = []
+        w.edges_off.add(f.key)
     assert not await _judge(w)
     assert _purged(w) == [f.key] and _verdict(w, f) == {"moved": True, "rev": 2}
     assert await _judge(w)
     assert _marked(w)
     if write == "edit":
         assert _purged(w) == [f.key] and w.decision_heads[f.key] == (None, COMPLETED_NS + 9)
+        assert w.kept_changes == [("whole", f.key, (COMPLETED_NS, [sw.SHIP]))]
         assert _counts(w) == [(0, 1, 0)]
         return
     assert _purged(w) == [f.key, f.key]
@@ -777,6 +790,76 @@ async def test_a_delete_in_the_shadow_after_the_purge_began_does_not_stop_it(
     assert f.key not in w.decision_heads and _counts(w) == [(1, 0, 0)]
 
 
+async def test_a_persons_write_they_then_deleted_is_kept_when_the_walk_no_longer_finds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ben writes d1 in the shadow after the judgement read it for the purge, so the purge
+    finds its head there moved and records it as moved; before the next walk he deletes
+    it, and no walk finds a tombstone. Fails when the settlement purges d1 because no row
+    of it lives: his version above the completion, which his delete left in the history,
+    would go with the rest. Ben wrote content there since the completion, so d1 is kept
+    whole, its quotes of Ana's words emptied and its versions up to the completion
+    redacted, as a walk that found it between his write and his delete would keep it."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.decision_texts[f.key] = [sw.SHIP, "Ship it later"]
+    w.settle_writes[f.key] = (COMPLETED_NS + 7, "human:ben")
+    assert not await _judge(w)
+    assert _purged(w) == [] and _verdict(w, f) == {"moved": True, "rev": 2}
+    w.people_written[f.key] = COMPLETED_NS + 7
+    w.decision_heads[f.key] = (TOMBSTONE, COMPLETED_NS + 9)
+    w.tombstones[f.key] = (True, True)
+    w.unserved.add(f.key)
+    assert await _judge(w)
+    assert _purged(w) == [] and _marked(w)
+    assert w.kept_changes == [("whole", f.key, (COMPLETED_NS, [sw.SHIP]))]
+    assert _counts(w) == [(0, 1, 0)]
+
+
+@pytest.mark.parametrize(
+    ("heads", "tombstones", "purged"),
+    [
+        ((COMPLETED_NS + 8, COMPLETED_NS + 7), (False, True), False),
+        ((COMPLETED_NS + 8, COMPLETED_NS + 7), (True, True), True),
+        ((TOMBSTONE, COMPLETED_NS + 8), (True, False), False),
+        ((None, COMPLETED_NS + 8), (False, True), True),
+    ],
+    ids=["live-here", "deleted-here", "rejected-there", "deleted-there"],
+)
+async def test_a_moved_key_the_walk_no_longer_finds_is_purged_only_when_no_row_of_it_lives(
+    monkeypatch: pytest.MonkeyPatch,
+    heads: tuple[int | None, int],
+    tombstones: tuple[bool, bool],
+    purged: bool,
+) -> None:
+    """d1's purge found its head in the shadow moved, by no person's write, and recorded
+    it as moved; the walk no longer finds it (its edges or its row no longer serve). Its
+    heads then: a live row under the namespace's name beside the move's tombstone in the
+    shadow, a delete's tombstone there beside it, a row in the shadow in a status no read
+    serves (rejected), or a delete's tombstone in the shadow. Fails when the settlement
+    reads one head alone, or purges a row that lives but no read serves: d1 is purged
+    only when each head is a tombstone or gone, and kept whole otherwise."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP)
+    w.decision_texts[f.key] = [sw.SHIP]
+    w.settle_writes[f.key] = (COMPLETED_NS + 7, "worker:decision-cascade")
+    assert not await _judge(w)
+    assert _verdict(w, f) == {"moved": True, "rev": 2}
+    w.decision_heads[f.key] = heads
+    w.tombstones[f.key] = tombstones
+    w.unserved.add(f.key)
+    w.edges_off.add(f.key)
+    assert await _judge(w)
+    assert _marked(w)
+    if purged:
+        assert _purged(w) == [f.key] and w.kept_changes == []
+        assert _verdict(w, f)["purged"] is True and _counts(w) == [(1, 0, 0)]
+    else:
+        assert _purged(w) == [] and _verdict(w, f) == {"moved": True, "rev": 2}
+        assert w.kept_changes == [("whole", f.key, (COMPLETED_NS, [sw.SHIP]))]
+        assert _counts(w) == [(0, 1, 0)]
+
+
 async def test_a_keep_storage_refuses_leaves_the_erasure_unmarked_and_fails_no_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -785,8 +868,9 @@ async def test_a_keep_storage_refuses_leaves_the_erasure_unmarked_and_fails_no_p
     refuses (as after a record written with no row replaced the current version). Fails
     when the refusal fails the recovery pass, which feeds the worker's failure streak on
     every pass until the erasure's records expire, or when the erasure is marked with the
-    key unscrubbed: the pass notes no failure, the erasure stays unmarked with the key
-    recorded as pending, and a later judgement whose scrub goes through marks it."""
+    key unscrubbed: the pass notes no failure and counts the erasure as waiting, the
+    erasure stays unmarked with the key's verdict as it was, and a later judgement whose
+    scrub goes through marks it."""
     w = _world(monkeypatch)
     f = _mined(w, "d1", 1, sw.SHIP)
     w.decision_versions[f.key] = [
@@ -803,9 +887,9 @@ async def test_a_keep_storage_refuses_leaves_the_erasure_unmarked_and_fails_no_p
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
     result = recovery.RecoveryResult()
     await recovery._judge_shadows(result)
-    assert result.shadow_judged == 0 and failures == []
+    assert result.shadow_judged == 0 and result.shadow_waiting == 1 and failures == []
     assert not _marked(w) and w.audits == [] and _purged(w) == []
-    assert _verdict(w, f)["pending"] is True and _verdict(w, f)["purge"] is False
+    assert _verdict(w, f) == {"purge": False, "at": TOMBSTONE, "there": BEFORE_NS, "rev": 1}
     w.stamp_left = 0
     assert await _judge(w)
     assert _marked(w) and _purged(w) == [] and _counts(w) == [(0, 1, 0)]
@@ -875,6 +959,40 @@ async def test_a_decision_with_no_record_version_a_person_wrote_is_kept_whole(
         "rev": 1,
     }
     assert _counts(w) == [(1, 1, 0)]
+
+
+async def test_a_whole_keep_storage_refuses_fails_no_pass_and_is_kept_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ada wrote d1, which has no record version, in the shadow since the completion, and
+    its edges quote Ana: the walk keeps it whole, and storage leaves a quote of it (an
+    edge rewritten since its read). Fails when that refusal fails the recovery pass: the
+    pass notes no failure and counts the erasure as waiting, d1 recorded `whole`, and
+    once its edges no longer serve the meeting, a later judgement keeps it whole again
+    from every edge of it and marks the erasure."""
+    w = _world(monkeypatch)
+    f = _mined(w, "d1", 1, sw.SHIP, written=COMPLETED_NS + 5)
+    w.decision_versions[f.key] = []
+    w.decision_texts[f.key] = [sw.SHIP, "the team agreed"]
+    w.judged[f.key] = Judged("", versioned=False)
+    w.head_actors[f.key] = "human:ada"
+    w.stamp_left = 1
+    failures: list[str] = []
+
+    async def unjudged(*_a: Any, **_kw: Any) -> list[dict[str, Any]]:
+        return [_row()]
+
+    monkeypatch.setattr(erasure_ledger, "unjudged_speaker_erasures", unjudged)
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
+    result = recovery.RecoveryResult()
+    await recovery._judge_shadows(result)
+    assert result.shadow_waiting == 1 and failures == [] and not _marked(w)
+    assert _verdict(w, f) == {"whole": True, "rev": 1} and _purged(w) == []
+    w.stamp_left = 0
+    w.edges_off.add(f.key)
+    assert await _judge(w)
+    assert _marked(w) and _purged(w) == [] and _counts(w) == [(0, 1, 0)]
+    assert w.kept_changes[-1] == ("whole", f.key, (COMPLETED_NS, [sw.SHIP]))
 
 
 async def test_a_decision_outside_the_reach_is_recorded_for_a_later_confirmation(
@@ -1154,7 +1272,8 @@ async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_unbeg
     judged keys are recorded but not its mark, and another org's; those no judgement began
     first, oldest request first, then those begun, the earliest begun first. Not listed: a
     marked one, an unfinished one, one whose later version runs again, another scope's,
-    one requested before the days asked, and, handed ids, one not among them."""
+    one requested before the days asked, one whose last judgement began at or after the
+    bound it is handed, and, handed ids, one not among them."""
     attempt = speaker_items.SHADOW_ATTEMPT
     ch = LocalCH(
         ddl("erasure_requests"),
@@ -1176,7 +1295,10 @@ async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_unbeg
         _request(_eid(9), days_ago=40),
     )
     kind = speaker_items.SHADOW_JUDGED
-    listed = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, ch=ch)
+    now = 10**6
+    listed = await erasure_ledger.unjudged_speaker_erasures(
+        kind, attempt, 30, 20, tried_before=now, ch=ch
+    )
     assert [(r["org"], r["eid"]) for r in listed] == [
         ("other", _eid(3)),
         (sw.ORG, _eid(2)),
@@ -1185,11 +1307,21 @@ async def test_the_listing_answers_the_completed_unmarked_speaker_erasures_unbeg
     ]
     requested = datetime.fromisoformat(str(listed[0]["requested_at"])).replace(tzinfo=UTC)
     assert int(listed[0]["completed_s"]) == requested.timestamp() + 3600
-    wider = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 89, 1, ch=ch)
+    # One whose last judgement began at or after the bound waits for a later listing.
+    backed = await erasure_ledger.unjudged_speaker_erasures(
+        kind, attempt, 30, 20, tried_before=20, ch=ch
+    )
+    assert [r["eid"] for r in backed] == [_eid(3), _eid(2), _eid(7)]
+    wider = await erasure_ledger.unjudged_speaker_erasures(
+        kind, attempt, 89, 1, tried_before=now, ch=ch
+    )
     assert [r["eid"] for r in wider] == [_eid(9)]
     held = [_eid(1), _eid(4), _eid(5), _eid(9)]
-    only = await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, held=held, ch=ch)
-    assert [r["eid"] for r in only] == [_eid(1)]
-    assert (
-        await erasure_ledger.unjudged_speaker_erasures(kind, attempt, 30, 20, held=[], ch=ch) == []
+    only = await erasure_ledger.unjudged_speaker_erasures(
+        kind, attempt, 30, 20, tried_before=now, held=held, ch=ch
     )
+    assert [r["eid"] for r in only] == [_eid(1)]
+    none = await erasure_ledger.unjudged_speaker_erasures(
+        kind, attempt, 30, 20, tried_before=now, held=[], ch=ch
+    )
+    assert none == []

@@ -29,7 +29,7 @@ from typing import Final
 from server.core import pg
 from server.core.ch import decision_reads
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc
-from server.core.naming import key_names
+from server.core.naming import key_names, shadow_of
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
@@ -526,12 +526,11 @@ async def _written_there(
 @dataclass(frozen=True, slots=True)
 class Head:
     """A key's newest row under one name as a judgement read it: its version, who wrote
-    it, and whether a read serves it (`served`: no tombstone, a move's or a delete's, and
-    a status the cascade judges)."""
+    it, and whether it is a tombstone (a delete's or a move's)."""
 
     version: int
     actor: str
-    served: bool
+    tombstone: bool
 
 
 # A key's heads under the namespace's name and under its other name, None where it had
@@ -544,15 +543,16 @@ HeldAt = tuple[int | None, int | None]
 async def head_rows(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, Heads]:
     """key -> its newest row under the namespace's name and under its other name, read
     from the memory authority, tombstones and a move's tombstone included: what a purge
-    over the heads a judgement read checks (`held_at`), who wrote each, and whether a
-    read serves it. Two row reads, decision statements."""
+    over the heads a judgement read checks (`held_at`), who wrote each, and whether it is
+    a tombstone. Two row reads, decision statements."""
     idents = [(org, *k) for k in keys]
     with decision_reads():
         here = await memory_rows_by_identity_keys(idents, sequential=True, include_tombstoned=True)
     there = await decision_purge.rows_under_other_name(idents)
 
     def head(row: MemoryRow | None) -> Head | None:
-        return None if row is None else Head(int(row.version), row.actor, served(row))
+        tombstone = row is not None and row.tombstoned_at is not None
+        return None if row is None else Head(int(row.version), row.actor, tombstone)
 
     return {k: (head(here.get(i)), head(there.get(i))) for k, i in zip(keys, idents, strict=True)}
 
@@ -565,11 +565,10 @@ def held_at(heads: Heads) -> HeldAt:
     )
 
 
-def served_nowhere(heads: Heads) -> bool:
-    """Whether no read serves a row of the key under either name: each head a tombstone
-    (a delete's or a move's), in a status no read serves, or gone. A walk that finds
-    decisions by their served rows finds no such key again."""
-    return not any(h is not None and h.served for h in heads)
+def tombstoned(heads: Heads) -> bool:
+    """Whether each head of the key is a tombstone (a delete's or a move's) or gone: no
+    row of it lives under either name. A row in a status no read serves lives."""
+    return all(h is None or h.tombstone for h in heads)
 
 
 def headed_by_a_person(heads: Heads, since: int, *, here: bool = False) -> bool:
@@ -584,20 +583,55 @@ def headed_by_a_person(heads: Heads, since: int, *, here: bool = False) -> bool:
 
 
 async def written_since(
-    org: str, keys: Collection[MemoryKey], since: int, *, here: bool = False
+    org: str,
+    keys: Collection[MemoryKey],
+    since: int,
+    *,
+    here: bool = False,
+    content: bool = False,
 ) -> set[MemoryKey]:
     """The extractor's decisions of `keys` whose history in the derived shadow (with
     `here`, under the namespace's name) holds a version a person wrote above `since`
-    (`store.written_by_people`): one an erasure's later judgement keeps as theirs, with
-    those `headed_by_a_person` says. One history read a namespace, decision statements."""
+    (`store.written_by_people`), with `content` one that is no tombstone: one an erasure's
+    later judgement keeps as theirs, with those `headed_by_a_person` says. One history
+    read a namespace, decision statements."""
     out: set[MemoryKey] = set()
     for namespace, page in sorted(by_namespace(set(keys)).items()):
         mine = [k for k in page if purgeable(k)]
         found = await store.written_by_people(
-            org, namespace, [k[4] for k in mine], since=since, own_name=here
+            org, namespace, [k[4] for k in mine], since=since, own_name=here, content=content
         )
         out |= {k for k in mine if k[4] in found}
     return out
+
+
+async def content_written_since(
+    org: str, keys: Collection[MemoryKey], since: int
+) -> set[MemoryKey] | None:
+    """The extractor's decisions of `keys` whose history under either name holds a
+    version a person wrote above `since` that is no tombstone (`written_since` with
+    `content`): a key whose heads are all tombstones keeps what its writers wrote since.
+    Under the Postgres authority read once ClickHouse holds every row committed under
+    both names (`pg_validation.admit_review_rows`), as the authority's heads, tombstones
+    here, would not show such a version; None when a delivery is owed past the wait, is
+    parked, or the authority does not answer. Two history reads a namespace."""
+    if not keys:
+        return set()
+    if pg.enabled():
+        from server.memory.app.search import pg_validation
+
+        names = sorted({n for k in keys for n in (k[0], shadow_of(k[0]))})
+        try:
+            await pg_validation.admit_review_rows(org, names)
+        except pg_validation.UNPUBLISHED_ERRORS:
+            return None
+    there = await written_since(org, keys, since, content=True)
+    return there | await written_since(org, keys, since, here=True, content=True)
+
+
+async def edges_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[LineageEdge]]:
+    """Every edge of each of `keys`, in any state. One edge read."""
+    return await store.edges_of_decisions(org, keys) if keys else {}
 
 
 async def moved_back(org: str, keys: Collection[MemoryKey], since: int) -> set[MemoryKey]:

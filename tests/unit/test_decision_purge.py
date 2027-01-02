@@ -98,8 +98,11 @@ class _World:
         self.record_scrubs: list[set[str]] = []
         self.deleted_records: list[list[str]] = []
         # In ClickHouse: the extractor's decision records under the namespace's name, by
-        # key, which the group's delete takes by writer and key.
+        # key, which the group's delete takes by writer and key, or with `only_read` those
+        # its reads found alone; and the records a decision write commits, by key, once the
+        # Postgres record step ran, published to ClickHouse before the group's deletes.
         self.ch_records: dict[str, set[str]] = {}
+        self.published_late: dict[str, set[str]] = {}
         self.review_ids: list[list[str]] = []
         self.inside = False
         self.instant = False  # a mutation sent finishes before the residue reads
@@ -235,7 +238,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.deleted_records.append(list(records))
         if not is_shadow(ns):
             for k in keys:
-                w.ch_records.pop(k, None)
+                left = w.ch_records.pop(k, set())
+                if kw.get("only_read") and left - set(records):
+                    w.ch_records[k] = left - set(records)
         w.identities.append(("rows", kw["identity"], kw["derived"]))
         w.kept.append(list(kw["kept"]))
         return 1
@@ -413,6 +418,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 w.record_heads[k] = held - took
         w.record_scrubs.append(set(record_ids).union(*gone.values()))
         w.pending_records = {k: v for k, v in w.pending_records.items() if k not in keys}
+        for k, late in w.published_late.items():
+            w.record_heads.setdefault(k, set()).update(late)
+            w.ch_records.setdefault(k, set()).update(late)
+        w.published_late = {}
         return gone
 
     async def pg_record_heads(org: str, ns: str, keys: list[str], **kw: Any) -> set[str]:
@@ -876,6 +885,33 @@ async def test_a_postgres_write_after_the_fenced_check_stops_the_delete_in_its_t
     world.pg_judged.clear()
     await app.purge_decisions(ORG, keys, **args, **held)
     assert world.pg_judged[0] == [here, there] and world.only_read[0] is True
+
+
+async def test_a_record_published_after_the_postgres_deletes_keeps_its_clickhouse_copy(
+    world: _World,
+) -> None:
+    """Under the Postgres authority the fence holds back no publication of a Postgres
+    record to ClickHouse: a decision write commits a record at the key after the record
+    step, which keeps its head (`only_read`), and its copy reaches ClickHouse before the
+    group's deletes there. Fails when those deletes take the key's records by writer and
+    key: the copy would go while its Postgres head stays. They take the records the reads
+    found alone, and the new one stays in both stores, for the next call to read."""
+    here = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    there = (ORG, shadow_of("team"), EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {
+        here: _head("m-a", version=5),
+        there: _head("m-a", namespace=shadow_of("team"), version=8),
+    }
+    world.record_heads = {"decision:a": {"r1"}}
+    world.ch_records = {"decision:a": {"r1"}}
+    world.published_late = {"decision:a": {"r8"}}
+    keys = [_key("team", "decision:a")]
+    args: dict[str, Any] = {"cause": "erasure", "pass_id": "e1", "vectors": "now", "saga": "e1"}
+    held = {"held_at": {"decision:a": 5}, "held_there": {"decision:a": 8}}
+    await app.purge_decisions(ORG, keys, **args, **held)
+    assert world.deleted_records[0] == ["r1"] and world.only_read == [True]
+    assert world.ch_records == {"decision:a": {"r8"}}
+    assert world.record_heads == {"decision:a": {"r8"}}
 
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
@@ -1520,10 +1556,9 @@ async def test_a_record_written_after_an_erasure_purges_deletes_goes_with_the_ke
     has not gone, so the key is unconfirmed with its rows under the shadow's name; then a
     record is written at the key with no row, in ClickHouse or as a Postgres record head.
     Fails when the next call leaves that record, which the residue check then finds, or
-    the rows under the shadow's name, or the key's edges: under either authority it
-    deletes the key's records again under `team` (by writer and key in ClickHouse, the
-    record heads it reads under Postgres, `only_read`), takes the rows under the shadow's
-    name, and writes the edges deleted."""
+    the rows under the shadow's name, or the key's edges: under either authority it reads
+    the key's records again under `team` and deletes those it read (`only_read`), takes
+    the rows under the shadow's name, and writes the edges deleted."""
     monkeypatch.setattr(app.pg, "enabled", lambda: storage == "postgres")
     shadow = shadow_of("team")
     a = _stored_apart(world)
