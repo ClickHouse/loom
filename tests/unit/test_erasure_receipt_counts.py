@@ -588,6 +588,7 @@ async def test_a_completed_namespace_saga_writes_its_audit_row_whole(
         rows[event_type] = subject
 
     monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr("server.observability.audit.emit_strict", emit)
     await run("namespace", "team")
     out = run.last["out"]
     assert out.status == "completed"

@@ -1485,6 +1485,7 @@ async def test_a_rewrite_an_unfinished_erasure_holds_back_gives_its_attempt_back
         requested_at=naive_utc_now(),
         completed=completed,
         scope_value="{}",
+        run_id="e1",
     )
     out = await saga._record_failed(saga_run, failed.value)
     assert out.status == "failed"

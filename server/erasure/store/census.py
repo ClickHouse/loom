@@ -2474,8 +2474,9 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "
         "erasure stores a requester that is the person as its hash, and a user erasure "
-        "pins the person hashes of the user's verified emails in its detail, which the "
-        "Postgres ledger keeps in `person_hashes`"
+        "pins in its detail the person hashes of the user's verified emails, which the "
+        "Postgres ledger keeps in `person_hashes`, and the hashes of their spellings, of the "
+        "addresses that count as theirs and of the spellings that name them alone"
     ),
     "loom.knowledge_group_members": _GROUP_MEMBERS,
     # A Loom user's presents of their connected account to observed sources.
@@ -2740,13 +2741,14 @@ def _principal_keys(scope_type: str) -> list[str]:
     return list(PRINCIPAL_RESIDUE) if scope_type == "user_id" else []
 
 
-def _proven_keys(scope_type: str) -> list[str]:
+def _proven_keys(scope_type: str, *, clickhouse: bool = False) -> list[str]:
     """The keys of the user's shared proven-query records left (`_proven_residue`), which
     only a user scope counts: ClickHouse's (`steps_proven.PROVEN_RESIDUE`) and, under the
-    Postgres authority, its own (`PG_PROVEN_RESIDUE`)."""
+    Postgres authority, its own (`PG_PROVEN_RESIDUE`), not with `clickhouse` (the keys of a
+    saga of the ClickHouse authority)."""
     if scope_type != "user_id":
         return []
-    return [*PROVEN_RESIDUE, *(PG_PROVEN_RESIDUE if pg.enabled() else ())]
+    return [*PROVEN_RESIDUE, *(PG_PROVEN_RESIDUE if pg.enabled() and not clickhouse else ())]
 
 
 def _mapped_code_vector_tables() -> list[str]:
@@ -2854,20 +2856,21 @@ def namespace_tables() -> list[str]:
     ]
 
 
-def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
-    """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session)."""
+def step_owners(scope_type: str, *, clickhouse: bool = False) -> dict[str, tuple[str, ...]]:
+    """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session);
+    with `clickhouse`, the ClickHouse authority's alone, under either authority."""
     out: dict[str, list[str]] = {}
     for s in _substrates(scope_type):
-        if not s.counted_in(scope_type):
+        if not s.counted_in(scope_type) or (clickhouse and s.pg_only):
             continue
         step = s.owner(scope_type)
         if step is not None:
             out.setdefault(step, []).append(s.table)
     if keys := _principal_keys(scope_type):
         out[_PRINCIPAL_OWNER] = keys
-    if keys := _proven_keys(scope_type):
+    if keys := _proven_keys(scope_type, clickhouse=clickhouse):
         out[PROVEN_STEP] = keys
-    for table, step in _pg_census(scope_type).items():
+    for table, step in ({} if clickhouse else _pg_census(scope_type)).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 

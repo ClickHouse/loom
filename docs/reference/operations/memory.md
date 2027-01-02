@@ -712,6 +712,8 @@ Bulk-tombstone memories in one scope.
 | `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned}, every table named, 0 rows too; `{}` where the caller's label scope leaves out a row of the namespace, so a count could tell of a row the caller is not served. |
 | `total` | `int` | Sum across all tables; 0 where `rows_affected` is `{}`. |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone; 0 where `rows_affected` is `{}`. |
+| `tombstoned_at` | `datetime \| None` | The UTC time, to the second, each tombstone it wrote carries: when it read the scope. |
+| `version` | `int` | The version of its tombstones, each at it or one above: it tombstoned only the heads below it. 0 under the Postgres authority, where each page draws its own. |
 | `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one; 0 where `rows_affected` is `{}`. |
 
 ## `memory.consolidate`
@@ -1059,6 +1061,11 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | --- | --- | --- |
 | `tombstoned` | `bool` | True when a live row was found and a tombstone version written over it. |
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
+| `removed_agent` | `str` | The agent of the row it tombstoned: the call's own, or another of the user's when the call's agent and session held no live row of the key; "" when nothing was deleted. |
+| `removed_session_id` | `str` | The session of the row it tombstoned, as for `removed_agent`; "" when nothing was deleted. |
+| `kept_version` | `int` | The version of the tombstone of your own kept version of the key, when the call tombstoned it beside the user's row; 0 when it did not. |
+| `kept_agent` | `str` | The agent of that kept version; "" when the call tombstoned none. |
+| `kept_session_id` | `str` | The session of that kept version; "" when the call tombstoned none. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |

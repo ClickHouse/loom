@@ -6,12 +6,14 @@ tell a sweep's tombstone from a delete's by the blacklist prefix (`is_sweep_tomb
 that prefix lives only on the sweep's tombstone: a caller may not send it, and every other
 version drops it when it carries a row's reason forward (the row builder
 `server.memory.store.rows.build_memory_version_row`, memory.set's and memory.bulk_set's own
-rows). The sweep and namespace.rollback, which writes a swept version back as it was, pass
+rows). The sweep, namespace.rollback, which writes a swept version back as it was, and
+`loom restore-carry`, which writes a swept row's tombstone again in a restored copy, pass
 it to the builder as an override.
 """
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Protocol
 
@@ -30,11 +32,16 @@ MOVED_TO_TEAM = "moved_to_team"
 # The value an `anonymize` expiry writes in place of the row's text, and its content hash.
 ANONYMIZED_VALUE = "[EXPIRED]"
 ANONYMIZED_SHA = sha256_value(ANONYMIZED_VALUE)
+# The marker as the shell's `value` column stores it, a JSON string.
+ANONYMIZED_STORED = json.dumps(ANONYMIZED_VALUE)
 
 
 def is_anonymized(content_sha256: str, redaction_reason: str) -> bool:
-    """A version the sweep anonymized: its marker value and the sweep's redaction reason (a
-    write of the marker text has no reason)."""
+    """A version the sweep anonymized: its marker value's hash and the sweep's redaction
+    reason. A write of the marker text has no reason. `memory.redact` refuses a reason that
+    starts with the prefix (`redaction_lineage.caller_redaction_reason`), which an earlier
+    build stored: such a redaction kept the hash, and stored the redaction placeholder where
+    the sweep stores the marker (`loom restore-carry export` reads it)."""
     return content_sha256 == ANONYMIZED_SHA and redaction_reason.startswith(ANONYMIZED_REASON)
 
 

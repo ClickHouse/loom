@@ -807,9 +807,10 @@ class MemorySetInput(
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
-    # `amend:`, `decision_cascade:`, `memory.set_aside:` and `live.proven:` are refused.
-    # Not in the MCP listing. A `memory.pin` that restates the live value keeps each of
-    # the row's trace, class and resource id it does not change.
+    # `amend:`, `restore-carry:`, `deleted:label`, `decision_cascade:`,
+    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing. A
+    # `memory.pin` that restates the live value keeps each of the row's trace, class and
+    # resource id it does not change.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -1230,6 +1231,19 @@ class MemoryDeleteOutput(BaseModel):
     # Nanosecond version of the tombstone row; when nothing was found, a fresh
     # number that no row carries.
     version: int
+    # The agent of the row it tombstoned: the call's own, or another of the user's when the
+    # call's agent and session held no live row of the key; "" when nothing was deleted.
+    removed_agent: str = ""
+    # The session of the row it tombstoned, as for `removed_agent`; "" when nothing was
+    # deleted.
+    removed_session_id: str = ""
+    # The version of the tombstone of your own kept version of the key, when the call
+    # tombstoned it beside the user's row; 0 when it did not.
+    kept_version: int = 0
+    # The agent of that kept version; "" when the call tombstoned none.
+    kept_agent: str = ""
+    # The session of that kept version; "" when the call tombstoned none.
+    kept_session_id: str = ""
     # False when no live row of this key exists for the caller's user under any agent or
     # session (under the `*` agent with a session named, in that session) — already
     # deleted, or never written.
@@ -1435,6 +1449,12 @@ class MemoryClearOutput(BaseModel):
     # Live rows in scope that carried a lock in force and were left alone; 0 where
     # `rows_affected` is `{}`.
     locked_skipped: int = 0
+    # The UTC time, to the second, each tombstone it wrote carries: when it read the scope.
+    # None under the Postgres authority.
+    tombstoned_at: datetime | None = None
+    # The version of its tombstones, each at it or one above: it tombstoned only the heads
+    # below it. 0 under the Postgres authority, where each page draws its own.
+    version: int = 0
     # Live rows in scope that were left because a person pinned or verified them and the
     # namespace's `memory_protection` lets only a person's own call delete one; 0 where
     # `rows_affected` is `{}`.

@@ -561,6 +561,7 @@ def test_a_receipt_naming_every_census_table_fits_a_record_body() -> None:
         requested_at=T0,
         completed={name for name, _ in steps},
         scope_value="docs",
+        run_id=str(uuid.uuid4()),
     )
     body = saga._receipt_change(run, T0, census, reach).body
     assert len(body["copies_reached"]) == len(reach) > len(census)

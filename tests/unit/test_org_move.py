@@ -405,6 +405,7 @@ _RAW_MUTATIONS = {
     "server/knowledge/store/ingestions.py": _CLEARED,
     "server/memory/store/capture_inbox.py": _KEEPER,
     "server/memory/store/graph_projections.py": _KEEPER,
+    "server/memory/store/redaction.py": _HELPER,
     "server/memory/store/webhooks.py": _CLEARED,
     "server/code/store/index/answers.py": _INVENTORY,
     "server/code/store/index/base.py": _INVENTORY,

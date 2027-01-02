@@ -39,6 +39,12 @@ from server.erasure.store import (
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 
 LEDGER_CLOCK_MARGIN_S = 60  # not a setting: a bound on clock skew, answered conservatively
+# How much later than an older build's start of a session saga, which names no run, or a
+# run's failed row, a receipt's census closes that start (`restore_carry._SESSIONS_OPEN`),
+# and how long after a failed session saga's checkpoint and its last `erasure.failed` audit
+# row, whichever is later, `loom erasure-re-verify --resume` waits: the bound and a second,
+# so a census at or past it is more than the bound later.
+CENSUS_AFTER_START_S = LEDGER_CLOCK_MARGIN_S + 1
 _OPEN_SCOPE_ROWS = 100  # not a setting: bounds one read; a full page counts as erasing
 # The user a read with `users=False` names: no user scope holds it, since an erasure request
 # naming it is refused (`api.erasure._NO_USER`), so the read leaves every user scope out.

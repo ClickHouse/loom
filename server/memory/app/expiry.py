@@ -34,7 +34,6 @@ counted under `locked_skipped`.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -55,7 +54,7 @@ from server.memory.domain import protection
 from server.memory.domain.expire_reasons import (
     ANONYMIZED_REASON,
     ANONYMIZED_SHA,
-    ANONYMIZED_VALUE,
+    ANONYMIZED_STORED,
     is_anonymized,
 )
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
@@ -183,7 +182,7 @@ def _anonymized(row: Any, now: datetime, reason: str) -> dict[str, Any]:
     column is carried."""
     return {
         **deepcopy(SCRUBBED),
-        "value": json.dumps(ANONYMIZED_VALUE),
+        "value": ANONYMIZED_STORED,
         "content_sha256": ANONYMIZED_SHA,
         "tags": [
             tag for tag in (getattr(row, "tags", None) or []) if not tag.startswith(SET_ASIDE_NOTE)

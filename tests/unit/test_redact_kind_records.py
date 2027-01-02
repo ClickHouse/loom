@@ -122,16 +122,17 @@ def _ch(
     new: str = json.dumps(_fields("new")),
     old_sha: str = _sha("old"),
     new_sha: str = _sha("new"),
+    versions: Sequence[int] = (10, 20),
     beside: Sequence[dict[str, Any]] = (),
     stored: str = "team",
     schema: str = "decision",
     old_red: int = 0,
     others: Sequence[dict[str, Any]] = (),
 ) -> RecordingCH:
-    """The key's two versions, version 10 redacted when `old_red` is 1, and the versions
-    `others`, stored under the name `stored`, and the two records of the `schema` kind
-    written with the first two, the first stamped at `old_stamp`, and the records
-    `beside`; every count twin finds `rows_per_table` rows."""
+    """The key's two versions (those of `versions`), version 10 redacted when `old_red` is
+    1, and the versions `others`, stored under the name `stored`, and the two records of
+    the `schema` kind written with the first two, the first stamped at `old_stamp`, and
+    the records `beside`; every count twin finds `rows_per_table` rows."""
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
@@ -141,14 +142,14 @@ def _ch(
             {"rid": _NEW, "schema": schema, "first_version": 21, "fields": new},
         ],
     )
-    versions = [
-        {"version": 10, "sha": old_sha, "tomb": 0, "red": old_red},
-        {"version": 20, "sha": new_sha, "tomb": 0, "red": 0},
-        *others,
-    ]
+    first = {
+        10: {"version": 10, "sha": old_sha, "tomb": 0, "red": old_red},
+        20: {"version": 20, "sha": new_sha, "tomb": 0, "red": 0},
+    }
+    stored_versions = [*(first[v] for v in versions), *others]
     ch.on(
         "FROM loom.memory_versions",
-        lambda _sql, params: versions if params["ns"] == stored else [],
+        lambda _sql, params: stored_versions if params["ns"] == stored else [],
     )
     ch.on("SELECT count() AS n", [{"n": rows_per_table}])
     ch.install(monkeypatch)
@@ -1849,6 +1850,22 @@ async def test_the_record_read_and_each_purge_select_the_writers_records_of_the_
         "loom.decision_proposals": 2,
         "loom.memory_record_versions": 2,
     }
+
+
+async def test_a_record_the_store_still_holds_is_kept_by_a_carried_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom restore-carry` redacts the copy's head, version 10, in a copy whose history
+    lacks version 20, a copy of version 10's text, and whose record tables hold its record:
+    the key's history ties that record to version 10 too, but the store holds it (`kept`),
+    which its redaction kept, so only the record written with version 10 goes."""
+    ch = _ch(monkeypatch, versions=(10,), new=json.dumps(_fields("old")))
+
+    assert await curation._purge_kind_records("acme", _target(), [10], {}, kept={_NEW}) == 1
+    assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
+    # Without it, the copy's history ties both.
+    ch.calls.clear()
+    assert await curation._purge_kind_records("acme", _target(), [10], {}) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

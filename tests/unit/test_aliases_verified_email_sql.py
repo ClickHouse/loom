@@ -1338,6 +1338,17 @@ async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_users_acc
         ["carol@corp.example", "u-carol"],
         ["carol@corp.example", "u-carol"],
     )
+    # A saga pins mallory's id alone, until her address is verified: then the address too, as
+    # a spelling, an address and a name of hers.
+    unverified = await saga_steps.spelling_pins(ORG, "mallory")
+    assert unverified == (saga_steps.form_hashes(ORG, ["mallory"]),) * 3
+    client.setup.append(
+        "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at,"
+        f" version) VALUES ('bob@corp.example', '{ORG}', 'mallory', 1, 'op', now(), 1)"
+    )
+    aliases._CACHE.clear()
+    both = saga_steps.form_hashes(ORG, ["mallory", "bob@corp.example"])
+    assert await saga_steps.spelling_pins(ORG, "mallory") == (both, both, both)
 
 
 @pytest.mark.asyncio

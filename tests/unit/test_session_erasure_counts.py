@@ -262,6 +262,7 @@ def _emitted(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
         rows[event_type] = subject
 
     monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr("server.observability.audit.emit_strict", emit)
     return rows
 
 

@@ -29,9 +29,10 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
+from server.core.errors import ValidationError
 from server.core.naming import key_names, target_of
 from server.core.past_time import record_bound_ns
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import finish_cleanup
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.memory_types import KIND_TYPES
@@ -41,8 +42,9 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import pg_memory, pg_publish, protection_gate
+from server.memory.store import pg_memory, pg_publish, protection_gate, refusals
 from server.memory.store.embeddings import (
+    live_rows_for_keys,
     mirror_status_to_embeddings,
     reemit_embedding_rows_for_keys,
     reject_embedding_rows,
@@ -57,6 +59,7 @@ from server.memory.store.reads import heads_by_ids_for_write, memory_rows_by_ide
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
+    IDENTITY_COLUMNS,
     IdentityKey,
     MemoryRow,
     _hydrate,
@@ -1227,30 +1230,123 @@ async def consolidated_dependents_of(
 
 
 async def live_source_keys(
-    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: list[str],
+    *,
+    ch: _CHClient | None = None,
+    removed: tuple[IdentityKey, int] | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head under `namespace`'s target or the target's derived
-    shadow, read from the authority: a key is one across both names."""
+    shadow, read from the authority: a key is one across both names. `removed`, which `loom
+    restore-carry` gives under the ClickHouse authority, is the identity's key a delete took
+    and its tombstone's version: a row of it above that version, under either name, was
+    written since and is not counted; an older one under the other name is one it kept."""
     if not keys:
         return set()
     names = key_names(namespace)
     if pg.enabled():
         return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org, "names": names, "keys": keys}
+    since = ""
+    if removed is not None:
+        params["removed_at"] = removed[1]
+        since = f"AND (version <= {{removed_at:UInt64}} OR {_but(removed[0], params)})"
+    rows = await query_all_sliced(
+        ch,
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL {since}
         {_SEQUENTIAL}
         """,
-        params={"org": org, "names": names, "keys": keys},
+        params,
+        "keys",
     )
     return {str(r["memory_key"]) for r in rows}
 
 
+def _but(removed: IdentityKey, params: dict[str, Any]) -> str:
+    """The condition that leaves out the rows at the identity's key `removed`, under either
+    name of its namespace, its values bound in `params`."""
+    params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
+    return (
+        "(agent, user_id, session_id, memory_key) != "
+        "({agent:String}, {uid:String}, {sid:String}, {key:String})"
+    )
+
+
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
     return frozenset(str(t)[4:] for t in (tags or []) if str(t).startswith("src:"))
+
+
+async def _orphaned(
+    org: str,
+    namespace: str,
+    cited: Mapping[IdentityKey, frozenset[str]],
+    *,
+    ch: _CHClient,
+    removed: tuple[IdentityKey, int] | None,
+) -> list[IdentityKey]:
+    """The summaries of `cited`, the sources each cites, none of whose sources lives
+    (`live_source_keys`)."""
+    sources = sorted(set().union(*cited.values()))
+    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
+    return [k for k, srcs in cited.items() if not srcs & live]
+
+
+async def deleted_with_source(
+    removed: IdentityKey, version: int, summaries: Mapping[IdentityKey, int], *, ch: _CHClient
+) -> set[IdentityKey]:
+    """Those of the live `summaries`, by key the version each is at, that a delete of their
+    source `removed`, its tombstone at `version`, would have tombstoned, not flagged
+    (`_judge_dependents`): no other source of theirs is live in the store or was removed
+    after the version the summary is at, and no person stands behind them where only people
+    change such memories. A row written at `removed` since is no source of them. `loom
+    restore-carry` asks it of a restored copy, under the ClickHouse authority."""
+    if not summaries:
+        return set()
+    org, namespace, *_, source_key = removed
+    found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
+    cited = {k: _sources(row["tags"]) for k, row in found.items() if k in summaries}
+    orphaned = await _orphaned(org, namespace, cited, ch=ch, removed=(removed, version))
+    if not orphaned:
+        return set()
+    params: dict[str, Any] = {
+        "org": org,
+        "names": key_names(namespace),
+        "keys": sorted(set().union(*(cited[k] for k in orphaned))),
+    }
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT memory_key, max(version) AS last FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NOT NULL
+          AND {_but(removed, params)}
+        GROUP BY memory_key
+        {_SEQUENTIAL}
+        """,
+        params,
+        "keys",
+    )
+    gone = {str(r["memory_key"]): int(r["last"]) for r in rows}
+    taken = [k for k in orphaned if all(gone.get(s, 0) <= summaries[k] for s in cited[k])]
+    leaves = await protection_gate.skipper(org, namespace, "delete", counted=False, ch=ch)
+    heads = await memory_rows_by_identity_keys(taken, ch=ch, sequential=True)
+    return {k for k, head in heads.items() if not leaves(head)}
+
+
+class CarriedDelete(NamedTuple):
+    """A delete whose summaries `loom restore-carry` judges in a restored copy that holds
+    its tombstone or a later write of the key: the identity's key it removed, its
+    tombstone's version, and the summaries it left to judge there, which were built before
+    it."""
+
+    removed: IdentityKey
+    version: int
+    summaries: frozenset[IdentityKey]
 
 
 async def downgrade_consolidated_dependents(
@@ -1261,6 +1357,8 @@ async def downgrade_consolidated_dependents(
     ch: _CHClient | None = None,
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
+    strict: bool = False,
+    carried: CarriedDelete | None = None,
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1281,13 +1379,26 @@ async def downgrade_consolidated_dependents(
     key stays live, and for a delete that took such versions first and whose removal of
     the kept row then raised, whatever stays live.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
-    Best effort; the caller never fails on it."""
+    Best effort, a failed write logged, unless `strict` (`loom restore-carry`, under the
+    ClickHouse authority, whose next run finishes the delete): it raises, for summaries
+    that kept changing too, and it retires what an earlier strict call left
+    (`retire_tombstoned_dependents`). With `carried`, a delete made before this call, only
+    its summaries are judged, and a row written since at the key it removed is no source of
+    them."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
         gone, flagged, counted, moved = await _judge_dependents(
-            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
+            org,
+            namespace,
+            source_key,
+            written,
+            ch=ch,
+            served=served,
+            leave_served=leave_served,
+            strict=strict,
+            carried=carried,
         )
         written |= gone | flagged
         tombstoned += len(gone & counted)
@@ -1296,7 +1407,46 @@ async def downgrade_consolidated_dependents(
             break
     else:
         _log.warning("summaries of %s kept changing; some are left as they were", source_key)
+        if strict:
+            raise pg_memory.AdmissionContendedError(f"summaries of {source_key} kept changing")
+    if strict:
+        await retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
     return tombstoned, downgraded
+
+
+async def retire_tombstoned_dependents(
+    org: str, namespace: str, source_key: str, *, ch: _CHClient, apply: bool = True
+) -> int:
+    """Retire the vectors of each tombstoned summary built from `source_key`, under
+    `namespace`'s target and the target's derived shadow, as a delete of the key judges
+    them (`consolidated_dependents_of`), below its tombstone's version: a strict call that
+    raised once a summary's tombstone landed left them, a backup that copied the search
+    rows before a delete of the key and loom.memory after holds them live, and
+    `consolidated_dependents_of` reads live summaries only. A summary whose vectors are
+    retired already gets no write; a redacted one's are its purge's (`_write_dependents`).
+    Without `apply`, counted and left. Returns the search rows retired. Read on
+    ClickHouse, the authority `loom restore-carry` runs under."""
+    rows = await ch.query_all(
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key, version
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
+          AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
+          AND tombstoned_at IS NOT NULL AND redacted_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        params={"org": org, "names": key_names(namespace), "srctag": f"src:{source_key}"},
+    )
+    if not rows:
+        return 0
+    retired = {identity_key(r): int(r["version"]) for r in rows}
+    with sequential_reads():
+        if apply:
+            return await retire_vectors_for_keys(list(retired.items()), ch=ch, bare=True)
+        live = await live_rows_for_keys(
+            list(retired), ch=ch, sequential=True, columns=(*IDENTITY_COLUMNS, "version")
+        )
+    return sum(int(r["version"]) < retired[identity_key(r)] for r in live)
 
 
 async def _judge_dependents(
@@ -1308,12 +1458,16 @@ async def _judge_dependents(
     ch: _CHClient,
     served: Callable[[Any], bool] | None,
     leave_served: bool,
+    strict: bool = False,
+    carried: CarriedDelete | None = None,
 ) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
     it), and whether a moved or newly protected head refused a batch. A summary is judged
     by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
+    if carried is not None:
+        found = {k: row for k, row in found.items() if k in carried.summaries}
     counted = {k for k, row in found.items() if served is None or served(row)}
     judged = {
         k: _sources(row["tags"])
@@ -1322,9 +1476,10 @@ async def _judge_dependents(
     }
     if not judged:
         return set(), set(), counted, False
-    live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
-    orphaned = [k for k, srcs in judged.items() if not srcs & live]
-    stale = [k for k, srcs in judged.items() if srcs & live]
+    removed = None if carried is None else (carried.removed, carried.version)
+    orphaned = await _orphaned(org, namespace, judged, ch=ch, removed=removed)
+    unsourced = set(orphaned)
+    stale = [k for k in judged if k not in unsourced]
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     kept: list[IdentityKey] = []
@@ -1345,8 +1500,9 @@ async def _judge_dependents(
         lambda row: {"tombstoned_at": now, "invalid_at": now},
         skip=stays,
         ch=ch,
+        strict=strict,
     )
-    flagged, moved_too = await _write_dependents(
+    flagged, moved_too = await _flag_dependents(
         [*stale, *kept],
         lambda row: {
             "status": "conflicted",
@@ -1354,8 +1510,31 @@ async def _judge_dependents(
         },
         skip=rebuilt,
         ch=ch,
+        strict=strict,
     )
     return gone, flagged, counted, moved or moved_too
+
+
+async def _flag_dependents(
+    keys: list[IdentityKey],
+    change: Callable[[MemoryRow], dict[str, Any]],
+    *,
+    skip: Callable[[MemoryRow], bool],
+    ch: _CHClient,
+    strict: bool,
+) -> tuple[set[IdentityKey], bool]:
+    """`_write_dependents` for a downgrade. The write fence refuses the whole batch when one
+    summary quotes a value a delete refused, and no write can flag that one: a `strict`
+    caller gets the rest written, and names it itself (`refused_heads`)."""
+    try:
+        return await _write_dependents(keys, change, skip=skip, ch=ch, strict=strict)
+    except ValidationError as e:  # only a strict write raises
+        fenced = e.extra.get("reason") == "forgotten"
+        quoting = await refused_heads(keys, ch=ch) if fenced else {}
+        if not quoting:
+            raise
+    rest = [k for k in keys if k not in quoting]
+    return await _write_dependents(rest, change, skip=skip, ch=ch, strict=strict)
 
 
 async def _write_dependents(
@@ -1364,6 +1543,7 @@ async def _write_dependents(
     *,
     skip: Callable[[MemoryRow], bool],
     ch: _CHClient,
+    strict: bool = False,
 ) -> tuple[set[IdentityKey], bool]:
     """Write `change` over each summary's head, read by its key, and onto its vectors at
     the same version, under Postgres within the commit's lease (none for a redacted head,
@@ -1371,9 +1551,9 @@ async def _write_dependents(
     downgrade copies only those of its head's own hash (none for a head written before
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
-    it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (on ClickHouse, was deleted) or
-    turned protected, so another round may write the rest."""
+    it, else a lane sends a stub of it. Best effort unless `strict`: the keys written, and
+    whether the batch was refused because a head moved since its read (on ClickHouse, was
+    deleted) or turned protected, so another round may write the rest."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()
@@ -1432,13 +1612,16 @@ async def _write_dependents(
     except MemoryProtectedError:
         # A flagged summary is still served, and refused each time while its key holds a
         # protected memory under the other name: it is left, and the rest are written.
-        served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
-        apart = await protection_gate.keys_held_apart(served, ch=ch)
+        apart = await protection_gate.keys_held_apart(
+            [h for h, r in zip(read, rows, strict=True) if holds_fact(r)], ch=ch
+        )
         if not apart:
             return set(), True
         rest = [k for k in keys if k not in apart]
-        return await _write_dependents(rest, change, skip=skip, ch=ch)
-    except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
+        return await _write_dependents(rest, change, skip=skip, ch=ch, strict=strict)
+    except Exception as e:  # a source's delete never fails on its summaries, unless strict
+        if strict:
+            raise
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
             return set(), False
@@ -1447,6 +1630,16 @@ async def _write_dependents(
         # for `loom reconcile-status`.
         _log.warning("summaries written; their vectors were not copied: %s", error_summary(e))
     return written, False
+
+
+async def refused_heads(keys: Sequence[IdentityKey], *, ch: _CHClient) -> dict[IdentityKey, int]:
+    """Of the live memories at `keys`, each that holds a value a delete refused, so no write
+    may copy it, with its version."""
+    heads = await memory_rows_by_identity_keys(keys, ch=ch, sequential=True)
+    read = list(heads.items())
+    rows = [build_memory_version_row(h) for _, h in read]
+    refused = await refusals.refused_rows(ch, rows, wait=False)
+    return {read[at][0]: int(read[at][1].version) for at in refused}
 
 
 # Tombstoned rows one page of `bulk_tombstone_scope`'s callback carries.
@@ -1461,6 +1654,7 @@ async def bulk_tombstone_scope(
     user_id: str | None = None,
     agent: str | None = None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    on_cutoff: Callable[[datetime, int], None] | None = None,
     written_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
@@ -1472,6 +1666,11 @@ async def bulk_tombstone_scope(
     clear's own version cutoff keeps a later write. Locks are weighed, and the tombstones
     dated, at its whole second: a row a lock kept from the clear stays once the lock has
     lapsed.
+
+    Under the ClickHouse authority `on_cutoff` is told, before the first tombstone, the
+    time every tombstone carries (naive UTC, to the second) and the version they are at:
+    each head below it, and only those, takes one at it, or one above for a head of the
+    version just below.
 
     The handler requires a concrete `user_id` or `agent` other than `'-'`
     (`"*"` arrives as unset); the repo runs the query as given (a scope-less
@@ -1508,7 +1707,15 @@ async def bulk_tombstone_scope(
 
     with sequential_reads():
         return await _clear_clickhouse_scope(
-            org, namespace, user_id, agent, on_tombstoned, at=at, written_by=written_by, ch=ch
+            org,
+            namespace,
+            user_id,
+            agent,
+            on_tombstoned,
+            on_cutoff,
+            at=at,
+            written_by=written_by,
+            ch=ch,
         )
 
 
@@ -1518,6 +1725,7 @@ async def _clear_clickhouse_scope(
     user_id: str | None,
     agent: str | None,
     on_tombstoned: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
+    on_cutoff: Callable[[datetime, int], None] | None,
     *,
     at: datetime,
     written_by: int | None = None,
@@ -1552,6 +1760,8 @@ async def _clear_clickhouse_scope(
         params=params,
     )
     params["clear_version"] = version_over(int((latest or {}).get("v") or 0), drawn)
+    if on_cutoff is not None:
+        on_cutoff(params["at"], int(params["clear_version"]))
     locked = locked_predicate(now="{at:DateTime}")
     locked_row = await ch.query_one(
         f"SELECT count() AS n FROM loom.memory FINAL WHERE {scope_sql} AND {locked}{bounded}",
@@ -1978,6 +2188,30 @@ async def tombstone_by_id(
         except pg_memory.AdmissionContendedError:
             if tried == CONTENDED_TRIES:
                 raise
+
+
+async def delete_procedure_runs_before(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    before: datetime,
+    *,
+    apply: bool,
+    ch: _CHClient | None = None,
+) -> int:
+    """Hard-delete one procedure's runs recorded by `before`, to the second, as a delete of
+    the procedure then deleted its ledger (`delete_procedure_runs_by_key`): `loom
+    restore-carry` in a copy that holds no row of the key. The delete's own second is
+    taken whole, as its tombstone stamps it; a run recorded after it is a later write's.
+    Returns how many; without `apply`, counted and left."""
+    return await delete_by_key(
+        "loom.procedure_runs",
+        "org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
+        "AND toStartOfSecond(ts) <= {before:DateTime}",
+        {"org": org, "ns": namespace, "key": memory_key, "before": before},
+        apply=apply,
+        ch=ch,
+    )
 
 
 async def delete_procedure_runs_by_key(

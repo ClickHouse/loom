@@ -128,6 +128,16 @@ def test_carried_trace_drops_the_set_aside_prefix() -> None:
     assert dm.copy_rule_of(dm.set_aside_trace(rule)) == "runbooks@3"
 
 
+def test_an_unserved_delete_s_trace_is_its_tombstone_s_alone() -> None:
+    """`loom restore-carry export` reads a delete from the tombstone that holds this trace,
+    so no caller may write it and no later version of the row, a restored one included,
+    keeps it."""
+    assert dm.carried_trace(dm.DELETED_LABEL_TRACE) == ""
+    assert dm.copied_trace(dm.DELETED_LABEL_TRACE) == ""
+    with pytest.raises(ValueError, match="deleted:label"):
+        dm.caller_trace(dm.DELETED_LABEL_TRACE)
+
+
 def test_a_caller_trace_with_the_prefix_is_refused() -> None:
     with pytest.raises(ValueError, match="memory.set_aside:"):
         dm.caller_trace(dm.set_aside_trace("conversation:t1"))

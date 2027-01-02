@@ -347,6 +347,7 @@ async def _run_recorded(
         erasure_id=erasure_id,
         requested_at=now,
         previously_completed=set(),
+        started=True,
         answers_its_id=answers_its_id,
     )
 

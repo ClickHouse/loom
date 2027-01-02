@@ -98,6 +98,8 @@ class World:
         monkeypatch.setattr(saga.governance_journal, "record", record)
         monkeypatch.setattr(saga, "checkpoint", checkpoint)
         monkeypatch.setattr(saga.audit, "emit", emit)
+        # The completing erasure's own receipt (test_erasure_session_scope.py).
+        monkeypatch.setattr(saga.audit, "emit_strict", nothing)
         monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
         monkeypatch.setattr(saga.speaker_saga, "after_saga", nothing)
 
@@ -133,6 +135,7 @@ def _run(scope_type: str = "user_id", scope_value: str = "u1", detail: str = "")
             "detail": detail,
         },
         erasure_id=RUN,
+        run_id=RUN,
         requested_at=REQUESTED,
         completed=set(),
         scope_value=scope_value,

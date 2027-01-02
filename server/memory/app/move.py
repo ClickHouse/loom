@@ -895,7 +895,7 @@ async def _redirect_apart(
     )
     read: list[MemoryRow | None] = [source, there]
     await memory_repo.insert_versions_over_heads([tombstone, redirect], read, ch=ch, exact=True)
-    await _mem._retire_searched(source, version=retired_at)
+    await _mem._retire_searched(source, version=retired_at, op=MEMORY_MOVE)
     return True
 
 

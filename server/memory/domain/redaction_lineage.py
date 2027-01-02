@@ -27,6 +27,9 @@ from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
+# The content hash of a memory that holds that text as its own, and of its copies: a
+# redacted row keeps the hash of the text it held.
+REDACTED_SHA256 = sha256_value(json.loads(REDACTED_VALUE))
 # The reason a person erasure's scrub of a version of a decision it keeps stores.
 ERASURE_SCRUB_REASON: Final = "person erasure"
 # The reason the decision cascade's scrub of a version stores when a removal of one of the

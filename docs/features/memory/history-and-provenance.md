@@ -656,9 +656,10 @@ unless it names another document; an update that sends the text drops those thre
 `memory.set` of the row, a pin that names a trace, a revision that holds another text, a
 copy of the row and a restored row drop the trace. The server alone writes a
 `source_trace` that starts with `memory.delete_version:`, `memory.withdraw_version:`,
-`copy_rule:`, `correction:`, `amend:`, `decision_cascade:`, `memory.set_aside:` or
-`live.proven:` (a [proven query](../live-queries.md#proven-queries)'s): a caller's write
-that carries one is refused with 422.
+`copy_rule:`, `correction:`, `amend:`, `restore-carry:`, `deleted:label`,
+`decision_cascade:`, `memory.set_aside:` or `live.proven:` (a
+[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
+refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -690,7 +691,8 @@ of every row it wrote or left and every row under them is served
 
 A request to forget writes one row for each key it removed. `memory.set_from_messages`
 has no audit row of its own and the row of its bulk write names the keys it wrote, so
-only these rows say who removed a key. The row's `actor` is the subject that the row of
+only these rows say who removed a key. The row names the tombstone the delete wrote, as
+the row of a `memory.delete` call does. The row's `actor` is the subject that the row of
 a `memory.delete` call names for the same principal, so one `actor` filter finds a
 principal's `memory.delete` calls and the requests to forget in the windows they sent,
 queued ones included. A queued window is extracted later, with no token: its row names
@@ -1372,8 +1374,11 @@ upgrades](../../architecture/rolling-upgrades.md#the-rules)).
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
 names, for the later versions of the key that copy its text and for the profile versions
-it reaches. A version with other text keeps its own reason. A version that an earlier
-build redacted still stores its reason
+it reaches. Under the ClickHouse authority, a tombstone `loom restore-carry apply` wrote
+over the version or one of those copies holds its text too, past any version of other
+text between them, and its trace names that version: it is scrubbed with them. A version
+with other text keeps its own reason. A version that an earlier build redacted still
+stores its reason
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), until the
 redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
 scrubs the named version again, and each copy or profile version it reaches that is
@@ -1470,9 +1475,9 @@ there, so a search at a past record time does not return it. A copy written befo
 table existed and merged away since is in neither table and is not found. Cached answers
 under a key other than the redacted one stay until they expire.
 
-A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, so a memory
-that holds that text itself and was promoted loses its search rows to the next redact of its
-key.
+A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, and a repeat
+deletes its search rows again. A memory that holds that text itself and was promoted keeps
+the search row of its copy, which holds nothing else.
 
 The profile reach and its limits are in [security](../../architecture/security.md#sensitivity).
 To remove a person's data everywhere, use [erasure](./retention-and-erasure.md#erasure).

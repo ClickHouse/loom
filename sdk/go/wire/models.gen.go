@@ -19512,6 +19512,8 @@ type MemoryClearOutput struct {
 	RowsAffected     map[string]int64   `json:"rows_affected"`
 	Total            int64              `json:"total"`
 	LockedSkipped    *int64             `json:"locked_skipped,omitempty"`
+	TombstonedAt     Optional[string]   `json:"tombstoned_at,omitempty"`
+	Version          *int64             `json:"version,omitempty"`
 	SkippedProtected *int64             `json:"skipped_protected,omitempty"`
 }
 
@@ -19869,6 +19871,11 @@ type MemoryDeleteOutput struct {
 	Degraded             *[]string          `json:"degraded,omitempty"`
 	Tombstoned           bool               `json:"tombstoned"`
 	Version              int64              `json:"version"`
+	RemovedAgent         *string            `json:"removed_agent,omitempty"`
+	RemovedSessionID     *string            `json:"removed_session_id,omitempty"`
+	KeptVersion          *int64             `json:"kept_version,omitempty"`
+	KeptAgent            *string            `json:"kept_agent,omitempty"`
+	KeptSessionID        *string            `json:"kept_session_id,omitempty"`
 	Found                *bool              `json:"found,omitempty"`
 	Next                 *string            `json:"next,omitempty"`
 	DependentsTombstoned *int64             `json:"dependents_tombstoned,omitempty"`

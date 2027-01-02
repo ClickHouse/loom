@@ -1130,12 +1130,16 @@ async def test_a_saga_keys_the_person_hashes_its_row_pins_with_no_directory_read
     or a census keys other hashes than the pinned ones, a later pin replaces them, or any
     of the three sends a directory read: a saga keys what its row pins."""
     pinned = _email_hashes("lee@example.com", "team@example.com")
-    row: dict[str, Any] = {"id": "e1", "detail": receipts.pin_detail(pinned)}
+    detail = receipts.pin_detail(
+        pinned, spelling_hashes=pinned, address_hashes=pinned, naming_hashes=pinned
+    )
+    row: dict[str, Any] = {"id": "e1", "detail": detail}
     with saga_steps.pinning_in(row):
         assert await saga_steps.verified_contact_keys("acme", "lee") == pinned
         assert await saga_steps.census_contact_keys("acme", "user_id", "lee") == pinned
     await saga_steps.pin_person_hashes("acme", "lee", row)  # type: ignore[arg-type]
     assert receipts.pinned_person_hashes(row) == pinned
+    assert row["detail"] == detail
     assert directory.calls == []
 
 
@@ -1189,7 +1193,7 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
     `_tied_spellings` and in the fence other planes ask (`ledger_reads.names_a_person`,
     which refuses a write for a match and selects no row), names `_tied_spellings`
     anywhere but in `folded_spellings`, reads the emails the directory ties to a subject
-    as verified (`aliases.verified_spellings`) anywhere but in `_verified_person_hashes`,
+    as verified (`aliases.verified_spellings`) anywhere but in `verified_person_hashes`,
     which keys of them only those `folded_spellings` keeps, or reads who holds a spelling
     (`alias_rows.holders_of`) anywhere but in `_held_alone`, the one rule of both lists.
     A new reader that selects a user's rows calls `folded_spellings`: a tied spelling, a
@@ -1214,5 +1218,5 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
         "erasure/app/saga_steps.py": {"_tied_spellings"},
     }
     assert tied == {"erasure/app/saga_steps.py": {"folded_spellings"}}
-    assert verified == {"erasure/app/saga_steps.py": {"_verified_person_hashes"}}
+    assert verified == {"erasure/app/saga_steps.py": {"verified_person_hashes"}}
     assert holders == {"erasure/app/saga_steps.py": {"_held_alone"}}

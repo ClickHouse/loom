@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, cast
+from typing import Any, Final, NamedTuple, cast
 
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -69,7 +69,7 @@ from server.erasure.app import label_reach
 from server.erasure.domain import receipts
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
 from server.erasure.domain.held_scope import DocFilter, HeldScope
-from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.person_hash import normalize_form, person_hash
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.domain.step_claims import StepClaimBusy
@@ -361,7 +361,7 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     """The user's spellings, lower-cased and sorted: what each user step that selects by a
     spelling, the census, a replay and the export's receipts select a row by, and what the
     first boot's task copy leaves a task out by (`names_the_users`); the entity step keys
-    the verified emails among them (`_verified_person_hashes`). The user id, and each
+    the verified emails among them (`verified_person_hashes`). The user id, and each
     spelling the directory ties to it (`_tied_spellings`) that the user's account alone
     holds (`_held_alone`): its login handle, where no other account holds it as a
     verified email, and each verified email of it that no other account holds, never an
@@ -1146,9 +1146,24 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 )
 
 
-async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
+# The user steps that untie the user's spellings in the directory, and those that delete the
+# user's aliases, whose addresses `naming_spellings` reads: a run after one of them reads
+# fewer than the saga's first run did.
+UNTYING_STEPS: Final = frozenset(
+    {
+        "pg_person_aliases.delete",
+        "person_aliases.delete",
+        "pg_personal.retire",
+        "personal.retire",
+    }
+)
+
+
+async def pin_person_hashes(
+    org: str, user_id: str, row: RequestRow, completed: Collection[str] = ()
+) -> None:
     """Pin in user saga `row`, once, the person hashes of the user's verified emails that
-    name no other account (`_verified_person_hashes`), which `personal.retire` unties
+    name no other account (`verified_person_hashes`), which `personal.retire` unties
     later in the saga, then each hash that an erasure of the user left waiting for `loom
     reconcile`, requested no later than this one, pins (`ledger.waiting`): the directory
     ties those emails no longer once that erasure untied them, and this saga ends its
@@ -1157,14 +1172,33 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     Postgres ledger row too, which keeps the first pin and which a replay after a
     ClickHouse restore reads. A row that pins hashes keeps them: no later run reads the
     directory or the ledger for them. Each run writes the pin to the Postgres ledger row
-    again. Raises when the directory or the ledger cannot be read."""
+    again.
+
+    Pin in `detail` too, once, the hashes of the user's spellings, of the addresses among
+    them and of the spellings that name the user alone (`spelling_pins`), which its steps
+    read from the directory as they run. Those are pinned only while the steps
+    `completed` hold none of `UNTYING_STEPS`, as
+    on the saga's first run: a row an older build began pins none once such a step ran,
+    since the directory no longer ties the user's other spellings then, and it reads as an
+    older build's saga's.
+
+    Raises when the directory or the ledger cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
         waiting = await erasure_ledger.waiting(org, "user_id", user_id, until=row["requested_at"])
         inherited = [h for w in waiting for h in receipts.pinned_person_hashes(w) or ()]
         hashes = list(dict.fromkeys([*hashes, *inherited]))
         row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
+    if receipts.pinned_spelling_hashes(row) is None and not UNTYING_STEPS & set(completed):
+        pins = await spelling_pins(org, user_id)
+        row["detail"] = receipts.pin_detail(
+            None,
+            str(row.get("detail") or ""),
+            spelling_hashes=pins.spelled,
+            address_hashes=pins.addressed,
+            naming_hashes=pins.naming,
+        )
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
 
@@ -1180,9 +1214,42 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
         _PIN_ROW.reset(token)
 
 
+class SpellingPins(NamedTuple):
+    """The `form` person hashes of the names a user saga's steps key, each list sorted and
+    distinct."""
+
+    spelled: list[str]
+    addressed: list[str]
+    naming: list[str]
+
+
+async def spelling_pins(org: str, user_id: str) -> SpellingPins:
+    """The hashes of the spellings the user's account alone holds (`folded_spellings`), of
+    the addresses among them that the alias steps take as the user's (`_alias_names`), and
+    of the spellings that name the user in an entry another caller typed
+    (`naming_spellings`): what a user saga pins of the names its steps key, so a run over a
+    restored copy can tell whether the copy's directory answers the same (`loom
+    restore-carry apply`), with no spelling kept in clear. One set of spellings may hold
+    different addresses, as a user id no account holds is a spelling and no address of
+    the user's, and may be named by other spellings, as a verified alias names its person
+    and is no spelling of theirs."""
+    spellings, addresses = await _alias_names(org, user_id)
+    naming = await naming_spellings(org, user_id, spellings)
+    return SpellingPins(*(form_hashes(org, names) for names in (spellings, addresses, naming)))
+
+
+def form_hashes(org: str, names: Iterable[str]) -> list[str]:
+    """The `form` person hashes of `names`, sorted and distinct. `normalize_form` leaves a
+    folded spelling as it is (an email lower-cased again, a login as written) unless it has
+    blanks around it or starts with `@`, which it folds onto the spelling without them or
+    the mention's words: two such spellings share a hash. One that folds to nothing is left
+    out."""
+    return sorted({person_hash(org, "form", n) for n in names if normalize_form(n)})
+
+
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     """The entity person keys of the user's verified emails that name no other account
-    (`_verified_person_hashes`): an address the account only claims reaches no one's
+    (`verified_person_hashes`): an address the account only claims reaches no one's
     entity rows, since a tie to another person's address would erase theirs. Inside
     `pinning_in`, the emails' person hashes are those the saga's row pins, so its steps,
     its census, a resume, a replay and `loom erasure-re-verify` key the same ones; the
@@ -1192,13 +1259,13 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     row = _PIN_ROW.get()
     hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
     if not hashes:
         return []
     return await scope_entity_keys(hashes)
 
 
-async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
+async def verified_person_hashes(org: str, user_id: str) -> list[str]:
     """The person hashes of the user's verified emails that name no other account: of the
     emails the directory ties to the user as verified (`aliases.verified_spellings`),
     those the user's spellings keep (`folded_spellings`). One read of the verified ties,

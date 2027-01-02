@@ -843,6 +843,18 @@ partition with a part that an unfinished mutation other than a fold has still to
 fold of the patch would wait behind. `BACKUP` copies no patch part, so
 [`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
 group's tables before it backs them up.
+Before an ALTER that changes `loom.audit_log`'s delete retention, the reconcile pass
+writes an `issued` `retention.audit_log_ttl` audit row, and the ALTER waits for the next
+pass when the row fails or the TTL cannot be read. Once a pass sees the TTL carry it, the
+pass writes a `landed` row, and a `seen` row for a TTL no row explains or when no row is
+left. The rows leave with the log's TTL too, and parts merge away in no fixed order, so
+the record is whole only while its newest `landed` or `seen` row is younger than a day,
+the least time a row is kept. A pass writes a `landed` row again every 12 hours; with no
+proof younger than a day the record proves nothing, and the next proof knows nothing
+before its own rows. The store keeps no other history of a TTL, and a part keeps the
+expiry recorded when it was written until a TTL merge, or the `MATERIALIZE TTL` of a
+lowered default, recomputes it: after a longer retention lands, a part written under the
+shorter one may still drop whole at its own expiry (`server/storage/audit_retention.py`).
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.
@@ -5641,11 +5653,14 @@ after a Postgres restore ends a transfer by, the byte step of a user's erasure
 own originals and whose counts decide which originals and rows are deleted, and the reads
 of the keys by which four steps of a user's erasure delete the cached answers and
 precedents that list their rows (`scope_reads.user_hit_keys`,
-`steps_memory.user_copy_keys`), which no census counts again, and the plan read of a
+`steps_memory.user_copy_keys`), which no census counts again, the plan read of a
 namespace rollback (`namespace_rollback.change_rows`), which names the version each key
 goes back to, the one an `anonymize` expiry wrote where a short answer would name a
 version a read of the past withholds, with its read of the labels its audit rows are kept
-under (`namespace_rollback.note_seen`)
+under (`namespace_rollback.note_seen`), every read of `loom restore-carry export` and
+`apply`, the read of a session saga's latest ledger row that decides whether a resumed run
+deletes again, and the reads of a session's open sagas and of a failed session saga's last
+`erasure.failed` row
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

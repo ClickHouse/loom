@@ -901,7 +901,10 @@ reaches no one's rows, since it may be another person's) and by their user id; a
 erasure by the person keys of the emails its confirmed scope stores, already as `person_hash`
 values. A user saga pins the `person_hash` values of those verified emails before its first
 step, while the directory still ties them: in its ledger row (`detail`), and under Postgres in
-its Postgres ledger row (`person_hashes`) too. `personal.retire` unties them later in the saga,
+its Postgres ledger row (`person_hashes`) too. Beside them it pins in `detail` the hashes of
+the user's spellings, of the addresses that count as theirs and of the spellings that name
+them alone, which `loom restore-carry` compares with a restored copy's directory.
+`personal.retire` unties them later in the saga,
 and the census, a resume, `loom erasure-re-verify` and a replay after a ClickHouse restore key
 the pinned ones. The recovery pass copies into `person_hashes` a pin only ClickHouse's ledger
 holds, such as that of a row a Postgres restore, or a lost commit, left without the pin its

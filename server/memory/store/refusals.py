@@ -847,12 +847,15 @@ async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> 
                 raise _refused()
 
 
-async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
+async def refused_rows(
+    ch: _CHClient, rows: Sequence[Mapping[str, Any]], *, wait: bool = True
+) -> list[int]:
     """Return the positions to omit before the caller writes the remaining rows.
 
     Probe each user's live and retired rows separately, as the write fence does.
     When a group matches and has several rows, the batch matcher for historical
     reads identifies each match. Fenced inserts still check the remaining rows.
+    Without `wait`, for a caller that writes none, an unfinished erasure refuses nothing.
     """
     groups: dict[tuple[_Key, bool], dict[int, list[Any]]] = {}
     sessions: dict[tuple[_Key, bool], set[str]] = {}
@@ -872,14 +875,14 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         for (key, retired), members in groups.items():
             inspected = [v for own in members.values() for v in own]
             ids = frozenset(sessions[(key, retired)])
-            # The group probe also waits for unfinished erasures.
+            # With `wait`, the group probe also waits for unfinished erasures.
             if conn is not None:
                 found = await _matches_postgres(
-                    conn, key, inspected, erasure_only=retired, sessions=ids
+                    conn, key, inspected, erasure_only=retired, wait=wait, sessions=ids
                 )
             else:
                 found = await _matches_clickhouse(
-                    ch, key, inspected, erasure_only=retired, sessions=ids
+                    ch, key, inspected, erasure_only=retired, wait=wait, sessions=ids
                 )
             if not found:
                 continue
@@ -903,15 +906,18 @@ async def record_clickhouse(
     scope_kind: str = "identity",
     scope_value: str | None = None,
 ) -> None:
-    policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
-    await insert_clickhouse(ch, policy)
+    await insert_clickhouse(
+        ch, _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    )
 
 
-async def insert_clickhouse(ch: _CHClient, policy: list[dict[str, Any]]) -> None:
-    """Refusal rows as they are, each with every column."""
-    if policy:
+async def insert_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column, in one synchronous insert."""
+    if rows:
         await ch.insert(
-            "loom.memory_refusals", policy, settings={"async_insert": 0, "wait_for_async_insert": 1}
+            "loom.memory_refusals",
+            [dict(row) for row in rows],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
 

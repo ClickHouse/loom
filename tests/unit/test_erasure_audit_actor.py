@@ -39,6 +39,7 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> Any:
         rows.append(dict(row))
 
     monkeypatch.setattr(saga.audit, "emit", _emit)
+    monkeypatch.setattr(saga.audit, "emit_strict", _emit)  # the receipt
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", _insert)
     yield run, audits, rows
     set_current_auth(None)

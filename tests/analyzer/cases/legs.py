@@ -2012,7 +2012,12 @@ async def _change_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
         await change_requests.for_change(ORG, NS, _REF_MID, "a" * 64, ch=ch)
     # the labelled asks a decision move records the labels of
     await change_requests.labelled_asks(ORG, NS, [_REF_MID], ch=ch)
-    await change_requests.purge_keys(ORG, tuple(key_names(NS)), [("a", "-", "-", "k")], ch=ch)
+    names, keys = tuple(key_names(NS)), [("a", "-", "-", "k")]
+    await change_requests.purge_keys(ORG, names, keys, ch=ch)
+    # what a carried redaction deletes: those asked by its end
+    through = datetime(2026, 1, 1)
+    await change_requests.held_on_keys(ORG, names, keys, through=through, ch=ch)
+    await change_requests.purge_keys(ORG, names, keys, through=through, ch=ch)
 
 
 # One open change, so the page below it renders: two cuts, so a range bound below, one

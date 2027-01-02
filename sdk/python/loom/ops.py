@@ -38401,6 +38401,8 @@ class MemoryClearOutput(TypedDict, total=False):
     rows_affected: Required[dict[str, int]]
     total: Required[int]
     locked_skipped: NotRequired[int]
+    tombstoned_at: NotRequired[Optional[str]]
+    version: NotRequired[int]
     skipped_protected: NotRequired[int]
 
 
@@ -39087,6 +39089,11 @@ class MemoryDeleteOutput(TypedDict, total=False):
 
     tombstoned: Required[bool]
     version: Required[int]
+    removed_agent: NotRequired[str]
+    removed_session_id: NotRequired[str]
+    kept_version: NotRequired[int]
+    kept_agent: NotRequired[str]
+    kept_session_id: NotRequired[str]
     found: NotRequired[bool]
     next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]

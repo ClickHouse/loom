@@ -11960,6 +11960,16 @@ impl KnowledgeSearchInput {
 pub struct MemoryDeleteOutput {
     pub tombstoned: bool,
     pub version: u64,
+    #[serde(default = "default_memory_delete_output_removed_agent")]
+    pub removed_agent: String,
+    #[serde(default = "default_memory_delete_output_removed_session_id")]
+    pub removed_session_id: String,
+    #[serde(default = "default_memory_delete_output_kept_version")]
+    pub kept_version: Integer,
+    #[serde(default = "default_memory_delete_output_kept_agent")]
+    pub kept_agent: String,
+    #[serde(default = "default_memory_delete_output_kept_session_id")]
+    pub kept_session_id: String,
     #[serde(default = "default_memory_delete_output_found")]
     pub found: bool,
     #[serde(default = "default_memory_delete_output_next")]
@@ -110417,6 +110427,10 @@ pub struct MemoryClearOutput {
     pub total: Integer,
     #[serde(default = "default_memory_clear_output_locked_skipped")]
     pub locked_skipped: Integer,
+    #[serde(default = "default_memory_clear_output_tombstoned_at")]
+    pub tombstoned_at: Option<String>,
+    #[serde(default = "default_memory_clear_output_version")]
+    pub version: Integer,
     #[serde(default = "default_memory_clear_output_skipped_protected")]
     pub skipped_protected: Integer,
 }

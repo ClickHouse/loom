@@ -910,7 +910,25 @@ stored instance-transfer bundles and fails a running transfer, whose refusal nam
 `erasure.status` answers a session erasure to its requester, while they may read the
 namespace, and to the namespace's admins. `erasure.list` shows it to its requester and to
 org admins, less the restricted namespaces they cannot see. It shows for 6 days, and its
-ledger rows expire after 7: its `erasure.completed` audit row is the lasting record.
+ledger rows expire after 7: its `erasure.started` and `erasure.completed` audit rows are
+the lasting record. The request writes the first before the saga's `in_progress` row, and
+one not written fails the request before any delete; a run again of the saga writes
+another before its steps, and its `in_progress` row after it, and a start not written fails
+the run. The saga writes the second
+before its completed row, and a write that fails fails the saga, which the recovery worker
+runs again, so a session erasure its saga completed has it. It names the time the saga's
+census found the session empty, which `loom restore-carry` carries. A run again deletes the turns
+written to the session since the last run, and writes another of each, except from the
+checkpoint naming every step that `loom restore-carry apply` writes in a restored copy
+with the census time it carries: a run from it, while it is the saga's latest ledger row,
+writes the receipt and the completed row only and keeps the turns, and one that reads a
+completed row of the apply writes nothing. A build from migration
+`205_session_erasure.sql` to 565 wrote both after the ledger's rows and passed a failed
+write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
+holds erasures from the last time any build before migration `566_erasure_receipts.sql`
+ran, a `loom` command of one included, which the operator names, or from when that
+migration was applied when that is later: a later build writes the start row of a session
+saga such a build requested before running it again.
 
 A session erasure's receipt carries its state, steps, times and reason codes, and no count,
 for every reader, auth off too: its census counts the org's instance-transfer rows, which
@@ -1483,7 +1501,8 @@ flowchart TD
   mention resolves through every such namespace its reader can read. An admin's decision
   that tied a mention to another record stays, with its alias, where the person's record
   has since taken that mention's address. A user saga keeps the hashes of the verified
-  emails it keys in its ledger rows from its start, so its census, and its replay after
+  emails it keys, and of the user's spellings and addresses, in its ledger rows from its
+  start, so its census, and its replay after
   a ClickHouse restore, still find the person's records once a later step has untied
   those emails from the user in the directory. The records go last, once nothing they
   name is left, so a run cut short finds them again. A user erasure reaches every
@@ -1544,7 +1563,8 @@ The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, 
 table the read paths touch. Any row it counts fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
-if its checkpoint says it finished, and always counts again; a resumed user erasure also
+if its checkpoint says it finished, and always counts again, except a session saga
+`loom restore-carry apply` completed with no step, below; a resumed user erasure also
 always runs `document_people.scrub` again, its rewrite of the user's name on other
 writers' documents.
 
@@ -1563,10 +1583,14 @@ content.
 
 `erasure.status` (and `erasure.request`'s answer) carries the receipt of the latest run's
 census. `census` is null when the latest ledger row holds no census that counted every
-store: a run in progress, a census that could not run or left a store uncounted, or a row
-written by a build that keeps no census. A caller with a principal reads a namespace,
-namespace-list or user erasure's receipt without its counts, and every reader a session
-erasure's ([counts withheld](#counts-withheld)). The receipt's fields:
+store: a run in progress, a census that could not run or left a store uncounted, a row
+written by a build that keeps no census, or a session erasure's row that
+[`loom restore-carry apply`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
+completed with no step in a restored copy, or a run of its saga from the apply's checkpoint
+that carries the census time, whose `verified_at` is the census its saga ran in the store
+before the backup. A caller with a principal reads a namespace, namespace-list or user
+erasure's receipt without its counts, and every reader a session erasure's ([counts
+withheld](#counts-withheld)). The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
@@ -1667,9 +1691,16 @@ caller who reads them ([counts withheld](#counts-withheld)). When the requester 
 answer (a saga the recovery worker finished, one run detached, a call that timed out), read
 `erasure.status` within 89 days. The counts outlive the ledger row in two places. The
 `erasure.completed` audit row keeps the scope, the requester, the steps with their rows,
-the census and the stores past the census; it is written after the completed row on a
-best-effort basis, kept for `LOOM_RETENTION_AUDIT_LOG_DAYS`, and served whole with auth
-off and without its counts to a caller with a principal. The [governance
+the census and the stores past the census, and is served whole with auth off and without
+its counts to a caller with a principal. It is kept for the shortest audit log retention
+its TTL carries from the row's write on (`LOOM_RETENTION_AUDIT_LOG_DAYS`): a longer one
+installed later may not extend it. The saga writes it before its completed row and fails
+when the write fails, which the recovery worker runs again: it outlives the ledger row, a
+session erasure's after 7 days, and
+[`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
+names an erasure requested before the ledger it reads by it. A build before migration
+`566_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. The
+[governance
 journal](../../architecture/governance-journal.md#evidence-records)'s `erasure.receipt`
 record keeps `[store, rows, residue]` for each store reached, which the host's
 `loom reconcile` reads. While the ledger row lasts,
@@ -1892,6 +1923,14 @@ What the receipt does not cover:
 - an unrelated row written after the census, outside its erasure scope;
 - for a user scope, document originals in the bucket and their earlier versions, which
   the census counts for a namespace scope only.
+
+A ClickHouse-only deployment or a Loom Lite directory restored from a backup older than
+the erasure holds the scope again. With no governance journal store, `loom restore-carry
+apply` runs the erasure again in the restored copy under its own id, and
+`erasure.status` of that id then answers the rerun's receipt, a census of the restored
+copy ([backup and recovery](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
+With one, `loom reconcile` runs it again from the journal ([replaying the governance
+journal](../../operations/backup-and-recovery.md#replaying-the-governance-journal)).
 
 Consent checks fence delayed memory publishers and refuse removed values in later
 snapshot restoration. See [memory consent](../../architecture/memory-consent.md) for

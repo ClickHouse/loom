@@ -71,7 +71,7 @@ async def test_detached_returns_at_once_and_runs_the_saga_in_the_background(
     ran: list[tuple[str, str, set[str]]] = []
     gate = asyncio.Event()
 
-    async def _saga(*, input, row, erasure_id, requested_at, previously_completed):
+    async def _saga(*, input, row, erasure_id, requested_at, previously_completed, **_):
         await gate.wait()
         ran.append((erasure_id, input.scope_type, set(previously_completed)))
         return "done"

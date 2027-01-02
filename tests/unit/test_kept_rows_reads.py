@@ -478,7 +478,9 @@ async def test_a_bulk_read_takes_each_keys_row_as_the_get_does(shadow_read: None
 def _kept_row(**overrides: Any) -> Any:
     base = {
         "namespace": SHADOW,
+        "agent": "a",
         "user_id": "Ana",
+        "session_id": "-",
         "actor": "human:ana",
         "input_namespaces": ["user:ana#kept"],
     }
@@ -596,7 +598,13 @@ async def test_a_delete_takes_the_callers_kept_row_with_the_users_row(
     from server.memory.api.models_crud import MemoryDeleteInput
 
     deleting.user_row = SimpleNamespace(
-        namespace=NS, user_id="-", actor="human:ana", memory_key="k", input_namespaces=[]
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        actor="human:ana",
+        memory_key="k",
+        input_namespaces=[],
     )
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
     out = await handlers.handle_memory_delete_op(body)
@@ -608,6 +616,11 @@ async def test_a_delete_takes_the_callers_kept_row_with_the_users_row(
         ("tombstone", "Ana"),
     ]
     assert (out.tombstoned, out.version, out.dependents_tombstoned) == (True, 3, 2)
+    # Each row's tombstone is named, by which a restore's carry finds both.
+    kept = deleting.kept
+    assert (out.removed_agent, out.removed_session_id) == ("a", "-")
+    assert (out.kept_version, out.kept_agent) == (4, kept.agent)
+    assert out.kept_session_id == kept.session_id
     # The kept row is a kept version: it goes alone, leaving the key's shared version, and
     # no version of its key is read to go with it.
     assert deleting.kept_of == {"-": False, "Ana": True}
@@ -648,7 +661,13 @@ async def test_a_refusal_of_the_kept_row_does_not_say_nothing_changed(
 
     monkeypatch.setattr(handlers, "_tombstone_key", tombstone_key)
     deleting.user_row = SimpleNamespace(
-        namespace=NS, user_id="-", actor="human:ana", memory_key="k", input_namespaces=[]
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        actor="human:ana",
+        memory_key="k",
+        input_namespaces=[],
     )
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
     with pytest.raises(BackendUnavailableError) as raised:
@@ -667,6 +686,8 @@ async def test_a_delete_takes_the_kept_row_where_the_user_serves_none(
     out = await handlers.handle_memory_delete_op(body)
     assert deleting.steps == [("check", "Ana"), ("tombstone", "Ana")]
     assert out.tombstoned is True
+    # It is the row the call answers with, and no second one.
+    assert (out.version, out.removed_agent, out.kept_version) == (2, deleting.kept.agent, 0)
     assert deleting.kept_of == {"Ana": True}
     # The user's key, under the agent named and then any agent; none of the kept row's.
     assert deleting.pairs == [("a", "-"), ("*", "-")]
@@ -689,7 +710,13 @@ async def test_only_the_delete_op_reaches_the_callers_kept_row(
     assert (await handlers.handle_memory_delete(forget)).tombstoned is False
     assert deleting.steps == []
     deleting.user_row = SimpleNamespace(
-        namespace=NS, user_id="-", actor="human:ana", memory_key="k", version=4
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        actor="human:ana",
+        memory_key="k",
+        version=4,
     )
     monkeypatch.setattr(handlers, "assert_head_at", lambda row, version: None)
     body = MemoryDeleteInput(org=ORG, namespace=NS, agent="a", memory_key="k")
@@ -727,7 +754,13 @@ async def test_a_delete_where_the_user_serves_none_takes_its_unserved_versions_f
     # Beside a row of the user it is served, they stay, as a delete of that row leaves them.
     deleting.steps.clear()
     deleting.user_row = SimpleNamespace(
-        namespace=NS, user_id="-", actor="human:ana", memory_key="k", input_namespaces=[]
+        namespace=NS,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        actor="human:ana",
+        memory_key="k",
+        input_namespaces=[],
     )
     await handlers.handle_memory_delete_op(body)
     assert [step[0] for step in deleting.steps] == ["check", "check", "tombstone", "tombstone"]

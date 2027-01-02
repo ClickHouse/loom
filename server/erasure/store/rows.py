@@ -43,7 +43,9 @@ class RequestRow(TypedDict):
 
 class VerifyColumns(TypedDict, total=False):
     """The residue census on a terminal ledger row: `residue` the non-zero counts,
-    `census` every count of a census that counted every store ('' otherwise)."""
+    `census` every count of a census that counted every store ('' otherwise). The
+    `in_progress` checkpoint `saga.complete_session_carried` writes carries `verified_at`
+    alone."""
 
     residue_count: int
     residue: str
@@ -78,6 +80,12 @@ class LedgerRow(ResumeRow):
     residue_count: int
     verified_at: datetime | None
     census: str
+
+
+class FailedRow(LedgerRow):
+    """A failed saga with when its last run checkpointed, for `loom erasure-re-verify`."""
+
+    last_checkpoint_at: datetime
 
 
 class RequestStatusRow(TypedDict):
