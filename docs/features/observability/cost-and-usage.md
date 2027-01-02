@@ -196,10 +196,10 @@ bench by label.
   mining rows book to, then reads the operation's rows from the ledger in a statement
   leg of their own, while the roll-up answers the rest, so its rows keep the roll-up's
   fields. A summary that may leave such rows out, which its request alone decides, holds
-  its store figures out of `Server-Timing` and its ledger row whether or not it does, so
-  neither its answer nor its figures tell whether a per-item source mined. While the
-  source registry cannot be read, such a summary fails only when the window's mining
-  rows name a source: it reads the registry only then.
+  its store figures out of `Server-Timing` and its ledger row whether or not it does, as
+  every summary does, so neither its answer nor its figures tell whether a per-item
+  source mined. While the source registry cannot be read, such a summary fails only
+  when the window's mining rows name a source: it reads the registry only then.
 - **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
   its ledger row: the calls that state a decision again from its remaining sources after
   a removal took one (`worker.decision_rederive`,
@@ -378,7 +378,7 @@ What the measures leave out:
   with it. A decision mining run of a per-item source counts only for an org admin as
   well, left out by the source its row books to (see `source` above). A viewer's
   `cost.summary` call that may leave such a run out is a held request too, so a viewer's
-  compute counts none of those calls, as it counts no summary that reads compute.
+  compute counts none of those calls, as it counts no `cost.summary` call.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

@@ -318,10 +318,10 @@ async def sources_booked(
     where: str, params: dict[str, Any], *, operation: str, ch: _CHClient | None = None
 ) -> list[tuple[str, str]] | None:
     """(namespace, source id) of each source the window's `operation` rows that `where`
-    admits and the request is served (`EVENTS_SERVED`, bound in `params`) book to
-    (`args['source_id']`, '' on a row of no source); None past `BOOKED_SOURCES_MAX` of
-    them. A row the caller is not served names no source, so neither which rows the cut
-    leaves out nor whether the registry read runs turns on it."""
+    admits book to (`args['source_id']`, '' on a row of no source); None past
+    `BOOKED_SOURCES_MAX` of them. The rows are a worker's, which carry no labels, so the
+    label term (`EVENTS_SERVED`, bound in `params`) drops none: it keeps every ledger read
+    of the summary judged the same way."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT DISTINCT namespace, args['source_id'] AS source
@@ -748,11 +748,11 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
 
 def _cut_leg(where: str, cut: MiningCut, *, unpriced_marked: bool) -> str:
     """The roll-up statement's leg of the cut's operation: the window's rows from the
-    events, those the cut keeps and the request is served (`EVENTS_SERVED`, labelled or
-    not, as the roll-up leaves the operation out), at the roll-up's grain, with their
-    unpriced count. Past
-    the scope's `operation` column it reads only the granules that hold the operation's
-    rows, which a worker books under its own agent (`-`), so they sort together."""
+    events, those the cut keeps, at the roll-up's grain, with their unpriced count. The
+    rows are a worker's, which carry no labels, so the label term (`EVENTS_SERVED`) drops
+    none: it keeps every ledger read of the summary judged the same way. Past the scope's
+    `operation` column it reads only the granules that hold the operation's rows, which a
+    worker books under its own agent (`-`), so they sort together."""
     return f"""
             UNION ALL
             SELECT org, namespace, agent, toDate(ts) AS day, operation, {TAIL_STATES},

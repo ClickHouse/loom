@@ -8115,10 +8115,11 @@ the rows and bytes they read grow with a row its caller is not served, and the s
 figures in `Server-Timing` and in the request's own ledger row would tell that row from
 none. Only those figures are held: the request's time still grows with what it read. A
 judged read does it, as does a read that binds no label (`event_reads.hold_serving_none`).
-So do every policy leaf (a breadth leaf's marker reads the window's rows too), a session
-receipt, `erasure.export`'s ledger section, and an `insights.query` report over an event
-view, whose rows the view tests for labels, decided by the table. Every call the gate
-evaluates a history rule for, a write too, answers no store part.
+So do every policy leaf (a breadth leaf's marker reads the window's rows too), every
+`cost.summary`, an org admin's and complete totals included, a session receipt,
+`erasure.export`'s ledger section, and an `insights.query` report over an event view,
+whose rows the view tests for labels, decided by the table. Every call the gate evaluates
+a history rule for, a write too, answers no store part.
 
 The bound counts distinct label sets, and a per-item entry holds the decision's key and
 its item's keyed hash, so every per-item decision read by id in a reader's window is a set

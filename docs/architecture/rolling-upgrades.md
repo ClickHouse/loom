@@ -40806,8 +40806,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `audit_label.unread_labels_sql()`). The `SELECT count()` before each `ALTER` counts
       the rows it rewrites: where it answers 0, skip that `ALTER`. Each `ALTER … UPDATE`
       is a mutation, which no migration runs: it rewrites the column in every part that
-      holds such a row, so run it at a quiet time. The last statement lists the
-      mutations of the two tables not done yet; the step is over once it answers no row:
+      holds such a row, so run it at a quiet time. The last statement lists those two
+      mutations while they are not done, by their command, which starts with the column
+      they write (an erasure's scrub of the same tables writes `user_id` first); the step
+      is over once it answers no row:
 
       ```sql
       SELECT count() FROM loom.agent_events
@@ -40850,9 +40852,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
                 ', "reach_removed": []}]}')
         AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
              OR impersonated_by = '<erased>');
-      SELECT table, mutation_id, is_done, latest_fail_reason FROM system.mutations
+      SELECT table, mutation_id, command, is_done, latest_fail_reason FROM system.mutations
       WHERE database = 'loom' AND table IN ('agent_events', 'agent_events_private')
-        AND NOT is_done;
+        AND command LIKE '%UPDATE row_labels = %' AND NOT is_done;
       ```
 
       A row N-1's user erasure scrubbed for an entry of its `args` alone keeps its columns
