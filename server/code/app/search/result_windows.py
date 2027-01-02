@@ -11,6 +11,16 @@ from server.code.domain.units import CodeUnit, budget_units, estimate_unit_token
 type _Range = tuple[int, int] | frozenset[int]
 
 
+class RustLines(frozenset[int]):
+    """Numbered statements with no literal spanning two source lines."""
+
+    @staticmethod
+    def compact(line: str) -> str:
+        # Keep nesting visible. One space per four is enough in a preview.
+        spaces = len(line) - len(line.lstrip(" "))
+        return line[spaces - (spaces + 3) // 4 :]
+
+
 class FieldWindow(NamedTuple):
     """A struct declaration verified to contain consecutive physical fields."""
 
@@ -55,6 +65,8 @@ def _excerpt(unit: CodeUnit, window: _Range) -> CodeUnit | None:
         if not window or min(window) < unit.start_line or max(window) > unit.end_line:
             return None
         # Nonadjacent statements must not look like consecutive source.
+        if isinstance(window, RustLines):
+            lines = [window.compact(line) for line in lines]
         body = "".join(f"{n}\t{lines[n - unit.start_line]}" for n in sorted(window))
         return unit.model_copy(
             update={

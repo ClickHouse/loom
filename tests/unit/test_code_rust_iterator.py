@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 import pytest
 
-from server.code.app.search.result_windows import BuilderWindow
+from server.code.app.search.result_windows import BuilderWindow, _excerpt
 from server.code.app.search.rust_iterator import IteratorEvidence, iterator_evidence
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.extract.lang_rust import parse_rust
@@ -94,6 +94,39 @@ def _configured(rows: list[CodeUnit], *hidden: CodeUnit) -> IteratorEvidence | N
 
 def _line(text: str) -> int:
     return _SOURCE.splitlines().index(text) + 1
+
+
+def test_numbered_loop_keeps_each_branch_and_literal_whitespace() -> None:
+    source = (
+        _SOURCE.replace(
+            "        if self.pending.is_empty() {",
+            "        loop {\n        if self.pending.is_empty() {",
+        )
+        .replace(
+            "        None\n",
+            "        if self.pending.is_empty() { return Some(Ok(42)); }\n        }\n",
+        )
+        .replace(
+            "    if policy.keep_empty",
+            '    let _ = "content\n        // still content\n        end";\n    if policy.keep_empty',
+        )
+    )
+    rows = _rows(source)
+    result = _configured(rows)
+    assert result
+    method, helper = rows[-2:]
+    page = _excerpt(method, result.windows[method.unit_id])
+    reader = _excerpt(helper, result.windows[helper.unit_id])
+    assert page and reader
+    assert page.granularity == reader.granularity == "preview"
+    assert "return Some(Ok(item))" in page.body and "return Some(Ok(42))" in page.body
+    assert "A leading comment" not in page.body
+    lines = source.splitlines()
+    for entry in page.body.splitlines():
+        number, text = entry.split("\t", 1)
+        assert text.lstrip(" ") == lines[int(number) - 1].lstrip(" ")
+    assert "\t        // still content\n" in reader.body
+    assert '\t        end";' in reader.body
 
 
 def test_configured_iterator_keeps_the_reader_and_its_first_yield() -> None:

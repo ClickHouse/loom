@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from server.code.app.search.result_windows import BuilderWindow, ResultWindow
+from server.code.app.search.result_windows import BuilderWindow, ResultWindow, RustLines
 from server.code.app.search.rust_evidence import (
     _INERT,
     _declares,
@@ -209,38 +209,18 @@ def _option_reader(
 
 
 def _prefix(method: CodeUnit, code: str, call: int) -> tuple[int, int] | None:
-    """Keep the whole branch that produces the first success, including nested guards."""
+    """Keep every branch up to the final empty result."""
     start = code.index("{") + 1
     first = len(code) - len(code[start:].lstrip())
     done = re.search(r"\breturn\s+Some\s*\(\s*Ok\s*\([^;{}]*\)\s*\)\s*;\s*\}", code)
     if not done or done.start() < call:
         return None
-    # Only shorten a loop between its top-level branches. The first
-    # closing brace after a yield can belong to a guard inside one.
-    blocks: list[bool] = []
-    end = 0
-    for token in re.compile(r"\bloop\s*\{|[{}]").finditer(code, start):
-        if token[0] != "}":
-            blocks.append(token[0].startswith("loop"))
-        elif blocks:
-            blocks.pop()
-            if (
-                token.end() >= done.end()
-                and blocks
-                and blocks[-1]
-                and not re.match(r"\s*else\b", code[token.end() :])
-            ):
-                end = token.end()
-                break
-    if not end:
-        # Outside a loop every remaining branch can determine this call.
-        tail = re.search(r"\n[ \t]*None\s*\}\s*$", code)
-        if not tail or tail.start() < done.end():
-            return None
-        end = tail.start()
+    tail = re.search(r"\n[ \t]*None\s*\}\s*$", code)
+    if not tail or tail.start() < done.end():
+        return None
     return (
         method.start_line + code.count("\n", 0, first),
-        method.start_line + code.count("\n", 0, end),
+        method.start_line + code.count("\n", 0, tail.start()),
     )
 
 
@@ -284,6 +264,12 @@ def _outcomes(before_setup: str, first: int) -> set[int]:
             keep.update(range(line, end + 1))
         first, start = end, token.end()
     return keep
+
+
+def _compact(unit: CodeUnit, lines: frozenset[int]) -> frozenset[int]:
+    if all("\n" not in m[0] for m in _INERT.finditer(_source(unit))):
+        return RustLines(lines)
+    return lines
 
 
 def _code_lines(unit: CodeUnit) -> frozenset[int]:
@@ -388,10 +374,19 @@ def iterator_evidence(
                 return None
             helper, call = read
             members.insert(1, helper)
-            if prefix := _prefix(method, code, call):
-                windows[method.unit_id] = prefix
-            if isinstance(windows[builder.unit_id], frozenset) and (lines := _code_lines(helper)):
-                windows[helper.unit_id] = lines
+            # Any later iteration or sibling branch can determine the result.
+            start = windows[builder.unit_id]
+            if re.search(r"\b(?:loop|while|for)\b", code):
+                if isinstance(start, frozenset):
+                    windows[builder.unit_id] = _compact(builder, start)
+                for unit in (method, helper):
+                    if lines := _code_lines(unit):
+                        windows[unit.unit_id] = _compact(unit, lines)
+            else:
+                if prefix := _prefix(method, code, call):
+                    windows[method.unit_id] = prefix
+                if isinstance(start, frozenset) and (lines := _code_lines(helper)):
+                    windows[helper.unit_id] = lines
 
     spans = sorted((u.start_line, u.end_line) for u in members)
     if any(b[0] <= a[1] for a, b in zip(spans, spans[1:], strict=False)):

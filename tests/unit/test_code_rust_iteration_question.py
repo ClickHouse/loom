@@ -217,6 +217,9 @@ async def test_incomplete_or_reserved_results_keep_their_order(case: str) -> Non
         "In your answer, only paths and line numbers. " + _DEFAULT,
         "In your answer, no code blocks. " + _DEFAULT,
         "In your answer, just the file paths. " + _DEFAULT,
+        "I use Rust and need the source file too. " + _DEFAULT,
+        "I use Rust and want no code. " + _DEFAULT,
+        "The output should contain no code. " + _DEFAULT,
         "In Rust, just the file paths. " + _DEFAULT,
         "In Rust return the source file. " + _DEFAULT,
         "In your answer please include file paths and line numbers. " + _DEFAULT,
@@ -270,6 +273,61 @@ async def test_the_initializer_that_selects_the_result_fits_before_the_shorter_r
     assert all(u.body and not u.elided for u in st.result.units)
     assert "vec![42]" in st.result.units[0].body
     assert st.result.units[0].start_line == _line("    let pending = bytes(text);")
+
+
+@pytest.mark.parametrize(("k", "cap"), [(3, 420), (4, 480), (4, 560)])
+async def test_a_later_yield_in_a_sibling_branch_keeps_its_source(k: int, cap: int) -> None:
+    source = _SOURCE.replace("A leading comment can include a fake return Some(Ok(item)).", "Read.")
+    source = source.replace(
+        source[
+            source.index("        if self.pending") : source.index(
+                "\n    }\n}", source.index("fn next")
+            )
+        ],
+        """        loop {
+            if self.pending.last() == Some(&0) {
+                self.pending.pop();
+                refill(&mut self.pending, self.rules);
+            }
+            let item = self.pending.pop()?;
+            if item == 0 { return Some(Ok(0)); }
+            if item.is_ascii_whitespace() { continue; }
+            return Some(Ok(item.to_ascii_uppercase()));
+        }""",
+    ).replace(
+        "    if policy.keep_empty",
+        "    // Check the final element first.\n"
+        "    if policy.reverse { items.reverse(); }\n"
+        "    if items.last() == Some(&0) { items.pop(); }\n"
+        "    if policy.keep_empty",
+    )
+    rows = _rows(source)
+    rows[2], rows[5] = rows[5], rows[2]
+    for i, unit in enumerate(rows, 1):
+        unit.vector_rank = i
+        unit.score = 1 / i
+    query = _CONFIGURED.replace("paths", "values")
+    for plain in (False, True):
+        st = _state()
+        order = await _order(st, rows, query, k=k, plain=plain)
+        await _serve_page(
+            cast(Any, Mock(spec_set=[])),
+            "o",
+            "ns",
+            st,
+            order,
+            top_k=k,
+            bodies="auto",
+            token_budget=cap,
+            track_path="",
+            embedder=None,
+            question=query,
+        )
+        assert st.result.tokens_returned <= cap
+        method = next(u for u in st.result.units if u.symbol.endswith("::next"))
+        assert "return Some(Ok(0))" in method.body
+        assert "item.is_ascii_whitespace()" in method.body
+        assert "return Some(Ok(item.to_ascii_uppercase()))" in method.body
 
 
 async def test_a_second_yield_in_the_same_branch_keeps_its_source() -> None:

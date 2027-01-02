@@ -55,7 +55,9 @@ _OUTPUT = (
 _OUTPUT_ONLY = re.compile(rf"{_OUTPUT}(?:,? and {_OUTPUT})?\?", re.I)
 _CONTEXT = re.compile(
     r"(?:(?:I|we) (?:am|are|call|have|use|run|pass|set|create|build)|"
-    r"(?:when|if) (?:I|we|a|the|it)|my|our|it|the|this|there|after|before|"
+    r"(?:when|if) (?:I|we|a|the|it)|(?:my|our|the|this) "
+    r"(?:(?:working|current|test|sample) )?(?:directory|folder|input|file|tree|path|project)|"
+    r"it (?:has|contains|holds|is)|there (?:is|are)|after|before|"
     r"assuming|given|using|for (?:a|the|my|our|input)|"
     r"with (?:\w+ )?(?:containing|matching|named))\b",
     re.I,
@@ -72,8 +74,9 @@ def _input_context(text: str) -> bool:
     # It cannot turn a request about the answer into a description of input.
     if re.search(
         r"\b(?:your|you|please|answers?|responses?|reply|respond|citations?|"
-        r"line numbers?|code blocks?|snippets?|file *: *line)\b",
-        text,
+        r"line numbers?|code|sources?|snippets?|file *: *line|locations?|references?|"
+        r"output|format|examples?|should|must|would|can|could|only show)\b",
+        re.sub(r"\b(?:source|code) files?\b", "files", text, flags=re.I),
         re.I,
     ):
         return False
@@ -96,7 +99,7 @@ def _input_context(text: str) -> bool:
     return not re.search(
         r"\b(?:cite|show|give|locate|provide|include|(?<!to )list|return|name|explain|write|"
         r"omit|skip|find|link|identify|tell|point|report|do not|don['’]t)\b|"
-        r"\b(?:I|we) (?:would |also )*(?:want|need|like|prefer|request)\b",
+        r"\b(?:want|need|like|prefer|request|expect|require|avoid|exclude)\b",
         text,
         re.I,
     )
@@ -275,6 +278,10 @@ def place_iterator(
         return ranked
     if st.result.budget is not None and not st.result.budget.left_ms():
         return ranked
+    # The option reader must not replace an iterator that already fits
+    # on the first page, even when the caller asks for fewer results.
+    if request.option_type:
+        direct.update(i for i in selected if i < _FIRST_PAGE)
     placed = _place(st, ranked, request.subject, hidden, selected, reserved=tuple(sorted(direct)))
     if placed is not ranked:
         st.group_question = request.subject
