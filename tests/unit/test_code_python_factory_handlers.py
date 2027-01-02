@@ -2535,14 +2535,53 @@ async def test_a_helper_can_change_the_job_input_before_a_delegated_loop(
     if module != "api":
         rows.append(_unit("api", "", "from cart import setup", 1, "other"))
         call = call.replace("prepare(", "setup.prepare(").replace("relay(", "setup.relay(")
-    rows[0].body = (
-        f"    def apply_rules(self, data):\n        {call}\n        return list(self.run(data))\n"
-    )
-    rows[0].end_line = 12
     change = "job.data = {'base': 3}" if write else "job.data.get('base')"
     rows.append(_unit(module, "prepare", f"def prepare({params}): {change}", 30))
     if "relay(" in call:
         rows.append(_unit(module, "relay", "def relay(items, task): prepare(job=task)", 32))
+    await _check_delegated_input(state, rows, call, changed=passes_job and write)
+
+
+@pytest.mark.parametrize(
+    ("setup", "changed"),
+    [
+        ("self.data = job.data.get('round')", False),
+        ("self.data = 7", False),
+        ("self.data = 7; job.data.clear()", True),
+        ("job.data = {'base': 3}", True),
+        ("task = job; task.data.clear()", True),
+        ("job.reset()", True),
+        ("task = job; task.reset()", True),
+    ],
+)
+@pytest.mark.parametrize("call", ["Child().prepare(self)", "Child().prepare(job=self)"])
+async def test_only_the_job_supplies_the_input_to_the_delegated_loop(
+    setup: str, changed: bool, call: str
+) -> None:
+    state, rows = _job_case("pass")
+    rows.append(_unit("api", "Child::prepare", f"    def prepare(self, job): {setup}", 30))
+    rows.append(_unit("api", "Job::reset", "    def reset(self): self.data = {'base': 3}", 32))
+    await _check_delegated_input(state, rows, call, changed=changed)
+
+
+@pytest.mark.parametrize("call", ["prepare(self)", "prepare(job=self)", "prepare(data, self)"])
+async def test_a_helper_can_call_a_job_method_that_changes_the_input(call: str) -> None:
+    state, rows = _job_case("pass")
+    params = "items, job" if "data" in call else "job"
+    rows.append(_unit("api", "prepare", f"def prepare({params}): job.reset()", 30))
+    rows.append(_unit("api", "Job::reset", "    def reset(self): self.data = {'base': 3}", 32))
+    await _check_delegated_input(state, rows, call, changed=True)
+
+
+async def _check_delegated_input(
+    state: _SearchState, rows: list[CodeUnit], call: str, *, changed: bool
+) -> None:
+    rows[
+        0
+    ].body = (
+        f"    def apply_rules(self, data):\n        {call}\n        return list(self.run(data))\n"
+    )
+    rows[0].end_line = 12
     rows.append(
         _unit("api", "Job::run", _loop_entry().body.rstrip().replace("apply_rules", "run"), 19)
     )
@@ -2550,7 +2589,7 @@ async def test_a_helper_can_change_the_job_input_before_a_delegated_loop(
     rows[6].body = rows[6].body.replace("'bundle': ops.bundle", "'base': ops.fixed_round")
     query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
     order = await _order(state, rows, query)
-    if passes_job and write:
+    if changed:
         assert order[:5] == rows[:5]
         assert not state.body_group
     else:

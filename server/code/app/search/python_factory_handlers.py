@@ -287,16 +287,20 @@ def _record_child_types(
     return True
 
 
+def _refers_to(value: ast.expr | None, name: str) -> bool:
+    return isinstance(value, ast.Name) and value.id == name
+
+
 def _passed_job(
     call: ast.Call, parameter: str, resolve: Callable[[ast.expr], ast.expr | None]
 ) -> int | str | None:
     if not parameter:
         return None
     for index, arg in enumerate(call.args):
-        if isinstance(value := resolve(arg), ast.Name) and value.id == parameter:
+        if _refers_to(resolve(arg), parameter):
             return index
     for keyword in call.keywords:
-        if isinstance(value := resolve(keyword.value), ast.Name) and value.id == parameter:
+        if _refers_to(resolve(keyword.value), parameter):
             return keyword.arg
     return None
 
@@ -318,10 +322,6 @@ def _dispatch_receiver(
     """An indexed call must use the registered map. Only the original job owns the callback."""
     resolve = _alias_resolver(nodes, counts)
 
-    def original(value: ast.expr) -> bool:
-        obj = resolve(value)
-        return isinstance(obj, ast.Name) and obj.id == receiver
-
     bindings = _scope_imports(imports, module, nodes)
     if bindings is None:
         return None
@@ -329,7 +329,9 @@ def _dispatch_receiver(
     for call in nodes:
         if not isinstance(call, ast.Call):
             continue
-        job = current.owns_job if call.args and original(call.args[0]) else False
+        job = (
+            current.owns_job if call.args and _refers_to(resolve(call.args[0]), receiver) else False
+        )
         argument = _passed_job(call, job_parameter, resolve)
         match resolve(call.func):
             case None | ast.BoolOp() | ast.IfExp():
@@ -339,18 +341,19 @@ def _dispatch_receiver(
                 if symbol:
                     pending.add(_Dispatch(owner, symbol, job, None if job else argument))
                 continue
-            case ast.Attribute(value=obj, attr=name) if original(obj):
-                if current.owns_job is not None:
-                    scope = "" if current.owns_job else current.scope
-                    pending.add(
-                        _Dispatch(
-                            scope, name, current.owns_job, None if current.owns_job else argument
-                        )
-                    )
-                continue
             case ast.Attribute(value=obj, attr=name):
                 child = resolve(obj)
-                if isinstance(child, ast.Attribute) and original(child.value):
+                if _refers_to(child, job_parameter):
+                    # A helper can call a job method without owning the callback table.
+                    pending.add(
+                        _Dispatch("", name) if current.owns_job else _Dispatch("", name, False, 0)
+                    )
+                elif _refers_to(child, receiver):
+                    if current.owns_job is False:
+                        pending.add(_Dispatch(current.scope, name, False, argument))
+                elif isinstance(child, ast.Attribute) and _refers_to(
+                    resolve(child.value), receiver
+                ):
                     for owner in children.get(child.attr, ()):
                         pending.add(_Dispatch(owner, name, False, argument))
                 elif isinstance(child, ast.Call) and (
@@ -371,7 +374,9 @@ def _dispatch_receiver(
         table = resolve(mapping)
         source = _copy_source(table) if table is not None else None
         registered = (
-            isinstance(source, ast.Attribute) and source.attr == field and original(source.value)
+            isinstance(source, ast.Attribute)
+            and source.attr == field
+            and _refers_to(resolve(source.value), receiver)
         )
         if current.owns_job is False or not (source in choices or registered):
             return None
@@ -406,6 +411,7 @@ def _entry_nodes(
     if bound and (not params or counts[params[0].arg] != 1):
         return None
     receiver = params[0].arg if bound else ""
+    parameter = current.job_parameter(params, receiver)
     defaults = zip(reversed(params), reversed(fn.args.defaults), strict=False)
     optional = {
         p.arg
@@ -429,7 +435,7 @@ def _entry_nodes(
     same_job = _dispatch_receiver(
         nodes,
         receiver,
-        current.job_parameter(params, receiver),
+        parameter,
         counts,
         table,
         targets,
@@ -442,7 +448,21 @@ def _entry_nodes(
     )
     if same_job is None:
         return None
-    return [node for node in nodes if node not in choices], same_job
+    body = [node for node in nodes if node not in choices]
+    if receiver and parameter and receiver != parameter:
+        # Replacing a field on a separate child leaves the job's field intact.
+        # Keep writes through the field, which may still alias the input.
+        body = [
+            node
+            for node in body
+            if not (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.value, ast.Name)
+                and node.value.id == receiver
+            )
+        ]
+    return body, same_job
 
 
 @dataclass(slots=True)
