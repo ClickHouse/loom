@@ -40027,59 +40027,74 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_admin_users_restricted_namespace.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1478. **The figures of `ops.health` that count every org's rows go only to a caller that
-      reads them, and the parts check judges each partition and each table** (no
-      migration, no setting, no stored form; one value added, `figures` `withheld` in the
-      `data` of the `capacity_class`, `clickhouse_parts` and `workers` checks and of
-      `/v1/health`'s `postgres`, `llm_cache`, `embedding_cache`, `langfuse`, `events`,
-      `answer_judge` and `mirrors` blocks, one key, `partition_parts` in each
-      `top_tables` entry, and one key, `failing`, in a withheld block in place of its
-      failure counts; `ops._figures_shown`, `capacity_class.uncounted_summary`,
+1478. **The figures of `ops.health` and `/v1/health` that count every org's rows and work
+      go only to a caller that reads them, and the parts check judges each partition and
+      each table against the limits ClickHouse applies to it** (no migration, no setting,
+      no stored form; one value added, `figures` `withheld` in the `data` of the
+      `capacity_class`, `clickhouse_parts` and `workers` checks and of `/v1/health`'s
+      `postgres`, `llm_cache`, `embedding_cache`, `langfuse`, `events`, `answer_judge` and
+      `mirrors` blocks; two keys, `partition_parts` in each `top_tables` entry and
+      `limits_read` in the `clickhouse_parts` data; one key, `failures_seen`, in a
+      withheld block in place of its failure counts, and `cloning` and `failing` in a
+      withheld `mirrors` block; `ops._figures_shown`, `capacity_class.uncounted_summary`,
       `status.figureless_worker_row`, `health._figures_shown`, `health._Cut`,
-      `ops_store.active_parts_by_table`). N serves the capacity class's vectors,
-      documents, namespaces and share, each table's parts and rows, each failed merge's
-      count and each worker row's `last_outcome` to every caller with auth off, to a
-      platform admin, and to a caller that reads its org whole (`org_whole_read`), in an
-      org that may hold no labelled row (`label_scope.may_hold_labelled_rows`), and that
-      every org of the namespace directory admits (`every_org_admits`). Any other caller,
-      and every caller while its reach, the orgs or one org's decision cannot be read,
-      gets the three checks with their status, a detail that names no count and `figures`
-      `withheld`, no `top_tables`, failed merges without `failures`, and worker rows
-      without `last_outcome`. N's `/v1/health` serves `last_outcome`
-      (`?include=workers`), the Postgres parked and backlog counts (`?include=postgres`),
-      the counts of the work a process did for every org (the caches' hits, misses,
-      entries and `saved_usd`, the spans forwarded and dropped, scores posted, searches
-      judged, the answer judge's answers judged and skipped, the mirrors by state, the
-      queue depths) and the counts of failures and drops, which grow with the work tried
-      for every org while a dependency is down, to a platform admin and with auth off
-      alone. Another caller reads `failing` in place of a block's failure counts, and the
-      audit drops, which the default answer's `audit_writes_dropped` problem names to
-      every caller. N's `/v1/health/ready` reason for a mirror cloning names no count. N-1
-      serves every figure to every org admin and to any caller of `/v1/health`. N's
+      `HealthState.counts_shown`, `ops_store.active_parts_by_table`,
+      `ops_store.insert_limits`). N serves the capacity class's vectors, documents,
+      namespaces and share, each table's parts and rows, each failed merge's count and
+      each worker row's `last_outcome` to every caller with auth off, to a platform admin,
+      and to a caller that reads its org whole (`org_whole_read`), in an org that may hold
+      no labelled row (`label_scope.may_hold_labelled_rows`), and that every org of the
+      namespace directory admits (`every_org_admits`). Any other caller, and every caller
+      while its reach, the orgs or one org's decision cannot be read, gets the three checks
+      with their status, a detail that names no count and `figures` `withheld`, no
+      `top_tables`, failed merges without `failures`, and worker rows without
+      `last_outcome`. N's `/v1/health` serves `last_outcome` (`?include=workers`), the
+      Postgres parked and backlog counts (`?include=postgres`), the counts of the work a
+      process did for every org (the caches' hits, misses, entries and `saved_usd`, the
+      spans forwarded and dropped, scores posted, searches judged, the answer judge's
+      answers judged and skipped, the mirrors by state, the queue depths) and the counts of
+      failures and drops, which grow with the work tried for every org while a dependency
+      is down, the audit rows lost among them, to a platform admin and with auth off
+      alone. Another caller reads `failures_seen`, true once the process counted a failure
+      and until it restarts, in place of a block's failure counts, where a provider's
+      `failing` describes its last call, and whether a mirror is cloning and whether a
+      clone is failing now in place of the mirrors' counts. For that caller the default
+      answer's problems `audit_writes_dropped`, `out_of_date_checks_*`,
+      `code_tier_failing`, `code_tier_far_behind`, `memory_links_behind`,
+      `document_anchors_behind`, `code_repos_untriggered` and
+      `code_audience_config_unversioned` keep their code and severity and say what is
+      wrong without a count (`HealthState.counts_shown`; `loom doctor` reads every count),
+      and N's `/v1/health/ready` reasons for a mirror cloning and for a repository's
+      audience configuration name no count for any caller. N-1 serves every figure and
+      every count to every org admin and to any caller of `/v1/health`. N's
       `clickhouse_parts` compares the most active parts in one partition of a table with
-      `parts_to_throw_insert` and the active parts in all of the table with the most with
-      the `max_parts_in_total` ClickHouse applies to it (100,000 when it cannot be read),
-      where N-1 compares each table's total with `parts_to_throw_insert`, so a table with a
-      part in each of 2,700 partitions fails on N-1 and is `ok` on N, and one at 90% of its
-      `max_parts_in_total` fails on both. While both serve, an org admin of one org among
-      several reads the figures from an N-1 replica and not from an N one, a status can
-      differ by replica, and an operator reading the Postgres counts, the caches', the
-      answer judge's or the mirrors' counts or the failure counts without a platform
+      the `parts_to_throw_insert` ClickHouse applies to that table and the active parts in
+      all of the table with the most with its `max_parts_in_total`, both read in one
+      statement for the two tables judged that each process keeps for five minutes. When
+      that statement fails the check judges at 3,000 and 100,000, the engine defaults, and
+      says so in its detail and with `limits_read` false. N-1 compares each table's total
+      with a fixed 3,000, so a table with a part in each of 2,700 partitions fails on N-1
+      and is `ok` on N, one at 90% of its `max_parts_in_total` fails on both, and a table
+      whose own `parts_to_throw_insert` is lower fails on N sooner. While both serve, an
+      org admin of one org among several reads the figures from an N-1 replica and not
+      from an N one, a status or a problem's text can differ by replica, and an operator
+      reading the Postgres counts, the caches', the answer judge's, the mirrors' or the
+      audit counts, the failure counts or the problem list's counts without a platform
       admin's token gets them from N-1 alone. N's dashboard answered by N-1 shows the
       share as before; N-1's dashboard answered by N with the figures withheld shows a
-      declared class without its share, in the words it uses for no class admitted. For a
-      token that is not a platform admin's, N's `ops.health` sends one statement more, the
-      namespace directory's orgs (the statement `/v1/admin/workers.status` sends), and
-      asks each org's decision until one refuses; with auth off it sends none. N's parts
-      check reads the largest table's `max_parts_in_total`, one statement each process
-      keeps for five minutes. N's parts statement groups by partition first and returns
-      every table with active parts where N-1 returned 20: on a store of 303 tables and
-      4,040 active parts it read the same rows as N-1's, 299,340 bytes where N-1 read
-      165,540, with 2.4 MB of memory where N-1 used 1.4 MB, in 8 ms where N-1 took 6
-      (median of ten, measured in the change). Nothing is stored, so a rollback needs no
-      step. `tests/unit/test_ops_health_deployment_figures.py`,
-      `tests/unit/test_ops_health_parts.py` and `tests/unit/test_health_error_text.py`
-      check N's side; the mixed-version gate does not check this rule.
+      declared class without its share, in the words it uses for no class admitted. For
+      a token that is not a platform admin's, N's `ops.health` sends one statement more,
+      the namespace directory's orgs (the statement `/v1/admin/workers.status` sends), and
+      asks each org's decision until one refuses; with auth off it sends none.
+      N's parts statement groups by partition first and returns every table with active
+      parts where N-1 returned 20: on a store of 303 tables and 4,040 active parts it read
+      the same rows as N-1's, 299,340 bytes where N-1 read 165,540, with 2.4 MB of memory
+      where N-1 used 1.4 MB, in 8 ms where N-1 took 6 (median of ten, measured in the
+      change). Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_ops_health_deployment_figures.py`,
+      `tests/unit/test_ops_health_parts.py`, `tests/unit/test_health_error_text.py` and
+      `tests/unit/test_code_tier_problem.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

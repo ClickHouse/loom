@@ -48,7 +48,7 @@ dropped (the span processor drops every span it does not send, in normal work to
 the queue depths count the work done for every org, and the failures and drops grow with
 the work tried while Langfuse is down: they go to a platform admin's token and, with auth
 off, to every caller. Any other caller reads the breaker's `state` and, in place of each
-block's failure counts, `failing`
+block's failure counts, `failures_seen`, true once the process counted one
 ([health checks](../../operations/monitoring.md#health-checks)). This is not a remote Langfuse readiness probe. The boot log's
 `mode` token includes `langfuse` when both settings are present.
 

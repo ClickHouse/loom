@@ -5,6 +5,7 @@ the server's address, goes to the server log. CH-free."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from types import SimpleNamespace
 from typing import Any
@@ -257,7 +258,10 @@ def test_the_workers_block_shows_no_pass_text(monkeypatch: pytest.MonkeyPatch, c
     monkeypatch.setattr(child, "current_runner", lambda: _Runner())
     auth_on = caller != "auth off"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
-    blocks = health._included_blocks({"workers"}, platform_admin=caller == "a platform admin")
+    admin = caller == "a platform admin"
+    blocks = health._included_blocks(
+        {"workers"}, platform_admin=admin, figures=health._figures_shown(admin)
+    )
     (row,) = blocks["workers"]
     assert "last_error" not in row and row["last_error_kind"] == "RuntimeError"
     assert row["consecutive_failures"] == 1
@@ -331,10 +335,11 @@ def test_the_postgres_block_counts_every_orgs_backlog_only_for_a_platform_admin(
         assert "figures" not in block
 
 
-# What this process counted, each count a figure no other count here spells. The span
-# processor and the retrieval judge have counted no failure, every other block one.
+# What this process counted, each count of work a figure of eight digits, which no pid,
+# port or age in the answer spells. The span processor and the retrieval judge have
+# counted no failure, every other block one.
 _LLM_CACHE = {
-    "hits": 7301,
+    "hits": 73_015_291,
     "misses": 512,
     "errors": 2,
     "saved_usd": 41.25,
@@ -344,18 +349,18 @@ _LLM_CACHE = {
 }
 _EMBEDDING_CACHE = {
     "size": 883,
-    "hits": 6101,
+    "hits": 61_018_447,
     "misses": 417,
     "shared_hits": 95,
     "shared_misses": 33,
     "shared_errors": 1,
 }
-_SPANS = {"attached": True, "forwarded": 90210, "dropped": 77613, "errors": 0}
+_SPANS = {"attached": True, "forwarded": 90_210_553, "dropped": 77_613_902, "errors": 0}
 _CIRCUIT = {"state": "closed", "consecutive_failures": 0, "dropped_while_open": 1}
 _SCORES = {
     "enabled": True,
     "queued": 14,
-    "posted": 5521,
+    "posted": 55_214_086,
     "failed": 2,
     "dropped_queue_full": 0,
     "dropped_breaker_open": 1,
@@ -366,7 +371,7 @@ _JUDGE = {
     "enabled": True,
     "sample_rate": 0.1,
     "queued": 4,
-    "judged": 610,
+    "judged": 61_093_317,
     "dropped_queue_full": 0,
     "dropped_shutdown": 0,
     "dropped_llm_disabled": 0,
@@ -380,7 +385,7 @@ _AGENT_EVENTS = {
     "batch_repeats": 2,
 }
 _STREAM = {"queued": 11, "dropped": {"flush_failed": {"budget_violation": 1}}}
-_AUDIT = {"dropped": 1, "by_event_type": {"memory.set": 1}}
+_AUDIT = {"dropped": 24_681_357, "by_event_type": {"memory.set": 24_681_357}}
 _ANSWER_JUDGE = {
     "enabled": True,
     "ready": True,
@@ -388,20 +393,31 @@ _ANSWER_JUDGE = {
     "fingerprint": "judge-fp",
     "sample_rate": 0.2,
     "queued": 6,
-    "judged": 4417,
-    "skipped": {"rate": 17669, "queue_full": 1},
+    "judged": 44_170_829,
+    "skipped": {"rate": 17_669_041, "queue_full": 1},
     "dropped_shutdown": 0,
     "worker_running": True,
 }
 _MIRRORS = {
-    "ready": 3301,
+    "ready": 33_016_758,
     "cloning": 2,
     "failed": {"git clone failed (exit 128)": 4},
     "absent": {"names no remote to clone": 5},
     "unpinned_merges": 6,
 }
-# The counts of work done no withheld answer may spell anywhere.
-_WORK_COUNTS = (7301, 6101, 90210, 77613, 5521, 610, 4417, 17669, 3301)
+# The counts no withheld block, nor the problem list read with it, may spell.
+_WORK_COUNTS = (
+    73_015_291,
+    61_018_447,
+    90_210_553,
+    77_613_902,
+    55_214_086,
+    61_093_317,
+    24_681_357,
+    44_170_829,
+    17_669_041,
+    33_016_758,
+)
 _WITHHELD = {"figures": "withheld"}
 
 
@@ -418,6 +434,12 @@ def _counted_as(monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth_on)
 
 
+def _spelled(*parts: object) -> list[int]:
+    """The counts of `_WORK_COUNTS` the JSON of `parts` spells."""
+    text = json.dumps(parts)
+    return [n for n in _WORK_COUNTS if str(n) in text]
+
+
 @pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
 def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
     monkeypatch: pytest.MonkeyPatch, caller: str
@@ -425,8 +447,9 @@ def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
     """`?include=llm_cache,embedding_cache,langfuse,events` count the work this process did
     for every org. Fails when any caller but a platform admin reads such a count (a cache's
     hits, misses, entries or `saved_usd`, the spans forwarded or dropped, scores posted or
-    searches judged, a queue's depth) or a count of failures or drops while auth is on, when
-    such a caller reads no `failing` flag in place of the failure counts, or when a
+    searches judged, a queue's depth) or a count of failures or drops (the audit rows lost
+    among them, in the block or the `audit_writes_dropped` problem) while auth is on, when
+    such a caller reads no `failures_seen` flag in place of the failure counts, or when a
     platform admin or anyone with auth off does not read every count."""
     import server.observability as observability
     from server.embedding import _cache as embedding_cache
@@ -452,6 +475,7 @@ def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
     assert answer.status_code == 200
     body = answer.json()
     blocks = {k: body[k] for k in ("llm_cache", "embedding_cache", "langfuse", "events")}
+    (lost,) = [p for p in body["problems"] if p["code"] == "audit_writes_dropped"]
     langfuse = {
         "configured": False,
         "circuit": _CIRCUIT,
@@ -467,33 +491,34 @@ def test_the_work_done_for_every_org_is_counted_only_for_a_platform_admin(
             "langfuse": langfuse,
             "events": events,
         }
+        assert "24681357 audit rows" in lost["message"]
         return
-    assert not [n for n in _WORK_COUNTS if str(n) in answer.text]
+    assert _spelled(blocks, lost) == []
     assert blocks == {
-        "llm_cache": {"hit_ms_p50": 1.5, "hit_ms_max": 9.0, "table": "llm_cache", "failing": True}
-        | _WITHHELD,
-        "embedding_cache": {"failing": True, **_WITHHELD},
+        "llm_cache": {"hit_ms_p50": 1.5, "hit_ms_max": 9.0, "table": "llm_cache"}
+        | {"failures_seen": True, **_WITHHELD},
+        "embedding_cache": {"failures_seen": True, **_WITHHELD},
         "langfuse": {
             "configured": False,
-            "circuit": {"state": "closed", "failing": True},
-            "span_processor": {"attached": True, "failing": False},
-            "scores": {"enabled": True, "worker_running": True, "failing": True},
+            "circuit": {"state": "closed", "failures_seen": True},
+            "span_processor": {"attached": True, "failures_seen": False},
+            "scores": {"enabled": True, "worker_running": True, "failures_seen": True},
             "retrieval_judge": {
                 "enabled": True,
                 "sample_rate": 0.1,
                 "worker_running": True,
-                "failing": False,
+                "failures_seen": False,
             },
             **_WITHHELD,
         },
         "events": {
-            "agent_events": {"failing": True},
-            "stream": {"failing": True},
-            # the default answer's `audit_writes_dropped` problem names these to anyone
-            "audit": _AUDIT,
+            "agent_events": {"failures_seen": True},
+            "stream": {"failures_seen": True},
+            "audit": {"failures_seen": True},
             **_WITHHELD,
         },
     }
+    assert lost["message"].startswith("This process could not write audit rows since it")
 
 
 @pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
@@ -503,7 +528,7 @@ def test_the_answer_judge_and_the_mirrors_are_counted_only_for_a_platform_admin(
     """The default answer's `answer_judge` counts every org's answers judged and skipped,
     and `?include=mirrors` the repositories every org configured, by state. Fails when any
     caller but a platform admin reads such a count while auth is on, when such a caller
-    loses the judge's state or reads no flag for a mirror cloning, a failed clone or a lost
+    loses the judge's state or reads no flag for a mirror cloning, a failing clone or a lost
     answer, or when a platform admin or anyone with auth off does not read every count."""
     from server.assistant.app import answer_judge
     from server.code.app.index import mirrors
@@ -520,7 +545,7 @@ def test_the_answer_judge_and_the_mirrors_are_counted_only_for_a_platform_admin(
     if caller != "anyone":
         assert (body["answer_judge"], body["mirrors"]) == (_ANSWER_JUDGE, _MIRRORS)
         return
-    assert not [n for n in _WORK_COUNTS if str(n) in answer.text]
+    assert _spelled(body["answer_judge"], body["mirrors"]) == []
     assert body["answer_judge"] == {
         "enabled": True,
         "ready": True,
@@ -528,23 +553,90 @@ def test_the_answer_judge_and_the_mirrors_are_counted_only_for_a_platform_admin(
         "fingerprint": "judge-fp",
         "sample_rate": 0.2,
         "worker_running": True,
-        "failing": True,
+        "failures_seen": True,
         **_WITHHELD,
     }
     assert body["mirrors"] == {"cloning": True, "failing": True, **_WITHHELD}
 
 
-def test_a_judge_that_only_skipped_unsampled_answers_is_not_failing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("skipped", "dropped_shutdown", "seen"),
+    [
+        ({"rate": 17_669_041, "unready": 3}, 0, False),
+        ({"rate": 17_669_041, "error": 1}, 0, True),
+        ({"rate": 17_669_041}, 2, True),
+    ],
+    ids=["unsampled-and-unready", "error", "shutdown"],
+)
+def test_the_answer_judge_has_seen_failures_only_for_answers_it_lost(
+    monkeypatch: pytest.MonkeyPatch, skipped: dict[str, int], dropped_shutdown: int, seen: bool
 ) -> None:
-    """A skip at the sample rate is the judge working as set: no failure."""
+    """A skip at the sample rate or while unready is the judge working as set; an answer
+    skipped on an error, or dropped at shutdown, is a failure seen."""
     from server.assistant.app import answer_judge
 
     _counted_as(monkeypatch, "anyone")
-    quiet = {**_ANSWER_JUDGE, "skipped": {"rate": 17669, "unready": 3}}
-    monkeypatch.setattr(answer_judge, "status", lambda: dict(quiet))
+    status = {**_ANSWER_JUDGE, "skipped": skipped, "dropped_shutdown": dropped_shutdown}
+    monkeypatch.setattr(answer_judge, "status", lambda: dict(status))
 
-    assert _get_health().json()["answer_judge"]["failing"] is False
+    assert _get_health().json()["answer_judge"]["failures_seen"] is seen
+
+
+@pytest.mark.parametrize(
+    ("status", "withheld"),
+    [
+        (
+            {"ready": 33_016_758, "cloning": 0, "failed": {}, "absent": {}, "unpinned_merges": 0},
+            {"cloning": False, "failing": False, **_WITHHELD},
+        ),
+        ({"history": "none"}, {"history": "none"}),
+    ],
+    ids=["quiet", "history-off"],
+)
+def test_a_withheld_mirrors_block_reads_the_state_alone(
+    monkeypatch: pytest.MonkeyPatch, status: dict[str, Any], withheld: dict[str, Any]
+) -> None:
+    """With nothing cloning and no clone failing, both flags are false; with history off the
+    block carries no count, so it is served as it is."""
+    from server.code.app.index import mirrors
+
+    _counted_as(monkeypatch, "anyone")
+    monkeypatch.setattr(mirrors, "mirror_status", lambda: dict(status))
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+
+    assert _get_health("/v1/health?include=mirrors").json()["mirrors"] == withheld
+
+
+@pytest.mark.parametrize("caller", ["anyone", "a platform admin", "auth off"])
+def test_the_problem_list_counts_every_orgs_repositories_only_for_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """Fails when any caller but a platform admin reads, in `/v1/health`'s problem list
+    while auth is on, how many repositories every org holds that nothing indexes, or whose
+    memory links or document anchors trail, or when a platform admin or anyone with auth
+    off does not. Each problem keeps its code and severity for everyone."""
+    from server.code.app.index import ingest_trigger
+    from server.knowledge.app import anchor_lag
+    from server.memory.app import code_link_lag
+
+    _counted_as(monkeypatch, caller)
+    monkeypatch.setattr(settings, "code_ingest_enabled", False)
+    monkeypatch.setattr(ingest_trigger, "untriggered", lambda: 41_352_760)
+    monkeypatch.setattr(code_link_lag, "behind", lambda: 52_817_093)
+    monkeypatch.setattr(anchor_lag, "behind", lambda: 63_904_128)
+
+    body = _get_health().json()
+
+    codes = ("code_repos_untriggered", "memory_links_behind", "document_anchors_behind")
+    found = {p["code"]: p for p in body["problems"] if p["code"] in codes}
+    assert {c: found[c]["severity"] for c in codes} == {
+        "code_repos_untriggered": "error",
+        "memory_links_behind": "warn",
+        "document_anchors_behind": "warn",
+    }
+    text = json.dumps(list(found.values()))
+    counts = ["41352760", "52817093", "63904128"]
+    assert [n for n in counts if n in text] == ([] if caller == "anyone" else counts)
 
 
 def test_a_polled_failure_is_logged_once_a_minute(caplog: pytest.LogCaptureFixture) -> None:

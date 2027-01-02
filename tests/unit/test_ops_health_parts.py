@@ -25,19 +25,23 @@ from server.settings import settings
 class _CH:
     """Answers `query_all` / `query_one` by a marker in the SQL; unknown SQL
     is an empty answer, so the other health checks stay quiet. `limits` is each table's
-    max_parts_in_total as ClickHouse reads it; a table it leaves out is unread."""
+    (parts_to_throw_insert, max_parts_in_total) as ClickHouse reads them, a table it leaves
+    out unnamed; None answers the engine's defaults for every table, and `unread` fails
+    the read."""
 
     def __init__(
         self,
         parts: list[dict[str, Any]],
         failed: list[dict[str, Any]] | Exception,
-        limits: dict[str, int] | None = None,
+        limits: dict[str, tuple[int, int]] | None = None,
+        unread: bool = False,
     ):
         self.parts = parts
         self.failed = failed
-        self.limits = limits or {}
+        self.limits = limits
+        self.unread = unread
         self.sqls: list[str] = []
-        self.limits_asked: list[str] = []
+        self.limits_asked: list[list[str]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.sqls.append(sql)
@@ -47,25 +51,37 @@ class _CH:
             return list(self.failed)
         if "FROM system.parts" in sql:
             return list(self.parts)
+        if "FROM system.tables" in sql and "parts_to_throw_insert" in sql:
+            tables = list((params or {})["tables"])
+            self.limits_asked.append(tables)
+            if self.unread:
+                raise RuntimeError("Code: 497. Not enough privileges")
+            return [self._limits_row(t) for t in tables if self.limits is None or t in self.limits]
         return []
+
+    def _limits_row(self, table: str) -> dict[str, Any]:
+        throw, total = (3000, 100_000) if self.limits is None else self.limits[table]
+        return {
+            "table": table,
+            "engine": "MergeTree",
+            "own_throw": "",
+            "plain_throw": throw,
+            "replicated_throw": 0,
+            "own_total": "",
+            "plain_total": total,
+            "replicated_total": 0,
+        }
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         self.sqls.append(sql)
-        if "system.merge_tree_settings" in sql:
-            table = (params or {})["table"]
-            self.limits_asked.append(table)
-            if table in self.limits:
-                plain = self.limits[table]
-                return {"table": table, "engine": "MergeTree", "own": "", "plain": plain}
         return None
 
 
 def _parts_check(monkeypatch: pytest.MonkeyPatch, ch: _CH) -> Any:
     import server.core.ch as _ch
-    from server.core.vectors.index import budget
 
     monkeypatch.setattr(_ch, "get_client", lambda: ch)
-    monkeypatch.setattr(budget, "_MAX_PARTS", {})  # no limit kept from another case
+    monkeypatch.setattr(ops_mod, "_LIMITS", {})  # no limit kept from another case
     # With auth off the caller reads each table's rows (test_ops_health_deployment_figures).
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="o")))
@@ -125,7 +141,8 @@ def test_a_table_near_the_insert_limit_fails_even_when_merges_are_clean(
     )
     assert c.status == "fail"
     assert "2700 active parts" in c.detail and "3000" in c.detail
-    assert ops_mod.PARTS_FAIL_AT == 2700
+    assert c.data["limits_read"] is True
+    assert ops_mod.PARTS_THROW_DEFAULT == 3000 and ops_mod.PARTS_FAIL_SHARE == 0.9
 
 
 def test_half_way_to_the_limit_without_failures_is_a_warning(
@@ -141,7 +158,7 @@ def test_half_way_to_the_limit_without_failures_is_a_warning(
     assert c.status == "warn"
     assert "max active parts in one partition of a loom table = 1600" in c.detail
     assert "batching" in c.repair and "part_log" in c.repair
-    assert ops_mod.PARTS_WARN_AT == 1500
+    assert ops_mod.PARTS_WARN_SHARE == 0.5
     # Below half-way is ordinary.
     c = _parts_check(
         monkeypatch,
@@ -162,8 +179,8 @@ def test_the_insert_limit_is_judged_per_partition(monkeypatch: pytest.MonkeyPatc
     c = _parts_check(monkeypatch, ch)
     assert c.status == "ok" and c.repair == ""
     assert c.detail == (
-        "max active parts in one partition of a loom table = 2 (loom.chunk_vectors), "
-        "in one table = 2900 (loom.chunk_vectors, inserts refused at 100000)"
+        "max active parts in one partition of a loom table = 2 (loom.chunk_vectors, inserts "
+        "refused at 3000), in one table = 2900 (loom.chunk_vectors, inserts refused at 100000)"
     )
     sql = next(q for q in ch.sqls if "FROM system.parts" in q and "part_log" not in q)
     assert "GROUP BY table, partition_id" in sql and "max(n) AS partition_parts" in sql
@@ -192,55 +209,97 @@ def test_the_insert_limit_of_a_table_is_judged_on_its_parts_in_all(
     with the fullest partition), lists a caller more than 20 tables, or names neither table
     in a warning."""
     quiet = [{"table": f"t{i:02}", "partition_parts": 1, "parts": 1, "rows": 1} for i in range(30)]
-    limits = {"chunk_vectors": 100_000}
 
-    ch = _CH(parts=[_FULLEST, *quiet, _spread(90_000)], failed=[], limits=limits)
+    ch = _CH(parts=[_FULLEST, *quiet, _spread(90_000)], failed=[])
     c = _parts_check(monkeypatch, ch)
     assert c.status == "fail" and "TOO_MANY_PARTS" in c.repair
     assert (
         c.detail == "loom.chunk_vectors has 90000 active parts in all (inserts refused at 100000)"
     )
-    assert ch.limits_asked == ["chunk_vectors"]
+    # one statement reads the limits of the two tables judged, and of no other
+    assert ch.limits_asked == [["chunk_vectors", "memory"]]
     assert [t["table"] for t in c.data["top_tables"]] == [
         "memory",
         *[f"t{i:02}" for i in range(19)],
     ]
     sql = next(q for q in ch.sqls if "FROM system.parts" in q and "part_log" not in q)
     assert "sum(n) AS parts" in sql and "LIMIT 1000" in sql
-    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(50_000)], failed=[], limits=limits))
+    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(50_000)], failed=[]))
     assert c.status == "warn"
     assert c.detail == (
-        "max active parts in one partition of a loom table = 40 (loom.memory), "
-        "in one table = 50000 (loom.chunk_vectors, inserts refused at 100000)"
+        "max active parts in one partition of a loom table = 40 (loom.memory, inserts refused "
+        "at 3000), in one table = 50000 (loom.chunk_vectors, inserts refused at 100000)"
     )
     assert c.repair.startswith("half-way to max_parts_in_total (100000)")
-    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(49_999)], failed=[], limits=limits))
+    c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(49_999)], failed=[]))
     assert c.status == "ok" and c.repair == ""
 
 
-def test_a_table_is_judged_against_the_limit_clickhouse_applies_to_it(
+def test_a_table_is_judged_against_the_limits_clickhouse_applies_to_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the check judges a table by ClickHouse's default max_parts_in_total where
-    the server's configuration lowers it (inserts refused while the check reads `ok`), when
-    a table held to no limit fails, or when a limit it cannot read stops the check from
-    judging the table at the default."""
-    lowered = {"chunk_vectors": 20_000}
+    the server's configuration lowers it (inserts refused while the check reads `ok`), or
+    when a table held to no limit fails."""
+    lowered = {"chunk_vectors": (3000, 20_000), "memory": (3000, 20_000)}
     c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(18_000)], failed=[], limits=lowered))
     assert c.status == "fail"
     assert c.detail == "loom.chunk_vectors has 18000 active parts in all (inserts refused at 20000)"
     c = _parts_check(monkeypatch, _CH(parts=[_FULLEST, _spread(10_000)], failed=[], limits=lowered))
     assert c.status == "warn" and c.repair.startswith("half-way to max_parts_in_total (20000)")
-    unlimited = {"chunk_vectors": 0}
+    unlimited = {"chunk_vectors": (3000, 0), "memory": (3000, 0)}
     c = _parts_check(
         monkeypatch, _CH(parts=[_FULLEST, _spread(900_000)], failed=[], limits=unlimited)
     )
     assert c.status == "ok"
     assert c.detail.endswith("in one table = 900000 (loom.chunk_vectors, no max_parts_in_total)")
-    unread = _CH(parts=[_FULLEST, _spread(90_000)], failed=[])
+
+
+@pytest.mark.parametrize(
+    ("throw", "parts", "status"),
+    [(10_000, 2_750, "ok"), (10_000, 9_000, "fail"), (1_000, 600, "warn"), (1_000, 950, "fail")],
+)
+def test_a_partition_is_judged_against_the_parts_to_throw_insert_of_its_table(
+    monkeypatch: pytest.MonkeyPatch, throw: int, parts: int, status: str
+) -> None:
+    """Fails when the check judges a partition by the default 3000 where the server raises
+    parts_to_throw_insert (a `fail` while inserts work) or lowers it (`ok` past the limit)."""
+    hot = {"table": "memory_embeddings", "partition_parts": parts, "parts": parts, "rows": 1}
+    limits = {"memory_embeddings": (throw, 100_000)}
+    c = _parts_check(monkeypatch, _CH(parts=[hot], failed=[], limits=limits))
+    assert c.status == status
+    assert f"{throw}" in c.detail and "3000" not in c.detail
+
+
+def test_limits_that_cannot_be_read_are_judged_at_the_defaults_and_said_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the limits stops the check from judging a table, or when
+    the check reports the defaults as if ClickHouse gave them."""
+    unread = _CH(parts=[_FULLEST, _spread(90_000)], failed=[], unread=True)
     c = _parts_check(monkeypatch, unread)
-    assert unread.limits_asked == ["chunk_vectors"]
-    assert c.status == "fail" and c.detail.endswith("(inserts refused at 100000)")
+    assert unread.limits_asked == [["chunk_vectors", "memory"]]
+    assert c.status == "fail" and c.data["limits_read"] is False
+    assert c.detail == (
+        "loom.chunk_vectors has 90000 active parts in all (inserts refused at 100000); insert "
+        "limits not read, judged at 3000 in a partition and 100000 in a table"
+    )
+    unnamed = _CH(parts=[_FULLEST, _spread(100)], failed=[], limits={"memory": (3000, 100_000)})
+    c = _parts_check(monkeypatch, unnamed)
+    assert c.status == "ok" and c.data["limits_read"] is False
+    assert c.detail.endswith(
+        "; insert limits not read, judged at 3000 in a partition and 100000 in a table"
+    )
+
+
+def test_the_limits_read_are_kept_for_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second check within `LIMITS_SECONDS` sends no statement for the limits."""
+    monkeypatch.setattr(ops_mod, "_LIMITS", {})
+    ch = _CH(parts=[], failed=[])
+    first = asyncio.run(ops_mod._insert_limits({"memory"}, ch))
+    again = asyncio.run(ops_mod._insert_limits({"memory"}, ch))
+    assert first == again == ({"memory": (3000, 100_000)}, True)
+    assert ch.limits_asked == [["memory"]]
 
 
 def test_a_quiet_store_is_ok(monkeypatch: pytest.MonkeyPatch) -> None:

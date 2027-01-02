@@ -3403,9 +3403,11 @@ of the work a process did for every org (the caches' hits and misses, the spans 
 scores, the answers judged, the mirrors by state, the rows queued:
 `?include=llm_cache,embedding_cache,langfuse,events,mirrors` and the default answer's
 `answer_judge`) and its counts of failures and drops, which grow with the work tried for
-every org while a dependency is down, to a platform admin and with auth off alone. Any
-other caller reads a `failing` flag in place of a block's failure counts, and the audit
-drops, which the default answer's `audit_writes_dropped` problem names to every caller. A
+every org while a dependency is down, the audit rows lost among them, to a platform
+admin and with auth off alone. Any other caller reads a `failures_seen` flag in place of
+a block's failure counts. Its problem list counts every org's repositories and code-index
+tiers, and the audit rows lost, for those callers alone, and tells anyone else what is
+wrong without the number; the readiness reasons count no repository. A
 namespace's rate limit (`ratelimit.set` with
 `namespace`) applies to the namespace of that name in every org, so only such a caller
 installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every

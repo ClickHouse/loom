@@ -358,7 +358,9 @@ operator entry keeps the directories its configuration names.
 and `cloning`, and `failed` and `absent` counted by reason. It answers without a token, so
 it names no entry. Those counts cover the repositories every org configured, so they go
 to a platform admin's token and, with auth off, to every caller; any other caller reads
-`cloning` (a mirror is cloning), `failing` (a clone failed) and `figures` `withheld`. Disk use is the size of every mirror on every host: N replicas hold N copies.
+`cloning` (a mirror is cloning), `failing` (a mirror's last clone failed, until a retry
+clones it) and `figures` `withheld`. Disk use is the size of every mirror on every host:
+N replicas hold N copies.
 
 ## Components
 

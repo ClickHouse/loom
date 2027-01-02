@@ -3163,9 +3163,10 @@ Across many entries, the `loom.code.tiers_behind` gauge counts those more than
 `code_tier_far_behind` warning of `/v1/health` and `loom doctor`: once an entry's tier with
 no failing record on its watermark trails the fetched tip by more than
 `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` commits, by the lag the ingest pass last counted, it
-counts there, per tier and never by name; `code.repos` gives each entry's lag per tier. A
-tier whose record fails is not counted there, and until it has failed
-`LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
+counts there, per tier and never by name (the count to `loom doctor`, a platform admin's
+token and, with auth off, every caller; anyone else reads the tiers without it);
+`code.repos` gives each entry's lag per tier. A tier whose record fails is not counted
+there, and until it has failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
 `LOOM_CODE_TIER_FAILING_WARN_HOURS`, neither problem shows it. The warning's fix is a longer
 pass budget (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`) or more lanes when the ingest passes keep
 stopping at their budget, and, for a compiler tier, more workers pods under the Postgres

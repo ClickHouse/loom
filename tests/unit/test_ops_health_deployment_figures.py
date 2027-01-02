@@ -87,6 +87,12 @@ class _CH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         if "FROM system.parts" in sql and "GROUP BY table" in sql:
             return self.parts()
+        if "FROM system.tables" in sql and "parts_to_throw_insert" in sql:
+            # each table's insert limits at the engine's defaults
+            return [
+                {"table": t, "engine": "MergeTree", "plain_throw": 3000, "plain_total": 100_000}
+                for t in (params or {})["tables"]
+            ]
         if "FROM system.part_log" in sql:
             return [dict(row) for row in self.failed]
         return []
@@ -106,10 +112,9 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Two orgs, a class of 10m, a caller that reads its org whole, no labelled row, one
     worker that counted and one with a failure streak."""
     import server.core.ch as _ch
-    from server.core.vectors.index import budget
 
     _reach(monkeypatch, "read")
-    monkeypatch.setattr(budget, "_MAX_PARTS", {})  # each table's limit unread: the default
+    monkeypatch.setattr(ops_mod, "_LIMITS", {})  # no insert limit kept from another case
     monkeypatch.setattr(label_scope, "may_hold_labelled_rows", AsyncMock(return_value=False))
     monkeypatch.setattr(settings, "capacity_class", "10m")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -217,10 +222,16 @@ def _assert_withheld(out: OpsHealthOutput, vectors: int) -> None:
         assert cc.warning(j) in cap.detail
 
     assert parts.status == "ok" and parts.repair == ""
-    assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
+    assert parts.data == {
+        "failed_merges": [],
+        "part_log": "read",
+        "limits_read": True,
+        "figures": "withheld",
+    }
     assert parts.detail == (
-        "every partition holds fewer than half of the 3000 active parts, and every table "
-        "fewer than half of its max_parts_in_total, at which inserts are refused; "
+        "every partition holds fewer than half of its parts_to_throw_insert, and every table "
+        "fewer than half of its max_parts_in_total, the active parts at which inserts are "
+        "refused; "
         f"{ops_mod.FIGURES_WITHHELD}"
     )
 
@@ -275,7 +286,12 @@ def test_a_withheld_parts_check_keeps_its_status_and_repair_and_names_no_count(
     assert parts.status == shown["status"] == status
     assert parts.repair == shown["repair"] != ""
     assert str(hot if table == "memory_embeddings" else chunk_parts) in shown["detail"]
-    assert parts.data == {"failed_merges": [], "part_log": "read", "figures": "withheld"}
+    assert parts.data == {
+        "failed_merges": [],
+        "part_log": "read",
+        "limits_read": True,
+        "figures": "withheld",
+    }
     assert f"loom.{table}" in parts.detail and "withheld" in parts.detail
     limit = "3000" if table == "memory_embeddings" else "100000 active parts in one table"
     share = "has reached 90% of the" if status == "fail" else "holds more than half of the"
@@ -300,7 +316,12 @@ def test_a_withheld_failed_merge_names_its_table_and_error_code_and_no_count(
     assert shown["detail"] == "1877 failed merges on loom.chunk_vectors in 15 min (error code 241)"
     assert shown["data"]["failed_merges"] == [FAILED_MERGE]
     kept = {k: v for k, v in FAILED_MERGE.items() if k != "failures"}
-    assert parts.data == {"failed_merges": [kept], "part_log": "read", "figures": "withheld"}
+    assert parts.data == {
+        "failed_merges": [kept],
+        "part_log": "read",
+        "limits_read": True,
+        "figures": "withheld",
+    }
     assert "1877" not in json.dumps(parts.model_dump())
     assert parts.detail == (
         f"merges on loom.chunk_vectors are failing (error code 241); {ops_mod.FIGURES_WITHHELD}"
@@ -382,8 +403,9 @@ def test_with_auth_off_the_answer_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     # with no partition near it and far from the table's limit.
     assert parts["status"] == "ok"
     assert parts["detail"] == (
-        "max active parts in one partition of a loom table = 12 (loom.memory_embeddings), "
-        f"in one table = {CHUNK_PARTS} (loom.chunk_vectors, inserts refused at 100000)"
+        "max active parts in one partition of a loom table = 12 (loom.memory_embeddings, "
+        f"inserts refused at 3000), in one table = {CHUNK_PARTS} (loom.chunk_vectors, inserts "
+        "refused at 100000)"
     )
     assert out["workers"]["data"] == {"failed_workers": ["knowledge_gaps"]}
     embedded = out["worker_status"]["embedding_worker"]["last_outcome"]

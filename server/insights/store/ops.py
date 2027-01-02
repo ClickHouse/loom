@@ -69,6 +69,36 @@ async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_cla
     return capacity_class.parse_reading(row or {})
 
 
+async def insert_limits(tables: list[str], *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """Each of `tables` (named without the database) that ClickHouse names, with its engine
+    and, for the two settings at which ClickHouse refuses an insert (parts_to_throw_insert,
+    in one partition, and max_parts_in_total, in the table), the value its SETTINGS clause
+    sets ('' for none) and the MergeTree and ReplicatedMergeTree servers' defaults, from
+    which `budget.limit_of` picks the one in force. One row per table: `system.tables` and
+    two settings rows each."""
+    ch = ch or _default_client()
+    return list(
+        await ch.query_all(
+            """
+            SELECT name AS table, engine,
+                extract(engine_full, ' parts_to_throw_insert = ([0-9]+)') AS own_throw,
+                (SELECT toUInt64OrZero(value) FROM system.merge_tree_settings
+                 WHERE name = 'parts_to_throw_insert') AS plain_throw,
+                (SELECT toUInt64OrZero(value) FROM system.replicated_merge_tree_settings
+                 WHERE name = 'parts_to_throw_insert') AS replicated_throw,
+                extract(engine_full, ' max_parts_in_total = ([0-9]+)') AS own_total,
+                (SELECT toUInt64OrZero(value) FROM system.merge_tree_settings
+                 WHERE name = 'max_parts_in_total') AS plain_total,
+                (SELECT toUInt64OrZero(value) FROM system.replicated_merge_tree_settings
+                 WHERE name = 'max_parts_in_total') AS replicated_total
+            FROM system.tables
+            WHERE database = currentDatabase() AND name IN {tables:Array(String)}
+            """,
+            {"tables": tables},
+        )
+    )
+
+
 async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:
     """Per loom table, the merges that failed in the last quarter hour. Raises
     where `system.part_log` does not exist yet (replica-local, created on its

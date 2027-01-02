@@ -107,6 +107,7 @@ def _health_provider_fields(
     *,
     ch_error: str | None = None,
     platform_admin: bool = False,
+    figures: bool = False,
     egress: tuple[tuple[EgressRefusal, ...], bool] | None = None,
     run_reads_shape: str | None = None,
 ) -> dict[str, object]:
@@ -226,6 +227,8 @@ def _health_provider_fields(
             code_tier_failures=tier_health.problem_rows(),
             code_tier_passing_lags=tier_health.passing_lags(),
             code_tier_names="unrestricted" if platform_admin else "none",
+            # A count of every org's repositories or lost audit rows: `_figures_shown`.
+            counts_shown=figures,
             embedding_routes_failing=routes_failing,
             embedding_route_rebuild_waits_on=rebuild_waits_on,
             # An org's name is a tenant's: a platform admin's to read.
@@ -425,14 +428,13 @@ class _Cut(NamedTuple):
     """What a caller `_figures_shown` refuses does not read of a block: `work` counts the
     work the process did for every org and is cut; `failures` count failures and drops,
     which grow with the work tried for every org while a dependency is down, and read as
-    one `failing` flag, true once the process counted one."""
+    one `failures_seen` flag, true once the process counted one and until it restarts (a
+    provider's `failing` is its last call's)."""
 
     work: tuple[str, ...] = ()
     failures: tuple[str, ...] = ()
 
 
-# `events.audit` keeps its counts: the default answer's `audit_writes_dropped` problem
-# names the same total and event types to every caller.
 _LANGFUSE_CUTS = {
     "circuit": _Cut(failures=("consecutive_failures", "dropped_while_open")),
     "span_processor": _Cut(("forwarded", "dropped"), ("errors",)),
@@ -450,6 +452,8 @@ _EVENTS_CUTS = {
         ("dropped_queue_full", "dropped_flush_failed", "dropped_batch_repeat", "batch_repeats"),
     ),
     "stream": _Cut(("queued",), ("dropped",)),
+    # the `audit_writes_dropped` problem leaves the same counts out for such a caller
+    "audit": _Cut(failures=("dropped", "by_event_type")),
 }
 _EMBEDDING_CACHE_CUT = _Cut(
     ("size", "hits", "misses", "shared_hits", "shared_misses"), ("shared_errors",)
@@ -468,10 +472,11 @@ def _counted(value: object) -> bool:
 
 
 def _cut(block: dict[str, Any], cut: _Cut) -> dict[str, Any]:
-    """`block` without the counts `cut` names, and with `failing` for its failure counts."""
+    """`block` without the counts `cut` names, and with `failures_seen` for its failure
+    counts."""
     out = _without(block, cut.work + cut.failures)
     if any(k in block for k in cut.failures):
-        out["failing"] = any(_counted(block.get(k)) for k in cut.failures)
+        out["failures_seen"] = any(_counted(block.get(k)) for k in cut.failures)
     return out
 
 
@@ -534,18 +539,18 @@ def _answer_judge_block(*, figures: bool) -> dict[str, Any]:
     """The online answer judge: whether it is on and ready, and the fingerprint in force,
     which a calibration must name. Its queue and its counts of the answers judged and
     skipped count every org's answers, which only a caller `figures` reads
-    (`_figures_shown`); another reads `failing` for the answers it lost."""
+    (`_figures_shown`); another reads `failures_seen` for the answers it lost."""
     from server.assistant.app import answer_judge
 
     out = answer_judge.status()
     if figures:
         return out
     skipped = cast("dict[str, int]", out["skipped"])
-    failing = _counted(out["dropped_shutdown"]) or any(
+    seen = _counted(out["dropped_shutdown"]) or any(
         _counted(skipped.get(reason)) for reason in _JUDGE_FAILED_SKIPS
     )
     kept = _without(out, ("queued", "judged", "skipped", "dropped_shutdown"))
-    return {**kept, "failing": failing, "figures": "withheld"}
+    return {**kept, "failures_seen": seen, "figures": "withheld"}
 
 
 def _otel_block(platform_admin: bool) -> dict[str, object]:
@@ -560,10 +565,12 @@ def _otel_block(platform_admin: bool) -> dict[str, object]:
     return out
 
 
-def _included_blocks(requested: set[str], *, platform_admin: bool) -> dict[str, object]:
-    """The opt-in subsystems `?include=` names, each reported on its own."""
+def _included_blocks(
+    requested: set[str], *, platform_admin: bool, figures: bool
+) -> dict[str, object]:
+    """The opt-in subsystems `?include=` names, each reported on its own; `figures` as
+    `_figures_shown` decides it."""
     out: dict[str, object] = {}
-    figures = _figures_shown(platform_admin)
     if "workers" in requested:
         out.update(_workers_blocks(figures=figures))
     if "langfuse" in requested:
@@ -583,7 +590,8 @@ async def _mirrors_block(*, figures: bool) -> dict[str, object]:
     """This host's git mirrors (ClickHouse's bootstrap_stage is deployment-wide).
     Walks every mirror's directory, so it is opt-in. The counts of mirrors by state count
     the repositories every org configured, which only a caller `figures` reads
-    (`_figures_shown`); another reads whether one is cloning and whether one failed."""
+    (`_figures_shown`); another reads whether one is cloning and, as a provider's `failing`
+    does, whether a clone is failing now (its last clone failed and no retry cloned it)."""
     from server.code.app.index.mirrors import mirror_status
     from server.code.domain.index.repos import RegistryUnread
 
@@ -671,11 +679,13 @@ async def health(
     (ch_ok, ch_error), ready = await asyncio.gather(_ping_clickhouse(), readiness.evaluate())
     admin = await _platform_admin(request)
     platform_admin = admin is not None
+    figures = _figures_shown(platform_admin)
     prov = _health_provider_fields(
         ch_ok,
         await _otel_unindexed_for_health(ch_ok),
         ch_error=ch_error,
         platform_admin=platform_admin,
+        figures=figures,
         egress=await _egress_for_health(ch_ok),
         run_reads_shape=await _run_reads_shape_for_health(ch_ok),
     )
@@ -718,7 +728,7 @@ async def health(
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
-            out["postgres"] = await _postgres_block(figures=_figures_shown(platform_admin))
+            out["postgres"] = await _postgres_block(figures=figures)
     out["deployment_config"] = _deployment_config_block(platform_admin)
     if ch_error:
         out["ch_error"] = ch_error
@@ -731,13 +741,13 @@ async def health(
     # The same answer /v1/health/ready gives, with the reason for each check.
     out["readiness"] = ready.as_dict()
     out["adaptive_thresholds"] = _calibration_block(bool(prov["fake_embedding"]))
-    out["answer_judge"] = _answer_judge_block(figures=_figures_shown(platform_admin))
+    out["answer_judge"] = _answer_judge_block(figures=figures)
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
-        out["mirrors"] = await _mirrors_block(figures=_figures_shown(platform_admin))
+        out["mirrors"] = await _mirrors_block(figures=figures)
     if "capacity" in requested and admin is not None:
         out["capacity"] = await _capacity_block(admin, capacity_org, capacity_namespace)
-    out.update(_included_blocks(requested, platform_admin=platform_admin))
+    out.update(_included_blocks(requested, platform_admin=platform_admin, figures=figures))
     return out
 
 
