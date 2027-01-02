@@ -2204,7 +2204,8 @@ def _pr_812_merged(
     }
 
     async def cued(org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
-        return [dict(ref)] if ns == "P" and "rules/k1" in kw["keys"] else []
+        kept = ns == "P" and "rules/k1" in kw["keys"] and "code-widgets" in kw["readable"]
+        return [dict(ref)] if kept else []
 
     async def heads(
         org: str, memories: list[tuple[str, ...]], *, scope: Any

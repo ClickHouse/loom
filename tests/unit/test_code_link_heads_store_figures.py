@@ -337,6 +337,7 @@ def _marked(monkeypatch: pytest.MonkeyPatch, hidden: bool) -> Read:
         return {(CODE_NS, "7"): _MERGED} if refs else {}
 
     monkeypatch.setattr(ref_store, "_default_client", lambda: _RefsCH(hidden))
+    monkeypatch.setattr(event_ref_reads, "_org_trunks", lambda org: {CODE_NS})
     monkeypatch.setattr(event_ref_reads, "readable_namespaces", _readable)
     monkeypatch.setattr(event_ref_reads, "item_states_of", items)
     return lambda: event_ref_reads.marked_memories(ORG, NS)

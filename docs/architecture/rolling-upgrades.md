@@ -40763,6 +40763,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_email_thread_put.py` and `tests/unit/test_audit_mirror_purges.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1496. **A namespace's event refs read binds the repositories the caller may read before
+      its bound** (no migration, no setting, no wire field; `event_refs.cued_in_namespace`,
+      `event_refs.code_namespaces_of`, `event_ref_reads.marked_memories`,
+      `event_ref_reads._coverage_tags`). N's read of a namespace's refs for
+      `memory.health`'s `staleness.event_*`, `namespace.validate`'s `event_stale` and its
+      skip cause, the startup slot and an instruction plan's out-of-date check takes only
+      refs into the trunks the caller may read, and its read of the repositories the
+      coverage lists also only the `repo:` tags of repositories not indexed here or
+      readable, both before their limits, and takes those repositories by name. N-1 leaves
+      the refs into repositories the caller may not read out after its 10,000-ref bound
+      and its 20 coverage places, in no order. So while both serve, N-1 can answer
+      `event_flagged_lower_bound: true`, refuse a plan's whole out-of-date check as over
+      10,000 references, count fewer out-of-date memories, or list fewer or other
+      repositories than N for the same call. A call is answered by the build of the
+      replica it reaches, both read the same rows and nothing is stored, so a rollback
+      needs no step. `tests/unit/test_event_ref_reads.py` and
+      `tests/unit/test_event_refs_store.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

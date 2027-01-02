@@ -191,7 +191,8 @@ def _head(n: int, **fields: Any) -> dict[str, Any]:
 
 class Refs:
     """The namespace's cued refs and their heads, as the ref store and the head read
-    answer; each head page read is recorded."""
+    answer, each namespace read kept to the repositories it binds; each head page read is
+    recorded."""
 
     def __init__(
         self,
@@ -208,8 +209,10 @@ class Refs:
         monkeypatch.setattr(store, "code_namespaces_of", self.code_namespaces_of)
         monkeypatch.setattr(link_store, "heads_by_identity", self.heads_by_identity)
 
-    async def cued_in_namespace(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
-        rows = [r for r in self.refs if r["cue"] and not r["code_namespace"].startswith("repo:")]
+    async def cued_in_namespace(
+        self, org: str, ns: str, *, readable: Sequence[str], **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = [r for r in self.refs if r["cue"] and r["code_namespace"] in readable]
         if kw.get("keys"):
             rows = [r for r in rows if r["memory_key"] in kw["keys"]]
         return rows[: kw["limit"]]
@@ -225,8 +228,22 @@ class Refs:
         rows = [r for r in self.refs if (r["namespace"], r["memory_id"]) in keys]
         return [r for r in rows if r["cue"] and not r["code_namespace"].startswith("repo:")]
 
-    async def code_namespaces_of(self, org: str, ns: str, *, scope: Any, limit: int) -> list[str]:
-        return self.named[:limit]
+    async def code_namespaces_of(
+        self,
+        org: str,
+        ns: str,
+        *,
+        scope: Any,
+        readable: Sequence[str],
+        unread_tags: Sequence[str],
+        limit: int,
+    ) -> list[str]:
+        def kept(cns: str) -> bool:
+            if cns.startswith("repo:"):
+                return cns not in unread_tags
+            return cns in readable
+
+        return sorted(cns for cns in self.named if kept(cns))[:limit]
 
     async def heads_by_identity(
         self, org: str, memories: list[tuple], *, scope: Any
@@ -764,6 +781,67 @@ async def test_memory_health_answers_alike_with_and_without_a_memory_the_labels_
     )
 
 
+# --- refs into repositories the caller may not read ----------------------------------------
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reads_secret", [False, True], ids=["unread", "read"])
+async def test_the_ref_bound_counts_no_ref_into_a_repository_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, reads_secret: bool
+) -> None:
+    """Fails when the namespace's ref read counts a ref into a repository the caller may
+    not read toward its bound: `more` (memory.health's lower bound, the instruction
+    plan's refusal of its whole check) would turn on, and the widgets ref the caller reads
+    would be crowded out, by refs it may not read. Two refs into the restricted
+    repository sort first and the bound is two refs: a caller who may not read it reads
+    the widgets ref, asks the mirror of its item and gets `more` off; one who may read it
+    fills the bound with the restricted refs."""
+    monkeypatch.setattr(reads, "_NAMESPACE_REFS", 2)
+    _grants(monkeypatch, {"code-secret": reads_secret})
+    mirror = Mirror(monkeypatch)  # no item is mirrored: nothing marks, so no head is read
+    refs = [(SHOWN, "code-secret", "1"), (SHOWN, "code-secret", "3")]
+    _labelled_world(monkeypatch, [*refs, (SHOWN_TOO, "code-widgets", "2")], holds=True)
+
+    marked, more = await reads.marked_memories("o", "personal")
+
+    assert marked == []
+    if reads_secret:
+        assert (more, mirror.reads) == (True, [("code-secret", [1, 3])])
+    else:
+        assert (more, mirror.reads) == (False, [("code-widgets", [2])])
+
+
+@local_clickhouse
+@pytest.mark.asyncio
+async def test_the_coverage_list_takes_its_places_from_repositories_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a repository the caller may not read takes a place of the coverage list
+    (`memory.health`'s `event_coverage`, validate's skip cause) and pushes a repository it
+    reads out, or when the places go by the order the refs happen to be read in. With one
+    place, the restricted repository, named by its trunk and by its tag, leaves the place
+    to the widgets repository; with no widgets ref, to the repository not indexed here,
+    whose tag sorts after the restricted one's; a caller who may read the restricted
+    repository is given it. Of two repositories the caller reads, the place goes to the
+    one first by name (gears). The refs are written in the order that a read with no
+    order of its own meets last (clickhouse-local reads the newest part first)."""
+    monkeypatch.setattr(reads, "_COVERAGE_REPOS", 1)
+    secret = [(SHOWN, UNINDEXED_TAG, "4"), (SHOWN, SECRET_TAG, "2"), (SHOWN, "code-secret", "1")]
+
+    async def listed(refs: list[tuple[tuple[str, str], str, str]]) -> list[str]:
+        _labelled_world(monkeypatch, refs, holds=True)
+        return [tag for tag, _ in await reads._coverage_tags("o", "personal")]
+
+    _grants(monkeypatch, {"code-secret": False})
+    assert await listed([(SHOWN_TOO, "code-widgets", "3"), *secret]) == [WIDGETS_TAG]
+    assert await listed(secret) == [UNINDEXED_TAG]
+    _grants(monkeypatch, {})
+    assert await listed(secret) == [SECRET_TAG]
+    by_name = [(SHOWN_TOO, "code-gears", "2"), (SHOWN, "code-widgets", "1")]
+    assert await listed(by_name) == [GEARS_TAG]
+
+
 # --- memory.get --------------------------------------------------------------------------
 
 
@@ -985,8 +1063,8 @@ async def test_coverage_of_a_repository_not_indexed_here_shows_only_its_tag(
     Refs(monkeypatch, [], [], named=[UNINDEXED_TAG, "code-widgets"])
     tags = await reads._coverage_tags("o", "personal")
     assert [(tag, cfg.namespace if cfg else None) for tag, cfg in tags] == [
-        (UNINDEXED_TAG, None),
         (WIDGETS_TAG, "code-widgets"),
+        (UNINDEXED_TAG, None),
     ]
     # the widgets coverage is on: nothing to skip
     assert await reads.event_stale_skip_cause("o", "personal") == ""

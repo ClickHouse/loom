@@ -16,7 +16,9 @@ closed after the text was written, or a PR from a branch it calls unfinished mer
 (`event_refs.marks`). The link worker keeps each memory's refs in loom.memory_event_refs;
 a read joins them here to the PR-history mirror's current rows of their items
 (`item_states_of`), so nothing about an item is stored with the memory. Every read keeps
-only the refs of repositories the caller may read, before any item is read.
+only the refs of repositories the caller may read, before any item is read; a read of a
+namespace's refs binds those repositories in its statement, so a ref into another one
+takes no place under its bound.
 
 `configured_repos()` raises `RegistryUnread` until the self-service registry has been read
 since the process started. `guidance_event_flags` reads it through `guidance_candidates`,
@@ -213,6 +215,13 @@ async def _event_flags(org: str, rows: Sequence[Mapping[str, Any]]) -> dict[int,
     return flags
 
 
+def _org_trunks(org: str) -> set[str]:
+    """The trunk code namespace of each of the org's repositories: every code namespace a
+    ref that can mark is stored in. Raises `RegistryUnread` while the registry is
+    unread."""
+    return {cfg.namespace for cfg in code.trunk_entries(org).values()}
+
+
 def _named(ref: Mapping[str, Any]) -> tuple[str, str]:
     """The namespace and memory id of `ref`."""
     return str(ref["namespace"]), str(ref["memory_id"])
@@ -245,21 +254,20 @@ async def marked_memories(
     where: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[list[Marked], bool]:
     """Up to `limit` of the namespace's out-of-date memories inside the request's read
-    scope (of the code namespace `cns` and the keys `keys` when given) whose head `where`
-    keeps, newest event first, each with the newest event that marks it. Only
+    scope (of the trunk `cns` and the keys `keys` when given) whose head `where` keeps,
+    newest event first, each with the newest event that marks it. Only refs into
     repositories the caller may read count, and only refs of memories the request's
-    labels do not hide, which the refs read leaves out before its bound. The bool is True
-    when more may exist: the refs read was full, or memories were left unread past
+    labels do not hide: the refs read leaves out the others before its bound. The bool is
+    True when more may exist: the refs read was full, or memories were left unread past
     `limit`. A failed read raises, `RegistryUnread` included, and so does a read scope
     that does not resolve, before any ref or memory is read."""
     scope = request_scope()
+    readable = await readable_namespaces(org, {cns} if cns else _org_trunks(org))
     refs = await store.cued_in_namespace(
-        org, ns, scope=scope, cns=cns, keys=keys, limit=_NAMESPACE_REFS
+        org, ns, scope=scope, readable=sorted(readable), keys=keys, limit=_NAMESPACE_REFS
     )
     more = len(refs) >= _NAMESPACE_REFS
     refs = [r for r in refs if r["cue"] in CUE_CLASSES]
-    readable = await readable_namespaces(org, {str(r["code_namespace"]) for r in refs})
-    refs = [r for r in refs if r["code_namespace"] in readable]
     items = await item_states_of(org, refs)
 
     # Each memory's refs whose item closed after its text was written, newest event
@@ -368,31 +376,37 @@ async def _coverage_tags(
     """The repositories whose coverage the caller may see for this namespace, as (`repo:`
     tag, trunk entry or None), at most 20: `repo_tag` (the request's X-Loom-Repo) first,
     then those named by the refs of the namespace's memories inside the request's read
-    scope that its labels do not hide. An entry whose trunk the caller may not read is
-    left out, since its coverage names the repository and its forge host; a repository
-    not indexed here is kept, its tag being all that is shown. `repo_tag` is always kept:
-    the header is the client's, so an entry the caller may not read answers as a
-    repository no entry names (None), which shows only the tag."""
+    scope that its labels do not hide, by code namespace. An entry whose trunk the caller
+    may not read is left out, since its coverage names the repository and its forge host,
+    and so is a trunk no entry indexes any more, which has no tag; a repository not
+    indexed here is kept, its tag being all that is shown. The refs read leaves those out
+    before its bound, so they take no place. `repo_tag` is always kept: the header is the
+    client's, so an entry the caller may not read answers as a repository no entry names
+    (None), which shows only the tag."""
     entries = code.trunk_entries(org)  # first: an unread registry raises before any read
-    named = await store.code_namespaces_of(org, ns, scope=request_scope(), limit=_COVERAGE_REPOS)
+    readable = await readable_namespaces(org, {cfg.namespace for cfg in entries.values()})
+    named = await store.code_namespaces_of(
+        org,
+        ns,
+        scope=request_scope(),
+        readable=sorted(readable),
+        unread_tags=[tag for tag, cfg in entries.items() if cfg.namespace not in readable],
+        limit=_COVERAGE_REPOS,
+    )
     tag_of_trunk = {
         cfg.namespace: remote.entry_tag(cfg.git_remote, cfg.repo) for cfg in entries.values()
     }
     tags = [repo_tag] if repo_tag else []
     for cns in named:
-        tag = cns if cns.startswith("repo:") else tag_of_trunk.get(cns, "")
-        if tag and tag not in tags:
-            tags.append(tag)  # a trunk no entry indexes any more has no tag: left out
-    readable = await readable_namespaces(org, {entries[t].namespace for t in tags if t in entries})
+        tag = cns if cns.startswith("repo:") else tag_of_trunk[cns]
+        if tag not in tags:
+            tags.append(tag)
     pairs: list[tuple[str, RepoConfig | None]] = []
-    for tag in tags:
+    for tag in tags[:_COVERAGE_REPOS]:
         cfg = entries.get(tag)
-        if cfg is not None and cfg.namespace not in readable:
-            if tag != repo_tag:
-                continue
-            cfg = None
-        pairs.append((tag, cfg))
-    return pairs[:_COVERAGE_REPOS]
+        # only the header can name an entry the caller may not read: answered as none
+        pairs.append((tag, cfg if cfg is not None and cfg.namespace in readable else None))
+    return pairs
 
 
 class EventStaleness(NamedTuple):

@@ -6,7 +6,9 @@ that name would be what WHERE reads, a String against the UUID the key holds.
 A ref holds no label column. A read of a namespace's refs (`cued_in_namespace`,
 `code_namespaces_of`, `has_cued_refs`) leaves out, inside its WHERE and so before its
 LIMIT, the refs of each memory whose head the request's label condition leaves out
-(`_shown`): no answer, and no bound, depends on a memory hidden from the caller."""
+(`_shown`), and the refs into repositories the caller may not read, which its caller
+binds: no answer, and no bound, depends on a memory or a repository hidden from the
+caller."""
 
 from __future__ import annotations
 
@@ -160,23 +162,30 @@ async def cued_in_namespace(
     ns: str,
     *,
     scope: ReadFilters,
-    cns: str = "",
+    readable: Sequence[str],
     keys: Sequence[str] = (),
     limit: int = 10_000,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` of the namespace's live refs that can mark, of memories inside the
-    read scope `scope` whose head the request's labels do not hide (`_shown`): of the
-    code namespace `cns` and the memories under `keys`, when given. In key order; with
-    `keys`, in key order within each slice of them, the first slices first. A full read
-    means there may be more."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "cns": cns, "lim": int(limit)}
+    """Up to `limit` of the namespace's live refs that can mark, into the code namespaces
+    `readable` (the trunks the caller may read, bound before the limit), of memories
+    inside the read scope `scope` whose head the request's labels do not hide (`_shown`):
+    of the memories under `keys`, when given. In key order; with `keys`, in key order
+    within each slice of them, the first slices first. A full read means there may be
+    more. No trunk reads nothing."""
+    if not readable:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": ns,
+        "readable": sorted(set(readable)),
+        "lim": int(limit),
+    }
     where = (
         f"org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL AND {_CUED}"
+        " AND code_namespace IN {readable:Array(String)}"
     )
     where += scope_and(scope, params)  # a ref carries its memory's user and session
-    if cns:
-        where += " AND code_namespace = {cns:String}"
     if keys:
         where += " AND memory_key IN {keys:Array(String)}"
     shown, settings = await _shown(org, ns, where, params)
@@ -193,19 +202,39 @@ async def cued_in_namespace(
 
 
 async def code_namespaces_of(
-    org: str, ns: str, *, scope: ReadFilters, limit: int = 20, ch: _CHClient | None = None
+    org: str,
+    ns: str,
+    *,
+    scope: ReadFilters,
+    readable: Sequence[str],
+    unread_tags: Sequence[str],
+    limit: int = 20,
+    ch: _CHClient | None = None,
 ) -> list[str]:
-    """The code namespaces (a `repo:` tag for a repository not indexed here) the refs of
-    the namespace's memories inside the read scope `scope`, whose head the request's labels
-    do not hide (`_shown`), name, up to `limit`. Read without FINAL: a repository
-    whose refs were all tombstoned since may be among them."""
-    params: dict[str, Any] = {"org": org, "ns": ns, "lim": int(limit)}
-    where = "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL"
+    """The code namespaces the refs of the namespace's memories inside the read scope
+    `scope`, whose head the request's labels do not hide (`_shown`), name, first `limit`
+    by name: each trunk among `readable` (those the caller may read) and each `repo:` tag
+    (a repository not indexed when the ref was written) but those in `unread_tags` (the
+    tags of repositories indexed here whose trunk the caller may not read), both bound
+    before the limit. Read without FINAL: a repository whose refs were all tombstoned
+    since may be among them."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": ns,
+        "readable": sorted(set(readable)),
+        "unread": sorted(set(unread_tags)),
+        "lim": int(limit),
+    }
+    where = (
+        "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL "
+        "AND (code_namespace IN {readable:Array(String)} OR (startsWith(code_namespace, "
+        "'repo:') AND code_namespace NOT IN {unread:Array(String)}))"
+    )
     where += scope_and(scope, params)
     shown, settings = await _shown(org, ns, where, params)
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT code_namespace FROM {TABLE} WHERE {where}{shown} "
-        f"LIMIT {{lim:UInt32}}{settings}",
+        f"ORDER BY code_namespace LIMIT {{lim:UInt32}}{settings}",
         params=params,
     )
     return [str(r["code_namespace"]) for r in rows]

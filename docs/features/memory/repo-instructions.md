@@ -193,7 +193,8 @@ repositories the caller may read: a caller who cannot read the repository's code
 sees neither the refusal nor the label.
 
 When that read fails for a namespace (a server that has not read its repository list since
-it started, a storage error, or more event references than one read takes), the plan still
+it started, a storage error, or more event references into repositories the caller may read
+than one read takes), the plan still
 answers. Nothing from that namespace is added, marked, rewritten or removed as out of date,
 while its other removals and the other namespaces go on. `unavailable` holds
 `unavailable: out-of-date check — <cause>; run the plan again in a minute (rules from <ns>

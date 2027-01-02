@@ -590,8 +590,10 @@ async def test_the_out_of_date_reads_carry_the_scope() -> None:
 
     async def reads(scope: ReadFilters) -> _CH:
         ch = _CH()
-        await event_refs.cued_in_namespace("o", "n", scope=scope, cns="code-w", ch=ch)
-        await event_refs.cued_in_namespace("o", "n", scope=scope, keys=["k"], ch=ch)
+        await event_refs.cued_in_namespace("o", "n", scope=scope, readable=["code-w"], ch=ch)
+        await event_refs.cued_in_namespace(
+            "o", "n", scope=scope, readable=["code-w"], keys=["k"], ch=ch
+        )
         await event_refs.has_cued_refs("o", "n", ["code-w"], scope=scope, ch=ch)
         await code_links.heads_by_identity("o", [memory], scope=scope, ch=ch)
         assert len(ch.calls) == 4

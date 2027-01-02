@@ -343,13 +343,14 @@ class MemoryHealthStaleness(BaseModel):
     # after it was written. Only repositories the caller may read are counted.
     event_flagged: int = 0
     # True when `event_flagged` is a lower bound: the namespace's memories the caller
-    # reads hold 10,000 references or more, or more than 1,000 are out of date.
+    # reads hold 10,000 references or more into repositories it may read, or more than
+    # 1,000 are out of date.
     event_flagged_lower_bound: bool = False
     # The out-of-date memories, newest event first, at most 50.
     event_flagged_rows: list[EventStaleSample] = Field(default_factory=list)
     # Whether out-of-date checks run for each repository the caller may read that the
     # namespace's memories it reads name, and for the request's X-Loom-Repo repository; at
-    # most 20.
+    # most 20: the X-Loom-Repo one, then the others by the name of their code namespace.
     event_coverage: list[EventCoverage] = Field(default_factory=list)
     # Memories that rest on a memory that changed after they were written or last
     # confirmed, one count a memory and edge, inside the caller's read scope; null when
