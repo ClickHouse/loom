@@ -4628,6 +4628,12 @@ type MemoryGetInput = wire.MemoryGetInput
 // MemoryGetOutput is the response from memory.get.
 type MemoryGetOutput = wire.MemoryGetOutput
 
+// MemoryGrantInput is the request to memory.grant.
+type MemoryGrantInput = wire.MemoryGrantInput
+
+// MemoryGrantOutput is the response from memory.grant.
+type MemoryGrantOutput = wire.MemoryGrantOutput
+
 // MemoryHealthFootprint is a model used by Loom operations.
 type MemoryHealthFootprint = wire.MemoryHealthFootprint
 
@@ -4835,6 +4841,12 @@ type MemoryPublishRequestOutput = wire.MemoryPublishRequestOutput
 // MemoryRead is a model used by Loom operations.
 type MemoryRead = wire.MemoryRead
 
+// MemoryReadersInput is a model used by Loom operations.
+type MemoryReadersInput = wire.MemoryReadersInput
+
+// MemoryReadersOutput is a model used by Loom operations.
+type MemoryReadersOutput = wire.MemoryReadersOutput
+
 // MemoryRecallInput is the request to memory.recall.
 type MemoryRecallInput = wire.MemoryRecallInput
 
@@ -4909,6 +4921,12 @@ type MemoryRestoreInput = wire.MemoryRestoreInput
 
 // MemoryRestoreOutput is the response from memory.restore.
 type MemoryRestoreOutput = wire.MemoryRestoreOutput
+
+// MemoryRevokeInput is the request to memory.revoke.
+type MemoryRevokeInput = wire.MemoryRevokeInput
+
+// MemoryRevokeOutput is the response from memory.revoke.
+type MemoryRevokeOutput = wire.MemoryRevokeOutput
 
 // MemorySchemaApproveInput is the request to memory_schema.approve.
 type MemorySchemaApproveInput = wire.MemorySchemaApproveInput
@@ -13530,6 +13548,23 @@ func (s MemoryService) GetByID(ctx context.Context, memoryID string, opts ...Opt
 	return callOperation[MemoryGetByIDOutput](s.client, ctx, "memory.get_by_id", in)
 }
 
+// Grant calls memory.grant.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Grant(ctx context.Context, principal string, opts ...Option[MemoryGrantInput]) (*MemoryGrantOutput, error) {
+	in := applyOptions(opts)
+	in.Principal = principal
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryGrantOutput](s.client, ctx, "memory.grant", in)
+}
+
 // Health calls memory.health.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Health(ctx context.Context, opts ...Option[MemoryHealthInput]) (*MemoryHealthOutput, error) {
@@ -14047,6 +14082,23 @@ func (s MemoryService) Restore(ctx context.Context, memoryKey string, opts ...Op
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryRestoreOutput](s.client, ctx, "memory.restore", in)
+}
+
+// Revoke calls memory.revoke.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) Revoke(ctx context.Context, principal string, opts ...Option[MemoryRevokeInput]) (*MemoryRevokeOutput, error) {
+	in := applyOptions(opts)
+	in.Principal = principal
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryRevokeOutput](s.client, ctx, "memory.revoke", in)
 }
 
 // Search calls memory.search.
@@ -17479,6 +17531,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.for_file":                        {idempotent: true, readOnly: true, replays: true},
 	"memory.get":                             {idempotent: true, readOnly: true, replays: true},
 	"memory.get_by_id":                       {idempotent: true, readOnly: true, replays: true},
+	"memory.grant":                           {idempotent: true, readOnly: false, replays: true},
 	"memory.health":                          {idempotent: true, readOnly: true, replays: true},
 	"memory.history":                         {idempotent: true, readOnly: true, replays: true},
 	"memory.import":                          {idempotent: true, readOnly: false, replays: true},
@@ -17516,6 +17569,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.related":                         {idempotent: true, readOnly: true, replays: true},
 	"memory.resolve_orphan_duplicates":       {idempotent: true, readOnly: false, replays: true},
 	"memory.restore":                         {idempotent: true, readOnly: false, replays: true},
+	"memory.revoke":                          {idempotent: true, readOnly: false, replays: true},
 	"memory.search":                          {idempotent: true, readOnly: true, replays: true},
 	"memory.search_trace":                    {idempotent: true, readOnly: true, replays: true},
 	"memory.search_trace_log":                {idempotent: true, readOnly: true, replays: true},
@@ -17913,7 +17967,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.record.write":                    {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"if_record_version", ""}, {"ttl_seconds", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"relations", ""}, {"sensitivity", ""}, {"seq", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"readers", ""}, {"relations", ""}, {"sensitivity", ""}, {"seq", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"dry_run", "dry_run"}},
 	"memory.append_batch":                    {{"per_item_outcome", ""}, {"audience", "audience"}},

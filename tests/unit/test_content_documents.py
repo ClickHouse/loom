@@ -6,36 +6,42 @@ before any read, and a row's times kept to the second.
 erasure, a moved head, a held document and a call past the documents limit each refuse the
 whole call before anything is sent, as main refuses them; the originals are read and a
 removal's governance records written once the checks passed, before the batch; and a refusal
-the writer meets after the checks comes back by row, the one of `insert_one` raised."""
+the writer meets after the checks comes back by row, the one of `insert_one` raised.
+
+A move's copy, its take-back, a restore's write-back and its undo, a move's originals and a
+sync state, each against fakes of its reads and of the writer."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
 import pytest
 
-from server.core import governance_journal
+from server.core import content_directory, governance_journal
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import ShardRange
 from server.core.errors import (
     BackendUnavailableError,
+    ErasureRunningError,
     ErasureUnfinished,
     HoldsUnreadableError,
     LegalHoldError,
     QuotaExceededError,
     RateLimitedError,
 )
+from server.core.pg_cursors import Row
 from server.knowledge.app import content_documents, content_quotas, content_writer
 from server.knowledge.app.content_documents import Text
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_metering as cm
-from server.knowledge.domain import content_seal
+from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
@@ -43,12 +49,13 @@ from server.knowledge.domain.content_seal import DIRECT, SourceKey, doc_address
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.extract.artifact import Locator
 from server.knowledge.domain.extract.structural import StructuralChunk
-from server.knowledge.domain.hidden_text import REASONS, HiddenSpan, passage_sha256
+from server.knowledge.domain.hidden_text import REASONS, ChunkMark, HiddenSpan, passage_sha256
 from server.knowledge.domain.legal_holds import PRESERVED, unreadable_message
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import content_cutover as cutover_store
-from server.knowledge.store import erasure_hold
-from server.knowledge.store.documents import build_document_row
+from server.knowledge.store import erasure_hold, shard_originals, shard_segments, shard_sync
+from server.knowledge.store.documents import NO_ORIGINAL, build_document_row
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 
 DIRECTORY = Directory(
@@ -635,6 +642,60 @@ async def test_a_call_past_the_documents_limit_is_refused_whole_as_main_counts_i
     assert [e.source_uri for e in shard.sent()] == ["doc://a", "doc://b"]
 
 
+def _in_bucket(bucket: int, n: int, buckets: int = 2) -> list[str]:
+    """`n` addresses in writer bucket `bucket` of `buckets`."""
+    found = []
+    i = 0
+    while len(found) < n:
+        uri = f"doc://{bucket}-{i}"
+        if content_directory.doc_bucket(doc_address(uri), buckets) == bucket:
+            found.append(uri)
+        i += 1
+    return found
+
+
+@pytest.mark.parametrize(
+    ("deleted", "added", "retiring"),
+    [
+        ((0,), (1,), [1]),
+        ((0,), (0,), [0]),
+        ((0, 0), (1, 1), [1, 1]),
+        ((0, 1), (1, 1), [1, 0]),
+    ],
+)
+async def test_an_addition_a_deletion_in_another_bucket_makes_room_for_carries_it_as_retiring(
+    shard: Shard,
+    monkeypatch: pytest.MonkeyPatch,
+    deleted: tuple[int, ...],
+    added: tuple[int, ...],
+    retiring: list[int],
+) -> None:
+    """At the org's documents limit, a call that deletes as many documents as it adds, by
+    writer bucket. Fails when an addition a deletion in another bucket makes room for is not
+    marked, as that bucket's writer would refuse it alone, or when one beside its bucket's
+    own deletion is, as the writer counts that one itself."""
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return replace(DIRECTORY, writer_buckets=2)
+
+    monkeypatch.setattr(content_documents, "_entry", entry)
+    content_quotas.seed("acme", cm.Usage(documents=3))
+    addresses = {b: iter(_in_bucket(b, 4)) for b in (0, 1)}
+    gone = [next(addresses[b]) for b in deleted]
+    new = [next(addresses[b]) for b in added]
+    shard.heads = {u: _head(u) for u in gone}
+    rows = [*(_gone(u) for u in gone), *(_row(u) for u in new)]
+    refused = await content_documents.insert_many(
+        rows,
+        admission=_admitted(*(_row(u) for u in new)),
+        over=dict.fromkeys(gone, 5),
+        texts=_texts(*new),
+    )
+    assert refused == {}
+    assert [e.retiring for e in shard.sent() if e.op is Op.WRITE] == retiring
+    assert all(e.retiring == 0 for e in shard.sent() if e.op is Op.DELETE)
+
+
 async def test_originals_are_read_once_the_checks_passed_and_records_go_before_the_batch(
     shard: Shard,
 ) -> None:
@@ -705,3 +766,391 @@ async def test_a_moved_head_refuses_the_call_before_the_batch(shard: Shard) -> N
         )
     assert moved.value.source_uri == "doc://b"
     assert "submit" not in shard.steps()
+
+
+# -- a move's copy and its take-back, a restore and its undo, a move's originals, a sync state
+
+
+# The passage a stored version hides, in a row's `hidden_json`.
+PASSAGE = HiddenSpan(passage_sha256("plan"), min(REASONS), "", 4, 8)
+HIDDEN = json.dumps([PASSAGE.to_dict()])
+
+
+def _stored_segments() -> list[Segment]:
+    """A version as its shard stores it: one chunk marked by its hidden passage, a noise
+    label and its embedding context."""
+    mark = ChunkMark(PASSAGE.reason, PASSAGE.passage_sha256, 1)
+    text = Text([Chunk(idx=0, text="the plan", context="")], marks=[mark])
+    [cut] = content_documents.text_segments({"content": "the plan", "hidden_json": HIDDEN}, text)
+    return [replace(cut, context="kept context", noise=True)]
+
+
+def test_a_stored_version_cut_again_with_its_own_marks_is_the_version_as_stored() -> None:
+    """Fails when the copy's cut loses a chunk's hidden mark or its passage."""
+    stored = _stored_segments()
+    assert stored[0].hidden_passage != 0
+    text = Text(segments=stored, marks=segments.marks(stored))
+    found = content_documents.text_segments({"content": "the plan", "hidden_json": HIDDEN}, text)
+    assert found == [replace(s, context="") for s in stored]
+    assert text.contexts == ("kept context",)
+
+
+@pytest.fixture
+def _source(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, Any]]:
+    """The source's version as its shard stores it, each read recorded."""
+    read: list[tuple[str, str, Any]] = []
+
+    async def versions_at(
+        org: str, namespace: str, at: dict[str, tuple[int, bool]]
+    ) -> dict[str, shard_segments.Version]:
+        read.append((org, namespace, at))
+        if namespace == "gone":
+            return {}
+        return {uri: shard_segments.Version(_stored_segments()) for uri in at}
+
+    monkeypatch.setattr(shard_segments, "versions_at", versions_at)
+    return read
+
+
+async def test_a_moves_copy_is_checked_as_insert_one_and_cut_as_its_source_is_stored(
+    shard: Shard, _source: list[tuple[str, str, Any]]
+) -> None:
+    """Fails on main, which has no shard write of a move's copy: the copy is cut as the
+    source's version is stored, takes its originals and carried rows, and adds no document,
+    as its op deletes the source next."""
+    row = _row("doc://a", hidden_json=HIDDEN)
+    carried = {"datasets": ({"dataset_id": "t"},)}
+    await content_documents.copy(
+        row,
+        admission=_admitted(row),
+        over=0,
+        source="drafts",
+        source_over=9,
+        originals=[b"file"],
+        carried=carried,
+    )
+    assert _source == [("acme", "drafts", {"doc://a": (9, False)})]
+    assert shard.steps() == ["erasure", "heads", "submit"]
+    [written] = shard.sent()
+    assert (written.op, written.over, written.retiring) == (Op.WRITE, None, 1)
+    assert list(written.segments) == [replace(s, context="") for s in _stored_segments()]
+    assert written.contexts == ("kept context",)
+    assert written.rows["datasets"] == ({"dataset_id": "t"},)
+    blobs = written.rows["document_blobs"]
+    assert [r["sha256"] for r in blobs] == [hashlib.sha256(b"file").hexdigest()]
+
+
+async def test_a_copy_its_checks_refuse_or_of_a_version_gone_sends_nothing(
+    shard: Shard, _source: list[tuple[str, str, Any]]
+) -> None:
+    row = _row("doc://a")
+    with pytest.raises(BackendUnavailableError):
+        await content_documents.copy(
+            row, admission=_admitted(), over=0, source="drafts", source_over=9
+        )
+    assert shard.done == [] and _source == []
+    with pytest.raises(DocumentErased):
+        await content_documents.copy(
+            row, admission=_admitted(row), over=0, source="gone", source_over=9
+        )
+    assert shard.steps() == ["erasure"]
+
+
+def test_a_moves_copy_is_admitted_at_the_documents_limit_as_mains_is() -> None:
+    """A write of a new document adds one; a move's copy, whose source its op deletes next,
+    adds none, as main's `org_quota.retiring(1)` admits it."""
+    copy = replace(_write("doc://a"), retiring=1)
+    assert cm.entry_documents(_write("doc://a"), []) == 1
+    assert cm.entry_documents(copy, []) == 0
+    full = cm.Usage(documents=10)
+    assert cm.past_quota(full, cm.Limits(documents=10), [(1, 0), (0, 0)]) == {
+        0: Refusal.QUOTA_DOCUMENTS
+    }
+
+
+@pytest.mark.parametrize(
+    ("refused", "erased"),
+    [
+        (HeadMoved("doc://a"), False),
+        (LegalHoldError(PRESERVED["delete"]), False),
+        (HoldsUnreadableError(unreadable_message("delete")), False),
+        (DocumentErased(), True),
+        (ErasureUnfinished("an erasure may reach it"), True),
+        (ErasureRunningError("an erasure of this namespace is running"), True),
+    ],
+)
+def test_each_refusal_of_a_moves_tombstone_takes_the_copy_back_and_an_erasure_erases_it(
+    refused: Exception, erased: bool
+) -> None:
+    """Fails when a switched call site that catches main's `writes.STORE_REFUSALS` misses
+    the shard's refusal of a namespace an erasure is dropping (ErasureRunningError)."""
+    assert isinstance(refused, content_documents.MOVE_REFUSALS)
+    assert isinstance(refused, content_documents.MOVE_ERASED) is erased
+
+
+def _version(version: int, state: str, sha: str = "sha-a", head_version: int = 9) -> StoredHead:
+    return StoredHead(
+        doc_key=doc_address("doc://a"),
+        content_version=version,
+        head_version=head_version,
+        state=state,
+        revision=1,
+        content_sha256=sha,
+        erased_hashes=(),
+        tags=(),
+        row={"access_group": b"g" * 16},
+    )
+
+
+@pytest.fixture
+def _versions(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The document's stored versions `found["heads"]`, as a restore, a take-back and an
+    undo read them, and the entries each submits in `found["sent"]`."""
+    found: dict[str, Any] = {"heads": [_version(5, "deleted")], "sent": [], "holds": []}
+    group = namespace_group(11, DIRECT)
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return DIRECTORY
+
+    async def stored(_entry: Directory, uris: list[str]) -> dict[bytes, list[StoredHead]]:
+        return {doc_address(u): found["heads"] for u in uris}
+
+    async def versions_at(
+        org: str, namespace: str, at: dict[str, tuple[int, bool]]
+    ) -> dict[str, shard_segments.Version]:
+        return {uri: shard_segments.Version(_stored_segments()) for uri in at}
+
+    async def client(_shard: int) -> object:
+        return object()
+
+    async def stored_groups(*_args: Any) -> dict[bytes, Any]:
+        return {b"g" * 16: group}
+
+    async def submit(_entry: Directory, entries: list[Entry]) -> list[Refusal | None]:
+        found["sent"].extend(entries)
+        return [None] * len(entries)
+
+    async def hold(org: str, namespace: str, *, what: str) -> None:
+        found["holds"].append((org, namespace))
+
+    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "_stored", stored)
+    monkeypatch.setattr(shard_segments, "versions_at", versions_at)
+    monkeypatch.setattr(content_directory, "writer_client", client)
+    monkeypatch.setattr(group_store, "stored_groups", stored_groups)
+    monkeypatch.setattr(content_writer, "submit", submit)
+    monkeypatch.setattr(erasure_hold, "hold", hold)
+    return found
+
+
+async def test_a_take_back_takes_back_the_copy_while_it_is_the_head_or_erases_each_version(
+    _versions: dict[str, Any],
+) -> None:
+    """The versions of the copy's revision and text past the one read: an older one, or
+    one already erased, is left; another text is not the copy's."""
+    copy = _doc("doc://a", revision=1)
+    _versions["heads"] = [_version(4, "deleted"), _version(6, "erased"), _version(7, "live")]
+    await content_documents.take_back(copy, 4, erased=False)
+    [back] = _versions["sent"]
+    assert (back.op, back.content_version, back.over) == (Op.TAKE_BACK, 7, Read(7, 9))
+    _versions["sent"].clear()
+    await content_documents.take_back(copy, 4, erased=True)
+    [erased] = _versions["sent"]
+    assert (erased.op, erased.content_version, erased.erasure) == (Op.ERASE, 7, True)
+    # A later write of the address is its head: nothing is taken back.
+    _versions["sent"].clear()
+    _versions["heads"] = [_version(7, "superseded"), _version(8, "live", sha="sha-b")]
+    await content_documents.take_back(copy, 4, erased=False)
+    assert _versions["sent"] == []
+
+
+async def test_a_restores_undo_under_an_erasure_erases_the_version_it_made_live(
+    _versions: dict[str, Any],
+) -> None:
+    """Fails on main, which has no shard twin of `restore._drop_restored`: the restored
+    version is erased at once, so the masking pass deletes its rows, and no other."""
+    _versions["heads"] = [_version(3, "superseded"), _version(5, "live", head_version=12)]
+    await content_documents.drop_restored("acme", "team", "doc://a", 5)
+    [erased] = _versions["sent"]
+    assert (erased.op, erased.content_version, erased.erasure) == (Op.ERASE, 5, True)
+    _versions["sent"].clear()
+    _versions["heads"] = [_version(5, "erased")]
+    await content_documents.drop_restored("acme", "team", "doc://a", 5)
+    assert _versions["sent"] == []
+
+
+async def test_a_restores_write_back_makes_the_deleted_version_live_as_the_row_main_writes(
+    _versions: dict[str, Any],
+) -> None:
+    """Fails on main, whose `restore` takes no row: the restored head takes the head columns
+    and sealed metadata of the row main writes back."""
+    row = _doc("doc://a", title="plan", blob_path="", description="kept")
+    await content_documents.restore(row, admission=_admitted(row), over=5)
+    [restored] = _versions["sent"]
+    assert _versions["holds"] == [("acme", "team")]
+    assert (restored.op, restored.content_version, restored.over) == (Op.RESTORE, 5, Read(5, 9))
+    assert restored.head["title"] == "plan"
+    assert (restored.sealed["blob_path"], restored.sealed["description"]) == ("", "kept")
+    assert list(restored.segments) == _stored_segments()
+    assert restored.contexts == ("kept context",)
+
+
+@pytest.mark.parametrize(
+    ("heads", "raised"),
+    [
+        ([_version(5, "live")], HeadMoved),
+        ([_version(4, "deleted")], HeadMoved),
+        ([_version(5, "erased")], DocumentErased),
+        ([], HeadMoved),
+    ],
+)
+async def test_a_restore_of_a_head_that_is_not_the_deleted_version_read_is_refused(
+    _versions: dict[str, Any], heads: list[StoredHead], raised: type[Exception]
+) -> None:
+    _versions["heads"] = heads
+    row = _doc("doc://a")
+    with pytest.raises(raised):
+        await content_documents.restore(row, admission=_admitted(row), over=5)
+    assert _versions["sent"] == []
+
+
+async def test_a_restore_the_suites_did_not_admit_reads_and_sends_nothing(
+    _versions: dict[str, Any],
+) -> None:
+    with pytest.raises(BackendUnavailableError):
+        await content_documents.restore(_doc("doc://c", "sha-c"), admission=_admitted(), over=5)
+    assert _versions["sent"] == [] and _versions["holds"] == []
+
+
+UPLOAD, ARTIFACT = hashlib.sha256(b"upload").hexdigest(), hashlib.sha256(b"artifact").hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("row", "held", "read", "data", "cleared"),
+    [
+        (
+            {"blob_path": UPLOAD, "artifact_sha256": ARTIFACT},
+            {UPLOAD: b"upload", ARTIFACT: b"artifact"},
+            [UPLOAD, ARTIFACT],
+            (b"upload", b"artifact"),
+            {},
+        ),
+        (
+            {"blob_path": UPLOAD, "artifact_sha256": ARTIFACT},
+            {ARTIFACT: b"artifact"},
+            [UPLOAD, ARTIFACT],
+            (b"artifact",),
+            NO_ORIGINAL,
+        ),
+        (
+            {"blob_path": UPLOAD, "artifact_sha256": ARTIFACT},
+            {UPLOAD: b"upload"},
+            [UPLOAD, ARTIFACT],
+            (b"upload",),
+            {"artifact_sha256": ""},
+        ),
+        # An erasure took the upload: bytes of its sha another upload keeps are not read.
+        (
+            {"blob_path": UPLOAD, "blob_erased_at": datetime(2026, 1, 2)},
+            {},
+            [],
+            (),
+            NO_ORIGINAL,
+        ),
+        ({}, {}, [], (), {}),
+    ],
+)
+async def test_a_moves_originals_are_the_sources_and_each_it_lacks_is_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+    row: dict[str, Any],
+    held: dict[str, bytes],
+    read: list[str],
+    data: tuple[bytes, ...],
+    cleared: dict[str, Any],
+) -> None:
+    """Fails on main, which has no shard read of a move's originals: what
+    `move._store_originals` copies and clears."""
+    asked: list[list[str]] = []
+
+    async def originals(org: str, namespace: str, shas: list[str]) -> dict[str, bytes]:
+        asked.append(shas)
+        return {s: held[s] for s in shas if s in held}
+
+    monkeypatch.setattr(content_documents, "_originals", originals)
+    found = await content_documents.source_originals(_doc("doc://a", **row))
+    assert asked == [read]
+    assert (found.data, dict(found.cleared)) == (data, cleared)
+
+
+async def test_an_original_is_read_whole_from_the_namespaces_shards_and_opened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Parts on two shards join; an original a part of which is missing is left out."""
+    monkeypatch.setattr(content_documents, "ORIGINAL_PART_BYTES", 4)
+    _, sealing = content_seal.subkeys(SourceKey(b"\x07" * 32))
+    whole, cut = b"0123456789", b"abcdefgh"
+    parts = [
+        shard_originals.Part(r["sha256"], r["part"], r["size"], r["data"])
+        for data in (whole, cut)
+        for r in content_documents.original_rows(data, sealing, 7, 11, {})
+    ]
+    cut_sha = hashlib.sha256(cut).hexdigest()
+    on_shard = {1: parts[:2], 2: [parts[2]]}  # the cut one's second part is on no shard
+    two_shards = replace(DIRECTORY, shards=(ShardRange(0, 0, 1), ShardRange(1, 1, 2)))
+
+    async def entry(_org: str, _namespace: str) -> Directory:
+        return two_shards
+
+    async def sealing_key(_entry: Directory) -> content_seal.SealingKey:
+        return sealing
+
+    async def client(shard: int) -> int:
+        return shard
+
+    async def read(
+        shard: int, org_id: int, ns_id: int, shas: list[str]
+    ) -> list[shard_originals.Part]:
+        assert (org_id, ns_id) == (7, 11)
+        return [p for p in on_shard[shard] if p.sha256 in shas]
+
+    monkeypatch.setattr(content_documents, "_entry", entry)
+    monkeypatch.setattr(content_documents, "_sealing_key", sealing_key)
+    monkeypatch.setattr(content_directory, "writer_client", client)
+    monkeypatch.setattr(shard_originals, "parts", read)
+    whole_sha = hashlib.sha256(whole).hexdigest()
+    found = await content_documents._originals("acme", "team", [whole_sha, cut_sha])
+    assert found == {whole_sha: whole}
+
+
+async def test_a_sync_state_sends_what_changed_and_what_is_gone_then_its_head_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails on main, which has no shard write of `pg_cursors.put`: an unchanged member is
+    not sent again, a member the row no longer holds is sent empty, and the head follows the
+    batch with no members."""
+    source = str(uuid.uuid4())
+    done: list[tuple[str, Any]] = []
+
+    async def held_members(
+        consumer: str, org: str, namespace: str, scope: str, source_id: str
+    ) -> dict[tuple[str, str], str]:
+        done.append(("read", (consumer, org, namespace, scope, source_id)))
+        return {("files", "a"): "kept", ("files", "b"): "old", ("pages", "c"): "gone"}
+
+    async def sync_turn(org: str, namespace: str, sync: tuple[dict[str, Any], ...]) -> None:
+        done.append(("turn", {(r["map"], r["entry"]): r["member"] for r in sync}))
+
+    async def put(org: str, consumer: str, namespace: str, scope: str, row: Row) -> None:
+        done.append(("head", row))
+
+    monkeypatch.setattr(shard_sync, "held_members", held_members)
+    monkeypatch.setattr(content_documents, "sync_turn", sync_turn)
+    monkeypatch.setattr(shard_sync, "put", put)
+    members = {"files": {"a": "kept", "b": "new", "d": "added"}}
+    row = Row(source_id=source, value="v", detail="{}", members=members)
+    await content_documents.put_sync("acme", "sync", "team", "drive", row)
+    assert done == [
+        ("read", ("sync", "acme", "team", "drive", source)),
+        ("turn", {("files", "b"): "new", ("files", "d"): "added", ("pages", "c"): ""}),
+        ("head", Row(source_id=source, value="v", detail="{}")),
+    ]
