@@ -40938,36 +40938,60 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_list_counts.py` and `tests/unit/test_source_listing.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1500. **`memory.record.query`, `memory.record.history`, `memory.record.conflicts` and the
+1500. **A mirrored copy whose head records no chunks for its revision serves every live
+      chunk of that revision** (no migration, no setting, no stored form, no wire field;
+      `serving.serves_copy`, `source_access._head_serves`, `source_search_proofs._served`).
+      Under the Postgres authority a head `loom authority migrate` copied, or one a
+      reconcile moved onto ClickHouse's row (`pg_documents.follow_clickhouse`), records no
+      chunks, and one whose revision an older build numbered records those of an earlier
+      revision. For such a head, N's reads of a mirrored copy's chunks (`knowledge.search`
+      and the reads through it, a parked search page, `knowledge.outline`,
+      `knowledge.synthesize`, `memory.stack`, the `acl_stale` and left-out counts) serve
+      every live chunk of the head's revision, as the ClickHouse authority serves a copy's
+      chunks; N-1 serves none of them. Among them N serves, under the head's list, the
+      chunks a refused write of the head's revision left live, which hold the text and
+      list that write fetched, until the source's next write that inserts chunks, as the
+      ClickHouse authority serves them: only writes that take no source claim number one
+      revision twice. Both builds serve a head that records its
+      revision's chunks alike, the recorded version's alone, serve no chunk of another
+      revision, admit a copy by its head's list, and serve `knowledge.get` of a copy, which
+      reads no chunk, alike. While both serve, the same search can find a migrated copy's
+      passages or not, and the same outline can list its sections or none, by the replica
+      that answers it; a parked page cut by N and read by N-1 answers those hits as changed
+      since the page. Both builds read the same rows and the change writes nothing, so a
+      rollback needs no step. `tests/unit/test_source_unrecorded_chunks.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
+1501. **`memory.record.query`, `memory.record.history`, `memory.record.conflicts` and the
       search records leg leave out the typed record of a memory whose row is `high` in any
-      version** (no migration, no setting, no wire field; `record_writers.writer_high`,
-      `reads.high_identity_keys`, `pg_records.high_writers`). N's `memory.record.query`
-      (with a time field or none), `memory.record.history`, `memory.record.conflicts` and
-      search records leg test each record that has a key, in their statement, against
-      every stored version of its writer's memory row at the key, and leave the record out
-      while one is `high`. A record is judged by the versions of its own writer's row, and
-      the values it keeps from a record it was folded onto are part of it, judged with it
-      and not by that earlier record's writer. N sends each of those `memory.record.*`
-      statements as a decision statement at sequential consistency under every label
-      scope, and the leg's as a decision statement. Under the Postgres memory authority N
-      also tests that row's head there, with a Postgres statement of the read, and waits
-      at no delivery barrier for it. Those statements read the namespace's records and the
-      versions of their writers' rows under every scope, so N holds the store figures back
-      for every request of `memory.record.query`, `memory.record.history` and
-      `memory.record.conflicts`, of a keyed record write (`memory.record.write`,
-      `decision.record` and the kind record ops) and of a `memory.redact` of a decision's
-      or a kind's row (`record_admission.admit_record_read`,
-      `request_work.withhold_store_parts`): its `Server-Timing` carries no `ch` part and
-      its ledger row no `out_ch_*`. N's `memory.record.write` by another writer reads the
-      key of such a record as holding no record: it answers as a first write, names no
-      record in `superseded_record_id`, takes `if_record_version: "absent"` for it and
-      keeps none of its values. Sent by the record's own writer, it answers an empty
-      `fold`, counts in `field_count` the fields it states and stores no conflict row. N's
-      `memory.redact` counts no such record in `records_deleted`. No stored value, payload
-      or wire field changes. A request is answered by the build that receives it, so what
-      this rule states holds for every request once no N-1 process serves. A rollback
-      needs no step and no operator step is needed.
-      `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
+      stored version** (no migration, no setting, no wire field;
+      `record_writers.writer_high`, `reads.high_identity_keys`,
+      `pg_records.high_writers`). N's `memory.record.query` (with a time field or none),
+      `memory.record.history`, `memory.record.conflicts` and search records leg test each
+      record that has a key, in their statement, against every stored version of its
+      writer's memory row at the key, and leave the record out while one is `high`. A
+      record is judged by the versions of its own writer's row, and the values it keeps
+      from a record it was folded onto are part of it, judged with it and not by that
+      earlier record's writer. N sends each of those `memory.record.*` statements as a
+      decision statement at sequential consistency under every label scope, and the leg's
+      as a decision statement. Under the Postgres memory authority N also tests that row's
+      head there, with a Postgres statement of the read, and waits at no delivery barrier
+      for it. Those statements read the namespace's records and the versions of their
+      writers' rows under every scope, so N holds the store figures back for every request
+      of `memory.record.query`, `memory.record.history` and `memory.record.conflicts`, of
+      a keyed record write (`memory.record.write`, `decision.record` and the kind record
+      ops) and of a `memory.redact` of a decision's or a kind's row
+      (`record_admission.admit_record_read`, `request_work.withhold_store_parts`): its
+      `Server-Timing` carries no `ch` part and its ledger row no `out_ch_*`. N's
+      `memory.record.write` by another writer reads the key of such a record as holding no
+      record: it answers as a first write, names no record in `superseded_record_id`,
+      takes `if_record_version: "absent"` for it and keeps none of its values. Sent by the
+      record's own writer, it answers an empty `fold`, counts in `field_count` the fields
+      it states and stores no conflict row. N's `memory.redact` counts no such record in
+      `records_deleted`. No stored value, payload or wire field changes. A request is
+      answered by the build that receives it, so what this rule states holds for every
+      request once no N-1 process serves. A rollback needs no step and no operator step is
+      needed. `tests/unit/test_record_reads_of_a_high_memory.py` checks N's side; the
       mixed-version gate does not check this rule.
 
 ## What checks them
