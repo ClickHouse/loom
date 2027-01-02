@@ -112,6 +112,20 @@ def _allocated_slice(expr: Any, field: str) -> bool:
     return bool(args and _text(expr, "function") == "reflect.MakeSlice" and _text(args[0]) == field)
 
 
+def _initializes_element(call: Any) -> bool:
+    # A local value can point into the input row. Only an immediately
+    # preceding allocation proves that this write fills a new element.
+    statement = call.parent
+    if not statement or statement.type != "expression_statement":
+        return False
+    name, expr = _binding(statement.prev_named_sibling)
+    return bool(
+        name
+        and _text(expr, "function") == "reflect.New"
+        and _text(call, "function") == f"{name}.Elem().Set"
+    )
+
+
 def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
     """Keep the tested slice's allocation and final write, or decline the gap."""
     last = steps[-1]
@@ -146,10 +160,8 @@ def _slice_writes(block: Any, steps: list[Any], field: str) -> set[int]:
                 return set()
         if node.type == "call_expression" and node != call:
             function = _field(node, "function")
-            if _text(function, "field").startswith("Set"):
-                root = _text(function, "operand").partition(".")[0]
-                if root not in local:
-                    return set()
+            if _text(function, "field").startswith("Set") and not _initializes_element(node):
+                return set()
     return {
         i for step in (*allocation, last) for i in range(step.start_point[0], step.end_point[0] + 1)
     }

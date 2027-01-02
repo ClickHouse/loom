@@ -313,7 +313,15 @@ async def test_a_slice_input_can_still_write_a_scalar_destination(write: str) ->
 
 @pytest.mark.parametrize(
     "change",
-    ["", "row.Name = raw", "name.SetString(raw)", "items = other", "different type"],
+    [
+        "",
+        "row.Name = raw",
+        "name.SetString(raw)",
+        'name := row.FieldByName("Name"); name.SetString(raw)',
+        'name := row.FieldByName("Name"); name.Elem().Set(item)',
+        "items = other",
+        "different type",
+    ],
 )
 async def test_only_the_tested_slice_can_replace_the_destination(change: str) -> None:
     page = _page()
@@ -322,6 +330,7 @@ async def test_only_the_tested_slice_can_replace_the_destination(change: str) ->
         + "    t := target.Type()\n"
         + "    if t.Kind() == reflect.Slice {\n"
         + "        items := reflect.MakeSlice(t, 0, 1)\n"
+        + "        ptr := reflect.New(t.Elem())\n        ptr.Elem().Set(item)\n"
         + "        items = reflect.Append(items, next())\n" * 90
         + "        target.Set(items)\n    } else {\n"
         + "        target.SetString(raw)\n    }\n}\n"
