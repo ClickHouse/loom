@@ -2023,8 +2023,9 @@ async def _user_chunk_scopes(
         for part in slices_or_one_empty(pairs)
     ]
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
-    # a legacy '-' chunk of the summary too, as the write path retires it as its own
-    legacy = {(ns, agent, "-", key) for ns, agent, _, key in identities}
+    # a legacy no-user chunk of the summary too ('-', which the write path retires as its
+    # own, or the empty string)
+    legacy = {(ns, agent, none, key) for ns, agent, _, key in identities for none in ("-", "")}
     scopes += [
         (SUMMARY_CHUNKS_IN, {"rows": rows}) for rows in chunks(sorted(set(identities) | legacy))
     ]

@@ -133,7 +133,7 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     # Both sides under their targets: a labelled row is stored in its target's shadow.
     target = "replaceRegexpOne(namespace, '~derived$', '')"
     assert erasure_predicates.USER_CHUNKS == (
-        "(user_id = {uid:String} OR (user_id = '-' AND "
+        "(user_id = {uid:String} OR (user_id IN ('-', '') AND "
         f"({target}, parent_memory_key) IN (SELECT {target}, memory_key FROM loom.memory "
         "WHERE org = {org:String} AND user_id = {uid:String})))"
     )

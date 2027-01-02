@@ -140,20 +140,21 @@ def chunk_source_user(keys: str) -> str:
 
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
 # reason. A chunk carries its writer's `user_id`, which reaches the chunks no
-# parent key names (a conversation's transcript chunks). Users of one namespace
-# share extractor keys, so the pair reaches only the chunks stamped with no user
-# ('-'): a legacy chunk of the user's memory can carry '-', and the write path
-# retires those as the writer's own too (`set_chunks._key_chunks`). Another
-# user's chunks of the key stay. The pair is matched under its target
-# (`_under_target`): a no-user chunk stored in a derived shadow (an import's or a
-# capture's under a label) names a key whose row its target can hold, and one of
-# the target a key whose row a label stored in the shadow.
+# parent key names (a conversation's transcript chunks). Users of one
+# namespace share extractor keys, so the pair reaches only the chunks stamped
+# with no user ('-' or the empty string, which search reads as '-' too): a
+# legacy chunk of the user's memory can carry either, and the write path
+# retires the '-' ones as the writer's own too (`set_chunks._key_chunks`).
+# Another user's chunks of the key stay. The pair is matched under its target
+# (`_under_target`): a no-user chunk stored in a derived shadow (an import's
+# or a capture's under a label) names a key whose row its target can hold, and
+# one of the target a key whose row a label stored in the shadow.
 USER_CHUNKS = (
-    "(user_id = {uid:String} OR (user_id = '-' AND "
+    "(user_id = {uid:String} OR (user_id IN ('-', '') AND "
     f"{_under_target('parent_memory_key', USER_TARGET_KEYS_SUBQ)}))"
 )
 CHUNK_KEYS_IN = (
-    "(user_id = {uid:String} OR (user_id = '-' AND "
+    "(user_id = {uid:String} OR (user_id IN ('-', '') AND "
     f"{_under_target('parent_memory_key', TARGET_KEYS_PARAM)}))"
 )
 USER_RECORDS_SUBQ = (
@@ -231,10 +232,11 @@ _USER_SUMMARY_IDENTITIES = (
     f"(SELECT toString(namespace), agent, user_id, memory_key {SUMMARY_ROWS_FROM})"
 )
 _IDENTITIES = "{rows:Array(Tuple(String, String, String, String))}"
-# a legacy '-' chunk at a summary's key is the summary's too, as for the user's own keys
+# a legacy no-user chunk ('-' or '') at a summary's key is the summary's too, as for the
+# user's own keys
 USER_SUMMARY_CHUNKS = (
     "(namespace, agent, user_id, parent_memory_key) IN "
-    f"(SELECT toString(namespace), agent, arrayJoin([user_id, '-']), memory_key "
+    f"(SELECT toString(namespace), agent, arrayJoin([user_id, '-', '']), memory_key "
     f"{SUMMARY_ROWS_FROM})"
 )
 SUMMARY_CHUNKS_IN = f"(namespace, agent, user_id, parent_memory_key) IN {_IDENTITIES}"
