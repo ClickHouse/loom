@@ -107,9 +107,12 @@ A [marked](../architecture/live-broker.md#marked-requests) row shows who called,
 operation and when, with `latency_ms`, the tokens, `llm_calls`, `upstream_cost_usd`,
 `bytes_written`, `model`, `error_code` and `status_class` zero or empty and `success` false.
 The decision mining worker writes each run of a per-item source, mirrored or observed, as
-such a row (`worker.decision_mining`), since each of the source's documents is read only by
-the people its item's list admits. A run booked before the worker marked them shows whole,
-as any worker row does, until it leaves the window.
+such a row (`worker.decision_mining`), and the re-derivation worker each call it books to
+such a source (`worker.decision_rederive`), since each of the source's documents is read only
+by the people its item's list admits. A source worker's calls that prove a turn of a source
+assigned with mirrored access are marked requests (`knowledge.source.worker.*`). A row of
+these booked before they were marked shows whole, as any other row does, until it leaves
+the window.
 
 ### `sql_v1_usage_daily`
 
