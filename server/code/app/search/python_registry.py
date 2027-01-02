@@ -261,6 +261,17 @@ def place_python_registry(
     # Keep the package entry point and any competing matches pinned,
     # including names below the page that a cursor may still request.
     mentioned = set(re.findall(r"\b\w+\b", query))
+    # A comparison can name a second public operation without calling
+    # it. The raw identifier in the index still has the registry prefix.
+    method = ranked[selected[0]].symbol
+    prefix = method.removesuffix(name)
+    if any(
+        (other := unnumbered(u.symbol)) != method
+        and other.startswith(prefix)
+        and other.removeprefix(prefix) in mentioned
+        for u in ranked[:_FIRST_PAGE]
+    ):
+        return ranked
     entries = set(re.findall(rf"(?<![\w.]){re.escape(package)}\.([a-z]\w*)", query))
     reserved = tuple(
         i for i, u in enumerate(ranked[:_POOL_KEEP]) if bare_name(unnumbered(u.symbol)) in mentioned

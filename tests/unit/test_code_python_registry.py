@@ -120,6 +120,8 @@ def test_only_one_call_in_an_embedded_expression_can_move_a_method(query: str) -
         "filters.apply('top(rows)', data)",
         "filters.apply(other, data)",
         "top(rows)[0]",
+        "top",
+        "bottom compared with top",
     ],
 )
 async def test_the_call_in_setup_must_not_hide_the_requested_operation(other: str) -> None:
