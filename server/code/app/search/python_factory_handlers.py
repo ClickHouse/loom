@@ -423,6 +423,20 @@ class _DispatchSources:
     overrides: set[ast.AST] = field(default_factory=set)
 
 
+def _neighbor_function(
+    sources: _DispatchSources, part: CodeUnit, rest: list[CodeUnit], name: str
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    size = len(part.body) + sum(len(u.body) for u in rest)
+    if size > sources.remaining:
+        return None
+    sources.remaining -= size
+    if source := adjacent_source(part, rest):
+        fn = python_function(source)
+        if fn and fn.name == name:
+            return fn
+    return None
+
+
 def _neighbors(
     units: list[CodeUnit],
     entry: CodeUnit,
@@ -439,10 +453,13 @@ def _neighbors(
     sources = _DispatchSources({}, {}, {}, {}, [], True, 4 * MAX_BODY_CHARS, [])
     if factory.constructor:
         sources.initializers.append(factory.constructor)
+    uses_base = factory.uses_base_initializer
     for unit in units:
         if unit.kind != "function" or unit.symbol == entry.symbol:
             continue
         prefix, _, name = unnumbered(unit.symbol).rpartition("::")
+        if prefix in owners and name == "__init__" and not uses_base:
+            continue
         if prefix in scopes:
             groups.setdefault((unit.path, unit.symbol), []).append(unit)
         elif "::" not in prefix and unit.path.endswith(".py"):
@@ -452,24 +469,12 @@ def _neighbors(
     # A missing piece rules out the callback. Other bodies can still show a table write.
     for part, *rest in groups.values():
         prefix, _, name = unnumbered(part.symbol).rpartition("::")
-        size = len(part.body) + sum(len(u.body) for u in rest)
-        fn = None
-        if size <= sources.remaining:
-            sources.remaining -= size
-            if source := adjacent_source(part, rest):
-                fn = python_function(source)
-                if fn and fn.name != name:
-                    fn = None
+        fn = _neighbor_function(sources, part, rest, name)
         if prefix in owners and factory.class_field and name == "__init__" and not fn:
             return None
         # An entry can be inherited. Only the constructed class determines
         # which positional parameter receives the example input.
-        if (
-            name == "__init__"
-            and prefix == factory.job
-            and not factory.constructor
-            and not (factory.class_field and factory.forwarded)
-        ):
+        if name == "__init__" and prefix == factory.job and not factory.constructor:
             sources.initializers.append(fn)
         key = ("" if prefix in owners else prefix, name)
         sources.definitions.setdefault(key, []).append(fn)
@@ -519,12 +524,14 @@ def _dispatch_methods(
         sources.origins[helper] = pieces[0].symbol.partition("::")[0]
         sources.nodes.extend(ast.walk(helper))
     methods = []
-    for method in sources.definitions.get(key, []):
+    candidates = sources.definitions.get(key, [])
+    local = owner and any(method in owner.body for method in candidates)
+    for method in candidates:
         if not isinstance(method, ast.FunctionDef) or method.decorator_list:
             return None
         # Even an empty method on the returned class overrides the base.
-        if (method in sources.overrides or (owner and method in owner.body)) and not _concrete(
-            method
+        if not _concrete(method) and (
+            (owner and method in owner.body) or (not local and method in sources.overrides)
         ):
             return None
         methods.append(method)
@@ -673,9 +680,8 @@ def _method_writes(visible: list[ast.AST], methods: set[str]) -> bool:
     )
 
 
-def _receiver_replaced(units: list[CodeUnit], owners: set[str], methods: set[str]) -> bool:
+def _receiver_replaced(units: list[CodeUnit], owners: set[str], targets: set[str]) -> bool:
     """An inherited call can resolve to a class variable instead of a method."""
-    targets = methods | {"__init__"}
     remaining = 4 * MAX_BODY_CHARS
     declarations: dict[str, dict[str, dict[int, str]]] = {}
     for unit in units:
@@ -803,7 +809,8 @@ def _callback_sources(
     # A class with no bases can implement the ranked protocol structurally.
     if not factory.owner or factory.owner.bases:
         owners = {entry.symbol.rpartition("::")[0], factory.job} - {""}
-        if _receiver_replaced(units, owners, methods):
+        targets_on_owner = methods | {"__init__"} if factory.uses_base_initializer else methods
+        if _receiver_replaced(units, owners, targets_on_owner):
             return None, False
     if _method_writes(sources.nodes + factory.nodes, methods):
         return None, False

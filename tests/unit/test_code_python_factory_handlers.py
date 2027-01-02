@@ -3634,6 +3634,41 @@ async def test_a_delegate_on_the_middle_class_can_override_the_entry_base(
         assert not state.body_group
 
 
+@pytest.mark.parametrize("middle", ["pass", "...", "absent"])
+@pytest.mark.parametrize("initializer", ["invalid", "replaces", "unchanged"])
+@pytest.mark.parametrize("delegate", [True, False])
+async def test_a_returned_class_can_override_a_middle_stub_and_initializer(
+    middle: str, initializer: str, delegate: bool
+) -> None:
+    state, rows = _inherited_entry("orders", "unrelated")
+    rows[0].body = "    def apply_rules(self, data): return self.run(data)\n"
+    bodies = {
+        "invalid": "    def __init__(self, data, meter):",
+        "replaces": "    def __init__(self, data, meter): self.RULES = {}",
+        "unchanged": "    def __init__(self, data, meter): self.meter = meter",
+    }
+    rows[2] = _unit("orders", "Job::__init__", bodies[initializer], 15)
+    change = "super().__init__(data, meter)" if delegate else "self.meter = meter"
+    rows[3] = _class_factory(change)
+    rows[3].body = rows[3].body.replace(
+        "    return Runner",
+        "        def run(self, data): return self.RULES['round'](self, data)\n    return Runner",
+    )
+    rows[3].end_line += 1
+    rows[6].start_line = rows[6].end_line = 15
+    rows.append(_unit("plans", "", "from cart.orders import Job", 2, "other"))
+    rows.append(_unit("orders", "", "from cart.api import Base", 2, "other"))
+    if middle != "absent":
+        rows.append(_unit("orders", "Job::run", f"    def run(self, data): {middle}", 22))
+    query = _CALLBACK.replace("{'bundle': {'round': 2}}", "{'round': 2}")
+    order = await _order(state, rows, query)
+    if delegate and initializer != "unchanged":
+        assert order[:5] == rows[:5]
+        assert not state.body_group
+    else:
+        assert order[2].unit_id == "round_off"
+
+
 @pytest.mark.parametrize("owner", ["Base", "Job"])
 @pytest.mark.parametrize("where", ["class", "module"])
 @pytest.mark.parametrize("target", ["apply_rules", "run", "__init__", "unrelated"])

@@ -48,6 +48,15 @@ class _Factory:
         return self.class_field or self.parameter
 
     @property
+    def uses_base_initializer(self) -> bool:
+        if self.constructor:
+            return any(
+                isinstance(n, ast.Attribute) and n.attr == "__init__"
+                for n in ast.walk(self.constructor)
+            )
+        return not (self.class_field and self.forwarded)
+
+    @property
     def methods(self) -> list[ast.FunctionDef]:
         # A subclass hook can define a namesake for future subclasses.
         if not self.owner:
