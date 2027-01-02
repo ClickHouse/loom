@@ -1270,6 +1270,27 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
     return frozenset(str(t)[4:] for t in (tags or []) if str(t).startswith("src:"))
 
 
+async def deleted_with_source(
+    removed: IdentityKey, summaries: Collection[IdentityKey], *, ch: _CHClient
+) -> set[IdentityKey]:
+    """Those of the live `summaries` a delete of their source `removed` would tombstone, not
+    flag, as the store stands (`_judge_dependents`): none of their sources lives, a row
+    written at `removed` since no source of them, and no person stands behind them where
+    only people change such memories. `loom restore-carry` asks it, under the ClickHouse
+    authority."""
+    if not summaries:
+        return set()
+    org, namespace, *_, source_key = removed
+    found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
+    cited = {k: _sources(row["tags"]) for k, row in found.items() if k in summaries}
+    sources = sorted(set().union(*cited.values()))
+    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
+    orphaned = [k for k, srcs in cited.items() if not srcs & live]
+    leaves = await protection_gate.skipper(org, namespace, "delete", counted=False, ch=ch)
+    heads = await memory_rows_by_identity_keys(orphaned, ch=ch, sequential=True)
+    return {k for k, head in heads.items() if not leaves(head)}
+
+
 class CarriedDelete(NamedTuple):
     """A delete whose summaries `loom restore-carry` judges in a restored copy that holds
     its tombstone or a later write of the key: the identity's key it removed, and the

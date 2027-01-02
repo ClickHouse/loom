@@ -3619,7 +3619,7 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     ch.on(
         "FROM loom.memory FINAL ARRAY JOIN",
-        [summary | {"memory_key": "s", "version": 9, "source": "src:k1", "gone": 1, "judged": 0}],
+        [summary | {"memory_key": "s", "version": 9, "source": "src:k1", "gone": 1, "flagged": 0}],
     )
     copy = _Copy(monkeypatch, _copy(ch))
 
@@ -3644,11 +3644,14 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     ("case", "judged", "left"),
     [
         ("before the delete", True, False),
-        ("judged by it", False, False),
+        ("before the delete, flagged by an earlier one", True, False),
         ("before an old delete", False, False),
         ("before a clear", False, False),
         ("before an entry the record does not prove", False, False),
         ("after it", False, True),
+        ("after it, flagged", False, True),
+        ("after it, flagged, another source of it live", False, False),
+        ("after it, flagged, a person behind it", False, False),
         ("after it, the key written again", False, False),
         ("after it, another user's value of the key live", False, False),
         ("after it, the key written again later still", False, True),
@@ -3663,18 +3666,22 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     left: bool,
 ) -> None:
     """The copy holds the store's tombstone of the key at v10, or a later value, and a live
-    summary built from it. Written before the delete with no mark of its judgement, a backup
-    copied it between the two: the carry judges it as the delete did. Written after the
-    delete, it may be a later value's of the key, a live row of which says so, or a copy of
-    the deleted text, or a write the store kept: with no such row it is named and left, and
-    the run exits 3. A delete from before the backup's window judged its summaries before
-    the backup, and a clear judges none."""
+    summary built from it. Written before the delete, whatever an earlier delete of the key
+    flagged it, a backup copied it between the two: the carry judges it as the delete did.
+    Written after the delete, it may be a later value's of the key, a live row of which says
+    so, or a copy of the deleted text, or a write the store kept: with no such row it is
+    named and left, and the run exits 3. So is a flagged one, a copy of one an earlier delete
+    flagged maybe, unless the delete would flag it too: another of its sources is live, or a
+    person stands behind it where only people change such memories. A delete from before the
+    backup's window judged its summaries before the backup, and a clear judges none."""
+    import server.memory.store as memory_repo
     from server.memory.app import handlers
+    from server.memory.store import lifecycle
 
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     after = case.startswith("after it")
     row = summary | {"memory_key": "s", "version": 12 if after else 3, "source": "src:k1"}
-    row |= {"gone": 0, "judged": int(case == "judged by it")}
+    row |= {"gone": 0, "flagged": int("flagged" in case)}
     live = {
         "after it, the key written again": [summary | {"version": 11}],
         "after it, another user's value of the key live": [
@@ -3685,8 +3692,23 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
     }.get(case, [])
     ch = RecordingCH().on("FROM loom.memory FINAL ARRAY JOIN", [row])
     ch.on(restore_carry._LIVE_SOURCES[:80], [r | {"memory_key": "k1"} for r in live])
+    tags = ["consolidated", "src:k1", "src:k2", "stale-source:k1"]
+    ch.on("AND has(tags, 'consolidated') AND has(tags, {srctag:String})", [
+        summary | {"org": "o", "memory_key": "s", "tags": tags}
+    ])  # fmt: skip
+    sources = [{"memory_key": "k2"}] if "another source" in case else []
+    ch.on("SELECT DISTINCT memory_key FROM loom.memory FINAL", sources)
     copy = _Copy(monkeypatch, _copy(ch))
     asked: list[dict[str, Any]] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {k: _head(12) for k in keys}
+
+    async def skipper(*_: Any, **__: Any) -> Any:
+        return lambda _head: "a person" in case
+
+    monkeypatch.setattr(lifecycle, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(memory_repo.lifecycle.protection_gate, "skipper", skipper)
 
     async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
         asked.append(kwargs)
@@ -3718,7 +3740,7 @@ def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
         assert ("1 summaries of deleted keys are left" in captured.err) is left
 
 
-def test_the_summaries_of_a_key_are_read_with_the_judgement_of_its_delete() -> None:
+def test_the_summaries_of_a_key_are_read_with_the_mark_of_a_delete_of_it() -> None:
     """A summary downgraded by a delete of one source bears that source's mark, and none of
     its other's; a tombstoned one is gone, and one whose head names the source no longer is
     not read."""
@@ -3744,7 +3766,7 @@ def test_the_summaries_of_a_key_are_read_with_the_judgement_of_its_delete() -> N
     params = {"org": "o", "namespaces": ["n"], "keys": keys}
     got = clickhouse_local.run(setup, restore_carry._SUMMARIES, params)
     assert sorted(
-        (r["memory_key"], int(r["version"]), r["source"], int(r["gone"]), int(r["judged"]))
+        (r["memory_key"], int(r["version"]), r["source"], int(r["gone"]), int(r["flagged"]))
         for r in got
     ) == [("gone", 5, "src:k1", 1, 0), ("s", 4, "src:k1", 0, 1), ("s", 4, "src:k2", 0, 0)]
 
@@ -8629,6 +8651,46 @@ def test_a_revoke_that_takes_no_grant_of_the_copy_is_not_called_issued(
     assert copy.audits == []
 
 
+@pytest.mark.parametrize("admins", [1, 2])
+def test_the_grant_the_apply_ends_is_refused_for_the_last_admin(
+    monkeypatch: pytest.MonkeyPatch, admins: int
+) -> None:
+    """Ending one stored row checks the namespace's admins as `grants.revoke` does: the only
+    admin's stays, and one of two goes."""
+    from contextlib import nullcontext
+
+    from server.core.errors import PreconditionFailedError
+    from server.identity.api.models_grants import GrantsRevokeInput
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def find(*_: Any, **__: Any) -> Any:
+        return grants_repo.GrantState.from_row(
+            {"role": "admin", "status": "active", "granted_by": "ops"}
+        )
+
+    async def count(*_: Any, **__: Any) -> int:
+        return admins
+
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        written.append(row)
+
+    monkeypatch.setattr(grants, "admins_change", lambda *_: nullcontext())
+    monkeypatch.setattr(grants, "grant_change", lambda *_: nullcontext())
+    monkeypatch.setattr(grants_repo, "find_any_grant", find)
+    monkeypatch.setattr(grants_repo, "count_active_admins", count)
+    monkeypatch.setattr(grants_repo, "insert_row", insert)
+    revoke = GrantsRevokeInput(org="o", namespace="n", subject="carol")
+    if admins == 1:
+        with pytest.raises(PreconditionFailedError, match="last admin"):
+            asyncio.run(grants.revoke_stored_grant(revoke))
+    else:
+        assert asyncio.run(grants.revoke_stored_grant(revoke))
+    assert len(written) == admins - 1
+
+
 @pytest.mark.parametrize(
     "ended", [["carol@example.com"], ["carol"], ["carol", "carol@example.com"]]
 )
@@ -9370,7 +9432,8 @@ def test_a_delete_call_proves_the_kept_version_it_names_whatever_user_it_named()
     """A kept version is filed under its person's user, which the call that deletes it need
     not name: its audit row names the tombstone as the row it answered with, or as the kept
     one beside it. Each proves that version's tombstone; a call that names another version,
-    an apply's, and a version no label keeps prove none."""
+    an apply's, and a version no label keeps prove none, and neither does one that names
+    another user prove an ordinary tombstone beside the kept one it names."""
     from tests.unit import clickhouse_local
 
     if clickhouse_local.CLICKHOUSE is None:
@@ -9405,9 +9468,17 @@ def test_a_delete_call_proves_the_kept_version_it_names_whatever_user_it_named()
         row |= {"tombstoned_at": at, "source_trace": "", "memory_type": "semantic"}
         return row | {"input_namespaces": [] if key == "plain" else ["user:ana#kept"]}
 
-    page = [tombstone(k) for k in answers]
+    other = {"namespace": "n", "user_id": "Other", "memory_id": "m-other", "input_namespaces": []}
+    page = [*(tombstone(k) for k in answers), tombstone("alone") | other]
     entries = asyncio.run(restore_carry._proved(Local(), "o", page))
-    assert {e["memory_key"] for e in entries if "unproven" not in e} == {"beside", "alone"}
+    assert {e["memory_id"]: e.get("unproven", False) for e in entries} == {
+        "m-beside": False,
+        "m-alone": False,
+        "m-another": True,
+        "m-applied": True,
+        "m-plain": True,
+        "m-other": True,
+    }
 
 
 @pytest.mark.skipif(

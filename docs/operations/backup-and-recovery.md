@@ -2146,12 +2146,12 @@ unless `--past-erasure-window` is passed.
 
 The session erasures of a deleted org are left out: its deletion erased the sessions, and
 an org a restore brings back is deleted again (the table above). A build from migration
-`205_session_erasure.sql` to 560 wrote both audit rows after the ledger's and passed a
+`205_session_erasure.sql` to 562 wrote both audit rows after the ledger's and passed a
 failed write, so a session it erased may have neither once the ledger drops the saga, and
-every build to 560 wrote any other saga's receipt the same way, so an erasure it completed
+every build to 562 wrote any other saga's receipt the same way, so an erasure it completed
 whose request is older than the ledger the export reads may have no receipt once the
 ledger drops its row. The file holds erasures from the last beat of a process of any build
-to 560 in `loom.instances`, which keeps it for good, plus the time it may have run on
+to 562 in `loom.instances`, which keeps it for good, plus the time it may have run on
 after it, or from when migration `563_erasure_receipts.sql` was applied when that is later
 (`receipts_from`): this build's recovery worker writes the start row of a session saga it
 requested before running it again, and the receipt of each saga it completes before its
@@ -2471,13 +2471,16 @@ A `memory.delete` or `memory.delete_version` judges the summaries built from its
 its tombstone: it deletes each one left with no live source and flags the others
 `conflicted`. A backup that copied `loom.memory` between the two holds the tombstone and
 those summaries as they were, still serving the deleted text. The apply judges each such
-summary written below the delete's version as that delete did, and the dry run counts it.
-One written above it, with no live value of the key in the copy it could be built from,
-may repeat an older one's text or be one written since, which the store kept: the apply
-leaves it, names it on the line of its key's delete and exits 3; delete it if its text
-came from the deleted value. It does so for each delete the file proves that is later than
-eight times the write limit and the clocks' skew before the point: an older one judged its
-summaries before the backup.
+summary written below the delete's version as that delete did, one an earlier delete of
+the key had flagged included, and the dry run counts it. One written above it, with no
+live value of the key in the copy it could be built from, may repeat an older one's text
+or be one written since, which the store kept: the apply leaves it, names it on the line
+of its key's delete and exits 3; delete it if its text came from the deleted value. One
+flagged for the key already is named only when the delete would remove it from the copy as
+it stands: another live source of it, or a person's pin or verification under
+`memory_protection`, is why the store kept it flagged. The apply does so for each delete
+the file proves that is later than eight times the write limit and the clocks' skew before
+the point: an older one judged its summaries before the backup.
 
 The shared copies of its key the store's redaction scrubbed, as the file names them, are
 scrubbed too, whatever that head keeps, and no other copy of the text: one promoted after

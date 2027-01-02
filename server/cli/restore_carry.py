@@ -770,13 +770,13 @@ _HEADLESS_RUNS = (
 )
 _HEADLESS_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # And the summaries built from those keys that the copy holds, with the source tag each
-# names, whether it is tombstoned, and whether a delete of that source has judged it
+# names, whether it is tombstoned, and whether a delete of that source has flagged it
 # (`_summaries`): a tag is matched after FINAL, so a summary whose head no longer names the
 # source is not read.
 _SUMMARIES = (
     "SELECT namespace, agent, user_id, session_id, memory_key, version, source, "
     "tombstoned_at IS NOT NULL AS gone, "
-    "has(tags, concat('stale-source:', substring(source, 5))) AS judged "
+    "has(tags, concat('stale-source:', substring(source, 5))) AS flagged "
     "FROM loom.memory FINAL ARRAY JOIN tags AS source PREWHERE org = {org:String} "
     "AND namespace IN {namespaces:Array(String)} WHERE has(tags, 'consolidated') "
     "AND (tombstoned_at IS NULL OR redacted_at IS NULL) "
@@ -1764,6 +1764,7 @@ _UserKey = tuple[str, str, str]  # (namespace, user, key)
 
 async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`_proofs` of one page, its calls read at once."""
+    from server.core import label_scope
     from server.core.naming import target_of
     from server.core.repo_base import query_all_sliced
 
@@ -1795,7 +1796,9 @@ async def _proved(ch: Any, org: str, page: list[dict[str, Any]]) -> list[dict[st
         if _called(r, at, deletes.get(key, []), named_only=named_only):
             return "memory.delete"
         tombstone = (int(r["version"]), agent, str(r["session_id"]))
-        if any(c >= at and t == tombstone for c, t in kept.get((key[0], key[2]), [])):
+        # Whatever user the call names, of a kept version alone: one of another row names its user.
+        named = label_scope.holds_kept(r.get("input_namespaces") or ())
+        if named and any(c >= at and t == tombstone for c, t in kept.get((key[0], key[2]), [])):
             return "memory.delete"
         calls = [c for u in ("*", user) for a in ("*", agent) for c in cleared.get((ns, u, a), [])]
         return "memory.clear" if not named_only and any(_cleared(r, at, c) for c in calls) else ""
@@ -3781,7 +3784,7 @@ def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
 
 class _Unjudged(NamedTuple):
     """The live summaries of a restored copy built from a key a delete the record proves
-    removed, which bear no mark of that delete's judgement: a backup that copied loom.memory
+    removed, which that delete may not have judged there: a backup that copied loom.memory
     after the delete's tombstone and before its judgement holds them, serving the deleted
     text (`handlers._retire_other_names`). Those written before the delete (`before`) the
     carry judges as the delete did. One written after it while the copy holds no live row
@@ -3903,13 +3906,13 @@ async def _derived_held(
 class _Summary(NamedTuple):
     """A summary the copy holds, by the source it names (`_summaries`): its key and version,
     that source, a key under its target, whether it is tombstoned, and whether a delete of
-    the source has judged it."""
+    the source, not always its newest, has flagged it."""
 
     key: IdentityKey
     version: int
     source: tuple[str, str]
     gone: bool
-    judged: bool
+    flagged: bool
 
 
 async def _summaries(run: _Apply, org: str, sources: set[tuple[str, str]]) -> list[_Summary]:
@@ -3930,7 +3933,7 @@ async def _summaries(run: _Apply, org: str, sources: set[tuple[str, str]]) -> li
             int(r["version"]),
             (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:")),
             bool(r["gone"]),
-            bool(r["judged"]),
+            bool(r["flagged"]),
         )
         for r in await query_all_sliced(run.ch, _SUMMARIES, params, "keys")
     ]
@@ -3945,12 +3948,16 @@ async def _unjudged(
     """`_Unjudged` of each entry of `part` whose newest delete but a clear or a sweep, which
     judge no summary, may have landed as the backup ran (`_since`): an older one judged its
     summaries before the backup, and what it left the store serves too. An entry the record
-    does not prove a delete of leaves them."""
+    does not prove a delete of leaves them. A flag on a summary written before the delete is
+    an earlier one's. On one written since it may be either's: the delete flagged each
+    summary it kept, so one it would delete as the copy stands (`deleted_with_source`) may
+    be a copy of one it deleted."""
+    import server.memory.store as memory_repo
     from server.core.naming import key_names, target_of
     from server.core.repo_base import query_all_sliced
     from server.memory.store.rows import identity_key
 
-    live = [s for s in built if not (s.gone or s.judged)]
+    live = [s for s in built if not s.gone]
     if not live:
         return {}
     found: dict[tuple[Any, ...], tuple[IdentityKey, int, list[_Summary]]] = {}
@@ -3980,15 +3987,16 @@ async def _unjudged(
             for k, v in held
         )
 
-    return {
-        at: _Unjudged(
+    unjudged: dict[tuple[Any, ...], _Unjudged] = {}
+    for at, (key, version, named) in found.items():
+        since = [s for s in named if s.version >= version and not sourced(s, key, version)]
+        flagged = {s.key for s in since if s.flagged}
+        doubtful = await memory_repo.deleted_with_source(key, flagged, ch=run.ch)
+        unjudged[at] = _Unjudged(
             frozenset(s.key for s in named if s.version < version),
-            frozenset(
-                s.key for s in named if s.version >= version and not sourced(s, key, version)
-            ),
+            frozenset(doubtful | {s.key for s in since if not s.flagged}),
         )
-        for at, (key, version, named) in found.items()
-    }
+    return unjudged
 
 
 async def _stale_summaries(
