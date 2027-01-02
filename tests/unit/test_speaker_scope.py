@@ -169,6 +169,35 @@ def test_the_stored_form_keeps_the_person_keys_whenever_given() -> None:
     assert scopes.parse_speaker_scope(stored(None)).person_keys is None
 
 
+def test_the_stored_form_keeps_the_shard_keys_whenever_given() -> None:
+    """The HMACs a content shard keeps of the person's speaker keys: sorted and distinct, []
+    included; None when the confirmation made none. A request cannot carry them, and a
+    stored one holds 64-hex values only."""
+    scope = scopes.parse_speaker_scope(_request())
+    a, b = "a" * 64, "b" * 64
+
+    def stored(shard_keys: list[str] | None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            shard_keys=shard_keys,
+        )
+
+    assert scopes.parse_speaker_scope(stored([b, a, a])).shard_keys == (a, b)
+    assert json.loads(stored([]))["shard_keys"] == []
+    assert scopes.parse_speaker_scope(stored([])).shard_keys == ()
+    assert "shard_keys" not in json.loads(stored(None))
+    assert scopes.parse_speaker_scope(stored(None)).shard_keys is None
+    forged = {**json.loads(stored([])), "shard_keys": ["email:ana@acme.com"]}
+    with pytest.raises(ValueError, match="shard_keys"):
+        scopes.parse_speaker_scope(json.dumps(forged))
+    with pytest.raises(ValueError, match="unknown keys"):
+        scopes.parse_speaker_scope(_request(shard_keys=[a]))
+
+
 def test_a_scope_an_earlier_build_stored_parses_with_no_preview_id() -> None:
     parsed = json.loads(_stored())
     del parsed["preview_id"]
