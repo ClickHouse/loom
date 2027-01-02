@@ -3,10 +3,13 @@
 `between A and B`, `A to B`, `A through B` and `A up to B` include both ends.
 `until`, `up to`, `up until`, `prior to` and `by the end of` step N keep every
 position through N. `the first N steps` keeps every position through N, or one
-below N when stored positions start at 0. `before` step N at the start of a
-sentence, or with a comma after it, keeps every position below N. `after` and
-`the step before` are the one adjacent position. A number that does not fit a
-signed 64-bit integer is no position, and the question is searched as written.
+below N when stored positions start at 0. `after the first N steps` keeps every
+position after that span, and `before` it keeps every position before the span
+starts. `the first N steps after` or `before` another step are those N
+positions. `before` step N at the start of a sentence, or with a comma after
+it, keeps every position below N. `after` and `the step before` are the one
+adjacent position. A number that does not fit a signed 64-bit integer is no
+position, and the question is searched as written.
 """
 
 from __future__ import annotations
@@ -31,8 +34,27 @@ _THROUGH = re.compile(
     rf"\b(?:by\s+the\s+end\s+of|up\s+until|up\s+to|until|prior\s+to)\s+{_WORD}\s+(\d+)\b",
     re.IGNORECASE,
 )
+_RELATION = r"after|following|followed|before|preceding"
 _FIRST = re.compile(
     rf"\bfirst\s+(\d+)\s+{_WORD}\b",
+    re.IGNORECASE,
+)
+# "the first N steps after step M", not the run so far.
+_FIRST_ANCHORED = re.compile(
+    rf"\bfirst\s+(\d+)\s+{_WORD}\s+(?:right\s+)?({_RELATION})\s+(?:{_WORD}\s+)?(\d+)\b",
+    re.IGNORECASE,
+)
+# "after the first N steps": the span is the reference, not the bound.
+_ANCHORED_FIRST = re.compile(
+    rf"\b(right\s+)?({_RELATION})\s+(?:the\s+)?first\s+(\d+)\s+{_WORD}\b",
+    re.IGNORECASE,
+)
+_ATTACHED_BEFORE = re.compile(
+    rf"(?:right\s+)?(?:{_RELATION})\s+(?:the\s+)?$",
+    re.IGNORECASE,
+)
+_ATTACHED_AFTER = re.compile(
+    rf"^\s*(?:right\s+)?(?:{_RELATION})\b",
     re.IGNORECASE,
 )
 _AFTER = re.compile(
@@ -120,6 +142,69 @@ def _upper(match: re.Match[str]) -> SeqFilter | None:
     return SeqFilter(seq_to=value)
 
 
+def _after(word: str) -> bool:
+    return word.lower() in {"after", "following", "followed"}
+
+
+def _fits(value: int) -> bool:
+    return _INT64_MIN <= value <= _INT64_MAX
+
+
+def _anchored_window(match: re.Match[str]) -> SeqFilter | None:
+    """The N positions after or before a named step, both ends included."""
+    count, anchor = _num(match.group(1)), _num(match.group(3))
+    if count is None or anchor is None or count < 1:
+        return None
+    if _after(match.group(2)):
+        start, end = anchor + 1, anchor + count
+    else:
+        start, end = anchor - count, anchor - 1
+    if not _fits(start) or not _fits(end):
+        return None
+    return SeqFilter(seq_from=start, seq_to=end)
+
+
+def _span_end(count: int, *, starts_at_zero: bool) -> int:
+    return count - 1 if starts_at_zero else count
+
+
+def _referenced_span(match: re.Match[str], *, starts_at_zero: bool) -> SeqFilter | None:
+    """Positions on the named side of "the first N steps".
+
+    "right after" and "right before" stay the one adjacent position. A plain
+    after or before keeps the whole side, so the rows past the span are searched.
+    """
+    count = _num(match.group(3))
+    if count is None:
+        return None
+    end = _span_end(count, starts_at_zero=starts_at_zero)
+    start = 0 if starts_at_zero else 1
+    immediate = match.group(1) is not None
+    if _after(match.group(2)):
+        nxt = end + 1
+        if not _fits(nxt):
+            return None
+        if immediate:
+            return SeqFilter(seq=nxt, leading_count=count)
+        return SeqFilter(seq_from=nxt, leading_count=count)
+    if not _fits(start - 1):
+        return None
+    if immediate:
+        return SeqFilter(seq=start - 1, leading_count=count)
+    return SeqFilter(seq_to=start - 1, leading_count=count)
+
+
+def _open_first(question: str) -> re.Match[str] | None:
+    """The first N steps as the run so far, not as the anchor of after or before."""
+    for match in _FIRST.finditer(question):
+        if _ATTACHED_BEFORE.search(question[: match.start()]):
+            continue
+        if _ATTACHED_AFTER.search(question[match.end() :]):
+            continue
+        return match
+    return None
+
+
 def _span_before(question: str) -> str | None:
     """The N in "before step N" when the phrase names the run so far.
 
@@ -153,7 +238,13 @@ def seq_filter_for(question: str, *, starts_at_zero: bool = False) -> SeqFilter 
     through = _THROUGH.search(question)
     if through:
         return _upper(through)
-    first = _FIRST.search(question)
+    anchored = _FIRST_ANCHORED.search(question)
+    if anchored:
+        return _anchored_window(anchored)
+    referenced = _ANCHORED_FIRST.search(question)
+    if referenced:
+        return _referenced_span(referenced, starts_at_zero=starts_at_zero)
+    first = _open_first(question)
     if first:
         value = _num(first.group(1))
         if value is None:

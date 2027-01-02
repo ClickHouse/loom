@@ -130,6 +130,12 @@ def test_window_without_a_position_is_refused() -> None:
         ("by the end of step 71", None, None, 71),
         ("in the first 71 steps", None, None, 71),
         ("the first 5 steps", None, None, 5),
+        ("What happened after the first 5 steps?", None, 6, None),
+        ("following the first 3 turns", None, 4, None),
+        ("before the first 5 steps, what was ready?", None, None, 0),
+        ("right after the first 5 steps", 6, None, None),
+        ("the first 5 steps after step 10", None, 11, 15),
+        ("the first 5 steps before step 10", None, 5, 9),
         ("What happened between step 40 and step 44?", None, 40, 44),
         ("between steps 40 and 44", None, 40, 44),
         ("What happened between step 71 and step 76?", None, 71, 76),
@@ -153,26 +159,27 @@ def test_a_question_names_one_position(
 
 
 @pytest.mark.parametrize(
-    ("question", "seq", "seq_to"),
+    ("question", "seq", "seq_from", "seq_to"),
     [
-        ("in the first 71 steps", None, 70),
-        ("the first 5 turns", None, 4),
-        ("the first 1 step", None, 0),
-        ("until step 71", None, 71),
-        ("prior to step 71", None, 71),
-        ("by the end of step 71", None, 71),
-        ("up to step 71", None, 71),
-        ("the step before 10", 9, None),
-        ("right before step 10", 9, None),
+        ("in the first 71 steps", None, None, 70),
+        ("the first 5 turns", None, None, 4),
+        ("the first 1 step", None, None, 0),
+        ("What happened after the first 5 steps?", None, 5, None),
+        ("until step 71", None, None, 71),
+        ("prior to step 71", None, None, 71),
+        ("by the end of step 71", None, None, 71),
+        ("up to step 71", None, None, 71),
+        ("the step before 10", 9, None, None),
+        ("right before step 10", 9, None, None),
     ],
 )
 def test_a_zero_origin_moves_only_the_first_n_steps(
-    question: str, seq: int | None, seq_to: int | None
+    question: str, seq: int | None, seq_from: int | None, seq_to: int | None
 ) -> None:
     parsed = seq_filter_for(question, starts_at_zero=True)
     assert parsed is not None
     assert parsed.seq == seq
-    assert parsed.seq_from is None
+    assert parsed.seq_from == seq_from
     assert parsed.seq_to == seq_to
 
 
@@ -180,6 +187,7 @@ def test_a_number_past_int64_is_not_a_position() -> None:
     assert seq_filter_for("at step 999999999999999999999") is None
     assert seq_filter_for("until step 999999999999999999999") is None
     assert seq_filter_for("in the first 999999999999999999999 steps") is None
+    assert seq_filter_for("after the first 9223372036854775807 steps") is None
 
 
 @pytest.mark.asyncio
@@ -233,6 +241,9 @@ async def test_first_steps_follow_the_stored_origin(monkeypatch: pytest.MonkeyPa
     zeroed = await with_seq_filter(search, "in the first 71 steps")
     assert zeroed.seq is None
     assert zeroed.seq_to == 70
+    after = await with_seq_filter(search, "What happened after the first 5 steps?")
+    assert after.seq is None
+    assert after.seq_from == 5
 
     async def from_one(org: str, namespace: str, *, ch: object = None) -> bool:
         return False
