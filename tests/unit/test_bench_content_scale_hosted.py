@@ -3911,7 +3911,7 @@ def test_a_runs_child_process_exits_once_the_process_that_started_it_is_gone(
             calls.append("settings")
             raise _Started
 
-    monkeypatch.setattr(loaders, "exit_with_parent", lambda: calls.append("exit_with_parent"))
+    monkeypatch.setattr(hosted, "exit_with_parent", lambda: calls.append("exit_with_parent"))
 
     with pytest.raises(_Started):
         target(*args, configured=Configured(), **kwargs)

@@ -167,6 +167,7 @@ import posixpath
 import re
 import secrets
 import sys
+import threading
 import time
 import traceback
 import uuid
@@ -183,6 +184,7 @@ from collections.abc import (
 )
 from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
+from multiprocessing.process import BaseProcess
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import Any, Protocol
@@ -2158,13 +2160,25 @@ def share(queries: Sequence[corpus.Query], i: int) -> list[corpus.Query]:
 
 def follow_parent(configured: Mapping[str, Any]) -> None:
     """A child process tied to the process that started it: it exits once that process is
-    gone (`content_scale_loaders.exit_with_parent`), as a parent killed with SIGKILL stops
-    none of its children, and takes that process's settings (`configured`)."""
-    from bench import content_scale_loaders as loaders  # it reads this module's helpers
-
-    loaders.exit_with_parent()
+    gone (`exit_with_parent`), as a parent killed with SIGKILL stops none of its children,
+    and takes that process's settings (`configured`)."""
+    exit_with_parent()
     for name, value in configured.items():
         setattr(settings, name, value)
+
+
+def exit_with_parent() -> None:
+    """Exit this process at once when the process that started it is gone: one killed runs
+    no exit handler that would stop its children, and a child left running would go on
+    loading the services, a loader holding its buckets, with no one to read its figures."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=_exit_after, args=(parent,), daemon=True).start()
+
+
+def _exit_after(parent: BaseProcess) -> None:
+    parent.join()
+    os._exit(1)
 
 
 def neighbour_process(

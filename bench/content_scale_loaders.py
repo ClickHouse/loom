@@ -19,9 +19,9 @@ shard's rows (`caps`). A loader copies each document among the load's first
 A growth, org or sweep mark is a barrier (`barriers`): each loader holding documents of the
 first namespace stops at its share of the mark once its writes drained and lets go of the
 bucket whose writer trains the slice, and the mark runs once they all have. A loader exits
-once the process that started it is gone (`exit_with_parent`). It keeps at most two glibc
-malloc arenas (`fewer_arenas`), so the memory its batches freed is used again rather than
-held by each thread's arena, and stops the load once its loop answers a wake half the
+once the process that started it is gone (`hosted.exit_with_parent`). It keeps at most two
+glibc malloc arenas (`fewer_arenas`), so the memory its batches freed is used again rather
+than held by each thread's arena, and stops the load once its loop answers a wake half the
 Postgres statement timeout late (`watched`); its figures hold the lag's p99 and its peak
 RSS.
 
@@ -51,7 +51,6 @@ import os
 import queue
 import struct
 import sys
-import threading
 import time
 from collections import Counter, defaultdict
 from collections.abc import (
@@ -66,7 +65,6 @@ from collections.abc import (
 )
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
-from multiprocessing.process import BaseProcess
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import IO, Any, Protocol
@@ -802,20 +800,6 @@ def high_water_mb(pid: int | str = "self") -> int:
         if line.startswith("VmHWM:"):
             return int(line.split()[1]) // 1024  # kB
     raise ValueError(f"process {pid} has no VmHWM")
-
-
-def exit_with_parent() -> None:
-    """Exit this process at once when the process that started it is gone: one killed runs
-    no exit handler that would stop its children, and a loader left running would hold its
-    buckets and write on with no one to read what it loaded."""
-    parent = multiprocessing.parent_process()
-    if parent is not None:
-        threading.Thread(target=_exit_after, args=(parent,), daemon=True).start()
-
-
-def _exit_after(parent: BaseProcess) -> None:
-    parent.join()
-    os._exit(1)
 
 
 def fewer_arenas() -> None:

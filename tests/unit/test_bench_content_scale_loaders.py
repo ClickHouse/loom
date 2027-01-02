@@ -588,7 +588,7 @@ async def test_a_loader_that_exits_without_a_word_stops_the_load(monkeypatch, tm
 
 
 def _loader_of_a_killed_coordinator(pids: Any) -> None:
-    loaders.exit_with_parent()
+    hosted.exit_with_parent()
     pids.put(os.getpid())
     time.sleep(60)
 
