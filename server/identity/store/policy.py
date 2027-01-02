@@ -254,8 +254,10 @@ async def list_decisions(
     # `LABELS_MAX` decisions, judges the labels of those that carry them
     # (`event_reads.judged_rows`), and when there are that many lists only decisions newer
     # than the last of them (its reach), every one of which the window holds. So every
-    # labelled decision it lists was judged, the hashes fit one parameter, and the read
-    # stops there whatever the history holds (a LIMIT WITH TIES would read on past it).
+    # labelled decision it lists was judged and the hashes fit one parameter. An unfiltered
+    # page's read stops there whatever the history holds (a LIMIT WITH TIES would read on
+    # past it); one filtered by `decision` or narrowed to a user reads until that many
+    # match, as the page read does until it fills.
     # With `limit` at most 1,000 a page stops short of its size only when about 1,000 of
     # those decisions carry labels the caller is not served, and says so.
     window, params[SERVED_PARAM] = await event_reads.judged_rows(

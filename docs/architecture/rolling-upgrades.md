@@ -40623,14 +40623,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       erasure of a user or a person N-1 runs leaves such rows, and a person erasure N runs
       clears them in its own namespaces only, so after the last erasure N-1 runs, in the
       rollout and again after a rollback, clear them in both tables (the value is
-      `audit_label.unread_labels_sql()`):
+      `audit_label.unread_labels_sql()`). The `SELECT count()` before each `ALTER` counts
+      the rows it rewrites: where it answers 0, skip that `ALTER`. Each `ALTER … UPDATE`
+      is a mutation, which no migration runs: it rewrites the column in every part that
+      holds such a row, so run it at a quiet time. The last statement lists the
+      mutations of the two tables not done yet; the step is over once it answers no row:
 
       ```sql
+      SELECT count() FROM loom.agent_events
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
       ALTER TABLE loom.agent_events
       UPDATE row_labels = concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
               toJSONString(if(match(namespace, '^.+~derived$'), namespace,
                               concat(namespace, '~derived'))),
               ', "reach_removed": []}]}')
+      WHERE row_labels != ''
+        AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
+                toJSONString(if(match(namespace, '^.+~derived$'), namespace,
+                                concat(namespace, '~derived'))),
+                ', "reach_removed": []}]}')
+        AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
+             OR impersonated_by = '<erased>');
+      SELECT count() FROM loom.agent_events_private
       WHERE row_labels != ''
         AND row_labels != concat('{"row_labels": [{"input_namespaces": [], "label_set_id": 0, "namespace": ',
                 toJSONString(if(match(namespace, '^.+~derived$'), namespace,
@@ -40650,6 +40670,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
                 ', "reach_removed": []}]}')
         AND (user_id = '<erased>' OR subject = '<erased>' OR audience = '<erased>'
              OR impersonated_by = '<erased>');
+      SELECT table, mutation_id, is_done, latest_fail_reason FROM system.mutations
+      WHERE database = 'loom' AND table IN ('agent_events', 'agent_events_private')
+        AND NOT is_done;
       ```
 
       A row N-1's user erasure scrubbed for an entry of its `args` alone keeps its columns

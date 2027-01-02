@@ -111,7 +111,8 @@ async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "
     head is in their shadow alone are kept in the request's memo (`_SHADOWED`), with those
     whose head carries a removal entry where the read took the heads' label columns
     (`namespaces_of_id`'s `removed`): for a caller whose org-wide scope leaves a row out,
-    or for a write's writer; a caller that holds every removal entry of the org reads none."""
+    and on ClickHouse for a write's writer too; a caller that holds every removal entry of
+    the org reads none."""
     import server.memory.store as memory_repo
 
     try:

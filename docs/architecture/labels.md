@@ -8070,36 +8070,47 @@ whatever its window holds: its statements read `row_labels` of each row of the w
 the rows and bytes they read grow with a row its caller is not served, and the store
 figures in `Server-Timing` and in the request's own ledger row would tell that row from
 none. Only those figures are held: the request's time still grows with what it read. A
-judged read does it, as does a read that binds no label (`event_reads.hold_serving_none`),
-every policy leaf (a breadth leaf's marker reads the window's rows too), so every call a
-history rule with a ledger leaf gates, a write too, answers no store part; a session
-receipt; `erasure.export`'s ledger section; and an `insights.query` report over an event
-view, whose rows the view tests for labels, decided by the table.
+judged read does it, as does a read that binds no label (`event_reads.hold_serving_none`).
+So do every policy leaf (a breadth leaf's marker reads the window's rows too), a session
+receipt, `erasure.export`'s ledger section, and an `insights.query` report over an event
+view, whose rows the view tests for labels, decided by the table. Every call the gate
+evaluates a history rule for, a write too, answers no store part.
 
 The bound counts distinct label sets, and a per-item entry holds the decision's key and
-its item's keyed hash, so every per-item decision read by id in a reader's window is a
-set of its own: a collection passes 2,000 once that many distinct decisions were read
-through it in the window (each decision and item read in it once or more counts once). A
-reader that finds more counts no labelled call, served or not, and its answer notes in
-`degraded` that it left them out (`ledger: labelled_calls_left_out`), so no served call
-drops out unseen. The note tells its caller that the window holds more than 2,000 label
-sets, some of which it may not be served, and nothing of which. `erasure.export` has no
-such bound: each page reads the first 2,000 labelled rows past its cursor with those that
-tie with the last, judges their labels, and reads no row past the last of them (its
-reach); a page that ends before its reach takes the reach as its cursor, so the next
-page goes on past it. A page holds fewer rows than asked only while more than 2,000
-labelled rows lie within it, and every row its caller is served is listed. A page of
-`policy.decisions`, which takes no cursor, reads the newest 2,000 decisions, judges the
-labels of those that carry them, and when there are that many lists only decisions newer
-than the last of them, so its read stops there however long the history (a `LIMIT WITH
-TIES` would read on through it); a page that stops there short of its size notes in
-`degraded` that older decisions may be left out (`policy: decisions_left_out`). With at
-most 1,000 rows a page, that happens only when about 1,000 of those 2,000 carry labels the
-caller is not served, so the page's length and the note turn on decisions the caller
-cannot read: they tell it that many such decisions are that recent, and nothing of them.
-In a namespace of 5M decisions over 87 days, 500 of them labelled, that read took 12 ms,
-reading 91k rows and 0.25 MB compressed, where one of the newest 2,000 labelled decisions
-read all 5M rows and 148 MB in 60 ms, and a page of 100 read 75k rows in 17 ms.
+its item's keyed hash, so every per-item decision read by id in a reader's window is a set
+of its own: a collection passes 2,000 once that many distinct decisions were read through
+it in the window (each decision and item read in it once or more counts once). A reader
+that finds more counts no labelled call, served or not, and its answer notes in `degraded`
+that it left them out (`ledger: labelled_calls_left_out`), so no served call drops out
+unseen. The note tells its caller that the window holds more than 2,000 label sets, some
+of which it may not be served, and nothing of which. `erasure.export` has no such bound:
+each page reads the first 2,000 labelled rows past its cursor with those that tie with the
+last, judges their labels, and reads no row past the last of them (its reach); a page that
+ends before its reach takes the reach as its cursor, so the next page goes on past it. A
+page holds fewer rows than asked only while more than 2,000 labelled rows lie within it,
+and every row its caller is served is listed. With fewer than 2,000 labelled rows past its
+cursor, the usual case, the reach read reads `row_labels` of every row of the scope past
+the cursor, so each page of a walk reads that column to the scope's end. The column is
+mostly empty and cheap to read (measured as below): with no labelled row past the cursor,
+the first page of a `user_id` scope over an org's 24M rows read all 24M in its reach read
+in 14 ms and 2 MB of memory (13 ms for the last 3.8M); with the column stored dense, as in
+a part where more than one row in 16 carries labels, 12.6M rows took 18 ms, reading 12 MB.
+That page's own read, which filters the org's rows, read all 24M too, 3.7 GiB in 762 ms
+and 68 MB of memory. In a collection of 1.2M rows the reach read took 9 ms, where the page
+read stopped after 164k rows, in 34 ms. A page of `policy.decisions`, which takes no
+cursor, reads the newest 2,000 decisions, judges the labels of those that carry them, and
+when there are that many lists only decisions newer than the last of them. So an
+unfiltered page's read stops there however long the history (a `LIMIT WITH TIES` would
+read on through it); one filtered by decision, or narrowed to a user, reads until 2,000
+decisions match, as its page read does until it fills. A page that stops at the reach
+short of its size notes in `degraded` that older decisions may be left out (`policy:
+decisions_left_out`). With at most 1,000 rows a page, that happens only when about 1,000
+of those 2,000 carry labels the caller is not served, so the page's length and the note
+turn on decisions the caller cannot read: they tell it that many such decisions are that
+recent, and nothing of them. In a namespace of 5M decisions over 87 days, 500 of them
+labelled, an unfiltered page's window read took 12 ms, reading 91k rows and 0.25 MB
+compressed, where one of the newest 2,000 labelled decisions read all 5M rows and 148 MB
+in 60 ms, and a page of 100 read 75k rows in 17 ms.
 
 Measured on clickhouse-local (8 threads, median of 5 runs after a warm-up): in a window
 of 2.4M ledger rows of an org, 18,750 of them labelled under 2,000 distinct per-item

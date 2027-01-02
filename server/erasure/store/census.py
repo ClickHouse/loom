@@ -1710,10 +1710,10 @@ CONTENT_DAILY_MASKS: dict[str, tuple[str, ...]] = dict.fromkeys(
 #                                       name a person), is rewritten on the
 #                                       user's rows and where it names the
 #                                       user, to an entry no reader is served;
-#                                       so is a row's an older build's erasure
-#                                       scrubbed and left labelled, one with
-#                                       `<erased>` in a column that names a
-#                                       caller, anywhere in the org
+#                                       so is that of a row an older build's
+#                                       erasure scrubbed and left labelled,
+#                                       one with `<erased>` in a column that
+#                                       names a caller, anywhere in the org
 #                                       (`steps_memory._LABELS_LEFT`), which
 #                                       the step's count takes too.
 #   subject_last_seen.delete         — the newest-call rows of the subjects

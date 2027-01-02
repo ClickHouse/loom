@@ -6,9 +6,13 @@ row's place. A ClickHouse read asks one row past the page `WITH TIES`: `page_cut
 whole tie groups and the extra row says another page follows.
 
 Each key is its table's sort key after `org`, `request_id` closing the ledger's and the
-audit log's, so a page starts at its position in the primary index and reads in that
-order up to its LIMIT: a walk reads each row about once. A `user_id` scope is a key range
-of no table: its pages filter the org's rows in key order, each from its position.
+audit log's, so a page of a namespace scope starts at its position in the primary index
+and reads in that order up to about its LIMIT. A `user_id` scope is a key range of no
+table: its pages filter the org's rows in key order, each from its position, and a page
+reads on through about all of the org's rows past it. A ledger page first reads its reach
+(`_page_reach`), which stops at the 2,000th labelled row past its position: with fewer,
+the usual case, it reads the label column of every row of the scope past the position,
+so each page of a walk reads that column to the scope's end.
 """
 
 from __future__ import annotations
@@ -725,7 +729,13 @@ async def _page_reach(
     every labelled row past its position). However many label sets lie ahead, the page
     judges every labelled row it can reach, so none it is served drops out and the cursor
     never passes one unjudged. Outside a request no labelled row is served and nothing is
-    read."""
+    read.
+
+    The read stops only at its `LABELS_MAX`th labelled row, so with fewer past the position
+    it reads `row_labels` of every row of the scope past it. That column is mostly empty
+    and cheap to read: with no labelled row past it, the first page of a `user_id` scope
+    over an org's 24M rows read all of them in 14 ms, where the page read itself read them
+    all too, in 762 ms (docs/architecture/labels.md)."""
     rows, served = await event_reads.judged_rows(
         org,
         f"SELECT {LEDGER_KEY.order()}, {ROW_LABELS}, {label_hash_sql()} AS {LABEL_HASH} "
