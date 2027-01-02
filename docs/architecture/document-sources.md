@@ -3588,10 +3588,11 @@ item:
 
 The decisions are counted for every caller, each judged by its own row. Where its labels
 may hide a copy, such a caller's confirm answers `VALIDATION_FAILED` (422, `reason:
-labels_leave_rows_out`) before any count is read; where a registration counted is read
-per item, the confirm runs without counts or is refused, as below. Where the removals
-cannot be judged, no caller is served the counts, and `copies_served` reads the scope's
-flags in the order
+labels_leave_rows_out`) before any count is read. Where a registration counted is read
+per item, the caller's label state is not read, so neither that refusal nor the ones
+below for a label state that cannot be judged apply: the confirm runs without counts or
+is refused, as below. Where the removals cannot be judged, no caller is served the
+counts, and `copies_served` reads the scope's flags in the order
 `namespace_labels.short_scope` does. Removals that went unread, or a gate check that
 holds a lapsed entry that could not verify (`removals_unverified`), or a scope that could
 not be read at all, withhold the dry run's counts with `knowledge.source.consolidate:
@@ -3619,9 +3620,9 @@ item withholds the counts from any other.
 
 Where a registration counted is read per item, a request with a principal, or narrowed to
 an audience, still retires the registrations named when it sends neither `extend` nor
-`keep_reason` (`consolidate._unseen`). With no option every registration named retires
-whatever its copies hold (`_outcome`), and `preview_sha256` covers no count, so the dry
-run answers it, the same hash a request that reads every copy is answered, and the
+`keep_reason` (`consolidate._uncounted_refusal`). With no option every registration named
+retires whatever its copies hold (`_outcome`), and `preview_sha256` covers no count, so
+the dry run answers it, the same hash a request that reads every copy is answered, and the
 confirm runs without reading a count. The survivor's readiness counts no copy
 (`copies_per_item`), as a removal by hand checks none; its permission clock is still
 checked. The steps are the consolidation's: `repoint` re-points the labels and edges
@@ -3629,17 +3630,21 @@ citing every copy, and the removal removes every copy, since both are the reques
 registrations' admin, not a read; the answer holds no count. How long the confirm runs,
 and whether a label that a write moved meanwhile answers `labels_moving`, follow the
 copies it acts on, as a removal by hand's do. The decision to run it reads the options
-and the registrations' `access` alone, no copy and no count. Two cases stay refused
-before any count is read, and their dry runs answer no hash:
+and the registrations' `access` alone, no copy, no count and not the caller's label
+state: a caller whose labels may hide a collection-wide copy, or whose label state cannot
+be read, confirms it too, as it may remove the duplicate by hand, and is answered no
+count. Two cases stay refused before any count is read, in this order, and their dry runs
+answer no hash:
 
-- `extend` or `keep_reason`, whose outcome `only_here` decides: 422 `read_per_item`;
-- a registration read per item retiring into a survivor read collection-wide: 422
-  `per_item_into_collection_wide`. A label entry names only a per-item copy, since one
-  naming the survivor's copy would widen who reads the row to every reader of its
-  namespace, so the consolidation refuses while a labelled row carries the retiring copy
-  of an item the survivor holds (`labels_not_repointable`, below), and whether one does
-  turns on copies each item's list decides. Pick a survivor read per item, or finish by
-  hand.
+- a registration read per item retiring into a survivor read collection-wide, whatever
+  options are sent: 422 `per_item_into_collection_wide`. A label entry names only a
+  per-item copy, since one naming the survivor's copy would widen who reads the row to
+  every reader of its namespace, so the consolidation refuses while a labelled row carries
+  the retiring copy of an item the survivor holds (`labels_not_repointable`, below), and
+  whether one does turns on copies each item's list decides. Pick a survivor read per
+  item, or finish by hand;
+- otherwise `extend` or `keep_reason`, whose outcome `only_here` decides: 422
+  `read_per_item`.
 
 The dashboard's dialog offers this confirm where a dry run with `read_per_item` answers a
 hash, and otherwise the steps by hand.

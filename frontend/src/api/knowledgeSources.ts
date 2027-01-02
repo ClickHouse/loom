@@ -527,7 +527,8 @@ export interface ConsolidateAnswer {
   offers: ConsolidateOffer[];
   /** '' when `counts_withheld`, whose confirm is refused, except under `read_per_item`
    *  with neither `extend` nor `keep_reason` sent: that confirm retires every registration
-   *  named without counting. */
+   *  named without counting, unless a registration read per item retires into a survivor
+   *  read collection-wide. */
   preview_sha256: string;
   /** A registration the consolidation counts is read per item (`read_per_item`), your
    *  labels may hide a copy in a namespace it counts, or Loom could not judge them: no

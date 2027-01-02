@@ -5011,11 +5011,13 @@ no counts (`counts_withheld` and `read_per_item`). With neither `extend` nor
 answers `preview_sha256` and the confirm retires them without counting, and the dialog
 offers it. The survivor's copies per item are not checked, and the labels and decisions
 citing their copies of items the survivor holds move to the survivor's copies, as in any
-consolidation. The confirm answers `VALIDATION_FAILED` (422) with `reason: read_per_item`
-for `extend` or `keep_reason`, whose outcome the counts decide, and with
-`reason: per_item_into_collection_wide` for a registration read per item retiring into a
-survivor read collection-wide: a label names only a per-item copy, and only a count finds
-the labelled rows that would be served to nobody. The dry run then answers no hash. Pick a
+consolidation. Your labels do not decide it, as they do not decide a removal by hand. The
+confirm answers `VALIDATION_FAILED` (422) with `reason: per_item_into_collection_wide` for
+a registration read per item retiring into a survivor read collection-wide, whatever
+options it sends: a label names only a per-item copy, and only a count finds the labelled
+rows that would be served to nobody. Otherwise it answers `reason: read_per_item` for
+`extend` or `keep_reason`, whose outcome the counts decide. The dry run then answers no
+hash. Pick a
 survivor read per item, consolidate from a request with no principal, as on a single-user
 server, or finish it by hand, as the dialog says:
 

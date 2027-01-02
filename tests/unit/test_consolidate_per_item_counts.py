@@ -14,14 +14,16 @@ copy and is refused nothing a count decides. With neither `extend` nor `keep_rea
 registration named retires whatever it holds, so the dry run answers the hash, which covers
 no count, and the confirm retires them without reading a count: it skips the survivor's
 copies per item, re-points the labels and edges citing every copy, as the consolidation
-always did, and refuses a registration read per item into a collection-wide survivor
-outright. An option, or such a survivor, answers no hash and refuses the confirm before any
-count is read. So the answer, the hash and whether it is refused are the same in both
-worlds. A request that reads every copy is answered every count, and its confirm acts on
-every copy."""
+always did, checks the survivor's permission clock, and refuses a registration read per
+item into a collection-wide survivor outright, whatever options are sent. An option, or
+such a survivor, answers no hash and refuses the confirm before any count is read. The
+caller's label state decides nothing there: it is not read. So the answer, the hash and
+whether it is refused are the same in both worlds. A request that reads every copy is
+answered every count, and its confirm acts on every copy."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -39,6 +41,7 @@ from tests.unit.test_consolidate import (
     TEAM_COPIES,
     World,
     _call,
+    _clocks,
     _per_item,
     _refused,
     _src,
@@ -121,7 +124,7 @@ def test_an_outcome_and_not_extendable_do_not_turn_on_a_copy_read_per_item(
 ) -> None:
     """Fails when what a dry run says the confirm does with a registration read per item,
     or whether `extend` refuses `not_extendable`, turns on a copy of an item only it holds
-    that the caller's list does not admit, or when such a dry run answers a hash."""
+    that the caller's list does not admit."""
     tag = _mirrored(world, "retiring")
     world.held[tag] = {"u1"}  # every item it holds the survivor holds too
     _signed_in(monkeypatch)
@@ -129,7 +132,26 @@ def test_an_outcome_and_not_extendable_do_not_turn_on_a_copy_read_per_item(
     _hide(world, "retiring", tag)
     assert _answered(**over) == without
     assert without["retiring"][0]["outcome"] is None and without["counts_withheld"] is True
-    assert without["preview_sha256"] == ""
+
+
+@pytest.mark.parametrize("where", ["both", "other", "survivor"])
+@pytest.mark.parametrize("over", [{"extend": True}, {"keep_reason": "read by support only"}])
+def test_a_dry_run_with_an_option_over_copies_read_per_item_answers_no_hash(
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, over: dict[str, Any]
+) -> None:
+    """Fails when a caller's dry run that sends `extend` or `keep_reason` answers a hash
+    where nothing but the option keeps the confirm from running without counts: the
+    survivor, or another registration of the tenant, is read per item, and no registration
+    read per item retires into a collection-wide survivor. The answer is the same in both
+    worlds."""
+    tag = _tagged(world, where)
+    _signed_in(monkeypatch)
+    without = _answered(**over)
+    _hide(world, "retiring" if where == "both" else where, tag)
+    assert _answered(**over) == without
+    assert without["read_per_item"] is True and without["preview_sha256"] == ""
+    assert without["retiring"][0]["outcome"] is None
+    assert len(_call().preview_sha256) == 64  # the same request with no option has one
 
 
 def test_a_request_an_audience_narrows_is_answered_no_count_over_copies_read_per_item(
@@ -154,7 +176,7 @@ def test_a_request_an_audience_narrows_is_answered_no_count_over_copies_read_per
     assert set(world.reads) == {("source_decisions", "")} and world.removed == []
 
 
-@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("where", ["other", "survivor"])
 @pytest.mark.parametrize("over", [{"extend": True}, {"keep_reason": "read by support only"}])
 def test_a_callers_confirm_with_an_option_over_copies_read_per_item_is_refused_before_any_count(
     world: World, monkeypatch: pytest.MonkeyPatch, where: str, over: dict[str, Any]
@@ -176,6 +198,15 @@ def test_a_callers_confirm_with_an_option_over_copies_read_per_item_is_refused_b
     assert "neither extend nor keep_reason" in str(first)
     assert "add_items" in str(first) and "knowledge.source.remove" in str(first)
     assert world.reads == [] and world.journal == [] and world.removed == []
+
+
+def _tagged(world: World, where: str) -> str:
+    """Make the registrations of `where` read per item, `both` the survivor and the
+    retiring one; the tag of the copies a hidden copy goes in."""
+    if where != "both":
+        return _mirrored(world, where)
+    _, team = _both_per_item(world)
+    return f"source-id:{team}@{MIRROR}"
 
 
 def _both_per_item(world: World) -> tuple[str, str]:
@@ -235,11 +266,7 @@ def test_a_retire_with_no_option_answers_the_same_whatever_copy_read_per_item_it
     answered is confirmed in the second. The survivor's readiness counts no copy, so
     another registration's copies past its bound refuse nothing. The confirm acts on every
     copy: an item the hidden copy makes shared is re-pointed too."""
-    if where == "both":
-        _, team = _both_per_item(world)
-        tag = f"source-id:{team}@{MIRROR}"
-    else:
-        tag = _mirrored(world, where)
+    tag = _tagged(world, where)
     _signed_in(monkeypatch)
     rows = dict(world.rows)
     sent = _call().preview_sha256
@@ -279,20 +306,22 @@ def test_a_retire_with_no_option_is_hashed_over_no_count(
     assert _call().preview_sha256 == counted.preview_sha256
 
 
-def test_a_retire_with_no_option_into_a_collection_wide_survivor_is_refused_outright(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("over", [{}, {"extend": True}, {"keep_reason": "read by support only"}])
+def test_a_retire_into_a_collection_wide_survivor_is_refused_outright_whatever_the_options(
+    world: World, monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
 ) -> None:
-    """Fails when a caller's confirm with no option retires a registration read per item
-    into a survivor read collection-wide, which no label entry can name, without the count
-    of the labelled rows that carry its copies, or is refused by anything a copy decides:
-    the same refusal in both worlds, before any copy is read or any step recorded, and no
-    hash in the dry run."""
+    """Fails when a caller's confirm retires a registration read per item into a survivor
+    read collection-wide, which no label entry can name, without the count of the labelled
+    rows that carry its copies, or is refused by anything a copy decides: the same refusal
+    in both worlds, before any copy is read or any step recorded, and no hash in the dry
+    run. An option sent with it answers that refusal too, not the `read_per_item` one,
+    whose text says dropping the option lets the confirm run."""
     tag = _mirrored(world, "retiring")
     _signed_in(monkeypatch)
-    first = _refused(dry_run=False, preview_sha256=HASH)
+    first = _refused(dry_run=False, preview_sha256=HASH, **over)
     _hide(world, "retiring", tag)
     world.labelled = {f"h1#id-{TEAM}-wiki"}
-    second = _refused(dry_run=False, preview_sha256=HASH)
+    second = _refused(dry_run=False, preview_sha256=HASH, **over)
     assert (first.code, first.extra) == (
         "VALIDATION_FAILED",
         {"reason": "per_item_into_collection_wide"},
@@ -300,7 +329,50 @@ def test_a_retire_with_no_option_into_a_collection_wide_survivor_is_refused_outr
     assert (second.code, second.extra, str(second)) == (first.code, first.extra, str(first))
     assert "survivor read per item" in str(first) and "knowledge.source.remove" in str(first)
     assert world.reads == [] and world.journal == [] and world.removed == []
-    assert _call().preview_sha256 == ""
+    assert _call(**over).preview_sha256 == ""
+
+
+def test_a_retire_with_no_option_checks_the_survivors_permission_clock(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller's confirm with no option, which counts no copy, skips the
+    survivor's permission clock: a per-item survivor whose clock has missed its bound for
+    more than a week refuses it, as it refuses a counted one, before any step runs. The
+    clock is a source-level row, not a copy."""
+    _both_per_item(world)
+    _signed_in(monkeypatch)
+    world.clocks = _clocks(datetime.now(UTC) - timedelta(days=9))
+    for over in ({}, {"dry_run": False, "preview_sha256": HASH}):
+        refused = _refused(**over)
+        assert (refused.code, refused.extra["reason"], refused.extra["measure"]) == (
+            "PRECONDITION_FAILED",
+            "consolidation_blocked",
+            "permission_lag",
+        )
+    assert world.removed == [] and world.journal == [] and world.labels_repointed == []
+
+
+@pytest.mark.parametrize(
+    "labels", [{"partial": frozenset({TEAM})}, {"unread": "raises"}, {"unread": "past_bound"}]
+)
+def test_a_retire_with_no_option_is_decided_without_the_callers_label_state(
+    world: World, monkeypatch: pytest.MonkeyPatch, labels: dict[str, Any]
+) -> None:
+    """Fails when a caller's labels decide a consolidation that counts a copy read per item:
+    its label state is not read there, so a caller whose lapsed removal entry hides the
+    collection-wide duplicate's copies, or whose label state cannot be read or is past its
+    bound, is answered as any other, no count and the hash, and its confirm with no option
+    retires the duplicate, as a removal by hand would. It is refused neither
+    `labels_leave_rows_out` nor `label_state_unavailable`."""
+    _mirrored(world, "survivor")
+    _signed_in(monkeypatch)
+    _labels(monkeypatch, **labels)
+    dry = _call()
+    assert dry.counts_withheld and dry.read_per_item and len(dry.preview_sha256) == 64
+    assert dry.retiring[0].items is None
+    done = _call(dry_run=False, preview_sha256=dry.preview_sha256)
+    assert [r.done for r in done.retiring] == [True] and world.removed == ["wiki"]
+    assert world.repointed == [{(TEAM, "u1"): (MIRROR, f"u1#id-{SURVIVOR}-wiki")}]
 
 
 def test_a_registration_read_per_item_kept_with_a_reason_withholds_nothing(

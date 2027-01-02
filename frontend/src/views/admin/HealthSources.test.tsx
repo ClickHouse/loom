@@ -1820,7 +1820,9 @@ describe("Health → Sources → Duplicates", () => {
         retiring: [retiringRow({ ...withheld, labelled_rows: null, labelled_rows_truncated: null })],
       }),
     );
-    const rule = await within(dialog).findByText(/Loom consolidates only with neither option below set/);
+    const rule = await within(dialog).findByText(
+      /A server that consolidates without counts does so only with neither option set/,
+    );
     expect(rule.textContent).toContain("retires a registration read per item only into a survivor read per item");
     expect(within(dialog).queryByText(/Consolidate still retires/)).toBeNull();
     const steps = within(dialog).getByText(/To finish by hand/);

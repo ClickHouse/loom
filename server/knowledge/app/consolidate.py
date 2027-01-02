@@ -69,21 +69,26 @@ registration is read per item); where the caller's labels may hide a copy, its c
 refused 422 `labels_leave_rows_out` before any count is read. Where the removals cannot be
 judged, every signed-in caller's dry run is answered so, noted `label_scope_unread` where
 they went unread and `label_removals_past_bound` past `label_removals_max`, and its
-confirm is refused 503 `label_state_unavailable`, retryable. So the labelled rows a
-per-item retirement leaves served to nobody are counted only for a request that reads
-every copy, and an offered grant counts a source's items only where the caller is served
-every copy of its namespace.
+confirm is refused 503 `label_state_unavailable`, retryable. Both refusals need the
+caller's label state, which is read only while no registration counted is read per item:
+the per-item decision comes first, and the next paragraph alone decides that confirm. So
+the labelled rows a per-item retirement leaves served to nobody are counted only for a
+request that reads every copy, and an offered grant counts a source's items only where the
+caller is served every copy of its namespace.
 
 Where a registration is read per item, a request that sends neither `extend` nor
 `keep_reason` retires every registration named whatever the counts hold, so its dry run
 answers the hash, which covers no count, and its confirm runs without reading one
-(`_unseen`): the survivor's readiness counts no copy, as a removal by hand checks none,
-and the re-point acts on every copy, as a retirement always did: it is the registrations'
-admin's request, and the answer says nothing of them. The confirm refuses 422
-`per_item_into_collection_wide` for a registration read per item retiring into a
-collection-wide survivor, whose labelled rows only a count finds (`_require_repointable`),
-and 422 `read_per_item` for a request that sends an option, whose outcome the counts
-decide; the dry run of either answers no hash.
+(`_uncounted_refusal`): the survivor's readiness counts no copy, as a removal by hand
+checks none, and the re-point acts on every copy, as a retirement always did: it is the
+registrations' admin's request, and the answer says nothing of them. The caller's label
+state is not read, so a caller whose labels may hide a collection-wide copy, or whose
+label state cannot be read, confirms it too, as it may remove the duplicate by hand; no
+count is answered to it. The confirm refuses 422 `per_item_into_collection_wide` for a
+registration read per item retiring into a collection-wide survivor, whose labelled rows
+only a count finds (`_require_repointable`), whatever options it sends, and otherwise 422
+`read_per_item` for a request that sends an option, whose outcome the counts decide; the
+dry run of either answers no hash.
 
 The op refuses 409 `consolidation_blocked`, before it reads any retiring registration's
 copies, while the survivor is not ready to take the tenant's copies (`_blocked`): its
@@ -183,13 +188,13 @@ _READ_PER_ITEM: Final = (
     "a request with no principal and not narrowed to an audience: each item's list decides "
     "who reads such a copy, so no caller is vouched to read every copy the outcome turns on, "
     "the survivor's, each retiring registration's and those of the tenant's other "
-    "registrations kept without a reason. A dry run and a confirm with neither extend nor "
-    "keep_reason retire every registration named without counting them. Or finish it by "
-    "hand: grant the readers who lose reach first; to a survivor that reads an item list, "
-    "add the entries of the duplicate's item list it lacks (knowledge.source.update with "
-    "add_items); once the survivor's next listing holds them, remove the duplicate with its "
-    "documents (knowledge.source.remove). Or record why it stays (knowledge.source.update "
-    "with duplicate_reason)"
+    "registrations kept without a reason. A confirm with neither extend nor keep_reason, "
+    "sent with the hash of a dry run with neither, retires every registration named without "
+    "counting them. Or finish it by hand: grant the readers who lose reach first; to a "
+    "survivor that reads an item list, add the entries of the duplicate's item list it lacks "
+    "(knowledge.source.update with add_items); once the survivor's next listing holds them, "
+    "remove the duplicate with its documents (knowledge.source.remove). Or record why it "
+    "stays (knowledge.source.update with duplicate_reason)"
 )
 # What a confirm that reads no count is told for a registration read per item retiring
 # into a survivor read collection-wide.
@@ -340,7 +345,10 @@ async def _confirm(input: KnowledgeSourceConsolidateInput) -> KnowledgeSourceCon
             ) from None
         survivor, retiring = await _parties(input, confirming=True)
         served = await _served(input, survivor, retiring)
-        if served.per_item and (refused := _unseen(input, survivor, retiring)) is not None:
+        if (
+            served.per_item
+            and (refused := _uncounted_refusal(input, survivor, retiring)) is not None
+        ):
             raise refused  # before any count is read
         if not served.counts and not served.per_item:
             raise ValidationError(_LABELS_LEAVE_ROWS_OUT, reason="labels_leave_rows_out")
@@ -468,25 +476,26 @@ async def _served(
     return _Served(counts=kept >= counted, per_item=False, others=others)
 
 
-def _unseen(
+def _uncounted_refusal(
     input: KnowledgeSourceConsolidateInput,
     survivor: KnowledgeSource,
     retiring: Sequence[KnowledgeSource],
 ) -> ValidationError | None:
     """Why a confirm whose counts are withheld because a registration is read per item may
-    not run without them; None where it may. Decided from the options and the registrations'
-    access alone, so it reads no copy and no count. With neither `extend` nor `keep_reason` every
-    registration named retires whatever the counts hold (`_outcome`), so the hash covers no
-    count and the confirm needs none, except to retire a registration read per item into a
-    collection-wide survivor: a label entry names only a per-item copy, and only a count of
-    the labelled rows carrying its copies finds whether the retirement would serve one to
-    nobody (`_require_repointable`)."""
-    if input.extend or input.keep_reason:
-        return ValidationError(_READ_PER_ITEM, reason="read_per_item")
+    not run without them; None where it may. Decided from the registrations' access and the
+    options alone, so it reads no copy and no count. A registration read per item retiring
+    into a collection-wide survivor is refused first, whatever the options: a label entry
+    names only a per-item copy, and only a count of the labelled rows carrying its copies
+    finds whether the retirement would serve one to nobody (`_require_repointable`). With
+    neither `extend` nor `keep_reason` every other registration named retires whatever the
+    counts hold (`_outcome`), so the hash covers no count and the confirm needs none; an
+    option leaves the outcome to the counts."""
     if survivor.access not in MIRROR_ACCESS and any(s.access in MIRROR_ACCESS for s in retiring):
         return ValidationError(
             _PER_ITEM_INTO_COLLECTION_WIDE, reason="per_item_into_collection_wide"
         )
+    if input.extend or input.keep_reason:
+        return ValidationError(_READ_PER_ITEM, reason="read_per_item")
     return None
 
 
@@ -899,7 +908,7 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, served: _S
     passes the bound, and one whose copies cannot be found refusing as copies it cannot
     count; or a permission clock more than LAG_MISSED_S past its bound, or not known
     (`_permission_lag`). The copies are counted only for a caller answered the counts
-    (`served.counts`); a confirm that runs without them (`_unseen`) counts none, as a
+    (`served.counts`); a confirm that runs without them (`_uncounted_refusal`) counts none, as a
     removal by hand checks none. A person's connected copy is not counted:
     a connected source stores no item a central copy already gives its owner
     (`source_covering`)."""
@@ -1087,10 +1096,11 @@ def _answer(
     offers: list[ConsolidateGrantOffer],
 ) -> KnowledgeSourceConsolidateOutput:
     """The answer; a dry run's hash only where its confirm may run: with the counts, or,
-    withheld because a registration is read per item, without them (`_unseen`)."""
+    withheld because a registration is read per item, without them (`_uncounted_refusal`)."""
     served = plan.served
     confirmable = served.counts or (
-        served.per_item and _unseen(input, plan.survivor, [r.src for r in plan.retiring]) is None
+        served.per_item
+        and _uncounted_refusal(input, plan.survivor, [r.src for r in plan.retiring]) is None
     )
     return KnowledgeSourceConsolidateOutput(
         org=input.org,
