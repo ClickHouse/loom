@@ -1717,7 +1717,7 @@ async def version_ids(
     }
 
 
-# What `versions_stating` takes but with `every`: a version whose text is one of the texts
+# What `versions_stating` takes without `every`: a version whose text is one of the texts
 # named, or that of one of the memory versions named of the same writer, or (appended) one an
 # actor named wrote.
 _STATING = (
@@ -1778,12 +1778,13 @@ async def versions_stating(
             " AND match(toStringCutToZero(content_sha256), '^[0-9a-f]{64}$'))"
         )
         params |= {"written_by": sorted(set(written_by)), "names": key_names(namespace)}
+    where = "" if every else f" AND ({_STATING}{by})"
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT DISTINCT version, toStringCutToZero(content_sha256) AS sha"
             f" FROM loom.memory_versions WHERE {_MINE} AND redacted_at IS NULL"
             " AND toStringCutToZero(content_sha256) NOT IN {keeping:Array(String)}"
-            f"{'' if every else f' AND ({_STATING}{by})'} ORDER BY version",
+            f"{where} ORDER BY version",
             params,
         )
     return {int(r["version"]): str(r["sha"]) for r in rows}

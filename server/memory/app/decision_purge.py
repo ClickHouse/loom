@@ -518,15 +518,13 @@ async def redact_own_name(
     found: Mapping[int, str],
     keeping: Collection[str],
     written_by: Collection[str],
-    keep_requests: bool = False,
 ) -> Redaction:
     """The memory versions `found` of the extractor's decision `key` under the namespace's
     name, the caller's read of `stating_under_own_name`, redacted as `redact_other_name`
-    redacts them under the other name (`keep_requests` as it takes it), then read again:
-    whether a version is left."""
+    redacts them under the other name, then read again: whether a version is left."""
     if not found:
         return Redaction(left=False, refused=0)
-    out = await _redact_found(org, key, found, keep_requests=keep_requests)
+    out = await _redact_found(org, key, found)
     left = await stating_under_own_name(org, key, keeping=keeping, written_by=written_by)
     return Redaction(left=bool(left) or out.unresolved > 0, refused=out.refused)
 

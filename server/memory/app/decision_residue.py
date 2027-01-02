@@ -185,11 +185,12 @@ class Residue(NamedTuple):
     flags. `restored`: a purge of the key kept its row there for a person's restore, which
     a `kept_by` edge says and the row itself cannot show, or, for a key an erasure's record
     judges as a privacy cause's (a wait row, the cascade's audit, a saga's item past the
-    versions it took whole), a version a person wrote there shows. `erased`: an erasure is
-    among the causes its edges recorded, so its edges go once no row of the key is left
-    under either name. `whole`: a completed speaker erasure recorded the key for its purge,
-    which takes every version and copy, frozen ones included. `recorded`: an erasure's
-    record found the key, which holds no edge (`erased`)."""
+    versions it took whole), a version a person wrote there shows, or, for such a key of
+    `here`, one a person wrote under the namespace's name (`_brought_back`). `erased`: an
+    erasure is among the causes its edges recorded, so its edges go once no row of the key
+    is left under either name. `whole`: a completed speaker erasure recorded the key for
+    its purge, which takes every version and copy, frozen ones included. `recorded`: an
+    erasure's record found the key, which holds no edge, so it is not `erased`."""
 
     cause: str
     restored: bool
@@ -228,13 +229,13 @@ class _Read(NamedTuple):
 
 @dataclass(slots=True)
 class _Page:
-    """A page's residue keys as the turn judged them: the purge's cause of each, the
-    row judged of each that has one (its head in the shadow at the version the page read,
-    or for a key of `here`, its row under the namespace's name), those the turn takes,
-    those it keeps under a privacy cause, and whether a key is left for a later turn.
-    `here`: the keys whose memory a move stored under the namespace's name, whose row
-    there holds the tombstone's memory id, and lives on there unless it is tombstoned
-    (`_living_on`). `erased`: the keys one of whose causes is an erasure
+    """A page's residue keys as the turn judged them: the purge's cause of each, the row
+    judged of each that has one (its head in the shadow at the version the page read, or
+    for a key of `here`, its row under the namespace's name), those the turn takes, those
+    it keeps under a privacy cause, and whether a key is left for a later turn. `here`: the
+    keys whose memory a move stored under the namespace's name, whose row there holds the
+    tombstone's memory id, and lives on there unless it is tombstoned (`_living_on`).
+    `erased`: the keys whose edges recorded an erasure among their causes
     (`Residue.erased`). `whole`: the keys of `here` a speaker erasure took whole whose row
     under the namespace's name the turn keeps, whose history in the shadow loses every
     text, that row's own too."""
@@ -574,13 +575,13 @@ async def _brought_back(
     org: str, namespace: str, here: Collection[str], residues: Mapping[str, Residue]
 ) -> set[str]:
     """The keys of `here` an erasure's record found (`Residue.recorded`) whose history
-    under the namespace's name holds a version a person wrote (`store.written_by_people`),
-    which read as restored: the purge took every version under that name, so the row
-    there was written since, and a namespace's restore of a snapshot taken before the
-    purge brings the memory back with its id, under the restoring person's name. A move's
-    version there names the last writer before the move, a pinner among them, so such a
-    row reads as restored too: the pass keeps more than it must rather than purge a row a
-    person brought back."""
+    under the namespace's name holds a version a person wrote (`store.written_by_people`,
+    at sequential consistency, as `_heads_here` reads the row), which read as restored: the
+    purge took every version under that name, so the row there was written since, and a
+    namespace's restore of a snapshot taken before the purge brings the memory back with
+    its id, under the restoring person's name. A move's version there names the last writer
+    before the move, a pinner among them, so such a row reads as restored too: the pass
+    keeps more than it must rather than purge a row a person brought back."""
     asked = [k for k in here if residues[k].recorded and not residues[k].restored]
     return await store.written_by_people(org, namespace, asked, own_name=True) if asked else set()
 

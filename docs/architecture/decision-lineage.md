@@ -1919,10 +1919,10 @@ among the causes its edges recorded), carrying the label of the row as the turn 
 only a reader of the row is served the subject, and counted in the pass's `deleted`; the
 subject names no document, since a `deleted` edge keeps no address. A head the purge left
 is neither audited nor counted, and a key whose history alone is left takes no subject: its
-head was audited when it went. The redactions of a kept row's history keep the key's
-change requests, since the row they ask about stays (`curation.redact_version`'s
-`keep_requests`); each still deletes the org's cached answers and precedents that list the
-key, as any redaction does.
+head was audited when it went. Each redaction of a kept row's history deletes the key's
+change requests under both names, as the live cascade's redactions of a kept row do, since
+a request can quote a text it removes, and the org's cached answers and precedents that
+list the key, and sends the `memory.redacted` webhook (`curation.redact_version`).
 
 A purge under an erasure cause, the speaker saga's, a speaker erasure's release or mining
 of a held document, or the cascade's after an erasure removed a document, that takes both
@@ -1990,13 +1990,14 @@ A key written since its record and one with no record are left. A key whose head
 shadow is a move's tombstone is judged as above, and its row living on under the
 namespace's name is judged as a privacy cause's, never taken whole: the saga's purge took
 every version under that name, so that row was written since. Where a person wrote a
-version of it there, it reads as restored and stays (`decision_residue._brought_back`): a
+version of it there, it reads as restored and stays (`decision_residue._brought_back`),
+read at sequential consistency as the row is, so a version written seconds before counts: a
 namespace's restore of a snapshot taken before the purge brings the memory back with its
 id, under the restoring person's name. A move's version there names the last writer before
 the move, a pinner among them, so such a row reads as restored too; the pass keeps more
 than it must rather than purge a row a person brought back. Where the pass keeps that row,
-its history redacted as above, the history in the shadow of a key the saga takes whole
-also loses every version, a person's and that row's own text too
+its history redacted as above, the history in the shadow of a key the saga takes whole also
+loses every version, a person's and that row's own text too
 (`decision_purge.stating_under_other_name`'s `every`): the move's tombstone keeps the
 decision's text, and the saga asked for every version there. What the redaction scrubs by
 the text is the shadow's, so the row keeps its text and its records under the namespace's
@@ -2007,13 +2008,12 @@ texts there. So the key is judged again at each walk, and once nothing keeps the
 goes with the key's rows under both names. The records have limits. A saga's lives as long
 as the erasure's ledger row, about 90 days after the request, a wait row 90 days after its
 release, and an audit write fails open and the audit's retention drops rows, so the pass
-finds no record of a purge past those, and a row it kept stays from then on, with the
-key's rows in the shadow, whose texts are redacted. Under the Postgres authority a late
-extraction the saga purged is judged as a privacy cause's, so its copy stays while a
-person stands behind it, where under ClickHouse alone it goes whole. Each key taken is
-audited as any residue key, `reason: source_removed:erasure`. A speaker erasure of this
-build counts the rows of the keys it purged under both names in its census, and its purge
-takes both.
+finds no record of a purge past those, and a row it kept stays from then on, with the key's
+rows in the shadow, whose texts are redacted. Under the Postgres authority a late
+extraction the saga purged is judged as a privacy cause's, so its copy stays while a person
+stands behind it, where under ClickHouse alone it goes whole. Each key taken is audited as
+any residue key, `reason: source_removed:erasure`. A speaker erasure of this build counts
+the rows of the keys it purged under both names in its census, and its purge takes both.
 
 ### Restore
 

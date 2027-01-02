@@ -17,6 +17,7 @@ is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import time
 import uuid
@@ -27,7 +28,7 @@ from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params, governance_journal, label_scope, request_work
-from server.core.ch import decision_reads, own_write_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
 from server.core.errors import PreconditionFailedError
@@ -1946,10 +1947,14 @@ async def written_by_people(
     neither the extractor (`EXTRACTOR_ACTORS`) nor a worker wrote: a person's, or a
     program's on a person's token, such as a restore, whose record on the key's edges an
     erasure's purge deleted. What it answers decides what the lineage worker purges, so it
-    is a decision read."""
+    is a decision read. With `own_name` it reads at sequential consistency, as the row it
+    judges is read: a version there can be seconds old, which a replica that trails would
+    leave out, and the row would read as no person's. The shadow's versions it reads are
+    of keys whose newest version there is over an hour old."""
     if not keys:
         return set()
-    with decision_reads():
+    sequential = sequential_reads() if own_name else contextlib.nullcontext()
+    with decision_reads(), sequential:
         rows = await query_all_sliced(
             ch or _default_client(),
             f"""SELECT DISTINCT memory_key FROM loom.memory_versions
