@@ -618,9 +618,10 @@ class SpeakerScope:
     # a scope a build before PERSON_DECISION_MIGRATION stored
     person_keys: tuple[str, ...] | None = None
     # stored: the HMACs, under the org's speaker key, of the speaker keys of the request's
-    # emails, Slack member ids and upstream ids, which a content shard's turn rows keep
-    # (`content_speaker.shard_keys`); None when the confirmation made none: under ClickHouse
-    # alone, for an org with no content namespace yet, or from an earlier build
+    # emails, Slack member ids and upstream ids and of the upstream ids the preview found,
+    # which a content shard's turn rows keep (`content_speaker.shard_keys`); None when the
+    # confirmation made none: under ClickHouse alone, for an org with no content namespace
+    # yet, or from an earlier build's preview or scope
     shard_keys: tuple[str, ...] | None = None
 
     @property

@@ -56,6 +56,7 @@ import secrets
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any, Final
 from uuid import UUID
 
@@ -202,8 +203,21 @@ async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
     and the step runs again; MoveHoldsWriters while a move holds the writers."""
     if not entries:
         return
-    try:
+    async with writers_moved(entry):
         refused = await content_writer.submit(entry, entries)
+    if any(refused):
+        raise BackendUnavailableError(
+            "a content writer refused an erasure entry: the erasure runs again",
+            retry_after_s=5,
+        )
+
+
+@asynccontextmanager
+async def writers_moved(entry: Entry) -> AsyncIterator[None]:
+    """MoveHoldsWriters, whose attempt the saga gives back, for a WriterStarting the block
+    raises while a move holds `entry`'s writers."""
+    try:
+        yield
     except WriterStarting as e:
         if not await _moving(entry):
             raise
@@ -213,11 +227,6 @@ async def _submit(entry: Entry, entries: Sequence[cb.Entry]) -> None:
             f"content namespace {quoted_name(entry.namespace)} is being moved: the "
             "erasure runs again once the move hands its writers back"
         ) from e
-    if any(refused):
-        raise BackendUnavailableError(
-            "a content writer refused an erasure entry: the erasure runs again",
-            retry_after_s=5,
-        )
 
 
 async def end_versions(entry: Entry, ends: Sequence[tuple[str, int]]) -> None:

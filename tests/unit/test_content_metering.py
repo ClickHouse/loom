@@ -1129,6 +1129,13 @@ async def test_the_byte_quotas_refuse_writes_and_never_an_erasure(
         assert content_quotas.refused("acme", [step, new], [None] * 2, live) == {
             1: Refusal.QUOTA_DOCUMENTS
         }
+    # A speaker erasure's rewrite is refused by no quota, past every one of them.
+    monkeypatch.setattr(settings, "content_org_max_bytes", 1)
+    content_quotas.seed("acme", cm.Usage(documents=1, stored_bytes=1, written_bytes=1))
+    rewrite = replace(_entry(Op.WRITE, text="rewritten"), quota_exempt=True)
+    assert content_quotas.refused("acme", [rewrite, new], [None] * 2, live) == {
+        1: Refusal.QUOTA_DOCUMENTS
+    }
     assert quotas.reads == []
 
 

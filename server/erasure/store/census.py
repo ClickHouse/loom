@@ -2928,7 +2928,8 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # (`derived:<table>`), and those of the rows the requester added that it erased
 # (`added:<table>`); a kept decision's scrubbed versions still holding text
 # (`decision_scrub:<table>`) and its rows still holding the person's keys
-# (`decision_people:<table>`).
+# (`decision_people:<table>`); and the documents on content shards still holding the person
+# that a legal hold names (`held:content.heads`, `speaker_saga.SHARD_HELD`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
@@ -2938,6 +2939,7 @@ SPEAKER_PREFIXES: dict[str, str] = {
     "added:": "speaker.added",
     "notes:": "speaker.rewrite",
     "events:": "speaker.receipts",
+    "held:": "speaker.rewrite",
 }
 
 

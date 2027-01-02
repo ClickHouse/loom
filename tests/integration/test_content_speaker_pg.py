@@ -3,9 +3,12 @@ LOOM_CH_*) (docs/architecture/content-shards.md#erasure): a meeting whose turn m
 person by email is found by the HMACs of the stored scope, its live head rewritten through
 the content writer without her turns and participant, the other speaker's kept, and every
 version read ended with an `erased` head; a document only an older version of which names
-her keeps its head and loses that version; the masking pass then deletes the ended versions'
-segments and turn rows, and the census finds nothing left; a document an active legal hold
-names is left as it is and fails the step, which writes the rest."""
+her keeps its head and loses that version; the masking pass and its daily step then leave
+no row of an ended version in any shard table but its `erased` head, and the census finds
+nothing left. A Slack thread that names her only by the member id the preview found from
+her email is rewritten too; a copy in an included mirror keeps its permission list; a
+document an active legal hold names is left as it is, the step writes the rest, and the
+census keeps the saga for it."""
 
 from __future__ import annotations
 
@@ -14,31 +17,42 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, pg
-from server.erasure.app import content_masking, speaker_saga
+from server.core.datetimes import naive_utc_now
+from server.erasure.app import content_masking, speaker_preview, speaker_saga
 from server.erasure.domain import scopes
+from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.domain.speaker_match import HashedPerson
+from server.erasure.store import content_passes, speaker_items
 from server.knowledge.app import content_documents, content_speaker
 from server.knowledge.app.content_documents import Text
 from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import content_seal
+from server.knowledge.domain.access_groups import GROUP_ZERO
+from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.content_batch import StoredHead
+from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, speaker_key
 from server.knowledge.domain.legal_holds import Hold, Target
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import source_tag
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store import (
     discussion_turns,
     pg_legal_holds,
+    shard_heads,
     shard_speaker,
     shard_writes,
     source_keys,
@@ -52,12 +66,22 @@ pytestmark = pytest.mark.asyncio
 
 MEETING = "zoom://meetings/planning"
 STANDUP = "zoom://meetings/standup"
+THREAD = "slack://threads/launch"
 ANA = Participant("Ana Ruiz", "ana@acme.com", "")
 BEN = Participant("Ben Ode", "ben@acme.com", "")
+# Her Slack account, whose map holds no email: the preview finds it from her email (S10).
+ANA_MEMBER = "U0ANA1234"
+ANA_ON_SLACK = Participant("Ana Ruiz", "", ANA_MEMBER)
+BEN_ON_SLACK = Participant("Ben Ode", "", "U0BEN5678")
+MIRROR = "acl-0123456789abcdef0123abcd"
 WHEN = datetime(2026, 10, 2, 15, 0)
 SHIP = "We ship the export on Friday after the review is done"
 DEMO = "Then the demo moves to Monday morning for everyone"
 LATER = "The launch notes go out once the export has shipped"
+TRANSCRIPT = {"ingested_format": "transcript"}
+SLACK = {"source_kind": "slack", ITEM_TYPE_KEY: "slack_thread"}
+# The shard tables that hold a version's rows, by document key, beside its head.
+VERSION_TABLES = ("segments", "discussion_turns", "vectors", "vector_codes", "chunk_terms")
 
 
 @pytest.fixture
@@ -67,8 +91,11 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         yield found
 
 
-def _meeting(turns: Sequence[tuple[Participant, str]]) -> tuple[str, TurnMap]:
-    """A transcript's text, one `<name>: <words>` paragraph a turn, and its turn map."""
+def _discussion(
+    turns: Sequence[tuple[Participant, str]], *, kind: str = "meeting"
+) -> tuple[str, TurnMap]:
+    """A discussion's text, one `<name>: <words>` paragraph a turn, and its turn map: a
+    meeting's, or a Slack thread's (`kind` chat), whose participants a member id keys."""
     text, spans = "", []
     for who, words in turns:
         text += "\n\n" if text else ""
@@ -77,11 +104,11 @@ def _meeting(turns: Sequence[tuple[Participant, str]]) -> tuple[str, TurnMap]:
         spans.append((start, len(text)))
     people = tuple(dict.fromkeys(who for who, _ in turns))
     turn_map = TurnMap(
-        kind="meeting",
-        item_type="meeting_transcript",
+        kind=kind,
+        item_type="meeting_transcript" if kind == "meeting" else "slack_thread",
         item_time=WHEN,
         time_precision="turn",
-        recording_start=WHEN,
+        recording_start=WHEN if kind == "meeting" else None,
         recording_link="",
         topic="",
         participants=people,
@@ -102,10 +129,13 @@ async def _write(
     *,
     revision: int,
     tags: Sequence[str] = (),
+    kind: str = "meeting",
+    access: str = "",
 ) -> int:
-    """A revision of the meeting at `uri` over its head, with its turn map carried as a
-    write carries it: the content version written."""
-    text, turn_map = _meeting(turns)
+    """A revision of the discussion at `uri` over its head, with its turn map carried as a
+    write carries it, and in a mirror its permission list `access`: the content version
+    written."""
+    text, turn_map = _discussion(turns, kind=kind)
     head = await _head(entry, uri)
     row = dict(
         build_document_row(
@@ -116,9 +146,10 @@ async def _write(
             content=text,
             title="Weekly planning",
             tags=list(tags),
-            metadata=json.dumps({"ingested_format": "transcript"}),
+            metadata=json.dumps(TRANSCRIPT if kind == "meeting" else SLACK),
             revision=revision,
             version=time.time_ns(),
+            access_json=access,
         )
     )
     owner = DocumentRow.model_validate(row)
@@ -131,7 +162,7 @@ async def _write(
     refused = await content_documents.commit(
         [row],
         over={uri: head.content_version if head else 0},
-        texts={uri: Text([Chunk(idx=0, text=text, context="a meeting")])},
+        texts={uri: Text([Chunk(idx=0, text=text, context="a discussion")])},
         carried={uri: {"discussion_turns": [carried]}},
     )
     assert refused == {}
@@ -161,20 +192,40 @@ def _states(heads: Sequence[StoredHead]) -> list[str]:
     return [h.state for h in heads]
 
 
-async def _run(entry: content_directory.Entry) -> speaker_saga.SpeakerRun:
-    """A run of the erasure of Ana's words in `entry`'s namespace, its scope stored as
-    `prepare` stores it, the HMACs of her email's speaker key among it."""
+async def _run(
+    entry: content_directory.Entry,
+    *,
+    found: Sequence[str] = (),
+    mirrors: Sequence[str] = (),
+) -> speaker_saga.SpeakerRun:
+    """A run of the erasure of Ana's words, asked by her email, in `entry`'s namespace and
+    the `mirrors` included, its scope stored as `prepare` stores it: with the Slack member
+    ids the preview `found` from her email, whose HMACs its record holds as the preview
+    writes them, and the HMACs of her email's speaker key."""
+    preview_id = str(uuid.uuid4())
     request = {
+        "preview_id": preview_id,
         "namespaces": [entry.namespace],
         "identifiers": {"emails": [ANA.email], "speaker_names": []},
         "selection": {},
         "titles": {},
+        "mirrors": dict.fromkeys(mirrors, "include"),
         "retitle_later": False,
         "include_naming_decisions": False,
     }
+    ids = {(sm.CHAT_KIND, member) for member in found}
+    hmacs = await speaker_preview._identified_shard_keys(entry.org, ids)
+    matched = [sm.MatchedId(sm.CHAT_KIND, member, "identity") for member in found]
+    rows = speaker_preview._Ctx.shard_row(
+        SimpleNamespace(shard_keys=hmacs), entry.namespace, matched
+    )  # type: ignore[arg-type]
+    await speaker_items.write_preview(entry.org, preview_id, rows, written_at=naive_utc_now())
     clear = scopes.parse_speaker_scope(json.dumps(request))
-    keys = await speaker_saga._request_shard_keys(entry.org, clear)
-    assert keys is not None and len(keys) == 1
+    keys = await speaker_saga._stored_shard_keys(entry.org, clear)
+    assert keys is not None and len(keys) == 1 + len(found)
+    identified = IdentifiedHashes(
+        slack_ids=frozenset(person_hash(entry.org, "slack_id", member) for member in found)
+    )
     scope = scopes.parse_speaker_scope(
         scopes.hash_speaker_scope(
             entry.org,
@@ -182,6 +233,7 @@ async def _run(entry: content_directory.Entry) -> speaker_saga.SpeakerRun:
             preview_sha256="",
             narrowed={},
             decisions_reach="scope",
+            identified=identified,
             person_keys=[],
             shard_keys=keys,
         )
@@ -195,30 +247,63 @@ async def _run(entry: content_directory.Entry) -> speaker_saga.SpeakerRun:
         requested_at=WHEN,
         actor="human:ada",
         reference="T-1",
-        namespaces=(entry.namespace,),
+        namespaces=(entry.namespace, *mirrors),
     )
     run.chosen = (entry.namespace, {}, {})  # the preview listed nothing here
     return run
 
 
-async def _named(entry: content_directory.Entry, who: Participant) -> list[str]:
-    """The addresses whose stored turn rows name `who` by email, as a speaker step finds
-    them."""
-    keys = await content_speaker.shard_keys(entry.org, [speaker_key("email", who.email)])
+async def _named(entry: content_directory.Entry, key: str) -> list[str]:
+    """The addresses whose stored turn rows carry the speaker key `key`, as a speaker step
+    finds them."""
+    keys = await content_speaker.shard_keys(entry.org, [key])
     assert keys is not None
     c = await content_directory.writer_client(entry.shard_ids()[0])
-    found = await shard_speaker.naming(c, entry.org_id, entry.ns_id, keys, 100)
+    found = await shard_speaker.naming(c, entry.org_id, entry.ns_id, list(keys.values()), 100)
     return [uri for _key, uri in found]
+
+
+async def _count(c: Any, sql: str, **params: Any) -> int:
+    row = await c.query_one(f"SELECT count() AS n FROM {sql}", params)
+    return int((row or {}).get("n") or 0)
 
 
 async def _rows(entry: content_directory.Entry, table: str, uri: str) -> int:
     c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
-    row = await c.query_one(
-        f"SELECT count() AS n FROM {table} WHERE org_id = {{org_id:UInt64}} "
-        "AND ns_id = {ns_id:UInt64} AND doc_key = {k:FixedString(16)}",
-        {"org_id": entry.org_id, "ns_id": entry.ns_id, "k": doc_address(uri)},
+    return await _count(
+        c,
+        f"{table} WHERE org_id = {{o:UInt64}} AND ns_id = {{n:UInt64}} "
+        "AND doc_key = {k:FixedString(16)}",
+        o=entry.org_id,
+        n=entry.ns_id,
+        k=doc_address(uri),
     )
-    return int(row["n"]) if row else 0
+
+
+async def _version_rows(entry: content_directory.Entry, uri: str, version: int) -> dict[str, int]:
+    """The rows one version of the document has in each shard table that holds a version's
+    text, turns, terms or vectors, and its head rows."""
+    c = await content_directory.writer_client(entry.shard_of(doc_address(uri)))
+    key = {"o": entry.org_id, "n": entry.ns_id, "v": version}
+    of = "org_id = {o:UInt64} AND ns_id = {n:UInt64} AND content_version = {v:UInt64}"
+    found = {}
+    for table in ("heads", *VERSION_TABLES, "embed_queue"):
+        where = f"{table} WHERE {of} AND doc_key = {{k:FixedString(16)}}"
+        found[table] = await _count(c, where, **key, k=doc_address(uri))
+    for table in ("postings", "pair_postings"):
+        where = f"{table} WHERE {of} AND doc_key8 = {{k8:UInt64}}"
+        found[table] = await _count(c, where, **key, k8=doc_key8(doc_address(uri)))
+    return found
+
+
+async def _mask(shards: Shards, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The masking pass on the pooled shard, then its daily step, which takes the ended
+    versions' postings and pairs."""
+    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
+    shard_id = shards.pooled[0]
+    await content_masking.mask_shard(shard_id, content_masking.Result())
+    c = await content_directory.writer_client(shard_id)
+    await content_masking.mask_postings(c, shard_id, await content_passes.now(c))
 
 
 async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest(
@@ -230,7 +315,8 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
     await _write(entry, STANDUP, [(ANA, LATER), (BEN, DEMO)], revision=1)
     standup = await _write(entry, STANDUP, [(BEN, DEMO)], revision=2)
     run = await _run(entry)
-    assert sorted(await _named(entry, ANA)) == [MEETING, STANDUP]
+    ana, ben = speaker_key("email", ANA.email), speaker_key("email", BEN.email)
+    assert sorted(await _named(entry, ana)) == [MEETING, STANDUP]
     residue: dict[str, int] = {}
     await speaker_saga._shard_residue(run, residue)
     assert residue == {speaker_saga.SHARD_RESIDUE: 2}
@@ -247,8 +333,9 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
     assert doc.loaded is not None
     assert doc.loaded.text == f"[A turn was removed]\n\nBen Ode: {DEMO}"
     assert doc.loaded.row.title == "Weekly planning"
-    assert json.loads(doc.loaded.row.metadata) == {"ingested_format": "transcript"}
+    assert json.loads(doc.loaded.row.metadata) == TRANSCRIPT
     assert (doc.loaded.row.revision, doc.loaded.row.source_class) == (3, "asserted")
+    assert doc.loaded.row.access_json == ""
     assert [p.email for p in doc.loaded.turn_map.participants] == [BEN.email]
     # The removed turn's marker names no speaker.
     assert [t.speaker for t in doc.loaded.turn_map.turns] == ["", BEN.name]
@@ -257,7 +344,7 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
     assert _states(standups) == ["erased", "live"]
     assert standups[-1].content_version == standup
     # Ben is still found, in both documents' heads.
-    assert sorted(await _named(entry, BEN)) == [MEETING, STANDUP]
+    assert sorted(await _named(entry, ben)) == [MEETING, STANDUP]
     residue = {}
     await speaker_saga._shard_residue(run, residue)
     assert residue == {}
@@ -266,16 +353,77 @@ async def test_the_rewrite_reaches_the_shard_and_the_masking_pass_takes_the_rest
     assert _states(await _versions(entry, MEETING)) == ["erased", "erased", "live"]
 
     # The ended versions' rows stay, refused by the head check, until the masking pass.
-    assert await _rows(entry, "segments", MEETING) == 3
-    monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", 0.001)
-    await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
+    ended = [(MEETING, h.content_version) for h in versions[:2]]
+    ended.append((STANDUP, standups[0].content_version))
+    before = {v: await _version_rows(entry, uri, v) for uri, v in ended}
+    assert all(rows["segments"] and rows["discussion_turns"] for rows in before.values())
+    assert all(rows["chunk_terms"] and rows["postings"] for rows in before.values())
+    await _mask(shards, monkeypatch)
+    # Of an ended version only its `erased` head is left, which holds no title, tag, key or
+    # sealed metadata; no shard table holds a row of its text, turns, terms or vectors.
+    for uri, version in ended:
+        rows = await _version_rows(entry, uri, version)
+        assert rows == {**dict.fromkeys(rows, 0), "heads": 1}, (uri, version)
+    for h in (*(await _versions(entry, MEETING))[:2], (await _versions(entry, STANDUP))[0]):
+        assert (h.state, h.row["title"], h.row["enc"], h.tags) == ("erased", "", "", ())
     assert await _rows(entry, "segments", MEETING) == 1
     assert await _rows(entry, "discussion_turns", MEETING) == 1
     assert await _rows(entry, "segments", STANDUP) == 1
-    assert await _named(entry, ANA) == []
+    assert await _named(entry, ana) == []
 
 
-async def test_a_held_document_is_left_and_fails_the_step_which_writes_the_rest(
+async def test_a_thread_naming_her_by_the_member_id_the_preview_found_is_rewritten(
+    shards: Shards,
+) -> None:
+    """A Slack thread whose map keys her by her member id alone, past the preview's list: the
+    erasure, asked by her email, finds it by the HMAC the preview recorded of the member id
+    it found from that email."""
+    entry = await directory_cases.place(unique_org("sp-shard-found"), "docs", shards.pooled[0])
+    await _write(
+        entry, THREAD, [(ANA_ON_SLACK, SHIP), (BEN_ON_SLACK, DEMO)], revision=1, kind="chat"
+    )
+    member = speaker_key("slack_id", ANA_MEMBER)
+    assert await _named(entry, member) == [THREAD]
+    assert await _named(entry, speaker_key("email", ANA.email)) == []
+    run = await _run(entry, found=[ANA_MEMBER])
+
+    assert await speaker_saga._rewrite_shards(run) == 1
+
+    versions = await _versions(entry, THREAD)
+    assert _states(versions) == ["erased", "live"]
+    [doc] = (await content_speaker.load(entry, [THREAD])).values()
+    assert doc.loaded is not None and SHIP not in doc.loaded.text
+    assert [p.store_id for p in doc.loaded.turn_map.participants] == [BEN_ON_SLACK.store_id]
+    residue: dict[str, int] = {}
+    await speaker_saga._shard_residue(run, residue)
+    assert residue == {}
+
+
+async def test_a_copy_in_an_included_mirror_keeps_its_permission_list(shards: Shards) -> None:
+    """The rewrite of a mirror's copy is written under the list its head names, with the
+    time its source read it, so the copy's readers still read it."""
+    org = unique_org("sp-shard-mirror")
+    entry = await directory_cases.place(org, "docs", shards.pooled[0])
+    mirror = await directory_cases.place(org, MIRROR, shards.pooled[0])
+    access = to_json(AccessList(emails=(BEN.email,), checked_at="2026-01-02T03:04:05+00:00"))
+    await _write(mirror, MEETING, [(ANA, SHIP), (BEN, DEMO)], revision=1, access=access)
+    before = await _head(mirror, MEETING)
+    assert before is not None and bytes(before.row["access_group"]) != GROUP_ZERO
+    run = await _run(entry, mirrors=[MIRROR])
+
+    assert await speaker_saga._rewrite_shards(run) == 1
+
+    versions = await _versions(mirror, MEETING)
+    assert _states(versions) == ["erased", "live"]
+    after = versions[-1]
+    assert bytes(after.row["access_group"]) == bytes(before.row["access_group"])
+    assert after.row["access_checked_at"] == before.row["access_checked_at"]
+    assert await shard_heads.head_lists(org, MIRROR, [MEETING]) == {MEETING: access}
+    [doc] = (await content_speaker.load(mirror, [MEETING])).values()
+    assert doc.loaded is not None and SHIP not in doc.loaded.text
+
+
+async def test_a_held_document_is_left_and_the_census_keeps_the_saga_for_it(
     shards: Shards,
 ) -> None:
     entry = await directory_cases.place(unique_org("sp-shard-held"), "docs", shards.pooled[0])
@@ -303,13 +451,13 @@ async def test_a_held_document_is_left_and_fails_the_step_which_writes_the_rest(
     await pg_legal_holds.record([hold_row(hold)])
     run = await _run(entry)
 
-    with pytest.raises(speaker_saga.SpeakerShardsHeld, match="1 documents"):
-        await speaker_saga._rewrite_shards(run)
+    # The step writes the rest and completes, so main's later steps run.
+    assert await speaker_saga._rewrite_shards(run) == 1
 
     versions = await _versions(entry, MEETING)
     assert _states(versions) == ["live"] and versions[0].content_version == held
     assert _states(await _versions(entry, STANDUP)) == ["erased", "live"]
-    # The census leaves the held document to its hold.
+    # The census counts the held document apart, which keeps the saga for it.
     residue: dict[str, int] = {}
     await speaker_saga._shard_residue(run, residue)
-    assert residue == {}
+    assert residue == {speaker_saga.SHARD_HELD: 1}

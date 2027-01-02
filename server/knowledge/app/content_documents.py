@@ -154,6 +154,7 @@ async def commit(
     carried: Mapping[str, Carried] = _NONE,
     originals: Mapping[str, Sequence[bytes]] = _NONE,
     sync: Sequence[Mapping[str, Any]] = (),
+    rewrite: bool = False,
 ) -> dict[str, Exception]:
     """Write `rows`, the document rows of one namespace that the Postgres commit
     (`pg_documents.commit`) takes, one a source, each over the content version
@@ -165,11 +166,14 @@ async def commit(
     as main's head keeps them. `built_from`: the (source_uri, content_version) of each
     document of the namespace the rows carry columns from. `sync`: a source turn's
     `sync_entries` rows (`shard_sync.entry_rows`), which the batch inserts after its heads
-    whatever its rows' refusals; a turn with no rows passes them to `sync_turn`.
+    whatever its rows' refusals; a turn with no rows passes them to `sync_turn`. `rewrite`:
+    a speaker erasure's new versions, each written only over a live head, and never refused
+    by the org's quotas (`Entry.quota_exempt`).
 
     The error of each row refused, by source address, as the Postgres commit words it, {}
     when every row was written. Raises HeadMoved, having sent nothing, for a source whose
-    head is not the version its writer read."""
+    head is not the version its writer read, and for a rewrite of a source with no live
+    head."""
     if not rows:
         if sync:
             raise ValueError("a turn's sync entries with no document row go by sync_turn")
@@ -177,7 +181,7 @@ async def commit(
     if set(originals) - set(texts):
         raise ValueError("a row carries its originals with its new text")
     entry, docs = await _placed(rows, texts, carried)
-    entries = await _entries(entry, docs, rows, over, texts, built_from, carried)
+    entries = await _entries(entry, docs, rows, over, texts, built_from, carried, rewrite=rewrite)
     entries = await _with_originals(entry, entries, rows, originals)
     if sync:
         # Beside the first row, in its batch: after that batch's heads.
@@ -211,17 +215,25 @@ async def _entries(
     texts: Mapping[str, Text],
     built_from: Sequence[tuple[str, int]],
     carried: Mapping[str, Carried],
+    *,
+    rewrite: bool = False,
 ) -> list[Entry]:
     """The batch entries of `rows` (`commit`) of namespace `entry`, built on their
     documents' stored heads `docs`, none with its originals yet. HeadMoved for a source
-    whose head is not the version its writer read."""
+    whose head is not the version its writer read, and with `rewrite` for a source with no
+    live head."""
     by_uri = {str(r["source_uri"]): r for r in rows}
     changed = [u for u, r in by_uri.items() if r.get("superseded_at") is None]
     sources = await cutover_store.sources(entry.org, entry.namespace) if changed else cc.Sources()
     pairs = tuple((doc_address(u), int(v)) for u, v in built_from)
     entries: list[Entry] = []
     for uri, row in by_uri.items():
-        read = _read(uri, cb.current(docs.get(doc_address(uri), [])), int(over.get(uri, 0)))
+        stored = cb.current(docs.get(doc_address(uri), []))
+        if rewrite and (stored is None or stored.state != "live"):
+            # Ended, taken back or deleted since the erasure read it: no rewrite brings the
+            # document back.
+            raise HeadMoved(uri)
+        read = _read(uri, stored, int(over.get(uri, 0)))
         row = _as_stored(row)
         if row.get("superseded_at") is not None:
             # Its metadata, the delete's time among it, as main's tombstone head keeps it.
@@ -256,7 +268,15 @@ async def _entries(
         kept = {t: tuple(r) for t, r in carried.get(uri, {}).items()}
         found = text_segments(row, text)
         entries.append(
-            Entry(uri, Op.WRITE, segments=tuple(found), contexts=text.contexts, rows=kept, **common)
+            Entry(
+                uri,
+                Op.WRITE,
+                segments=tuple(found),
+                contexts=text.contexts,
+                rows=kept,
+                quota_exempt=rewrite,
+                **common,
+            )
         )
     return entries
 
