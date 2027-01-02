@@ -287,6 +287,33 @@ def _argument(
     return matches[0] if len(matches) == 1 else None
 
 
+def _last_alternative(fn: _Procedure, steps: list[Any], recursion: int | None) -> Any:
+    last = steps[0]
+    setup = set()
+    for stmt in steps[1:]:
+        if recursion is not None:
+            if stmt.end_byte > recursion:
+                break
+            if stmt.type in {"variable_declaration", "lexical_declaration"}:
+                setup.update(_children(stmt))
+                continue
+            if stmt.type not in _EXITS:
+                if stmt.type != "if_statement":
+                    break
+                # Include a conversion tested by the next branch. An accumulator
+                # for the recursive walk can occupy the rest of the worker.
+                if setup and not any(
+                    ref.type == "identifier" and fn.function.calls._binding(ref) in setup
+                    for ref in named_descendants(stmt.child_by_field_name("condition"))
+                ):
+                    break
+                setup.clear()
+        last = stmt
+        if stmt.type in _EXITS:
+            break
+    return last
+
+
 def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | None:
     """Keep adjacent alternatives after the test, including their return statements."""
     from server.code.app.search.continued_hit import _condition
@@ -309,7 +336,6 @@ def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | No
     if len(choices) != 1:
         return None
     step = steps[choices[0]]
-    last = step
     forwarded = [s for s in uses if not _member_read(s)]
     if forwarded:
         # Stop at the scalar alternatives only for a recursive descent.
@@ -322,16 +348,10 @@ def _branch(fn: _Procedure, index: int, fields: set[bytes]) -> ResultWindow | No
             for s in forwarded
         ):
             return None
-    for stmt in steps[choices[0] + 1 :]:
-        if stmt.type in _EXITS:
-            last = stmt
-            break
-        if forwarded and stmt.type != "if_statement":
-            break
-        last = stmt
-    # Passing the object on after this branch is common in recursive workers.
-    if any(site.start_byte < last.end_byte for site in forwarded):
+    recursion = min((site.start_byte for site in forwarded), default=None)
+    if recursion is not None and recursion < step.end_byte:
         return None
+    last = _last_alternative(fn, steps[choices[0] :], recursion)
     branch = step.child_by_field_name("consequence")
     statements = _children(branch) if branch.type == "statement_block" else [branch]
     if not statements or statements[-1].type != "return_statement":
@@ -496,10 +516,15 @@ def _false_defaults(table: CodeUnit) -> set[bytes]:
     return fields
 
 
-def _may_throw(node: Any, reads: set[Any], defaults: bytes) -> bool:
+def _may_have_effect(fn: _Procedure, node: Any, reads: set[Any], defaults: bytes) -> bool:
+    from server.code.app.search.continued_hit import _write
+
     # Reading a missing option is safe. Reading another property from
     # its value, including through a local or destructuring, can throw.
     for part in named_descendants(node):
+        # The wrapper or worker can read a module variable set by the validator.
+        if part.type == "identifier" and _write(part) and fn.function.calls._binding(part) is None:
+            return True
         if part.type in {
             "call_expression",
             "new_expression",
@@ -577,7 +602,7 @@ def _validation_lines(
         if (
             (pair and key in mentioned | normalized and node not in from_table)
             or (not pair and _controls_flow(node))
-            or _may_throw(node, reads, defaults)
+            or _may_have_effect(fn, node, reads, defaults)
             or any(node.start_byte <= r.start_byte < node.end_byte for r in wanted)
         ):
             kept.add(node)

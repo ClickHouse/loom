@@ -664,6 +664,61 @@ async def test_the_data_transformation_and_computed_fallback_stay_visible() -> N
     assert page[0][1].body.rstrip().endswith("return parsed;")
 
 
+@pytest.mark.parametrize(
+    ("binding", "write"),
+    [
+        ("", "currentLimit = opts.max || 2;"),
+        ("var increment = opts.max || 2;", "currentLimit += increment;"),
+        ("", "if (!opts.max) currentLimit++;"),
+    ],
+)
+async def test_a_validator_can_set_a_limit_read_only_by_the_wrapper(
+    binding: str, write: str
+) -> None:
+    rows = _rows(large=True)
+    _replace(rows[0], "var seed", f"{binding}\n    {write}\n    var seed")
+    _replace(rows[7], "return out;", "return out.slice(0, currentLimit);")
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    await _serve_page(
+        Mock(spec_set=[]),
+        "o",
+        "ns",
+        st,
+        ranked,
+        top_k=5,
+        bodies="auto",
+        token_budget=765,
+        track_path="",
+        embedder=None,
+        question=_QUERY,
+    )
+    check, worker, wrapper = st.result.units[:3]
+    assert check.granularity == "preview" and worker.body
+    assert binding in check.body and write in check.body
+    assert "return out.slice(0, currentLimit);" in wrapper.body
+    assert st.result.tokens_returned <= 765
+
+
+async def test_a_scalar_conversion_can_precede_recursive_descent() -> None:
+    rows = _rows(large=True)
+    _replace(
+        rows[9],
+        "return value;",
+        """const scalar = Number(value);
+    if (!isNaN(scalar)) return scalar * 2;
+    const child = value.child;
+    return menu(child, index, mode);""",
+    )
+    st = _state()
+    ranked = await _order(st, rows, _QUERY)
+    page = fit_result_windows(ranked[:5], st.result_windows, (0, 1, 2), 715)
+    assert page
+    worker = page[0][1]
+    assert "const scalar = Number(value);" in worker.body
+    assert worker.body.rstrip().endswith("if (!isNaN(scalar)) return scalar * 2;")
+
+
 async def test_a_write_through_an_alias_keeps_its_input_on_a_short_page() -> None:
     rows = _rows()
     _replace(rows[7], "check(options);", "check(options);\n    var out = data;")
