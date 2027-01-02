@@ -10,40 +10,42 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-_WriteObserver = Callable[[Path, bytes | None], None]
+_WriteObserver = Callable[[Path, bytes | None, tuple[str, str] | None], None]
 _write_observer: ContextVar[_WriteObserver | None] = ContextVar("loom_write_observer", default=None)
+_write_guard: ContextVar[Callable[[Path], None] | None] = ContextVar(
+    "loom_write_guard", default=None
+)
 
 
 @contextmanager
-def watch_writes(observer: _WriteObserver) -> Iterator[None]:
+def watch_writes(observer: _WriteObserver, guard: Callable[[Path], None]) -> Iterator[None]:
     """Report each file `write_private` or a journal helper writes or deletes."""
     token = _write_observer.set(observer)
+    guard_token = _write_guard.set(guard)
     try:
         yield
     finally:
+        _write_guard.reset(guard_token)
         _write_observer.reset(token)
 
 
-def _observed(path: Path, data: bytes | None) -> None:
+def check_write(path: Path) -> None:
+    guard = _write_guard.get()
+    if guard is not None:
+        guard(path)
+
+
+def observed_write(
+    path: Path, data: bytes | None, *, registration: tuple[str, str] | None = None
+) -> None:
     observer = _write_observer.get()
     if observer is not None:
-        observer(path, data)
-
-
-def written_path(path: Path) -> None:
-    """Report a file an external tool wrote while a write watcher is active."""
-    if _write_observer.get() is None:
-        return
-    try:
-        data = path.read_bytes() if path.exists() else None
-    except OSError:
-        return
-    _observed(path, data)
+        observer(path, data, registration)
 
 
 def deleted_path(path: Path) -> None:
     """Report a file deleted while a write watcher is active."""
-    _observed(path, None)
+    observed_write(path, None)
 
 
 def write_private(path: Path, text: str, *, newline: str | None = None) -> Path:
@@ -62,16 +64,14 @@ def write_private(path: Path, text: str, *, newline: str | None = None) -> Path:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as fh:
             fh.write(text)
+        data = Path(tmp).read_bytes() if _write_observer.get() is not None else None
+        check_write(path)
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-    if _write_observer.get() is not None:
-        try:
-            data = path.read_bytes()
-        except OSError:
-            data = None
-        _observed(path, data)
+    if data is not None:
+        observed_write(path, data)
     return path
 
 

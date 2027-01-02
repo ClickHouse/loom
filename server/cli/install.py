@@ -43,10 +43,10 @@ from server.cli._install_common import (
     resolve_install_path,
     write_loom_config,
 )
-from server.cli._paths import write_private, written_path
+from server.cli._paths import check_write, deleted_path, observed_write, write_private
 from server.cli.install_diff import InstallPreview, redact_text
 from server.cli.install_lock import InstallLockError, install_lock
-from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
+from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key, upsert_nested_key
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import (
@@ -218,17 +218,98 @@ def _plugin_mounts_the_server(force: bool) -> bool:
     return True
 
 
-def _registered_server(client: str, name: str, url: str) -> bool:
+def _registration_servers(client: str, path: Path, text: str | None) -> dict[str, Any]:
     import tomllib
 
-    path = claude_config_path() if client == "claude-code" else codex_config_path()
+    if client == "claude":
+        return object_section(load_object(text or "{}"), "mcpServers", path)
+    return object_section(tomllib.loads(text or ""), "mcp_servers", path)
+
+
+def _undo_cli_registration(
+    client: str, path: Path, name: str, before: bytes | None, after: bytes | None
+) -> None:
+    """Restore the named registration, retaining other edits made by the CLI."""
+    if before == after:
+        return
+    if _registration_bytes(path) != after:
+        raise OSError("client config changed after the command")
+    if after is None:
+        if before is not None:
+            write_private(path, before.decode("utf-8"), newline="")
+        return
+    initial = before.decode("utf-8") if before is not None else None
+    text = after.decode("utf-8")
+    old = _registration_servers(client, path, initial).get(name)
+    if _registration_servers(client, path, text).get(name) == old:
+        return
+    if client == "claude":
+        if old is None:
+            before_doc = load_object(initial or "{}")
+            prune: set[tuple[str, ...]] = (
+                {("mcpServers",)} if "mcpServers" not in before_doc else set()
+            )
+            restored, _ = remove_nested_key(text, ("mcpServers",), name, prune_sections=prune)
+        else:
+            restored, _ = upsert_nested_key(text, ("mcpServers",), name, old)
+        empty = load_object(restored) == {} and not has_json_comments(restored)
+    else:
+        from server.cli.install_toml import remove_toml_table, restore_toml_table
+
+        table = ("mcp_servers", name)
+        restored = remove_toml_table(text, table, include_children=True)
+        if old is not None and initial is not None:
+            restored = restore_toml_table(initial, restored, table)
+        empty = not restored.strip()
+    if _registration_servers(client, path, restored).get(name) != old:
+        raise ValueError("could not safely restore the registration")
+    if before is None and empty:
+        check_write(path)
+        path.unlink(missing_ok=True)
+        deleted_path(path)
+    else:
+        write_private(path, restored, newline="")
+
+
+def _registration_bytes(path: Path) -> bytes | None:
     try:
-        text = path.read_text(encoding="utf-8")
-        doc = json.loads(text) if client == "claude-code" else tomllib.loads(text)
-        servers = doc.get("mcpServers" if client == "claude-code" else "mcp_servers", {})
-        return isinstance(servers, dict) and servers.get(name, {}).get("url") == url
-    except (OSError, ValueError, AttributeError):
-        return False
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _register_server(
+    argv: list[str], client: str, path: Path, name: str, url: str
+) -> tuple[int, bool]:
+    from server.cli.install_receipt import fingerprint
+
+    check_write(path)
+    before = _registration_bytes(path)
+    confirmed = False
+    rc = -1
+    try:
+        rc = _run_registration(argv, client)
+    finally:
+        after = _registration_bytes(path)
+        observed_write(path, after, registration=(client, name))
+        try:
+            text = after.decode("utf-8") if after is not None else None
+            value = _registration_servers(client, path, text).get(name)
+            if isinstance(value, dict) and value.get("url") == url:
+                fingerprint(value)
+                confirmed = True
+        except (TypeError, ValueError, JsoncEditError):
+            pass
+        if not confirmed or rc != 0:
+            try:
+                _undo_cli_registration(client, path, name, before, after)
+            except (OSError, ValueError, JsoncEditError):
+                print(
+                    f"WARNING ({client}): could not restore the registration in {path}; "
+                    "check the client config before retrying",
+                    file=sys.stderr,
+                )
+    return rc, confirmed
 
 
 def _run_registration(argv: list[str], client: str) -> int:
@@ -286,11 +367,8 @@ def _install_claude_code_mcp(
     if dry_run:
         print(f"would run: {line}")
     elif claude_bin:
-        try:
-            rc = _run_registration(argv, "claude")
-        finally:
-            written_path(claude_config_path())
-        if rc == 0 and _registered_server("claude-code", name, mcp_url):
+        rc, confirmed = _register_server(argv, "claude", claude_config_path(), name, mcp_url)
+        if rc == 0 and confirmed:
             print(f"✓ claude-code: registered {name} via `claude mcp add` (user scope)")
         else:
             print(
@@ -472,22 +550,18 @@ def _install_codex_mcp(
         f"  then append to {path} each of these tables it lacks, as `codex mcp add` "
         f"sets no output limit:\n{tables}"
     )
+    codex_bin = shutil.which("codex")
     if preview is not None:
         preview.note(f"codex: would run: {line}")
-    if shutil.which("codex"):
-        _preview_codex_config(
-            preview or InstallPreview(), path, name=name, mcp_url=mcp_url, bearer=bearer
-        )
+        if codex_bin:
+            _preview_codex_config(preview, path, name=name, mcp_url=mcp_url, bearer=bearer)
     ok = True
     if dry_run:
         print(f"would run: {line}")
         print(f"would append to {path} each of these tables it lacks:\n{tables}")
-    elif shutil.which("codex"):
-        try:
-            rc = _run_registration(argv, "codex")
-        finally:
-            written_path(path)
-        if rc == 0 and _registered_server("codex", name, mcp_url):
+    elif codex_bin:
+        rc, confirmed = _register_server(argv, "codex", path, name, mcp_url)
+        if rc == 0 and confirmed:
             print(f"✓ codex: registered {name} via `codex mcp add` ({path})")
             _add_codex_tool_limits(path, name)
         else:
@@ -1120,7 +1194,8 @@ def _check_install_conflicts(
                 else:
                     print(f"ERROR ({client}): {redact_text(str(exc), (token,))}", file=sys.stderr)
         for _attempt in range(2):
-            recorder = ReceiptRecorder(preview=InstallPreview())
+            preview = InstallPreview()
+            recorder = ReceiptRecorder(preview=preview)
             recorder.snapshot_paths(clients)
             errors = io.StringIO()
             with (
@@ -1134,9 +1209,11 @@ def _check_install_conflicts(
                     hook=hook,
                     carried=carried,
                     record_sessions=getattr(args, "record_sessions", None),
-                    preview=recorder.preview,
+                    preview=preview,
                 )
             failed_cli = (mcp_failed & {"claude-code", "codex"}) - planned_args._blocked_mcp
+            if "codex" in failed_cli and not args.dry_run and recorder.can_apply_codex(args.name):
+                failed_cli.remove("codex")
             if not failed_cli:
                 break
             planned_args._blocked_mcp.update(failed_cli)
@@ -1147,6 +1224,7 @@ def _check_install_conflicts(
                     file=sys.stderr,
                 )
         args._blocked_mcp = planned_args._blocked_mcp
+        recorder.check_hook_drift()
         recorder.collect(
             [client for client in clients if client not in args._blocked_mcp],
             server_url=args.server_url,
@@ -1158,13 +1236,18 @@ def _check_install_conflicts(
             force=bool(getattr(args, "force", False)),
             replace_claude_env=not token,
         )
-    except (OSError, ValueError, ReceiptError) as exc:
+        recorder.conflicts.extend(
+            f"{file.path}: is a symbolic link; left as it is"
+            for file in preview.files
+            if file.path.is_symlink()
+        )
+    except (OSError, TypeError, ValueError, ReceiptError) as exc:
         print(
             f"ERROR: could not check install ownership ({redact_text(str(exc), (token,))})",
             file=sys.stderr,
         )
         return False
-    args._install_plan = (recorder.preview, mcp_failed, hook_failed, errors.getvalue())
+    args._install_plan = (preview, mcp_failed, hook_failed, errors.getvalue())
     for conflict in recorder.conflicts:
         print(f"ERROR: {conflict}", file=sys.stderr)
     return not recorder.conflicts
@@ -1436,8 +1519,12 @@ def _install_selected(
                 force=bool(getattr(args, "force", False)),
                 replace_claude_env=not token,
             )
-        except (OSError, ValueError) as exc:
-            print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
+        except (OSError, TypeError, ValueError, ReceiptError) as exc:
+            recorder.rollback()
+            print(
+                f"ERROR: could not save install receipt ({redact_text(str(exc), (token,))})",
+                file=sys.stderr,
+            )
             return 1
     for prune in deferred_prunes:
         prune()
@@ -1626,6 +1713,7 @@ def _cmd_install_diff(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 5
+    args.dry_run = True
     args._chosen_clients = install_hooks.chosen_clients(
         clients, named=bool(args.client), hook=hook, dry_run=True, carried=carried
     )

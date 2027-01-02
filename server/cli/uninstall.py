@@ -11,8 +11,9 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,8 +36,8 @@ from server.cli.install_receipt import (
     save_receipt,
 )
 from server.cli.install_resources import RESOURCE_KINDS, ResourceError, consumer_texts, referenced
-from server.cli.install_toml import remove_toml_table, restore_toml_comments
-from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
+from server.cli.install_toml import remove_toml_table, restore_toml_comments, restore_toml_table
+from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key, upsert_nested_key
 
 _ORDER = {
     "cli_server": 0,
@@ -57,29 +58,60 @@ class UninstallError(Exception):
     pass
 
 
+_FileInput = tuple[bytes | None, int | None]
+_RestoreEntry = Callable[[str | None], str]
+
+
+def _require_direct_path(path: Path) -> None:
+    if path.is_symlink():
+        raise OSError("configuration path is a symbolic link")
+
+
+def _read_input(path: Path) -> _FileInput:
+    _require_direct_path(path)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as source:
+            return source.read(), stat.S_IMODE(os.fstat(source.fileno()).st_mode)
+    except FileNotFoundError:
+        return None, None
+
+
 class _RemovalJournal:
     """Restores the files an uninstall changed when the receipt cannot be saved."""
 
     def __init__(self) -> None:
-        self._entries: dict[Path, tuple[bytes | None, bytes | None, int | None]] = {}
+        self._entries: list[tuple[Path, _FileInput, _FileInput, _RestoreEntry | None]] = []
 
     def record(
-        self, path: Path, before: bytes | None, after: bytes | None, mode: int | None
+        self,
+        path: Path,
+        before: _FileInput,
+        after: _FileInput,
+        *,
+        restore_entry: _RestoreEntry | None = None,
     ) -> None:
-        existing = self._entries.get(path)
-        if existing is None:
-            self._entries[path] = (before, after, mode)
-        else:
-            self._entries[path] = (existing[0], after, existing[2])
+        self._entries.append((path, before, after, restore_entry))
 
     def rollback(self) -> None:
-        for path, (before, after, mode) in self._entries.items():
+        restored: dict[Path, _FileInput] = {}
+        for path, (before, mode), after, restore_entry in reversed(self._entries):
             try:
-                current = path.read_bytes() if path.exists() else None
+                current, current_mode = _read_input(path)
             except OSError:
                 continue
-            if current != after:
-                continue
+            snapshot = (current, current_mode)
+            if snapshot != after:
+                if restore_entry is None or snapshot != restored.get(path):
+                    continue
+                # A later inverse edit can reformat this file while restoring its entry.
+                try:
+                    text = current.decode("utf-8") if current is not None else None
+                    before = restore_entry(text).encode("utf-8")
+                except (ValueError, JsoncEditError):
+                    continue
+                if current is not None:
+                    mode = current_mode
             if before is None:
                 path.unlink(missing_ok=True)
             else:
@@ -90,6 +122,7 @@ class _RemovalJournal:
                         os.chmod(path, mode)
                     except OSError:
                         pass
+            restored[path] = (before, mode)
 
 
 def _tilde(path: Path) -> str:
@@ -103,6 +136,39 @@ def _nested(data: Any, key_path: Sequence[str]) -> Any:
             return _MISSING
         value = value[key]
     return value
+
+
+def _config_fingerprint(value: Any) -> str | None:
+    try:
+        return fingerprint(value)
+    except (TypeError, ValueError):
+        # Valid TOML can contain dates or non-finite values a receipt cannot record.
+        return None
+
+
+def _without_codex_server(text: str, path: Path, key_path: Sequence[str]) -> str:
+    updated = remove_toml_table(text, key_path, include_children=True)
+    if _nested(tomllib.loads(updated), key_path) is not _MISSING:
+        raise UninstallError(
+            f"{_tilde(path)}: server '{key_path[-1]}' has no removable table header; left as it is"
+        )
+    return updated
+
+
+def _restore_cli_entry(
+    cli: str, text: str, key_path: Sequence[str], value: Any, fresh: str | None
+) -> str:
+    if cli == "claude":
+        base = fresh if fresh and fresh.strip() else "{}"
+        if _nested(load_object(base), key_path) is not _MISSING:
+            raise ValueError("server already exists")
+        restored, _ = upsert_nested_key(base, tuple(key_path[:-1]), key_path[-1], value)
+    else:
+        if _nested(tomllib.loads(fresh or ""), key_path) is not _MISSING:
+            raise ValueError("server already exists")
+        restored = restore_toml_table(text, fresh, key_path)
+        tomllib.loads(restored)
+    return restored
 
 
 def _hook_matches(entry: Any, change: dict[str, Any], *, nested: bool = False) -> bool:
@@ -154,8 +220,7 @@ class _Plan:
     client: str
     texts: dict[Path, str | None] = field(default_factory=dict)
     originals: dict[Path, str | None] = field(default_factory=dict)
-    inputs: dict[Path, bytes | None] = field(default_factory=dict)
-    modes: dict[Path, int | None] = field(default_factory=dict)
+    inputs: dict[Path, _FileInput] = field(default_factory=dict)
     created: set[Path] = field(default_factory=set)
     unlinks: set[Path] = field(default_factory=set)
     lines: list[str] = field(default_factory=list)
@@ -223,19 +288,18 @@ class _Run:
         for path, kinds in paths.items():
             try:
                 if self.preview is not None:
+                    _require_direct_path(path)
                     raw = None
                     mode = None
                     text = self.preview.read(path)
                 else:
-                    raw = path.read_bytes() if path.exists() else None
+                    raw, mode = _read_input(path)
                     text = raw.decode("utf-8") if raw is not None else None
-                    mode = stat.S_IMODE(path.stat().st_mode) if raw is not None else None
             except (OSError, UnicodeDecodeError) as e:
                 raise UninstallError(f"could not read {_tilde(path)} ({e})") from e
             self.plan.texts[path] = text
             self.plan.originals[path] = text
-            self.plan.inputs[path] = raw
-            self.plan.modes[path] = mode
+            self.plan.inputs[path] = (raw, mode)
             if text is None:
                 continue
             try:
@@ -264,7 +328,7 @@ class _Run:
     ) -> bool:
         if force or self.force:
             return False
-        if expected is not None and fingerprint(value) == expected:
+        if expected is not None and _config_fingerprint(value) == expected:
             return False
         self.warn(
             f"{_tilde(path)}: {label} changed since install; left as it is (use --force to remove)"
@@ -398,6 +462,10 @@ class _Run:
             )
             return
         if shutil.which(cli):
+            if cli == "codex":
+                # Check that the whole table can be recovered before calling the CLI.
+                _without_codex_server(text, path, key_path)
+            self._check_input(path)
             # The CLI may update unrelated settings while unregistering the server.
             proc = subprocess.run(
                 argv,
@@ -406,9 +474,9 @@ class _Run:
                 check=False,
                 env=self._cli_environment(cli, path),
             )
+            remaining = self._refresh_cli_config(cli, path, key_path, value, text)
             if proc.returncode:
                 raise UninstallError(f"{cli} mcp remove exited {proc.returncode}; receipt was kept")
-            remaining = self._refresh_cli_config(cli, path, name, key_path, value, text)
             if remaining is _MISSING:
                 self.completed.add(_identity(change))
         else:
@@ -422,13 +490,11 @@ class _Run:
         )
 
     def _refresh_cli_config(
-        self, cli: str, path: Path, name: str, key_path: list[str], value: Any, text: str
+        self, cli: str, path: Path, key_path: list[str], value: Any, text: str
     ) -> Any:
         try:
-            try:
-                fresh = path.read_bytes().decode("utf-8")
-            except FileNotFoundError:
-                fresh = None
+            raw, mode = _read_input(path)
+            fresh = raw.decode("utf-8") if raw is not None else None
             current = (
                 (load_object(fresh) if cli == "claude" else tomllib.loads(fresh))
                 if fresh and fresh.strip()
@@ -439,14 +505,38 @@ class _Run:
                 f"{_tilde(path)}: unreadable after CLI removal; receipt was kept"
             ) from exc
         remaining = _nested(current, key_path)
-        if remaining is not _MISSING and fingerprint(remaining) != fingerprint(value):
-            raise UninstallError(
-                f"{_tilde(path)}: server changed during CLI removal; receipt was kept"
-            )
+        if remaining is not _MISSING and raw != self.plan.inputs[path][0]:
+            before = _config_fingerprint(value)
+            if before is None or _config_fingerprint(remaining) != before:
+                raise UninstallError(
+                    f"{_tilde(path)}: server changed during CLI removal; receipt was kept"
+                )
+        original = fresh
         if cli == "codex":
-            fresh = restore_toml_comments(text, fresh, ("mcp_servers", name))
+            fresh = restore_toml_comments(text, fresh, key_path)
+        if remaining is _MISSING and self.journal is not None:
+            restore_entry = partial(_restore_cli_entry, cli, text, key_path, value)
+            try:
+                restored = restore_entry(fresh)
+            except (ValueError, JsoncEditError) as exc:
+                raise UninstallError(
+                    f"{_tilde(path)}: could not prepare CLI removal rollback; receipt was kept"
+                ) from exc
+            restore_mode = self.plan.inputs[path][1] if raw is None else mode
+            self.journal.record(
+                path,
+                (restored.encode("utf-8"), restore_mode),
+                (raw, mode),
+                restore_entry=restore_entry,
+            )
+        self.plan.originals[path] = original
+        self.plan.inputs[path] = (raw, mode)
         self.plan.texts[path] = fresh
         return remaining
+
+    def _check_input(self, path: Path) -> None:
+        if _read_input(path) != self.plan.inputs[path]:
+            raise UninstallError(f"{_tilde(path)} changed during removal; left as it is")
 
     def _prune_created(self, path: Path, change: dict[str, Any]) -> None:
         if change.get("file_created"):
@@ -490,12 +580,7 @@ class _Run:
                 raise UninstallError(f"{_tilde(path)} could not be read ({e})") from e
             self.plan.texts[path] = updated
         else:
-            updated = remove_toml_table(text, ("mcp_servers", name), include_children=True)
-            if _nested(tomllib.loads(updated), ["mcp_servers", name]) is not _MISSING:
-                raise UninstallError(
-                    f"{_tilde(path)}: server '{name}' has no removable table header; left as it is"
-                )
-            self.plan.texts[path] = updated
+            self.plan.texts[path] = _without_codex_server(text, path, ("mcp_servers", name))
 
     def _keep_hook(self, path: Path, reason: str) -> None:
         self.plan.kept_hooks = True
@@ -823,17 +908,19 @@ class _Run:
             return
         if not self.dry_run:
             for path, _, final in changed:
+                self._check_input(path)
                 after = final.encode("utf-8") if final is not None else None
+                after_mode = None
                 if final is None:
                     path.unlink(missing_ok=True)
                 else:
                     write_private(path, final, newline="")
+                    after_mode = stat.S_IMODE(path.stat().st_mode) if os.name == "nt" else 0o600
                 if self.journal is not None:
                     self.journal.record(
                         path,
-                        self.plan.inputs.get(path),
-                        after,
-                        self.plan.modes.get(path),
+                        self.plan.inputs[path],
+                        (after, after_mode),
                     )
                 self.completed.update(self._pending.get(path, set()))
         for line in self.plan.lines:

@@ -119,22 +119,6 @@ def _bundle(home: Path, version: str = VERSION) -> Path:
     return home / ".loom" / "code-hook" / version
 
 
-def _move_receipted_bundle(home: Path, version: str) -> None:
-    source, target = _bundle(home), _bundle(home, version)
-    source.rename(target)
-    receipt_path = home / ".loom/install-receipt.json"
-    receipt = json.loads(receipt_path.read_text())
-    for entry in receipt["installs"].values():
-        for change in entry["changes"]:
-            change["path"] = change["path"].replace(str(source), str(target))
-            if "created_dirs" in change:
-                change["created_dirs"] = [
-                    directory.replace(str(source), str(target))
-                    for directory in change["created_dirs"]
-                ]
-    receipt_path.write_text(json.dumps(receipt))
-
-
 def _command(home: Path, node: str, event: str, client: str) -> str:
     return f"'{node}' '{_bundle(home)}/hooks/loom-code-shunt.mjs' {event} {client}"
 
@@ -429,13 +413,13 @@ def test_remove_leaves_an_mcp_entry_install_did_not_write(
 
 
 def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
-    home: Path, capsys: pytest.CaptureFixture[str]
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _install("--client", "copilot") == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "bundle_version", lambda: "1.2.250")
+        assert _install("--client", "copilot") == 0
     path = home / ".copilot" / "hooks" / "loom-code-hook.json"
     old = _bundle(home, "1.2.250")
-    _move_receipted_bundle(home, "1.2.250")
-    path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
     capsys.readouterr()
     assert _install("--client", "copilot") == 0
     out = capsys.readouterr().out
@@ -447,13 +431,13 @@ def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
 
 
 def test_capture_moves_to_a_newer_bundle_and_is_not_reported_removed(
-    home: Path, capsys: pytest.CaptureFixture[str]
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _install("--client", "cursor", "--record-sessions") == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(hooks, "bundle_version", lambda: "1.2.250")
+        assert _install("--client", "cursor", "--record-sessions") == 0
     path = home / ".cursor" / "hooks.json"
     old = _bundle(home, "1.2.250")
-    _move_receipted_bundle(home, "1.2.250")
-    path.write_text(path.read_text().replace(f"/{VERSION}/", "/1.2.250/"))
     capsys.readouterr()
     assert _install("--client", "cursor") == 0
     out = capsys.readouterr().out

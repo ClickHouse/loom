@@ -15,16 +15,19 @@ _BEARER = re.compile(r"(?i)\b(Bearer)\s+[^\s\"',}]+")
 _AUTH_HEADER = re.compile(r"(?i)\b(Authorization\s*:\s*)(?:(?:Bearer)\s+)?[^\s\"',}]+")
 # Userinfo belongs to the authority; @ in a path, query or fragment stays untouched.
 _URL_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/@?#\s\"\\<>\[\]]+)@")
-_URL_TEXT = re.compile(r""""(?:\\.|[^"\\])*"|'[^']*'|""" + _URL_USERINFO.pattern)
 # A surrogate pair occupies one decoded character, just like a single JSON escape.
 _JSON_CHARACTER = re.compile(
     r"\\u[dD][89aAbB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
     r"|\\u[0-9a-fA-F]{4}|\\.|[^\\]"
 )
 _URL_QUERY_SECRET = re.compile(
-    r"(?i)([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=)[^&\s\"']+"
+    r"(?i:([?&](?:token|access_token|api_key|apikey|key|secret|password|auth)=))([^&#\s\"']+)"
 )
-_JSON_TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|[^\s]', re.DOTALL)
+_URL_TEXT = re.compile(
+    r""""(?:\\.|[^"\\])*"|'[^']*'|""" + _URL_USERINFO.pattern + "|" + _URL_QUERY_SECRET.pattern
+)
+_JSON_SCALAR = re.compile(r'"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null')
+_JSON_TOKEN = re.compile(r"//[^\n]*|/\*.*?\*/|" + _JSON_SCALAR.pattern + r"|[^\s]", re.DOTALL)
 _SENSITIVE_PARTS = (
     "authorization",
     "token",
@@ -96,27 +99,31 @@ def _redact_json_pair(match: re.Match[str]) -> str:
     return match.group(0)
 
 
-def _redact_headers_blocks(text: str) -> str:
+def _redact_json_blocks(text: str) -> str:
     tokens = [m for m in _JSON_TOKEN.finditer(text) if not m.group().startswith(("//", "/*"))]
     replacements: list[tuple[int, int]] = []
     depth = 0
-    header_depths: list[int] = []
+    sensitive_depth: int | None = None
     for index, token in enumerate(tokens):
         value = token.group()
-        if value == "{":
+        sensitive = False
+        if index >= 2 and tokens[index - 1].group() == ":":
+            try:
+                key = json.loads(tokens[index - 2].group())
+            except ValueError:
+                key = None
+            sensitive = isinstance(key, str) and (
+                _sensitive_key(key) or key.lower() in ("headers", "http_headers")
+            )
+        if value in ("{", "["):
             depth += 1
-            if index >= 2 and tokens[index - 1].group() == ":":
-                try:
-                    key = json.loads(tokens[index - 2].group())
-                except ValueError:
-                    key = None
-                if key in ("headers", "http_headers"):
-                    header_depths.append(depth)
-        elif value == "}":
-            if header_depths and header_depths[-1] == depth:
-                header_depths.pop()
+            if sensitive_depth is None and sensitive:
+                sensitive_depth = depth
+        elif value in ("}", "]"):
+            if sensitive_depth == depth:
+                sensitive_depth = None
             depth -= 1
-        elif header_depths and value.startswith('"'):
+        elif (sensitive or sensitive_depth is not None) and _JSON_SCALAR.fullmatch(value):
             is_key = index + 1 < len(tokens) and tokens[index + 1].group() == ":"
             if not is_key:
                 replacements.append((token.start(), token.end()))
@@ -125,22 +132,18 @@ def _redact_headers_blocks(text: str) -> str:
     return text
 
 
-def _redact_json_credentials(text: str) -> str:
+def _redact_header_arguments(text: str) -> str:
     tokens = [m for m in _JSON_TOKEN.finditer(text) if not m.group().startswith(("//", "/*"))]
     replacements: list[tuple[int, int, str]] = []
     header_next = False
-    for index, token in enumerate(tokens):
+    for token in tokens:
         if not token.group().startswith('"'):
             continue
         try:
             value = json.loads(token.group())
         except ValueError:
             continue
-        sensitive = False
-        if index >= 2 and tokens[index - 1].group() == ":":
-            key = tokens[index - 2].group()
-            sensitive = key.startswith('"') and _sensitive_key(json.loads(key))
-        if sensitive or header_next:
+        if header_next:
             replacements.append((token.start(), token.end(), '"<redacted>"'))
         elif value.startswith(("--header=", "-H=")):
             flag = value.split("=", 1)[0]
@@ -153,22 +156,24 @@ def _redact_json_credentials(text: str) -> str:
 
 def _redact_uri_token(match: re.Match[str]) -> str:
     text = match.group()
-    if text.startswith("'"):
-        return "'" + _URL_USERINFO.sub(r"\1<redacted>@", text[1:-1]) + "'"
-    if not text.startswith('"'):
-        return _URL_USERINFO.sub(r"\1<redacted>@", text)
     try:
-        value = json.loads(text)
+        value = json.loads(text) if text.startswith('"') else text
     except ValueError:
-        return _URL_USERINFO.sub(r"\1<redacted>@", text)
-    matches = list(_URL_USERINFO.finditer(value))
-    if not matches:
+        value = text
+    if value == text:
+        text = _URL_USERINFO.sub(r"\1<redacted>@", text)
+        return _URL_QUERY_SECRET.sub(r"\1<redacted>", text)
+    spans = [
+        secret.span(2)
+        for pattern in (_URL_USERINFO, _URL_QUERY_SECRET)
+        for secret in pattern.finditer(value)
+    ]
+    if not spans:
         return text
-    # Replace only userinfo, retaining escaped separators and all surrounding JSON bytes.
+    # Keep the original spelling of escaped separators and other JSON bytes.
     positions = [char.start() + 1 for char in _JSON_CHARACTER.finditer(text[1:-1])]
     positions.append(len(text) - 1)
-    for uri in reversed(matches):
-        start, end = uri.span(2)
+    for start, end in sorted(spans, reverse=True):
         text = text[: positions[start]] + "<redacted>" + text[positions[end] :]
     return text
 
@@ -183,7 +188,6 @@ def _redact_line(line: str, secrets: tuple[str, ...]) -> str:
         if encoded != secret:
             redacted = redacted.replace(encoded, "<redacted>")
     redacted = _URL_TEXT.sub(_redact_uri_token, redacted)
-    redacted = _URL_QUERY_SECRET.sub(r"\1<redacted>", redacted)
     redacted = _BEARER.sub(r"\1 <redacted>", redacted)
     redacted = _AUTH_HEADER.sub(r"\1<redacted>", redacted)
     redacted = _JSON_PAIR.sub(_redact_json_pair, redacted)
@@ -210,8 +214,17 @@ def _toml_secrets(text: str) -> tuple[str, ...]:
                     sensitive or _sensitive_key(key) or key.lower() in ("headers", "http_headers"),
                 )
         elif isinstance(value, list):
+            header_next = False
             for child in value:
-                visit(child, sensitive)
+                if (
+                    isinstance(child, str)
+                    and child
+                    and (header_next or child.startswith(("--header=", "-H=")))
+                ):
+                    values.append(child)
+                else:
+                    visit(child, sensitive)
+                header_next = child in ("--header", "-H")
         elif isinstance(value, str) and sensitive and value:
             values.append(value)
 
@@ -241,7 +254,7 @@ def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
         )
 
     text = _STRINGS.sub(redact_literal, text)
-    pre = _redact_json_credentials(_redact_headers_blocks(text))
+    pre = _redact_header_arguments(_redact_json_blocks(text))
     pre = _JSON_PAIR.sub(_redact_json_pair, pre)
     lines = []
     headers = False
@@ -271,6 +284,11 @@ def unified_diff(
     tofile = str(path) if after is not None else "/dev/null"
     raw_old = before.splitlines() if before is not None else []
     raw_new = after.splitlines() if after is not None else []
+    # A malformed multiline value can collapse lines during redaction.
+    if len(old) != len(raw_old):
+        old = ["<redacted>"] * len(raw_old)
+    if len(new) != len(raw_new):
+        new = ["<redacted>"] * len(raw_new)
     diff = list(
         difflib.unified_diff(raw_old, raw_new, fromfile=fromfile, tofile=tofile, lineterm="")
     )

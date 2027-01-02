@@ -39,7 +39,7 @@ from server.cli._install_common import (
     resolve_install_path,
     write_loom_config,
 )
-from server.cli._paths import deleted_path, write_private, written_path
+from server.cli._paths import check_write, deleted_path, observed_write, write_private
 from server.cli.install_diff import InstallPreview
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 from server.code.domain.clients import (
@@ -249,8 +249,8 @@ def _publish_bundle(target: Path, updates: list[tuple[Path, str | None, str]]) -
     try:
         _write_bundle_files(staging, target, updates)
         staging.rename(target)
-        for path, _, _ in updates:
-            written_path(target / path.relative_to(target))
+        for path, _, after in updates:
+            observed_write(path, after.encode("utf-8"))
     finally:
         # Only this invocation's temporary files are recursively cleaned up.
         shutil.rmtree(staging, ignore_errors=True)
@@ -446,6 +446,7 @@ def _drop_wrappers(before: str, *, dry_run: bool, preview: InstallPreview | None
         if dry_run:
             print(f"would remove transcript capture {tilde(wrapper)}")
         else:
+            check_write(wrapper)
             wrapper.unlink(missing_ok=True)
             deleted_path(wrapper)
             print(f"✓ cursor: removed transcript capture {tilde(wrapper)}")
@@ -606,6 +607,7 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
         if text:
             write_private(path, text, newline="")
         else:
+            check_write(path)
             path.unlink(missing_ok=True)
             deleted_path(path)
     except OSError as e:

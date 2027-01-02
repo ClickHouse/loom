@@ -429,6 +429,7 @@ class ReceiptRecorder:
         self._before: dict[Path, bytes | None] = {}
         self._modes: dict[Path, int | None] = {}
         self._written: dict[Path, bytes | None] = {}
+        self._registrations: dict[Path, tuple[str, str]] = {}
         self._missing_dirs: set[Path] = set()
         self._resources: dict[Path, str] = {}
         self.conflicts: list[str] = []
@@ -436,7 +437,12 @@ class ReceiptRecorder:
         self._prior_fingerprints: dict[str, str] = {}
 
     def _read_text(self, path: Path) -> str | None:
-        return self.preview.read(path) if self.preview is not None else _read_text(path)
+        if self.preview is not None:
+            return self.preview.read(path)
+        if path not in self._written:
+            return self._before_text(path)
+        raw = self._written[path]
+        return raw.decode("utf-8") if raw is not None else None
 
     def _snapshot(self, path: Path) -> None:
         if path in self._before:
@@ -454,10 +460,26 @@ class ReceiptRecorder:
 
     def watch_writes(self) -> AbstractContextManager[None]:
         """Record every path this install actually writes or deletes."""
-        return watch_writes(self._record_write)
+        return watch_writes(self._record_write, self._check_write)
 
-    def _record_write(self, path: Path, data: bytes | None) -> None:
+    def _check_write(self, path: Path) -> None:
+        if path.is_symlink():
+            raise OSError(f"{path}: symlink was preserved")
+        if path not in self._before:
+            return
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != self._written.get(path, self._before[path]):
+            raise OSError(f"{path}: changed during install; left as it is")
+
+    def _record_write(
+        self, path: Path, data: bytes | None, registration: tuple[str, str] | None
+    ) -> None:
         self._written[path] = data
+        if registration is not None:
+            self._registrations[path] = registration
 
     def _before_text(self, path: Path) -> str | None:
         self._snapshot(path)
@@ -502,6 +524,34 @@ class ReceiptRecorder:
         )
         for path in paths:
             self._snapshot(path)
+
+    def can_apply_codex(self, name: str) -> bool:
+        """Check ownership when the preview cannot rewrite a valid Codex table."""
+        from server.cli._install_common import codex_config_path
+        from server.cli.install import _registration_servers
+
+        path = codex_config_path()
+        raw = self._before[path]
+        try:
+            servers = _registration_servers(
+                "codex", path, raw.decode("utf-8") if raw is not None else None
+            )
+        except ValueError:
+            return False
+        if name not in servers:
+            return True
+        try:
+            digest = fingerprint(servers[name])
+        except (TypeError, ValueError):
+            return False
+        return any(
+            change["kind"] == "cli_server"
+            and change["path"] == str(path)
+            and change["server_name"] == name
+            and change["fingerprint"] == digest
+            for _, entry in install_entries(self.receipt)
+            for change in entry["changes"]
+        )
 
     def _created_sections(self, before: Any, key_path: list[str]) -> list[list[str]]:
         if not isinstance(before, dict):
@@ -631,40 +681,40 @@ class ReceiptRecorder:
                 before_text = self._before_text(path)
                 after = tomllib.loads(after_text) if after_text else {}
                 before = tomllib.loads(before_text) if before_text else {}
-                server = _nested(after, ["mcp_servers", name])
-                if server is not _MISSING:
-                    record["fingerprint"] = fingerprint(server)
-                record["previous_present"] = _nested(before, ["mcp_servers", name]) is not _MISSING
-                before_tools = _nested(before, ["mcp_servers", name, "tools"])
-                after_tools = _nested(after, ["mcp_servers", name, "tools"])
-                record["installed"] = installed and server is not _MISSING
-                records = [record] if record["installed"] else []
-                if isinstance(after_tools, dict):
-                    from server.code.domain.units import LARGE_REPLY_TOOLS
-
-                    for tool in LARGE_REPLY_TOOLS:
-                        if tool not in after_tools:
-                            continue
-                        previous = tool in before_tools if isinstance(before_tools, dict) else False
-                        before_value = (
-                            before_tools.get(tool) if isinstance(before_tools, dict) else _MISSING
-                        )
-                        if previous and before_value == after_tools[tool]:
-                            continue
-                        records.append(
-                            {
-                                "kind": "toml_table",
-                                "path": str(path),
-                                "table": f"mcp_servers.{name}.tools.{tool}",
-                                "table_parts": ["mcp_servers", name, "tools", tool],
-                                "fingerprint": fingerprint(after_tools[tool]),
-                                "previous_present": bool(previous),
-                                "file_created": self._file_created(path),
-                            }
-                        )
-                return records
             except (OSError, ValueError):
                 return []
+            server = _nested(after, ["mcp_servers", name])
+            if server is not _MISSING:
+                record["fingerprint"] = fingerprint(server)
+            record["previous_present"] = _nested(before, ["mcp_servers", name]) is not _MISSING
+            before_tools = _nested(before, ["mcp_servers", name, "tools"])
+            after_tools = _nested(after, ["mcp_servers", name, "tools"])
+            record["installed"] = installed and server is not _MISSING
+            records = [record] if record["installed"] else []
+            if isinstance(after_tools, dict):
+                from server.code.domain.units import LARGE_REPLY_TOOLS
+
+                for tool in LARGE_REPLY_TOOLS:
+                    if tool not in after_tools:
+                        continue
+                    previous = tool in before_tools if isinstance(before_tools, dict) else False
+                    before_value = (
+                        before_tools.get(tool) if isinstance(before_tools, dict) else _MISSING
+                    )
+                    if previous and before_value == after_tools[tool]:
+                        continue
+                    records.append(
+                        {
+                            "kind": "toml_table",
+                            "path": str(path),
+                            "table": f"mcp_servers.{name}.tools.{tool}",
+                            "table_parts": ["mcp_servers", name, "tools", tool],
+                            "fingerprint": fingerprint(after_tools[tool]),
+                            "previous_present": bool(previous),
+                            "file_created": self._file_created(path),
+                        }
+                    )
+            return records
         return []
 
     def _hook_changes(self, client: str, *, hook_failed: set[str]) -> list[dict[str, Any]]:
@@ -829,6 +879,13 @@ class ReceiptRecorder:
         mutated = before is None or fingerprint_text(before) != change["fingerprint"]
         if mutated:
             if (
+                previous is not None
+                and before is not None
+                and fingerprint_text(before) != previous["fingerprint"]
+            ):
+                self.conflicts.append(f"{change['path']}: managed file changed since install")
+                return False
+            if (
                 previous is None
                 and before is not None
                 and change["kind"]
@@ -846,6 +903,52 @@ class ReceiptRecorder:
         if previous is not None and not mutated:
             change["fingerprint"] = previous["fingerprint"]
         return previous is not None or mutated
+
+    def check_hook_drift(self) -> None:
+        from collections import Counter
+
+        from server.cli import install_hooks
+
+        for _, entry in install_entries(self.receipt):
+            for change in entry["changes"]:
+                if change["kind"] != "hook_entry":
+                    continue
+                path = Path(change["path"])
+                before = self._before_text(path)
+                after = self._read_text(path)
+                if before == after:
+                    continue
+                keys = ["hooks", change["event"]]
+                original = _nested(_parse_client_json("", before), keys)
+                updated = _nested(_parse_client_json("", after), keys)
+                if not isinstance(original, list):
+                    continue
+                kept = (
+                    Counter(map(fingerprint, updated)) if isinstance(updated, list) else Counter()
+                )
+                pattern = (
+                    install_hooks._CAPTURE if change["role"] == "capture" else install_hooks._OURS
+                )
+                for hook in original:
+                    digest = fingerprint(hook)
+                    if kept[digest]:
+                        kept[digest] -= 1
+                        continue
+                    if not install_hooks._ours(hook, pattern) or (
+                        change["role"] == "code"
+                        and install_hooks._ours(hook, install_hooks._CAPTURE)
+                    ):
+                        continue
+                    if entry["client"] == "gemini" and isinstance(hook, dict):
+                        fingerprints = _hook_fingerprints("gemini", hook, original)
+                        if all(
+                            fingerprints[key] == change.get(key)
+                            for key in ("group_fingerprint", "nested_fingerprints")
+                        ):
+                            continue
+                    if digest != change["fingerprint"]:
+                        self.conflicts.append(f"{path}: hook entry changed since install")
+                        break
 
     def _managed(
         self, change: dict[str, Any], *, client: str, replace_claude_env: bool = False
@@ -898,12 +1001,10 @@ class ReceiptRecorder:
         if mutated:
             self._mutated.add(identity)
         if previous is not None:
-            if not mutated:
-                change["fingerprint"] = previous["fingerprint"]
-                return True
             owned_fingerprint = self._prior_fingerprints.get(identity, previous.get("fingerprint"))
             if (
-                value is not _MISSING
+                (mutated or kind == "cli_server")
+                and value is not _MISSING
                 and owned_fingerprint is not None
                 and fingerprint(value) != owned_fingerprint
                 and kind in ("mcp_entry", "cli_server", "toml_table", "env_key", "config_key")
@@ -913,9 +1014,11 @@ class ReceiptRecorder:
                     "preserve it or remove it before installing"
                 )
                 return False
+            if not mutated:
+                change["fingerprint"] = previous["fingerprint"]
             return True
         if (
-            mutated
+            (mutated or kind == "cli_server")
             and value is not _MISSING
             and kind in ("mcp_entry", "cli_server", "env_key", "config_key")
         ):
@@ -1036,9 +1139,12 @@ class ReceiptRecorder:
         return removed
 
     def rollback(self) -> None:
+        from server.cli.install import _undo_cli_registration
+        from server.cli.jsonc_edit import JsoncEditError
+
         written: list[Path] = []
         for path, final in self._written.items():
-            if path not in self._before:
+            if path not in self._before or path.is_symlink():
                 # A path the snapshot did not cover cannot be restored safely.
                 continue
             before = self._before[path]
@@ -1049,16 +1155,21 @@ class ReceiptRecorder:
                 continue
             if current != final:
                 continue  # something changed after the installer wrote it
-            if before is None:
+            if path in self._registrations:
+                cli, name = self._registrations[path]
+                try:
+                    _undo_cli_registration(cli, path, name, before, final)
+                except (OSError, ValueError, JsoncEditError):
+                    continue
+            elif before is None:
                 path.unlink(missing_ok=True)
-            else:
-                if current != before:
-                    write_private(path, before.decode("utf-8"), newline="")
-                if mode is not None:
-                    try:
-                        os.chmod(path, mode)
-                    except OSError:
-                        pass
+            elif current != before:
+                write_private(path, before.decode("utf-8"), newline="")
+            if mode is not None:
+                try:
+                    os.chmod(path, mode)
+                except OSError:
+                    pass
             written.append(path)
         for directory in sorted(self._missing_dirs, key=lambda p: len(p.parts), reverse=True):
             if not any(directory in path.parents for path in written):
@@ -1171,8 +1282,4 @@ class ReceiptRecorder:
                     "receipt",
                 )
             else:
-                try:
-                    save_receipt(self.receipt, self.path)
-                except OSError:
-                    self.rollback()
-                    raise
+                save_receipt(self.receipt, self.path)

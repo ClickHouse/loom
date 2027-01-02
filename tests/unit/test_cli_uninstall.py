@@ -1639,13 +1639,9 @@ def test_failed_cli_refresh_keeps_registration_ownership_and_fingerprints(
     assert [c for c in updated if c["kind"] == "cli_server"] == registrations
     found = {"node": shutil.which("node"), "loom": shutil.which("loom")}
     monkeypatch.setattr(shutil, "which", found.get)
-    if failure == "partial":
-        changed = path.read_bytes()
-        assert _uninstall("--client", client) == 1
-        assert path.read_bytes() == changed
-        assert _uninstall("--client", client, "--force") == 0
-    else:
-        assert _uninstall("--client", client) == 0
+    assert "https://loom.test" in path.read_text()
+    assert "https://changed.test" not in path.read_text()
+    assert _uninstall("--client", client) == 0
     assert not path.exists()
 
 
@@ -2369,6 +2365,12 @@ def test_conflicting_cli_preview_uses_apply_client_plan(
         '{"apiKey": /* comment */ "EXISTING-SECRET"}',
         '{"apiKey": // comment\n "EXISTING-SECRET"}',
         'args = ["--header", "X-Custom: EXISTING-SECRET"]\n',
+        "args = ['--header', 'X-Custom: EXISTING-SECRET']\n",
+        "args = ['-H=X-Custom: EXISTING-SECRET']\n",
+        '{"Headers": {"X-Custom": "EXISTING-SECRET"}}',
+        '{"credentials": {"material": ["EXISTING-SECRET"]}}',
+        r'{"url": "https://example.test/mcp\u003ftoken\u003dEXISTING-SECRET"}',
+        r'{"url": "https://example.test/mcp?token=EXISTING-SECRET"}',
     ],
 )
 def test_phase3_credentials_are_redacted_in_unified_previews(text: str) -> None:
@@ -2378,6 +2380,29 @@ def test_phase3_credentials_are_redacted_in_unified_previews(text: str) -> None:
     preview = unified_diff(Path("client.jsonc"), text, text + "\n")
     assert "EXISTING-SECRET" not in preview
     assert "<redacted>" in preview
+
+
+def test_preview_redacts_unparseable_multiline_credentials() -> None:
+    from server.cli.install_diff import unified_diff
+
+    preview = unified_diff(Path("client.json"), None, '{"token": "first-private\nlast-private"}')
+    assert "<redacted>" in preview
+    assert "first-private" not in preview
+    assert "last-private" not in preview
+
+
+def test_preview_preserves_unrelated_escaped_url_parameters() -> None:
+    from server.cli.install_diff import redact_text
+
+    text = r'{"url": "https://example.test/mcp?token=private\u0026toolset=coding#section"}'
+    assert redact_text(text) == text.replace("private", "<redacted>")
+
+
+def test_preview_redacts_numeric_header_values() -> None:
+    from server.cli.install_diff import redact_text
+
+    text = '{"headers": {"X-Custom": 987654}, "timeout": 123}'
+    assert redact_text(text) == text.replace("987654", '"<redacted>"')
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
@@ -2825,18 +2850,25 @@ def test_cursor_consent_does_not_override_a_preceding_codex_preference(
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
+@pytest.mark.parametrize("outcome", ["success", "receipt error", "both errors"])
 def test_cli_removal_preserves_settings_written_by_the_subprocess(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str, outcome: str
 ) -> None:
     import tomllib
 
+    import server.cli.uninstall as removal
+
     claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
-    assert _install("--client", client, "--no-record-sessions") == 0
+    save_fails = outcome != "success"
+    clients = [client, "vscode"] if save_fails else [client]
+    assert _install("--client", *clients, "--no-record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt_before = receipt_path.read_bytes()
     if client == "claude-code":
         body = CLAUDE_FAKE.replace(
             "servers.pop(args[2], None)", "servers.pop(args[2], None)\n    doc['editor'] = 'mine'"
         )
-        _fake_binary(tmp_path, claude.name, body)
+        binary = claude
         path = cli.claude_config_path()
     else:
         path = cli.codex_config_path()
@@ -2844,9 +2876,19 @@ def test_cli_removal_preserves_settings_written_by_the_subprocess(
         body = CODEX_FAKE.replace(
             'text = "".join(kept)', 'text = \'editor = "mine"\\n\' + "".join(kept)'
         )
-        _fake_binary(tmp_path, codex.name, body)
+        binary = codex
         path = cli.codex_config_path()
-    assert _uninstall("--all") == 0
+    if outcome == "both errors":
+        body += "\nraise SystemExit(1)\n"
+    _fake_binary(tmp_path, binary.name, body)
+    if save_fails:
+
+        def fail(*args, **kwargs):
+            raise OSError("receipt publication failed")
+
+        monkeypatch.setattr(removal, "save_receipt", fail)
+    selection = ("--client", client) if save_fails else ("--all",)
+    assert _uninstall(*selection) == int(save_fails)
     doc = (
         json.loads(path.read_text()) if client == "claude-code" else tomllib.loads(path.read_text())
     )
@@ -2854,8 +2896,121 @@ def test_cli_removal_preserves_settings_written_by_the_subprocess(
     if client == "codex":
         assert '# user tip\n[user]\ncolor = "blue"' in path.read_text()
         assert doc["user"] == {"color": "blue"}
-    assert "loom" not in doc.get("mcpServers" if client == "claude-code" else "mcp_servers", {})
+    servers = doc.get("mcpServers" if client == "claude-code" else "mcp_servers", {})
+    if save_fails:
+        assert servers["loom"]["url"].startswith("https://loom.test")
+        assert receipt_path.read_bytes() == receipt_before
+    else:
+        assert "loom" not in servers
+        assert not receipt_path.exists()
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_cli_removal_receipt_failure_restores_both_named_entries(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    import tomllib
+
+    import server.cli.uninstall as removal
+
+    _cli_home(home, tmp_path, monkeypatch)
+    for name in ("first", "second"):
+        assert _install("--client", client, "--name", name, "--no-record-sessions") == 0
+    assert _install("--client", "vscode", "--no-hook") == 0
+    if client == "claude-code":
+        path = cli.claude_config_path()
+        parse, key = json.loads, "mcpServers"
+    else:
+        path = cli.codex_config_path()
+        parse, key = tomllib.loads, "mcp_servers"
+        path.write_text(path.read_text() + "\n# my note\n")
+    registrations = parse(path.read_text())[key]
+
+    def fail(*args, **kwargs):
+        raise OSError("receipt publication failed")
+
+    monkeypatch.setattr(removal, "save_receipt", fail)
+    assert _uninstall("--client", client) == 1
+    assert parse(path.read_text())[key] == registrations
+    if client == "codex":
+        assert "# my note" in path.read_text()
+
+
+def test_cli_removal_refuses_stale_plan_for_settings(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude, _, _ = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "claude-code", "--no-hook", "--no-record-sessions") == 0
+    path = home / ".claude/settings.json"
+    original = json.loads(path.read_text())
+    body = CLAUDE_FAKE.replace(
+        "servers.pop(args[2], None)",
+        "servers.pop(args[2], None)\n"
+        "    settings = home / '.claude/settings.json'\n"
+        "    config = json.loads(settings.read_text())\n"
+        "    config['editor'] = 'mine'\n"
+        "    settings.write_text(json.dumps(config))",
+    )
+    _fake_binary(tmp_path, claude.name, body)
+
+    assert _uninstall("--client", "claude-code") == 1
+    assert json.loads(path.read_text()) == {**original, "editor": "mine"}
+    assert _uninstall("--client", "claude-code") == 0
+    assert json.loads(path.read_text()) == {"editor": "mine"}
     assert not (home / ".loom/install-receipt.json").exists()
+
+
+def test_uninstall_preserves_a_symlink_replacing_a_receipt_target(home: Path) -> None:
+    assert _install("--client", "zed", "--no-hook") == 0
+    path = cli.resolve_install_path("zed")
+    original = path.read_bytes()
+    user_file = home / "my-settings.json"
+    path.rename(user_file)
+    path.symlink_to(user_file)
+    receipt = home / ".loom/install-receipt.json"
+    before = receipt.read_bytes()
+    for flags in (("--diff",), (), ("--force",)):
+        assert _uninstall("--client", "zed", *flags) == 1
+        assert path.is_symlink()
+        assert user_file.read_bytes() == original
+        assert receipt.read_bytes() == before
+
+
+def test_cli_removal_rechecks_registration_before_spawning(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "claude-code", "--no-hook", "--no-record-sessions") == 0
+    path = cli.claude_config_path()
+    replacement = '{"mcpServers":{"loom":{"command":"mine"}}}'
+    calls_before = log.read_bytes()
+    which = shutil.which
+
+    def resolve_before_edit(name: str) -> str | None:
+        if name == "claude":
+            path.write_text(replacement)
+        return which(name)
+
+    monkeypatch.setattr(shutil, "which", resolve_before_edit)
+    assert _uninstall("--client", "claude-code") == 1
+    assert path.read_text() == replacement
+    assert log.read_bytes() == calls_before
+
+
+def test_codex_uninstall_treats_toml_date_in_server_table_as_drift(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "codex", "--no-record-sessions") == 0
+    path = cli.codex_config_path()
+    contents = path.read_text().replace(
+        "[mcp_servers.loom]\n", "[mcp_servers.loom]\nmine = 2000-01-01\n"
+    )
+    path.write_text(contents)
+    assert _uninstall("--client", "codex") == 1
+    assert path.read_text() == contents
+    assert _uninstall("--client", "codex", "--force") == 0
+    assert not path.exists()
 
 
 @pytest.mark.parametrize("client", ["claude-code", "codex"])
@@ -3496,3 +3651,198 @@ def test_explicit_record_sessions_flag_is_not_refused_when_state_changes(
     monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
     assert _install("--client", "codex", "--record-sessions") == 0
     assert json.loads(config.read_text())["record_sessions"] is True
+
+
+def test_receipt_keeps_fingerprint_of_mcp_entry_installer_wrote(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = cli.resolve_install_path("zed")
+    perform_install = cli._perform_install
+    edited = {"context_servers": {"loom": {"command": "mine"}}}
+
+    def edit_after_install(args, **kwargs):
+        result = perform_install(args, **kwargs)
+        if not args.dry_run:
+            path.write_text(json.dumps(edited))
+        return result
+
+    monkeypatch.setattr(cli, "_perform_install", edit_after_install)
+    assert _install("--client", "zed", "--no-hook") == 0
+    assert _uninstall("--client", "zed") == 1
+    assert json.loads(path.read_text()) == edited
+
+
+@pytest.mark.parametrize("resource", ["plugin", "wrapper", "hook", "capture-hook"])
+def test_reinstall_preserves_drifted_hook_resource(home: Path, resource: str) -> None:
+    client = "opencode" if resource == "plugin" else "cursor"
+    args = ("--client", client)
+    assert _install(*args, "--record-sessions") == 0
+    path = hooks.hook_config(client)
+    if resource == "plugin":
+        path.write_text("// user plugin\n")
+    elif resource == "wrapper":
+        path = hooks._wrappers(path.read_text())[0]
+        path.write_text("#!/bin/sh\n# user wrapper\n")
+    else:
+        doc = json.loads(path.read_text())
+        event = "preToolUse" if resource == "hook" else "sessionEnd"
+        commands = doc["hooks"][event]
+        index = 0 if resource == "hook" else -1
+        commands[index]["command"] += " --mine"
+        path.write_text(json.dumps(doc))
+    before = _complete_snapshot(home)
+    flag = "--no-record-sessions" if resource == "capture-hook" else "--record-sessions"
+    assert _install(*args, flag) == 1
+    assert _complete_snapshot(home) == before
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_unconfirmed_cli_install_rolls_back_registration(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    if client == "claude-code":
+        path = cli.claude_config_path()
+        bad = CLAUDE_FAKE.replace(
+            "name, url = args[4], args[5]",
+            'name, url = args[4], args[5] + "/"\n    doc["editor"] = "mine"',
+        )
+        binary, good = claude, CLAUDE_FAKE
+    else:
+        path = cli.codex_config_path()
+        bad = CODEX_FAKE.replace(
+            "    text += f'[mcp_servers.",
+            '    url += "/"\n    text += \'editor = "mine"\\n\'\n    text += f\'[mcp_servers.',
+        )
+        binary, good = codex, CODEX_FAKE
+    _fake_binary(tmp_path, binary.name, bad)
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 1
+    assert "editor" in path.read_text()
+    assert "loom.test" not in path.read_text()
+    _fake_binary(tmp_path, binary.name, good)
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 0
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_live_codex_can_replace_owned_dotted_mcp_url(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    import tomllib
+
+    _cli_home(home, tmp_path, monkeypatch)
+    args = ("--client", "codex", "--no-record-sessions")
+    assert _install(*args) == 0
+    path = cli.codex_config_path()
+    original = path.read_text()
+    path.write_text(
+        original.replace("[mcp_servers.loom]\nurl", "[mcp_servers]\nloom.url").replace(
+            "\nbearer_token_env_var", "\nloom.bearer_token_env_var"
+        )
+    )
+    before = path.read_text()
+    assert _install(*args, "--diff", server_url="https://other.test") == 1
+    assert path.read_text() == before
+
+    def replace_registration(argv: list[str], client: str) -> int:
+        assert client == "codex"
+        url = argv[argv.index("--url") + 1]
+        old_url = original.split('url = "')[1].split('"')[0]
+        if not confirmed:
+            url += "/"
+        path.write_text('editor = "mine"\n' + original.replace(old_url, url))
+        return 0
+
+    monkeypatch.setattr(cli, "_run_registration", replace_registration)
+    assert _install(*args, server_url="https://other.test") == (0 if confirmed else 1)
+    doc = tomllib.loads(path.read_text())
+    assert doc["editor"] == "mine"
+    if confirmed:
+        assert doc["mcp_servers"]["loom"]["url"].startswith("https://other.test/")
+    else:
+        assert doc["mcp_servers"]["loom"] == tomllib.loads(original)["mcp_servers"]["loom"]
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_install_receipt_failure_keeps_settings_written_by_cli(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    import server.cli.install_receipt as receipts
+
+    claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    if client == "claude-code":
+        path = cli.claude_config_path()
+        body = CLAUDE_FAKE.replace(
+            "    servers[name] =", '    doc["editor"] = "mine"\n    servers[name] ='
+        )
+        _fake_binary(tmp_path, claude.name, body)
+    else:
+        path = cli.codex_config_path()
+        body = CODEX_FAKE.replace(
+            "    text += f'[mcp_servers.",
+            "    text += 'editor = \"mine\"\\n'\n    text += f'[mcp_servers.",
+        )
+        _fake_binary(tmp_path, codex.name, body)
+
+    def fail(*args, **kwargs):
+        raise OSError("receipt publication failed")
+
+    monkeypatch.setattr(receipts, "save_receipt", fail)
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 1
+    assert "editor" in path.read_text() and "loom.test" not in path.read_text()
+    assert not receipts.receipt_path().exists()
+
+
+def test_install_preserves_credentials_written_by_another_client(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude, _, _ = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.claude_settings_path()
+    mine = {"env": {"LOOM_API_KEY": "mine"}, "editor": "mine"}
+    body = CLAUDE_FAKE + (
+        f"settings = pathlib.Path({str(path)!r})\n"
+        "settings.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"settings.write_text({json.dumps(mine)!r})\n"
+    )
+    _fake_binary(tmp_path, claude.name, body)
+    assert _install("--client", "claude-code", "--no-hook", "--no-record-sessions") == 1
+    assert json.loads(path.read_text()) == mine
+
+
+def test_install_refuses_unowned_codex_table_with_toml_date(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path()
+    path.parent.mkdir()
+    existing = '[mcp_servers.loom]\nurl = "https://mine.test"\ncreated = 2025-01-01\n'
+    path.write_text(existing)
+    assert _install("--client", "codex", "--no-record-sessions") == 1
+    assert path.read_text() == existing
+    assert not log.exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--diff"]])
+def test_install_preserves_symlinked_client_config(home: Path, flags: list[str]) -> None:
+    path = cli.resolve_install_path("zed")
+    path.parent.mkdir(parents=True)
+    target = home / "user-settings.json"
+    target.write_text("{}")
+    path.symlink_to(target)
+    assert _install("--client", "zed", "--no-hook", *flags) == 1
+    assert path.is_symlink()
+    assert target.read_text() == "{}"
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+def test_install_rolls_back_codex_table_with_unrecordable_value(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    body = CODEX_FAKE.replace(
+        "path.write_text(text)", 'path.write_text(text + "created = 2025-01-01\\n")'
+    )
+    _fake_binary(tmp_path, codex.name, body)
+    assert _install("--client", "codex", "--no-record-sessions") == 1
+    assert not cli.codex_config_path().exists()
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert all(change["kind"] == "config_key" for change in receipt["installs"]["codex"]["changes"])
